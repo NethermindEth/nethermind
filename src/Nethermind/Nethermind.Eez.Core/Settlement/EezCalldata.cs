@@ -9,7 +9,8 @@ namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
 /// Calldata of the EEZ entry points a settled window carries, and the hashes the proof commits to. Decoding accepts
-/// only the canonical encoding, so the bytes that were decoded are exactly the bytes a signature covers.
+/// only the canonical encoding, so the bytes that were decoded are exactly the bytes a signature covers. Only
+/// <see cref="DecodePostedBatch"/>, which reads a batch found on L1, accepts every encoding the upstream L1 scan accepts.
 /// </summary>
 public static class EezCalldata
 {
@@ -22,15 +23,20 @@ public static class EezCalldata
     private const int TableHead = 2 * Word;
 
     /// <summary>Reads a complete canonical batch call, including its function selector.</summary>
-    /// <exception cref="EezAbiException">The selector, values, offsets, padding or length are not canonical.</exception>
+    /// <exception cref="EezAbiException">The calldata does not decode, or is not the canonical encoding of what it decodes to.</exception>
     public static PostBatch DecodePostAndVerifyBatch(ReadOnlySpan<byte> calldata)
     {
-        AbiReader reader = new(Parameters(calldata, PostAndVerifyBatchSelector));
-        reader.ExpectOffset(0, 0, Word);
-        PostBatch batch = EezAbi.ReadPostBatch(reader, Word, out int size);
-        EnsureConsumed(reader, Word + size);
+        PostBatch batch = DecodePostedBatch(calldata, validate: false);
         EnsureCanonical(calldata, EncodePostAndVerifyBatch(batch));
         return batch;
+    }
+
+    /// <summary>Reads a batch call posted on L1 as the upstream L1 scan does; the Rollup0 scan validates value words.</summary>
+    /// <exception cref="EezAbiException">The selector is wrong, an offset or length points past the data, or a validated value is not clean.</exception>
+    public static PostBatch DecodePostedBatch(ReadOnlySpan<byte> calldata, bool validate)
+    {
+        AbiReader reader = new(Parameters(calldata, PostAndVerifyBatchSelector), validate);
+        return EezAbi.ReadPostBatch(ref reader, reader.ReadOffset(0, 0));
     }
 
     /// <summary>Encodes a batch call with its selector and canonical ABI field order.</summary>
@@ -45,7 +51,7 @@ public static class EezCalldata
     }
 
     /// <summary>Reads a complete canonical incoming-call delivery, including its function selector.</summary>
-    /// <exception cref="EezAbiException">The selector, values, offsets, padding or length are not canonical.</exception>
+    /// <exception cref="EezAbiException">The calldata does not decode, or is not the canonical encoding of what it decodes to.</exception>
     public static IncomingCrossChainCall DecodeExecuteIncomingCrossChainCall(ReadOnlySpan<byte> calldata)
     {
         (L2ExecutionEntry[] entries, L2StaticExecutionEntry[] staticEntries) = DecodeTable(calldata, ExecuteIncomingCrossChainCallSelector);
@@ -59,7 +65,7 @@ public static class EezCalldata
         EncodeTable(ExecuteIncomingCrossChainCallSelector, call.Entries, call.StaticEntries);
 
     /// <summary>Reads a complete canonical execution-table call, including its function selector.</summary>
-    /// <exception cref="EezAbiException">The selector, values, offsets, padding or length are not canonical.</exception>
+    /// <exception cref="EezAbiException">The calldata does not decode, or is not the canonical encoding of what it decodes to.</exception>
     public static ExecutionTable DecodeLoadExecutionTable(ReadOnlySpan<byte> calldata)
     {
         (L2ExecutionEntry[] entries, L2StaticExecutionEntry[] staticEntries) = DecodeTable(calldata, LoadExecutionTableSelector);
@@ -75,14 +81,8 @@ public static class EezCalldata
     private static (L2ExecutionEntry[] Entries, L2StaticExecutionEntry[] StaticEntries) DecodeTable(ReadOnlySpan<byte> calldata, uint selector)
     {
         AbiReader reader = new(Parameters(calldata, selector));
-        int tail = TableHead;
-        reader.ExpectOffset(0, 0, tail);
-        L2ExecutionEntry[] entries = EezAbi.ReadDynamicArray(reader, tail, EezAbi.ReadL2ExecutionEntry, out int partSize);
-        tail += partSize;
-        reader.ExpectOffset(Word, 0, tail);
-        L2StaticExecutionEntry[] staticEntries = EezAbi.ReadDynamicArray(reader, tail, EezAbi.ReadL2StaticExecutionEntry, out partSize);
-        EnsureConsumed(reader, tail + partSize);
-        return (entries, staticEntries);
+        return (EezAbi.ReadDynamicArray(ref reader, 0, 0, EezAbi.L2ExecutionEntryToken, EezAbi.ReadL2ExecutionEntry),
+            EezAbi.ReadDynamicArray(ref reader, Word, 0, EezAbi.L2StaticExecutionEntryToken, EezAbi.ReadL2StaticExecutionEntry));
     }
 
     private static byte[] EncodeTable(uint selector, L2ExecutionEntry[] entries, L2StaticExecutionEntry[] staticEntries)
@@ -133,15 +133,6 @@ public static class EezCalldata
         return calldata[SelectorSize..];
     }
 
-    private static void EnsureConsumed(AbiReader reader, int consumed)
-    {
-        if (consumed != reader.Length)
-        {
-            throw new EezAbiException($"Calldata has {reader.Length - consumed} bytes after its canonical encoding.");
-        }
-    }
-
-    // The decoder already rejects every non-canonical form it knows; re-encoding guards against one it does not.
     private static void EnsureCanonical(ReadOnlySpan<byte> calldata, ReadOnlySpan<byte> reencoded)
     {
         if (!calldata.SequenceEqual(reencoded))

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -10,95 +11,133 @@ using Nethermind.Int256;
 namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
-/// Reads ABI words at absolute positions and accepts only the canonical encoding: values in range, zero padding,
-/// and every dynamic offset pointing exactly where the canonical encoder would place the data.
+/// Reads ABI words at absolute positions with the rules of the upstream decoder (alloy-sol-types, not strict): dynamic
+/// data is found through its offset, bytes padding and trailing data are not read, and a value word is truncated to its
+/// type. With <c>validate</c>, a value word whose unused bits are not clean is rejected, as upstream
+/// <c>abi_decode_validate</c> does. Every element and every byte decoded is charged to the upstream memory limit, so
+/// offsets that alias one tail cannot drive an unbounded decode.
 /// </summary>
-internal readonly ref struct AbiReader(ReadOnlySpan<byte> data)
+internal ref struct AbiReader(ReadOnlySpan<byte> data, bool validate = false)
 {
     private const int Word = AbiWord.Size;
+    private const int OffsetBytes = sizeof(ulong);
+    private const long MemoryLimit = 1L << 30;
 
     private readonly ReadOnlySpan<byte> _data = data;
+    private readonly bool _validate = validate;
+    private long _memoryUsed;
 
-    public int Length => _data.Length;
+    public readonly int Length => _data.Length;
 
-    public ValueHash256 ReadHash(int position) => new(WordAt(position));
+    public readonly ValueHash256 ReadHash(int position) => new(WordAt(position));
 
-    public ulong ReadUInt64(int position) => ReadUnsigned(position, sizeof(ulong), "uint64");
+    public readonly ulong ReadUInt64(int position) => ReadUnsigned(position, sizeof(ulong), "uint64");
 
-    public ushort ReadUInt16(int position) => (ushort)ReadUnsigned(position, sizeof(ushort), "uint16");
+    public readonly ushort ReadUInt16(int position) => (ushort)ReadUnsigned(position, sizeof(ushort), "uint16");
 
-    public bool ReadBool(int position) => ReadUnsigned(position, 1, "bool") switch
-    {
-        0 => false,
-        1 => true,
-        _ => throw new EezAbiException($"Non-canonical bool at {position}."),
-    };
-
-    public Address ReadAddress(int position)
+    public readonly bool ReadBool(int position)
     {
         ReadOnlySpan<byte> word = WordAt(position);
-        EnsureZero(word[..(Word - Address.Size)], position, "address");
+        if (_validate && (word[Word - 1] > 1 || !word[..(Word - 1)].IsZero()))
+        {
+            throw new EezAbiException($"Invalid bool at {position}.");
+        }
+
+        return !word.IsZero();
+    }
+
+    public readonly Address ReadAddress(int position)
+    {
+        ReadOnlySpan<byte> word = WordAt(position);
+        EnsureClean(word[..(Word - Address.Size)], 0x00, position, "address");
         return new Address(word[(Word - Address.Size)..]);
     }
 
-    public UInt256 ReadUInt256(int position) => new(WordAt(position), isBigEndian: true);
+    public readonly UInt256 ReadUInt256(int position) => new(WordAt(position), isBigEndian: true);
 
-    public Int256.Int256 ReadInt256(int position) => new(ReadUInt256(position));
-
-    /// <summary>Reads an <c>int192</c>: the word's top 8 bytes must sign-extend its bit 191.</summary>
-    public Int256.Int256 ReadInt192(int position)
+    /// <summary>Reads an <c>int192</c>: its low 24 bytes, sign-extended from bit 191.</summary>
+    public readonly Int256.Int256 ReadInt192(int position)
     {
         ReadOnlySpan<byte> word = WordAt(position);
         byte extension = (word[Word - 24] & 0x80) == 0 ? (byte)0x00 : (byte)0xff;
-        if (word[..(Word - 24)].IndexOfAnyExcept(extension) >= 0)
+        EnsureClean(word[..(Word - 24)], extension, position, "int192");
+        Span<byte> extended = stackalloc byte[Word];
+        extended[..(Word - 24)].Fill(extension);
+        word[(Word - 24)..].CopyTo(extended[(Word - 24)..]);
+        return new Int256.Int256(new UInt256(extended, isBigEndian: true));
+    }
+
+    public readonly int ReadOffset(int position, int tupleStart)
+    {
+        int offset = ReadSize(position);
+        return offset <= _data.Length - tupleStart
+            ? tupleStart + offset
+            : throw new EezAbiException($"Offset {offset} at {position} points past the data.");
+    }
+
+    public int ReadCount(int position, int minWords, int tokenSize)
+    {
+        int count = ReadSize(position);
+        if ((long)count * minWords > (_data.Length - position - Word) / Word)
         {
-            throw new EezAbiException($"Non-canonical int192 at {position}.");
+            throw new EezAbiException($"Count {count} at {position} exceeds the data.");
         }
 
-        return ReadInt256(position);
+        Reserve((long)count * tokenSize, position);
+        return count;
+    }
+
+    public byte[] ReadBytes(int position)
+    {
+        int length = ReadSize(position);
+        EnsureAvailable(position + Word, length);
+        Reserve(length, position);
+        return _data.Slice(position + Word, length).ToArray();
     }
 
     /// <summary>Checks that the offset at <paramref name="position"/>, relative to <paramref name="tupleStart"/>, is <paramref name="tail"/>.</summary>
-    public void ExpectOffset(int position, int tupleStart, int tail)
+    public readonly void ExpectOffset(int position, int tupleStart, int tail)
     {
-        if (ReadLength(position) != tail - tupleStart)
+        if (ReadSize(position) != tail - tupleStart)
         {
             throw new EezAbiException($"Non-canonical offset at {position}: expected {tail - tupleStart}.");
         }
     }
 
-    /// <summary>Reads an element count or byte length, bounded by the data so it cannot drive a large allocation.</summary>
-    public int ReadLength(int position)
+    public readonly byte[] ReadPaddedBytes(int position, out int size)
     {
-        ulong value = ReadUnsigned(position, sizeof(uint), "length");
+        int length = ReadSize(position);
+        int padded = AbiWord.PaddedLength(length);
+        int start = position + Word;
+        EnsureAvailable(start, padded);
+        if (!_data.Slice(start + length, padded - length).IsZero())
+        {
+            throw new EezAbiException($"Non-canonical bytes padding at {start + length}.");
+        }
+
+        size = Word + padded;
+        return _data.Slice(start, length).ToArray();
+    }
+
+    /// <summary>Reads an element count or byte length, bounded by the data so it cannot drive a large allocation.</summary>
+    private readonly int ReadSize(int position)
+    {
+        ReadOnlySpan<byte> word = WordAt(position);
+        if (!word[..(Word - OffsetBytes)].IsZero())
+        {
+            throw new EezAbiException($"Invalid offset or length at {position}.");
+        }
+
+        ulong value = BinaryPrimitives.ReadUInt64BigEndian(word[(Word - OffsetBytes)..]);
         return value <= (ulong)_data.Length
             ? (int)value
             : throw new EezAbiException($"Length {value} at {position} exceeds the data.");
     }
 
-    public byte[] ReadBytes(int position, out int size)
-    {
-        int length = ReadLength(position);
-        int padded = AbiWord.PaddedLength(length);
-        int start = position + Word;
-        EnsureAvailable(start, padded);
-        EnsureZero(_data.Slice(start + length, padded - length), start + length, "bytes padding");
-        size = Word + padded;
-        return _data.Slice(start, length).ToArray();
-    }
-
-    /// <summary>Reads a count of elements that each occupy at least <paramref name="minElementSize"/> bytes after it.</summary>
-    public int ReadCount(int position, int minElementSize)
-    {
-        int count = ReadLength(position);
-        EnsureAvailable(position + Word, (long)count * minElementSize);
-        return count;
-    }
-
-    private ulong ReadUnsigned(int position, int size, string type)
+    private readonly ulong ReadUnsigned(int position, int size, string type)
     {
         ReadOnlySpan<byte> word = WordAt(position);
-        EnsureZero(word[..(Word - size)], position, type);
+        EnsureClean(word[..(Word - size)], 0x00, position, type);
         ulong value = 0;
         foreach (byte b in word[(Word - size)..])
         {
@@ -108,25 +147,34 @@ internal readonly ref struct AbiReader(ReadOnlySpan<byte> data)
         return value;
     }
 
-    private ReadOnlySpan<byte> WordAt(int position)
+    private void Reserve(long bytes, int position)
+    {
+        _memoryUsed += bytes;
+        if (_memoryUsed > MemoryLimit)
+        {
+            throw new EezAbiException($"Decoding at {position} exceeds the memory limit of {MemoryLimit} bytes.");
+        }
+    }
+
+    private readonly ReadOnlySpan<byte> WordAt(int position)
     {
         EnsureAvailable(position, Word);
         return _data.Slice(position, Word);
     }
 
-    private void EnsureAvailable(int position, long length)
+    private readonly void EnsureAvailable(int position, long length)
     {
         if (position < 0 || length < 0 || (long)position + length > _data.Length)
         {
-            throw new EezAbiException($"ABI data ends before {position + length}.");
+            throw new EezAbiException($"ABI data ends before {(long)position + length}.");
         }
     }
 
-    private static void EnsureZero(ReadOnlySpan<byte> padding, int position, string type)
+    private readonly void EnsureClean(ReadOnlySpan<byte> unused, byte extension, int position, string type)
     {
-        if (!padding.IsZero())
+        if (_validate && unused.IndexOfAnyExcept(extension) >= 0)
         {
-            throw new EezAbiException($"Non-canonical {type} at {position}.");
+            throw new EezAbiException($"Invalid {type} at {position}.");
         }
     }
 }

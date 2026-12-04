@@ -126,7 +126,7 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     {
         try
         {
-            return EezCalldata.DecodePostAndVerifyBatch(transaction.Input);
+            return EezCalldata.DecodePostedBatch(transaction.Input, validate: false);
         }
         catch (EezAbiException e)
         {

@@ -8,8 +8,8 @@ using Nethermind.Int256;
 namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
-/// Canonical ABI encoding of the EEZ settlement types. Every tuple is sized first, so encoding writes each byte once,
-/// and decoding rejects any input the encoder would not have produced.
+/// ABI encoding of the EEZ settlement types. Every tuple is sized first, so encoding writes each byte once. Decoding
+/// follows the upstream decoder: see <see cref="AbiReader"/>.
 /// </summary>
 internal static class EezAbi
 {
@@ -25,8 +25,20 @@ internal static class EezAbi
     private const int L2StaticExecutionEntryHead = 6 * Word;
     private const int RollupUpdateSize = 4 * Word;
     private const int ExpectedRootSize = 2 * Word;
+    private const int RollupUpdateWords = RollupUpdateSize / Word;
+    private const int ExpectedRootWords = ExpectedRootSize / Word;
 
-    public delegate T TupleReader<T>(AbiReader reader, int start, out int size);
+    private const int BytesToken = 16;
+    private const int ArrayToken = 24;
+    private const int CrossChainCallToken = 7 * Word + BytesToken;
+    private const int ExpectedCallToken = 3 * Word + ArrayToken + BytesToken;
+    private const int ExecutionEntryToken = 4 * Word + 3 * ArrayToken + BytesToken;
+    private const int StaticExecutionEntryToken = 4 * Word + 2 * ArrayToken + BytesToken;
+    private const int RollupProofSystemsToken = Word + ArrayToken;
+    public const int L2ExecutionEntryToken = 3 * Word + 2 * ArrayToken + BytesToken;
+    public const int L2StaticExecutionEntryToken = 4 * Word + ArrayToken + BytesToken;
+
+    public delegate T TupleReader<T>(ref AbiReader reader, int start);
 
     public delegate void TupleWriter<T>(ref AbiWriter writer, T value);
 
@@ -267,213 +279,79 @@ internal static class EezAbi
 
     // ── readers ───────────────────────────────────────────────────
 
-    public static CrossChainCall ReadCrossChainCall(AbiReader reader, int start, out int size)
-    {
-        int tail = start + CrossChainCallHead;
-        reader.ExpectOffset(start + 7 * Word, start, tail);
-        byte[] data = reader.ReadBytes(tail, out int dataSize);
-        size = CrossChainCallHead + dataSize;
-        return new CrossChainCall(
-            reader.ReadUInt16(start),
-            reader.ReadBool(start + Word),
-            reader.ReadUInt64(start + 2 * Word),
-            reader.ReadAddress(start + 3 * Word),
-            reader.ReadUInt64(start + 4 * Word),
-            reader.ReadAddress(start + 5 * Word),
-            reader.ReadUInt256(start + 6 * Word),
-            data);
-    }
+    public static CrossChainCall ReadCrossChainCall(ref AbiReader reader, int start) =>
+        new(reader.ReadUInt16(start), reader.ReadBool(start + Word), reader.ReadUInt64(start + 2 * Word), reader.ReadAddress(start + 3 * Word),
+            reader.ReadUInt64(start + 4 * Word), reader.ReadAddress(start + 5 * Word), reader.ReadUInt256(start + 6 * Word),
+            reader.ReadBytes(reader.ReadOffset(start + 7 * Word, start)));
 
-    public static ExpectedCall ReadExpectedCall(AbiReader reader, int start, out int size)
-    {
-        int tail = start + ExpectedCallHead;
-        reader.ExpectOffset(start + Word, start, tail);
-        CrossChainCall[] calls = ReadDynamicArray(reader, tail, ReadCrossChainCall, out int callsSize);
-        tail += callsSize;
-        reader.ExpectOffset(start + 4 * Word, start, tail);
-        byte[] returnData = reader.ReadBytes(tail, out int returnDataSize);
-        size = tail + returnDataSize - start;
-        return new ExpectedCall(reader.ReadHash(start), calls, reader.ReadHash(start + 2 * Word), reader.ReadBool(start + 3 * Word), returnData);
-    }
+    public static ExpectedCall ReadExpectedCall(ref AbiReader reader, int start) =>
+        new(reader.ReadHash(start), ReadDynamicArray(ref reader, start + Word, start, CrossChainCallToken, ReadCrossChainCall), reader.ReadHash(start + 2 * Word),
+            reader.ReadBool(start + 3 * Word), reader.ReadBytes(reader.ReadOffset(start + 4 * Word, start)));
 
-    public static ExecutionEntry ReadExecutionEntry(AbiReader reader, int start, out int size)
-    {
-        int tail = start + ExecutionEntryHead;
-        reader.ExpectOffset(start, start, tail);
-        RollupUpdate[] rollupUpdates = ReadRollupUpdates(reader, tail, out int updatesSize);
-        tail += updatesSize;
-        reader.ExpectOffset(start + 2 * Word, start, tail);
-        CrossChainCall[] calls = ReadDynamicArray(reader, tail, ReadCrossChainCall, out int callsSize);
-        tail += callsSize;
-        reader.ExpectOffset(start + 3 * Word, start, tail);
-        ExpectedCall[] expectedCalls = ReadDynamicArray(reader, tail, ReadExpectedCall, out int expectedSize);
-        tail += expectedSize;
-        reader.ExpectOffset(start + 7 * Word, start, tail);
-        byte[] returnData = reader.ReadBytes(tail, out int returnDataSize);
-        size = tail + returnDataSize - start;
-        return new ExecutionEntry(rollupUpdates, reader.ReadHash(start + Word), calls, expectedCalls, reader.ReadHash(start + 4 * Word),
-            reader.ReadUInt64(start + 5 * Word), reader.ReadBool(start + 6 * Word), returnData);
-    }
+    public static ExecutionEntry ReadExecutionEntry(ref AbiReader reader, int start) =>
+        new(ReadStaticArray(ref reader, start, start, RollupUpdateWords, ReadRollupUpdate), reader.ReadHash(start + Word),
+            ReadDynamicArray(ref reader, start + 2 * Word, start, CrossChainCallToken, ReadCrossChainCall),
+            ReadDynamicArray(ref reader, start + 3 * Word, start, ExpectedCallToken, ReadExpectedCall), reader.ReadHash(start + 4 * Word),
+            reader.ReadUInt64(start + 5 * Word), reader.ReadBool(start + 6 * Word), reader.ReadBytes(reader.ReadOffset(start + 7 * Word, start)));
 
-    public static StaticExecutionEntry ReadStaticExecutionEntry(AbiReader reader, int start, out int size)
-    {
-        int tail = start + StaticExecutionEntryHead;
-        reader.ExpectOffset(start, start, tail);
-        ExpectedRoot[] roots = ReadExpectedRoots(reader, tail, out int rootsSize);
-        tail += rootsSize;
-        reader.ExpectOffset(start + 2 * Word, start, tail);
-        CrossChainCall[] calls = ReadDynamicArray(reader, tail, ReadCrossChainCall, out int callsSize);
-        tail += callsSize;
-        reader.ExpectOffset(start + 6 * Word, start, tail);
-        byte[] returnData = reader.ReadBytes(tail, out int returnDataSize);
-        size = tail + returnDataSize - start;
-        return new StaticExecutionEntry(roots, reader.ReadHash(start + Word), calls, reader.ReadHash(start + 3 * Word),
-            reader.ReadUInt64(start + 4 * Word), reader.ReadBool(start + 5 * Word), returnData);
-    }
+    public static StaticExecutionEntry ReadStaticExecutionEntry(ref AbiReader reader, int start) =>
+        new(ReadStaticArray(ref reader, start, start, ExpectedRootWords, ReadExpectedRoot), reader.ReadHash(start + Word),
+            ReadDynamicArray(ref reader, start + 2 * Word, start, CrossChainCallToken, ReadCrossChainCall), reader.ReadHash(start + 3 * Word),
+            reader.ReadUInt64(start + 4 * Word), reader.ReadBool(start + 5 * Word), reader.ReadBytes(reader.ReadOffset(start + 6 * Word, start)));
 
-    public static RollupProofSystems ReadRollupProofSystems(AbiReader reader, int start, out int size)
-    {
-        int tail = start + RollupProofSystemsHead;
-        reader.ExpectOffset(start + Word, start, tail);
-        int count = reader.ReadCount(tail, Word);
-        ulong[] indexes = new ulong[count];
-        for (int i = 0; i < count; i++)
-        {
-            indexes[i] = reader.ReadUInt64(tail + Word + i * Word);
-        }
+    public static RollupProofSystems ReadRollupProofSystems(ref AbiReader reader, int start) =>
+        new(reader.ReadUInt64(start), ReadStaticArray(ref reader, start + Word, start, 1, static (ref AbiReader r, int at) => r.ReadUInt64(at)));
 
-        size = RollupProofSystemsHead + StaticArraySize(count, Word);
-        return new RollupProofSystems(reader.ReadUInt64(start), indexes);
-    }
+    public static PostBatch ReadPostBatch(ref AbiReader reader, int start) =>
+        new(ReadStaticArray(ref reader, start, start, ExpectedRootWords, ReadExpectedRoot),
+            ReadDynamicArray(ref reader, start + Word, start, ExecutionEntryToken, ReadExecutionEntry),
+            ReadDynamicArray(ref reader, start + 2 * Word, start, StaticExecutionEntryToken, ReadStaticExecutionEntry),
+            reader.ReadUInt256(start + 3 * Word), reader.ReadUInt256(start + 4 * Word),
+            ReadStaticArray(ref reader, start + 5 * Word, start, 1, static (ref AbiReader r, int at) => r.ReadAddress(at)),
+            ReadDynamicArray(ref reader, start + 6 * Word, start, RollupProofSystemsToken, ReadRollupProofSystems),
+            ReadStaticArray(ref reader, start + 7 * Word, start, 1, static (ref AbiReader r, int at) => r.ReadUInt256(at)),
+            reader.ReadBytes(reader.ReadOffset(start + 8 * Word, start)),
+            ReadDynamicArray(ref reader, start + 9 * Word, start, BytesToken, static (ref AbiReader r, int at) => r.ReadBytes(at)),
+            reader.ReadUInt64(start + 10 * Word), reader.ReadBool(start + 11 * Word));
 
-    public static PostBatch ReadPostBatch(AbiReader reader, int start, out int size)
-    {
-        int tail = start + PostBatchHead;
-        reader.ExpectOffset(start, start, tail);
-        ExpectedRoot[] roots = ReadExpectedRoots(reader, tail, out int partSize);
-        tail += partSize;
-        reader.ExpectOffset(start + Word, start, tail);
-        ExecutionEntry[] entries = ReadDynamicArray(reader, tail, ReadExecutionEntry, out partSize);
-        tail += partSize;
-        reader.ExpectOffset(start + 2 * Word, start, tail);
-        StaticExecutionEntry[] staticEntries = ReadDynamicArray(reader, tail, ReadStaticExecutionEntry, out partSize);
-        tail += partSize;
-        reader.ExpectOffset(start + 5 * Word, start, tail);
-        Address[] proofSystems = ReadAddresses(reader, tail, out partSize);
-        tail += partSize;
-        reader.ExpectOffset(start + 6 * Word, start, tail);
-        RollupProofSystems[] rollups = ReadDynamicArray(reader, tail, ReadRollupProofSystems, out partSize);
-        tail += partSize;
-        reader.ExpectOffset(start + 7 * Word, start, tail);
-        UInt256[] blobIndices = ReadUInt256s(reader, tail, out partSize);
-        tail += partSize;
-        reader.ExpectOffset(start + 8 * Word, start, tail);
-        byte[] callData = reader.ReadBytes(tail, out partSize);
-        tail += partSize;
-        reader.ExpectOffset(start + 9 * Word, start, tail);
-        byte[][] proofs = ReadDynamicArray(reader, tail, static (AbiReader r, int s, out int n) => r.ReadBytes(s, out n), out partSize);
-        tail += partSize;
-        size = tail - start;
-        return new PostBatch(roots, entries, staticEntries, reader.ReadUInt256(start + 3 * Word), reader.ReadUInt256(start + 4 * Word),
-            proofSystems, rollups, blobIndices, callData, proofs, reader.ReadUInt64(start + 10 * Word), reader.ReadBool(start + 11 * Word));
-    }
+    public static L2ExecutionEntry ReadL2ExecutionEntry(ref AbiReader reader, int start) =>
+        new(reader.ReadHash(start), ReadDynamicArray(ref reader, start + Word, start, CrossChainCallToken, ReadCrossChainCall),
+            ReadDynamicArray(ref reader, start + 2 * Word, start, ExpectedCallToken, ReadExpectedCall), reader.ReadHash(start + 3 * Word),
+            reader.ReadBool(start + 4 * Word), reader.ReadBytes(reader.ReadOffset(start + 5 * Word, start)));
 
-    public static L2ExecutionEntry ReadL2ExecutionEntry(AbiReader reader, int start, out int size)
-    {
-        int tail = start + L2ExecutionEntryHead;
-        reader.ExpectOffset(start + Word, start, tail);
-        CrossChainCall[] incoming = ReadDynamicArray(reader, tail, ReadCrossChainCall, out int incomingSize);
-        tail += incomingSize;
-        reader.ExpectOffset(start + 2 * Word, start, tail);
-        ExpectedCall[] outgoing = ReadDynamicArray(reader, tail, ReadExpectedCall, out int outgoingSize);
-        tail += outgoingSize;
-        reader.ExpectOffset(start + 5 * Word, start, tail);
-        byte[] returnData = reader.ReadBytes(tail, out int returnDataSize);
-        size = tail + returnDataSize - start;
-        return new L2ExecutionEntry(reader.ReadHash(start), incoming, outgoing, reader.ReadHash(start + 3 * Word), reader.ReadBool(start + 4 * Word), returnData);
-    }
+    public static L2StaticExecutionEntry ReadL2StaticExecutionEntry(ref AbiReader reader, int start) =>
+        new(reader.ReadUInt256(start), reader.ReadHash(start + Word),
+            ReadDynamicArray(ref reader, start + 2 * Word, start, CrossChainCallToken, ReadCrossChainCall), reader.ReadHash(start + 3 * Word), reader.ReadBool(start + 4 * Word), reader.ReadBytes(reader.ReadOffset(start + 5 * Word, start)));
 
-    public static L2StaticExecutionEntry ReadL2StaticExecutionEntry(AbiReader reader, int start, out int size)
+    public static T[] ReadDynamicArray<T>(ref AbiReader reader, int position, int tupleStart, int tokenSize, TupleReader<T> read)
     {
-        int tail = start + L2StaticExecutionEntryHead;
-        reader.ExpectOffset(start + 2 * Word, start, tail);
-        CrossChainCall[] incoming = ReadDynamicArray(reader, tail, ReadCrossChainCall, out int incomingSize);
-        tail += incomingSize;
-        reader.ExpectOffset(start + 5 * Word, start, tail);
-        byte[] returnData = reader.ReadBytes(tail, out int returnDataSize);
-        size = tail + returnDataSize - start;
-        return new L2StaticExecutionEntry(reader.ReadUInt256(start), reader.ReadHash(start + Word), incoming, reader.ReadHash(start + 3 * Word),
-            reader.ReadBool(start + 4 * Word), returnData);
-    }
-
-    public static T[] ReadDynamicArray<T>(AbiReader reader, int position, TupleReader<T> read, out int size)
-    {
-        int count = reader.ReadCount(position, Word);
-        int start = position + Word;
-        int tail = start + count * Word;
+        int at = reader.ReadOffset(position, tupleStart);
+        int count = reader.ReadCount(at, 1, tokenSize);
+        int elements = at + Word;
         T[] items = new T[count];
         for (int i = 0; i < count; i++)
         {
-            reader.ExpectOffset(start + i * Word, start, tail);
-            items[i] = read(reader, tail, out int itemSize);
-            tail += itemSize;
+            items[i] = read(ref reader, reader.ReadOffset(elements + i * Word, elements));
         }
 
-        size = tail - position;
         return items;
     }
 
-    private static RollupUpdate[] ReadRollupUpdates(AbiReader reader, int position, out int size)
+    private static T[] ReadStaticArray<T>(ref AbiReader reader, int position, int tupleStart, int words, TupleReader<T> read)
     {
-        int count = reader.ReadCount(position, RollupUpdateSize);
-        RollupUpdate[] updates = new RollupUpdate[count];
+        int at = reader.ReadOffset(position, tupleStart);
+        int count = reader.ReadCount(at, words, words * Word);
+        T[] items = new T[count];
         for (int i = 0; i < count; i++)
         {
-            int at = position + Word + i * RollupUpdateSize;
-            updates[i] = new RollupUpdate(reader.ReadUInt64(at), reader.ReadHash(at + 2 * Word), reader.ReadHash(at + 3 * Word), reader.ReadInt192(at + Word));
+            items[i] = read(ref reader, at + Word + i * words * Word);
         }
 
-        size = StaticArraySize(count, RollupUpdateSize);
-        return updates;
+        return items;
     }
 
-    private static ExpectedRoot[] ReadExpectedRoots(AbiReader reader, int position, out int size)
-    {
-        int count = reader.ReadCount(position, ExpectedRootSize);
-        ExpectedRoot[] roots = new ExpectedRoot[count];
-        for (int i = 0; i < count; i++)
-        {
-            int at = position + Word + i * ExpectedRootSize;
-            roots[i] = new ExpectedRoot(reader.ReadUInt64(at), reader.ReadHash(at + Word));
-        }
+    private static RollupUpdate ReadRollupUpdate(ref AbiReader reader, int at) =>
+        new(reader.ReadUInt64(at), reader.ReadHash(at + 2 * Word), reader.ReadHash(at + 3 * Word), reader.ReadInt192(at + Word));
 
-        size = StaticArraySize(count, ExpectedRootSize);
-        return roots;
-    }
-
-    private static Address[] ReadAddresses(AbiReader reader, int position, out int size)
-    {
-        int count = reader.ReadCount(position, Word);
-        Address[] addresses = new Address[count];
-        for (int i = 0; i < count; i++)
-        {
-            addresses[i] = reader.ReadAddress(position + Word + i * Word);
-        }
-
-        size = StaticArraySize(count, Word);
-        return addresses;
-    }
-
-    private static UInt256[] ReadUInt256s(AbiReader reader, int position, out int size)
-    {
-        int count = reader.ReadCount(position, Word);
-        UInt256[] values = new UInt256[count];
-        for (int i = 0; i < count; i++)
-        {
-            values[i] = reader.ReadUInt256(position + Word + i * Word);
-        }
-
-        size = StaticArraySize(count, Word);
-        return values;
-    }
+    private static ExpectedRoot ReadExpectedRoot(ref AbiReader reader, int at) => new(reader.ReadUInt64(at), reader.ReadHash(at + Word));
 }

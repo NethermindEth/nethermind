@@ -66,13 +66,13 @@ public readonly record struct OutboundEvent(int TransactionIndex, int LogIndex, 
 
         try
         {
-            AbiReader reader = new(log.Data);
+            AbiReader reader = new(log.Data, validate: true);
             // The source address and value are read only to reject non-canonical words.
             reader.ReadAddress(0);
             reader.ExpectOffset(Word, 0, Head);
             reader.ReadUInt256(2 * Word);
             ulong callGas = reader.ReadUInt64(3 * Word);
-            reader.ReadBytes(Head, out int dataSize);
+            reader.ReadPaddedBytes(Head, out int dataSize);
             return Head + dataSize == log.Data.Length ? new OutboundEvent(transactionIndex, logIndex, true, callHash.ValueHash256, callGas) : malformed;
         }
         catch (EezAbiException)

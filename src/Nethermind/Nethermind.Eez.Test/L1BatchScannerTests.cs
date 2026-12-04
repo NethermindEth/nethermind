@@ -56,6 +56,23 @@ public class L1BatchScannerTests
         Assert.That(scanned[0].Settlement.Effects, Is.EqualTo(new ProducingSlice(0, claimed.Length - 1)), "the three effects all applied");
     }
 
+    [TestCase(false, TestName = "Scan_RecordedBatchWithTrailingBytes_IsDecoded")]
+    [TestCase(true, TestName = "Scan_RecordedBatchWithDirtyUint64_IsSkipped")]
+    public async Task Scan_NonCanonicalRecordedBatch_FollowsTheUpstreamValidatedScan(bool dirty)
+    {
+        ValueHash256[] claimed = ClaimedChain(_recordedBatch);
+        byte[] posted = [.. _recordedBatch, .. new byte[32]];
+        if (dirty) posted[4 + 32 + 10 * 32] = 0x01;
+        Transaction(TransactionIndex, TransactionHash, posted);
+        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash));
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
+
+        ScannedBatch[] scanned = await ScanOnly(BlockNumber);
+
+        Assert.That(scanned, Has.Length.EqualTo(dirty ? 0 : 1),
+            "the upstream Rollup0 scan (abi_decode_validate) ignores bytes after the encoding but rejects a value word with unclean unused bits");
+    }
+
     [TestCase(64, true, TestName = "RootThenEtherBalance")]
     [TestCase(32, false, TestName = "RootOnly")]
     [TestCase(96, false, TestName = "ExtraWord")]

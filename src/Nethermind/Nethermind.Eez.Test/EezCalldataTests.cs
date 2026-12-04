@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Nethermind.Core;
@@ -59,19 +60,64 @@ public class EezCalldataTests
         }
     }
 
-    [Test]
-    public void ReadCount_OverflowingElementBytes_IsRejected()
+    [TestCase(1 << 25, 128, 0, TestName = "CountBeyondTheData")]
+    [TestCase(1, 1, int.MaxValue, TestName = "CountBeyondTheMemoryLimit")]
+    public void ReadCount_OverLimit_IsRejected(int count, int minWords, int tokenSize)
     {
         byte[] data = new byte[1 << 25];
-        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(28, 4), (uint)data.Length);
+        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(28, 4), (uint)count);
 
-        Assert.That(() => new AbiReader(data).ReadCount(0, 128), Throws.TypeOf<EezAbiException>());
+        Assert.That(() => new AbiReader(data).ReadCount(0, minWords, tokenSize), Throws.TypeOf<EezAbiException>(),
+            "upstream rejects a count whose element heads overrun the data or whose tokens exceed its 1 GiB decode memory limit");
     }
 
-    [TestCaseSource(nameof(NonCanonicalBatches))]
-    public void DecodePostAndVerifyBatch_NonCanonicalCalldata_IsRejected(Func<byte[], byte[]> mutate) =>
-        Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(mutate(RecordedBatch())), Throws.TypeOf<EezAbiException>(),
-            "a signature must cover exactly the bytes that were decoded");
+    [Test]
+    public void ReadCount_AtTheMemoryLimit_IsAccepted()
+    {
+        byte[] data = new byte[64];
+        data[31] = 1;
+
+        Assert.That(new AbiReader(data).ReadCount(0, 1, 1 << 30), Is.EqualTo(1), "upstream rejects only memory use above its limit");
+    }
+
+    [TestCaseSource(nameof(UpstreamLayouts))]
+    public void DecodePostedBatch_NonCanonicalLayout_DecodesLikeTheUpstreamL1Scan(Func<byte[], byte[]> mutate)
+    {
+        byte[] canonical = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch());
+        byte[] mutated = mutate(canonical);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: false)), Is.EqualTo(canonical),
+                "the upstream L1 scan decodes through offsets and ignores padding and trailing bytes");
+            Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: true)), Is.EqualTo(canonical),
+                "upstream validation checks value words only, not the layout");
+            Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(mutated), Throws.TypeOf<EezAbiException>(),
+                "the upstream signer accepts only the canonical encoding");
+        }
+    }
+
+    [TestCaseSource(nameof(UpstreamDirtyValues))]
+    public void DecodePostedBatch_DirtyValueWord_TruncatesUnlessValidated(Func<byte[], byte[]> mutate)
+    {
+        byte[] canonical = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch());
+        byte[] mutated = mutate(canonical);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: false)), Is.EqualTo(canonical),
+                "upstream abi_decode reads a value from the bits of its type and ignores the rest of the word");
+            Assert.That(() => EezCalldata.DecodePostedBatch(mutated, validate: true), Throws.TypeOf<EezAbiException>(),
+                "upstream abi_decode_validate rejects a value word with unclean unused bits");
+            Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(mutated), Throws.TypeOf<EezAbiException>(),
+                "the upstream signer accepts only the canonical encoding");
+        }
+    }
+
+    [TestCaseSource(nameof(RejectedBatches))]
+    public void DecodePostedBatch_InvalidCalldata_IsRejected(Func<byte[], byte[]> mutate) =>
+        Assert.That(() => EezCalldata.DecodePostedBatch(mutate(EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch())), validate: false),
+            Throws.TypeOf<EezAbiException>(), "upstream rejects a wrong selector and offsets or lengths that are not a usize inside the data");
 
     [Test]
     public void EntryHash_PinnedEntries_MatchTheContract()
@@ -92,21 +138,7 @@ public class EezCalldataTests
     [Test]
     public void EncodeDecode_BatchWithEveryDynamicShape_RoundTrips()
     {
-        CrossChainCall call = new(2, true, 7, new Address("0x00000000000000000000000000000000000000bb"), 3, new Address("0x00000000000000000000000000000000000000aa"),
-            UInt256.MaxValue, [1, 2, 3]);
-        PostBatch batch = new(
-            [new ExpectedRoot(4, Word(0x10))],
-            [new ExecutionEntry([new RollupUpdate(1, Word(1), Word(2), new Int256.Int256(-5))], Word(3), [call],
-                [new ExpectedCall(Word(4), [call, call], Word(5), false, [9])], Word(6), 1, false, new byte[33])],
-            [new StaticExecutionEntry([new ExpectedRoot(1, Word(7))], Word(8), [call], Word(9), 1, true, [])],
-            5, 6,
-            [new Address("0x00000000000000000000000000000000000000cc")],
-            [new RollupProofSystems(1, [0, 2])],
-            [7],
-            new byte[65],
-            [[1], new byte[64]],
-            ulong.MaxValue,
-            true);
+        PostBatch batch = EveryShapeBatch();
 
         byte[] encoded = EezCalldata.EncodePostAndVerifyBatch(batch);
         PostBatch decoded = EezCalldata.DecodePostAndVerifyBatch(encoded);
@@ -119,23 +151,24 @@ public class EezCalldataTests
         }
     }
 
-    [TestCase("00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", null, TestName = "LargestPositive")]
-    [TestCase("ffffffffffffffff800000000000000000000000000000000000000000000000", null, TestName = "SmallestNegative")]
-    [TestCase("0000000000000001800000000000000000000000000000000000000000000000", "int192", TestName = "PositiveBeyondTheWidth")]
-    [TestCase("ffffffffffffffff7fffffffffffffffffffffffffffffffffffffffffffffff", "int192", TestName = "NegativeNotSignExtended")]
-    public void ReadInt192_Word_AcceptsOnlyASignExtendedValue(string word, string? rule)
+    [TestCase("00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", "00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", true,
+        TestName = "LargestPositive")]
+    [TestCase("ffffffffffffffff800000000000000000000000000000000000000000000000", "ffffffffffffffff800000000000000000000000000000000000000000000000", true,
+        TestName = "SmallestNegative")]
+    [TestCase("0000000000000001800000000000000000000000000000000000000000000000", "ffffffffffffffff800000000000000000000000000000000000000000000000", false,
+        TestName = "PositiveBeyondTheWidth")]
+    [TestCase("ffffffffffffffff7fffffffffffffffffffffffffffffffffffffffffffffff", "00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", false,
+        TestName = "NegativeNotSignExtended")]
+    public void ReadInt192_Word_SignExtendsBit191(string word, string value, bool valid)
     {
         byte[] data = Convert.FromHexString(word);
+        Int256.Int256 expected = new(new UInt256(Convert.FromHexString(value), isBigEndian: true));
 
-        Action read = () => new AbiReader(data).ReadInt192(0);
-
-        if (rule is null)
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(read, Throws.Nothing, "an ether delta within int192 decodes");
-        }
-        else
-        {
-            Assert.That(read, Throws.TypeOf<EezAbiException>().With.Message.Contains(rule), "a word whose top bytes do not sign-extend bit 191 is not canonical");
+            Assert.That(new AbiReader(data).ReadInt192(0), Is.EqualTo(expected), "upstream reads the low 192 bits and sign-extends bit 191");
+            Assert.That(() => new AbiReader(data, validate: true).ReadInt192(0), valid ? Throws.Nothing : Throws.TypeOf<EezAbiException>().With.Message.Contains("int192"),
+                "upstream validation rejects a word whose top bytes do not sign-extend bit 191");
         }
     }
 
@@ -159,32 +192,96 @@ public class EezCalldataTests
                 "an execution table decodes and re-encodes identically");
             Assert.That(() => EezCalldata.DecodeLoadExecutionTable(incomingCalldata), Throws.TypeOf<EezAbiException>(),
                 "calldata of one entry point is not decoded as another");
+            Assert.That(() => EezCalldata.DecodeLoadExecutionTable([.. tableCalldata, 1]), Throws.TypeOf<EezAbiException>(),
+                "the upstream signer accepts only the canonical encoding of a system call");
         }
     }
 
-    private static TestCaseData[] NonCanonicalBatches()
-    {
-        const int Selector = 4;
-        const int Head = Selector + 32;
-        return
-        [
-            Case(static b => [.. b, 0], "TrailingByte"),
-            Case(static b => b[..^1], "Truncated"),
-            Case(static b => Set(b, 0, 0x00), "WrongSelector"),
-            Case(static b => Set(b, Selector + 31, 0x40), "OuterOffsetNotCanonical"),
-            Case(static b => Set(b, Head + 11 * 32 + 31, 2), "BoolOutOfRange"),
-            Case(static b => Set(b, Head + 10 * 32, 1), "Uint64OutOfRange"),
-            Case(static b => Set(b, Head + 31, 0xff), "InnerOffsetNotCanonical"),
-            Case(static b => Set(b, b.Length - 1, 0x01), "NonZeroPaddingOrTail"),
-        ];
+    private const int Selector = 4;
+    private const int WordSize = 32;
 
-        static TestCaseData Case(Func<byte[], byte[]> mutate, string name) => new(mutate) { TestName = name };
+    private static TestCaseData[] UpstreamLayouts() =>
+    [
+        Case(static b => [.. b, .. Enumerable.Repeat((byte)0xff, WordSize)], "TrailingBytes"),
+        Case(static b => SetWord([.. b[..(Selector + WordSize)], .. new byte[WordSize], .. b[(Selector + WordSize)..]], Selector, 2 * WordSize), "OuterOffsetNotCanonical"),
+        Case(static b => RelocateCallData(b, padding: []), "BytesWithoutPadding"),
+        Case(static b => RelocateCallData(b, padding: Enumerable.Repeat((byte)0xff, 31).ToArray()), "BytesWithNonZeroPadding"),
+        Case(static b => SetWord(b, Tail(b, Batch(b), 9) + 2 * WordSize, ReadWord(b, Tail(b, Batch(b), 9) + WordSize)), "AliasedTailAndUnreadBytes"),
+    ];
+
+    private static TestCaseData[] UpstreamDirtyValues() =>
+    [
+        Case(static b => Set(b, Batch(b) + 10 * WordSize, 0x01), "Uint64HighBits"),
+        Case(static b => Set(b, Batch(b) + 11 * WordSize, 0x01), "BoolHighBits"),
+        Case(static b => Set(b, Tail(b, Batch(b), 5) + WordSize, 0x01), "AddressHighBits"),
+        Case(static b => Set(b, EtherDelta(b), 0x00), "Int192HighBits"),
+        Case(static b => Set(b, CrossChainCall(b), 0x01), "Uint16HighBits"),
+    ];
+
+    private static TestCaseData[] RejectedBatches() =>
+    [
+        Case(static b => b[..^WordSize], "Truncated"),
+        Case(static b => Set(b, 0, 0x00), "WrongSelector"),
+        Case(static b => SetWord(b, Selector, b.Length), "OffsetPastTheData"),
+        Case(static b => Set(b, Selector, 0x01), "OffsetWithHighBits"),
+        Case(static b => Set(b, Tail(b, Batch(b), 8), 0x01), "LengthWithHighBits"),
+        Case(static b => SetWord(b, Tail(b, Batch(b), 8), b.Length), "LengthPastTheData"),
+        Case(static b => SetWord(b, Tail(b, Batch(b), 1), b.Length / WordSize), "CountPastTheData"),
+    ];
+
+    private static TestCaseData Case(Func<byte[], byte[]> mutate, string name) => new(mutate) { TestName = name };
+
+    private static PostBatch EveryShapeBatch()
+    {
+        CrossChainCall call = new(2, true, 7, new Address("0x00000000000000000000000000000000000000bb"), 3, new Address("0x00000000000000000000000000000000000000aa"),
+            UInt256.MaxValue, [1, 2, 3]);
+        return new PostBatch(
+            [new ExpectedRoot(4, Word(0x10))],
+            [new ExecutionEntry([new RollupUpdate(1, Word(1), Word(2), new Int256.Int256(-5))], Word(3), [call],
+                [new ExpectedCall(Word(4), [call, call], Word(5), false, [9])], Word(6), 1, false, new byte[33])],
+            [new StaticExecutionEntry([new ExpectedRoot(1, Word(7))], Word(8), [call], Word(9), 1, true, [])],
+            5, 6,
+            [new Address("0x00000000000000000000000000000000000000cc")],
+            [new RollupProofSystems(1, [0, 2])],
+            [7],
+            new byte[65],
+            [[1], [1]],
+            ulong.MaxValue,
+            true);
+    }
+
+    private static int Batch(byte[] calldata) => Selector + ReadWord(calldata, Selector);
+
+    private static int Tail(byte[] calldata, int tupleStart, int field) => tupleStart + ReadWord(calldata, tupleStart + field * WordSize);
+
+    private static int Element(byte[] calldata, int array) => array + WordSize + ReadWord(calldata, array + WordSize);
+
+    private static int EtherDelta(byte[] calldata) => Tail(calldata, Element(calldata, Tail(calldata, Batch(calldata), 1)), 0) + 2 * WordSize;
+
+    private static int CrossChainCall(byte[] calldata) => Element(calldata, Tail(calldata, Element(calldata, Tail(calldata, Batch(calldata), 1)), 2));
+
+    private static int ReadWord(byte[] calldata, int position) => (int)BinaryPrimitives.ReadUInt64BigEndian(calldata.AsSpan(position + WordSize - sizeof(ulong)));
+
+    private static byte[] RelocateCallData(byte[] calldata, byte[] padding)
+    {
+        int batch = Batch(calldata);
+        int callData = Tail(calldata, batch, 8);
+        int length = ReadWord(calldata, callData);
+        return SetWord([.. calldata, .. calldata.AsSpan(callData, WordSize + length), .. padding], batch + 8 * WordSize, calldata.Length - batch);
     }
 
     private static byte[] Set(byte[] bytes, int index, byte value)
     {
         byte[] copy = (byte[])bytes.Clone();
         copy[index] = value;
+        return copy;
+    }
+
+    private static byte[] SetWord(byte[] bytes, int position, int value)
+    {
+        byte[] copy = (byte[])bytes.Clone();
+        copy.AsSpan(position, WordSize).Clear();
+        BinaryPrimitives.WriteInt32BigEndian(copy.AsSpan(position + WordSize - sizeof(int)), value);
         return copy;
     }
 

@@ -147,7 +147,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, Address registry, ulong rollupI
         PostBatch decoded;
         try
         {
-            decoded = EezCalldata.DecodePostAndVerifyBatch(transaction.Input);
+            decoded = EezCalldata.DecodePostedBatch(transaction.Input, validate: true);
         }
         catch (EezAbiException e)
         {
