@@ -41,7 +41,7 @@ RUN apt-get update && \
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled@sha256:045ba65412b8edcc2f70a779163bf4353d450f72535a0dddf6188d6d945bfaef
 
 ARG COMMIT_HASH=unknown
-ARG VERSION=1.0.1
+ARG VERSION=1.0.3
 ARG BUILD_TIMESTAMP=1970-01-01T00:00:00Z
 
 LABEL org.opencontainers.image.title="Nethermind Light Client" \
