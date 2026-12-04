@@ -37,10 +37,20 @@ internal sealed class BlockFootprints(Block block)
     // cost more than the wake.
     private const int MaxComparisons = 256;
 
+    /// <summary>The number of block gas limits that the stored footprints may spend in total.</summary>
+    /// <remarks>
+    /// Block processing admits no more gas than the block gas limit, so the runs of a valid block spend about that much.
+    /// Warm runs skip that check, and a footprint holds the logs of its run, which cost gas to make.
+    /// </remarks>
+    internal const int GasLimitsPerBlock = 2;
+
     private readonly Hash256? _blockHash = block.Hash;
     private readonly TransactionFootprint?[] _footprints = new TransactionFootprint?[block.Transactions.Length];
 
+    private readonly ulong _gasBudget = block.GasLimit > ulong.MaxValue / GasLimitsPerBlock ? ulong.MaxValue : block.GasLimit * GasLimitsPerBlock;
+
     private readonly Lock _lock = new();
+    private ulong _storedGas;
     // The writes and reads of each slot point into what is indexed at their position: the footprint stored there, or the
     // writes block processing reported for it, so indexing a footprint copies none of it.
     private readonly Dictionary<StorageCell, Slot> _slots = [];
@@ -90,11 +100,13 @@ internal sealed class BlockFootprints(Block block)
     /// it under: the footprint at a position is always the one indexed for it.
     /// </remarks>
     /// <param name="seededAt">For a refreshed footprint, the <see cref="WritesVersion"/> its run was seeded at.</param>
-    public void Store(int index, TransactionFootprint footprint, int seededAt = -1) => StoreLocked(index, footprint, seededAt, onlyIfEmpty: false);
+    /// <returns>Whether it was stored: not when block processing has executed the transaction, or the gas the stored
+    /// footprints spent would go past <see cref="GasLimitsPerBlock"/> gas limits.</returns>
+    public bool Store(int index, TransactionFootprint footprint, int seededAt = -1) => StoreLocked(index, footprint, seededAt, onlyIfEmpty: false);
 
     /// <summary>
-    /// Stores <paramref name="footprint"/> unless a footprint is already stored at <paramref name="index"/>, or block
-    /// processing has executed the transaction there.
+    /// Stores <paramref name="footprint"/> unless a footprint is already stored at <paramref name="index"/>, block
+    /// processing has executed the transaction there, or the stored footprints have spent their gas budget.
     /// </summary>
     /// <returns>Whether it was stored.</returns>
     public bool TryStoreIfEmpty(int index, TransactionFootprint footprint) => StoreLocked(index, footprint, -1, onlyIfEmpty: true);
@@ -107,6 +119,10 @@ internal sealed class BlockFootprints(Block block)
             // A run that ends after block processing executed its transaction does not replace the writes it made, so
             // it is not stored either: the footprint at a position is always the one indexed for it.
             if (_executed[index] || (onlyIfEmpty && _footprints[index] is not null)) return false;
+            ulong gas = footprint.Receipt.Gas.SpentGas;
+            ulong storedWithout = _storedGas - (_footprints[index]?.Receipt.Gas.SpentGas ?? 0);
+            if (gas > _gasBudget - storedWithout) return false;
+            _storedGas = storedWithout + gas;
             Volatile.Write(ref _footprints[index], footprint);
             invalidated = IndexLocked(index, footprint, seededAt);
         }
