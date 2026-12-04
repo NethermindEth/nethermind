@@ -6,13 +6,10 @@ ClearScript.Core.dll
 ClearScript.V8.ICUData.dll
 ClearScript.V8.dll
 Collections.Pooled.dll
-DotNetty.Buffers.dll
-DotNetty.Common.dll
 FastEnum.Core.dll
 Microsoft.Bcl.Cryptography.dll
 Microsoft.Extensions.Caching.Memory.dll
 Microsoft.Extensions.DependencyInjection.dll
-Microsoft.Extensions.Logging.dll
 Microsoft.Extensions.ObjectPool.dll
 Microsoft.IO.RecyclableMemoryStream.dll
 Microsoft.IdentityModel.Abstractions.dll

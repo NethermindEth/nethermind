@@ -987,7 +987,6 @@
         "dependencies": {
           "Ckzg.Bindings": "[2.1.8.1680, )",
           "Nethermind.Core": "[2.4.0-preview, )",
-          "Nethermind.DotNetty.Buffers": "[0.8.0.11, )",
           "Nethermind.Serialization.FluentRlp": "[2.4.0-preview, )"
         }
       },
