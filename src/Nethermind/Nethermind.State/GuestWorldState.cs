@@ -779,11 +779,14 @@ public sealed partial class GuestWorldState : IWorldState
     }
 
     /// <inheritdoc/>
-    public void Set(in StorageCell storageCell, in UInt256 newValue) => SetSlot(SlotOf(in storageCell), in newValue);
-
-    private void SetSlot(int index, in UInt256 newValue)
+    public void Set(in StorageCell storageCell, in UInt256 newValue)
     {
-        UInt256 current = ReadSlot(index);
+        int index = SlotOf(in storageCell);
+        SetSlot(index, in newValue, ReadSlot(index));
+    }
+
+    private void SetSlot(int index, in UInt256 newValue, in UInt256 current)
+    {
         ref SlotEntry slot = ref _slots[index];
 
         ref Undo undo = ref PushUndo(UndoKind.Slot, index);
@@ -807,7 +810,8 @@ public sealed partial class GuestWorldState : IWorldState
     }
 
     /// <inheritdoc/>
-    public void Set(in StorageCell storageCell, in UInt256 newValue, in UInt256 currentValue) => Set(in storageCell, in newValue);
+    public void Set(in StorageCell storageCell, in UInt256 newValue, in UInt256 currentValue) =>
+        SetSlot(SlotOf(in storageCell), in newValue, in currentValue);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void MarkStorageToFlush(int account, ref AccountEntry owner)
