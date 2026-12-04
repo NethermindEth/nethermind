@@ -38,7 +38,24 @@ try
             Rejected(await Publish("", clientDockerfile, tag, reference), $"LC tag isolation {tag}/{reference}");
     foreach (var dockerfile in new[] { "Dockerfile", "tools/Bootnode/Dockerfile" })
         Rejected(await Publish("", dockerfile, clientTag, "refs/heads/master"), $"LC tag reserved for its Dockerfile {dockerfile}");
-    Rejected(await Publish(clientProject, clientDockerfile, clientTag, "refs/heads/master"), "LC project declares no version of its own");
+    foreach (var (project, tag) in new[]
+    {
+        (clientProject, clientTag),
+        ("tools/Bootnode/Nethermind.Bootnode/Nethermind.Bootnode.csproj", "light-client-" + ScriptVersion.Read(Path.Combine(root, "tools/Bootnode/Nethermind.Bootnode/Nethermind.Bootnode.csproj")))
+    })
+        Rejected(await Publish(project, clientDockerfile, tag, "refs/heads/master"), $"LC version comes only from {versionProps}: {project}",
+            "::error::The light-client image takes its version from src/Nethermind/Directory.Build.props");
+    // The image tag is only right if the client is built with the props version: evaluate both clients as MSBuild does.
+    var built = new List<string>();
+    foreach (var project in new[] { clientProject, "src/Nethermind/Nethermind.Runner/Nethermind.Runner.csproj" })
+    {
+        using var evaluation = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var result = await ScriptProcess.Run("dotnet", ["msbuild", project, "-getProperty:Version"], evaluation.Token, workingDirectory: root);
+        Check(result.Code == 0, $"evaluate version of {project}", result);
+        built.Add(result.Output.Trim());
+    }
+    Check(built.All(value => value == version), "LC builds with the execution client's version",
+        (0, $"props {version}; light client {built[0]}; runner {built[1]}\n", ""));
     var clientPush = await Publish("", clientDockerfile, clientTag, "refs/heads/master", "push");
     Check(clientPush.Code == 0 && !clientPush.Output.Contains("DOCKER_ARG=nethermindeth/nethermind:master-", StringComparison.Ordinal),
         "LC master push does not add execution alias", clientPush);
@@ -130,5 +147,6 @@ void Check(bool condition, string name, (int Code, string Output, string Error) 
     passed++;
 }
 
-void Rejected((int Code, string Output, string Error) result, string name) =>
-    Check(result.Code != 0 && !result.Output.Contains("DOCKER_ARG=", StringComparison.Ordinal), name, result);
+void Rejected((int Code, string Output, string Error) result, string name, string? error = null) =>
+    Check(result.Code != 0 && !result.Output.Contains("DOCKER_ARG=", StringComparison.Ordinal) &&
+        (error is null || result.Output.Contains(error, StringComparison.Ordinal)), name, result);
