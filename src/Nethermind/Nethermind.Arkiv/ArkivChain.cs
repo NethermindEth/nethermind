@@ -1695,8 +1695,9 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Copies the live store to <paramref name="target"/> in <paramref name="root"/> through a staging sibling, once the
-    /// drive is known to have room for it; a failed copy leaves no staging behind. The caller holds the execution lock.
+    /// Copies the live store to <paramref name="target"/> in <paramref name="root"/> through a staging sibling. Where the
+    /// drive reports its free space, a known shortfall stops the copy before it starts; on a failed copy the staging is
+    /// removed, and a failure to remove it is logged. The caller holds the execution lock.
     /// </summary>
     private void CopyStore(string root, string target)
     {

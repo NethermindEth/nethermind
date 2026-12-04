@@ -578,9 +578,10 @@ fn guarded(out_ptr: *mut *mut u8, out_len: *mut usize, f: impl FnOnce() -> Resul
 ///
 /// Version 1, the first: a block that does not decode is [`Status::InvalidBlock`]; a block that executed a transaction
 /// but sealed no state is [`Status::Internal`]; a build's apply skips only candidates Arkiv refuses
-/// ([`Status::InvalidBlock`]) and ends the build on any other failure; [`arkiv_call`] reads the state of the block the
-/// host selects, held or committed, apart from the block number it simulates. Libraries without this export predate
-/// all of these.
+/// ([`Status::InvalidBlock`]) and ends the build on a fatal executor failure; [`arkiv_call`] uses committed state under
+/// the environment of the block the host selects (a live held child reads its committed parent), apart from the block
+/// number it simulates. A library without this export may implement some of these, but the host cannot establish the
+/// whole contract from it.
 pub const ABI_VERSION: u32 = 1;
 
 /// [`ABI_VERSION`].
@@ -793,8 +794,9 @@ pub unsafe extern "C" fn arkiv_build_begin(handle: u64, header_rlp: *const u8, h
 
 /// Apply one EIP-2718 transaction from `sender` (20 bytes) to an open build. Output: its receipt
 /// ([`wire::Receipt::encode_into`]), or with [`Status::InvalidBlock`] the reason Arkiv's executor refused it (or could
-/// not decode it) — the build goes on without it. Any other status is fatal: the build is over (see
-/// [`build::BuildSession::apply`]).
+/// not decode it) — the build goes on without it. An error in the arguments (an unknown session, no sender) is reported
+/// before the request reaches the build, which stays open. Any other status from the build itself is fatal: the build
+/// is over (see [`build::BuildSession::apply`]). The host aborts the build on an error of its own.
 ///
 /// # Safety
 /// Pointers valid for their lengths.

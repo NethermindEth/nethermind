@@ -37,7 +37,8 @@ namespace Nethermind.Arkiv.Sync;
 /// Only the copy's head commit is checked: its tag and the root the block's header carries. That does not authenticate
 /// the records the copy holds, and executing later blocks cannot either: a record no later block reads is never checked,
 /// and the accounts that seed the local trie (<see cref="BuildAccountTrie"/>) are taken as the copy holds them before any
-/// block runs. Native code also opens and parses the downloaded files before any check. The copy is therefore trusted
+/// block runs. The peer's identity and the manifest's limits are checked first, but native code opens and parses the
+/// downloaded files before the genesis, tag, root and record checks. The copy is therefore trusted
 /// as a whole, and taken only from peers whose authenticated keys the operator lists (<see cref="IArkivConfig.AllowUnverifiedStateSync"/>,
 /// <c>Init.TrustedNodesPath</c>; see "Joining by state sync" in <c>tools/Arkiv/README.md</c>). arkiv-reth installs its
 /// published snapshots without any check.

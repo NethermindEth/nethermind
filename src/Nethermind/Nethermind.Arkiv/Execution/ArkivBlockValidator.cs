@@ -47,7 +47,10 @@ public sealed class ArkivBlockValidator : BlockValidator
         _transactionValidator.IsWellFormedForBlock(transaction, spec, blockGasLimit, blockNumber);
 }
 
-/// <summary>Applies the normal transaction checks while replacing only Arkiv's envelope gas rules.</summary>
+/// <summary>
+/// Applies the normal transaction checks with Arkiv's envelope gas rules in their place. Block admission also handles
+/// creation and the Arkiv list-shape rules.
+/// </summary>
 internal sealed class ArkivTransactionValidator : ITxValidator
 {
     private readonly ulong _chainId;

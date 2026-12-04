@@ -64,15 +64,19 @@ each build. reth's pool validation would keep a contract creation out of the blo
 
 ### Block admission
 
-Which blocks a node accepts has to match arkiv-reth as well as how it executes them. Each case below is one
-transaction in block 1, after the protocol purge, sent with `engine_newPayloadV4` to a node composed as the Runner
-composes it, on the genesis of the devnet the verdicts were measured on (chain 1337). An accepted block must import
-with a successful receipt (unless shown otherwise) and the state root of Arkiv's executor (the library arkiv-reth
-runs); a refused one must be `INVALID` with Nethermind's reason and the head unchanged. The arkiv-reth column is
-arkiv-reth v1.0.0's verdict: *measured* means the same transaction was sent to it on a devnet with that genesis;
-*source* means it was read from the v1.0.0 stack's source, not measured. arkiv-reth reports a refused transaction as "EVM reported
-invalid transaction" without the reason, so the verdict, not the text, is compared. The tests are in
-`src/Nethermind/Nethermind.Arkiv.Test/ArkivHostTests.cs` unless named otherwise.
+Which blocks a node accepts has to match arkiv-reth as well as how it executes them. The tests recreate the
+transaction shapes the verdicts were measured on: each case below is one transaction in block 1, after the protocol
+purge (the 800-key case is a purge in its place), sent with `engine_newPayloadV4` to a test node built from the
+plugin's production validator, processor and producer and the Merge plugin's Engine API module, on the genesis of the devnet the
+verdicts were measured on (chain 1337). An accepted block must import with a successful receipt (unless shown
+otherwise) and the state root of Arkiv's executor (the library arkiv-reth runs); a refused one must be `INVALID` with
+Nethermind's reason and the head unchanged. The arkiv-reth column is arkiv-reth v1.0.0's verdict: *measured* means a
+transaction of the same shape (type, gas, calldata and list sizes, signed with other keys and nonces) was sent to it
+on a devnet with that genesis; *source* means it was read from the v1.0.0 stack's source, not measured; *not measured*
+means neither, and the verdict shown is the one expected; *not established* means no arkiv-reth verdict is claimed.
+arkiv-reth reports a refused transaction as "EVM reported invalid transaction" without the reason, so the verdict, not
+the text, is compared. The tests are in `src/Nethermind/Nethermind.Arkiv.Test/ArkivHostTests.cs` unless named
+otherwise.
 
 | Transaction | Nethermind | arkiv-reth v1.0.0 | Known from | Test |
 | --- | --- | --- | --- | --- |
@@ -86,9 +90,9 @@ invalid transaction" without the reason, so the verdict, not the text, is compar
 | Another call to the Arkiv address below its calldata floor | `INVALID`, intrinsic gas too low | `INVALID` | measured, on an entity operation one gas below its floor | `Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor` |
 | Type-3 transfer with an empty blob hash list | `VALID`, no blob gas used; the pool still refuses it | `VALID` | measured | `Imports_a_blob_transaction_without_blobs` |
 | Type-3 transfer with one blob hash | `VALID` | `VALID` | measured | `Imports_a_blob_transaction_with_one_blob_hash` |
-| Type-3 transfer with a version-2 blob hash | `INVALID` | `INVALID` | source (reth's blob hash version rule) | `Refuses_a_blob_hash_of_another_version` |
+| Type-3 transfer with a version-2 blob hash | `INVALID`, the blob hash version | not established | not measured | `Refuses_a_blob_hash_of_another_version` |
 | Type-2 transfer whose fee cap is 2^128, which does not decode | `INVALID`, the block does not decode | `INVALID` | source | `A_fee_cap_wider_than_128_bits_is_an_invalid_block`; `ArkivChainExecuteStatusTests.A_block_Arkiv_cannot_decode_is_an_invalid_block_and_the_parent_stays_usable` |
-| The same with a fee cap of 2^128 − 1, which decodes | `INVALID`, the sender cannot pay | `INVALID` | not measured | `A_fee_cap_wider_than_128_bits_is_an_invalid_block` |
+| The same with a fee cap of 2^128 − 1, which decodes | `INVALID`, the sender cannot pay | `INVALID` expected | not measured | `A_fee_cap_wider_than_128_bits_is_an_invalid_block` |
 
 The accepted blocks are not blocks arkiv-reth built, so their roots are compared with Arkiv's executor; on the devnet
 both clients reached the same head after these transactions. Type-3 and type-4 transactions without a destination are

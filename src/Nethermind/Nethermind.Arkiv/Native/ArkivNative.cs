@@ -169,7 +169,10 @@ internal static unsafe partial class ArkivNative
         }
     }
 
-    /// <summary>Refuses, once per process, a loaded library that is not of <see cref="AbiVersion"/>.</summary>
+    /// <summary>
+    /// Refuses a loaded library that is not of <see cref="AbiVersion"/>. After the first successful check the loaded
+    /// assembly does not check again.
+    /// </summary>
     private static void CheckAbi()
     {
         if (_abiChecked) return;

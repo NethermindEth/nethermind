@@ -12,7 +12,7 @@ using Nethermind.Int256;
 namespace Nethermind.Arkiv.Execution;
 
 /// <summary>
-/// The protocol transaction every Arkiv block starts with: <c>purgeExpired(bytes32[])</c> to <c>0x44…44</c>, from the
+/// The protocol transaction the Arkiv producer puts first in a block: <c>purgeExpired(bytes32[])</c> to <c>0x44…44</c>, from the
 /// protocol sender, its nonce the block number — exactly as <c>arkiv-reth-payload-builder</c>'s <c>protocol_transaction</c>
 /// signs it, and as the executor's <c>is_protocol_purge</c> requires (type 2, gas limit 1 000 000, max fee 2^128 − 1,
 /// no tip, no value, no access list).
