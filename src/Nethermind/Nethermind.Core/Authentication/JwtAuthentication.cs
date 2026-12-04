@@ -351,7 +351,10 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
 
             if (k1 == 'i' && k2 == 'a' && k3 == 't')
             {
-                foundIat = TryParseClaimValue(json, i + 5, out iat);
+                // Defer a parse failure even if a later duplicate is readable.
+                if (!TryParseClaimValue(json, i + 5, out iat))
+                    return false;
+                foundIat = true;
             }
             else if (k1 == 'e' && k2 == 'x' && k3 == 'p')
             {

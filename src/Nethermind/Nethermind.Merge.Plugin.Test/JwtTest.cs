@@ -227,6 +227,8 @@ public class JwtTest
     [TestCase("{\"iat\":1644994971,\"sub\":\"exp\"}")]
     [TestCase("{\"iat\":1644994971,\"ctx\":{\"exp\":1}}")]
     [TestCase("{\"iat\":1.644994971e9}")]
+    [TestCase("{\"iat\":1.644994971e9,\"iat\":1644994971}", false)]
+    [TestCase("{\"iat\":1644994910,\"iat\":1644994971}", true)]
     [TestCase("{\"iat\":1644994971.9}")]
     [TestCase("{\"iat\":18446744075354546587}")]
     [TestCase("{\"iat\":01644994971}")]
@@ -234,7 +236,7 @@ public class JwtTest
     [TestCase("{\"iat\":1644994971")]
     [TestCase("{\"iat\":1644994971,\"exp\":1644994972\n}", true)]
     [TestCase("{\"iat\"\t:\r\n1644994971 \t,\r\n\"exp\": 1644994972\r\n}", true)]
-    public async Task Fast_path_agrees_with_library_path(string payload, bool expectFastPath = false)
+    public async Task Fast_path_agrees_with_library_path(string payload, bool? expectFastPath = null)
     {
         bool library = await CreateAuth().Authenticate(CreateJwt(CreateHeader(useLibraryFallback: true), payload));
         TestLogger logger = new();
@@ -244,10 +246,11 @@ public class JwtTest
         using (Assert.EnterMultipleScope())
         {
             Assert.That(fast, Is.EqualTo(library), $"library: {library}, fast: {fast}");
-            if (expectFastPath)
+            if (expectFastPath is bool useFastPath)
             {
                 Assert.That(fast, Is.True);
-                Assert.That(logger.LogList, Has.Count.EqualTo(0), "Expected validation to stay on the fast path");
+                Assert.That(logger.LogList, Has.Count.EqualTo(useFastPath ? 0 : 1),
+                    "Only the library path logs successful validation");
             }
         }
     }
