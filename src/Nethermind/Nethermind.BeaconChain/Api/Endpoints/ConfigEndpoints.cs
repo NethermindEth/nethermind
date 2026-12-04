@@ -32,7 +32,7 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec)
     [HttpGet("/eth/v1/config/deposit_contract"), Negotiated]
     public IResult DepositContract()
     {
-        if (DepositContractAddress(spec.ChainId) is not { } address)
+        if ((spec.NetworkConfig?.Scalars.GetValueOrDefault("DEPOSIT_CONTRACT_ADDRESS") ?? DepositContractAddress(spec.ChainId)) is not { } address)
         {
             return ApiResults.Error(StatusCodes.Status500InternalServerError,
                 $"No deposit contract is configured for chain {spec.ChainId}.");
@@ -44,7 +44,9 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec)
     /// <remarks>
     /// Every key of the consensus-specs v1.7.0-beta.4 mainnet <c>config.yaml</c> and of the presets of phase0 to gloas, as the beacon-APIs
     /// <c>getSpec</c> asks for: numbers as decimal strings, <c>0x</c> values as hex, schedules as arrays. The mainnet
-    /// values come from <see cref="SpecValues.Mainnet"/> and the network's own replace them, and the constants of the specs'
+    /// values come from <see cref="SpecValues.Mainnet"/> and the network's own replace them, those of a network config file last: it
+    /// agrees with the spec the node runs with (<see cref="BeaconNetworkConfig.ThrowIfContradicts"/>), but on the blob parameters only
+    /// by effect, while validator clients compare the values it sets. The constants of the specs'
     /// Constants tables come from <see cref="SpecConstants.All"/>. <c>SECONDS_PER_SLOT</c>, which that config
     /// no longer lists, stays for tooling that still reads it.
     /// </remarks>
@@ -84,12 +86,16 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec)
             data.Remove("GLOAS_FORK_VERSION");
         }
         data["MAX_BLOBS_PER_BLOCK_ELECTRA"] = spec.MaxBlobsPerBlockElectra.ToString();
-        data["BLOB_SCHEDULE"] = spec.BlobSchedule
+        data["BLOB_SCHEDULE"] = (spec.NetworkConfig?.BlobSchedule ?? spec.BlobSchedule)
             .Select(entry => new Dictionary<string, string> { ["EPOCH"] = entry.Epoch.ToString(), ["MAX_BLOBS_PER_BLOCK"] = entry.MaxBlobsPerBlock.ToString() })
             .ToArray();
         data["GAS_LIMIT_SCHEDULE"] = spec.ChainId is BlockchainIds.Sepolia or BlockchainIds.Hoodi && spec.GloasForkEpoch != Presets.FarFutureEpoch
             ? new Dictionary<string, string>[] { new() { ["EPOCH"] = spec.GloasForkEpoch.ToString(), ["GAS_LIMIT"] = "200000000" } }
             : Array.Empty<Dictionary<string, string>>();
+        foreach ((string key, string value) in spec.NetworkConfig?.Scalars ?? [])
+        {
+            if (data.ContainsKey(key)) data[key] = value;
+        }
 
         return ApiResults.Data(data);
     }
