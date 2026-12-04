@@ -1092,24 +1092,17 @@ public partial class EthRpcModule(
     {
         BlockParameter fromBlock = filter.FromBlock;
         BlockParameter toBlock = filter.ToBlock;
-        LogFilter logFilter = filterStore.CreateLogFilter(fromBlock, toBlock, filter.Address, filter.Topics);
-        filterStore.SaveFilter(logFilter);
-        return ResultWrapper<UInt256?>.Success((UInt256)logFilter.Id);
+        return SaveFilter(filterStore.CreateLogFilter(fromBlock, toBlock, filter.Address, filter.Topics));
     }
 
-    public ResultWrapper<UInt256?> eth_newBlockFilter()
-    {
-        BlockFilter filter = filterStore.CreateBlockFilter();
-        filterStore.SaveFilter(filter);
-        return ResultWrapper<UInt256?>.Success((UInt256)filter.Id);
-    }
+    public ResultWrapper<UInt256?> eth_newBlockFilter() => SaveFilter(filterStore.CreateBlockFilter());
 
-    public ResultWrapper<UInt256?> eth_newPendingTransactionFilter()
-    {
-        PendingTransactionFilter filter = filterStore.CreatePendingTransactionFilter();
-        filterStore.SaveFilter(filter);
-        return ResultWrapper<UInt256?>.Success((UInt256)filter.Id);
-    }
+    public ResultWrapper<UInt256?> eth_newPendingTransactionFilter() => SaveFilter(filterStore.CreatePendingTransactionFilter());
+
+    private ResultWrapper<UInt256?> SaveFilter(FilterBase filter) =>
+        filterStore.TrySaveFilter(filter, JsonRpcContext.Current?.ClientKey)
+            ? ResultWrapper<UInt256?>.Success((UInt256)filter.Id)
+            : ResultWrapper<UInt256?>.Fail($"Filter limit of {rpcConfig.MaxFiltersPerClient} per client exceeded", ErrorCodes.LimitExceeded);
 
     public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId)
     {
