@@ -667,6 +667,26 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         Assert.That(frame.GetProperty("revertReason").GetString(), Is.EqualTo(reason));
     }
 
+    [Test]
+    public void Call_trace_keeps_revert_reasons_that_look_like_hex_or_the_revert_sentinel(
+        [Values("0xdead", TransactionSubstate.Revert)] string reason, [Values] bool nested)
+    {
+        byte[] payload = TransactionSubstateTests.ErrorStringPayload(reason, 32);
+        byte[] revertCode = Prepare.EvmCode.StoreDataInMemory(0, payload).Revert(payload.Length, 0).Done;
+        byte[] code = revertCode;
+        if (nested)
+        {
+            TestState.CreateAccount(TestItem.AddressC, 0);
+            TestState.InsertCode(TestItem.AddressC, revertCode, Spec);
+            code = Prepare.EvmCode.Call(TestItem.AddressC, 50000).STOP().Done;
+        }
+
+        using JsonDocument trace = JsonDocument.Parse(ExecuteCallTrace(code));
+        JsonElement frame = nested ? trace.RootElement.GetProperty("calls")[0] : trace.RootElement;
+        string? revertReason = frame.TryGetProperty("revertReason", out JsonElement decoded) ? decoded.GetString() : null;
+        Assert.That(revertReason, Is.EqualTo(reason));
+    }
+
     private static TestCaseData[] ActionDiagnosticCompositionCases =>
     [
         new("01", 100000UL, "stack underflow (0 <=> 2)"),
