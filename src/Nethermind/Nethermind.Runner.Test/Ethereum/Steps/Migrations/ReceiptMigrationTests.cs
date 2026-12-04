@@ -270,6 +270,145 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
         }
 
+        public enum PostShrinkMigrationScenario
+        {
+            ExplicitAfterRewind,
+            AutomaticAfterRewind,
+            AutomaticAfterUnprocessedShorterReorg
+        }
+
+        [Test]
+        public async Task ReceiptMigration_after_canonical_shrink_does_not_mark_non_canonical_levels(
+            [Values] PostShrinkMigrationScenario scenario)
+        {
+            const ulong rewindHeight = 5;
+            const ulong unmarkedCanonicalHeight = 3;
+            const ulong tipHeight = 10;
+
+            InMemoryReceiptStorage inMemoryReceiptStorage = new(true);
+            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree()
+                .WithTransactions(inMemoryReceiptStorage)
+                .OfChainLength((int)tipHeight + 1);
+            IBlockTree blockTree = blockTreeBuilder.TestObject;
+            IChainLevelInfoRepository chainLevelInfoRepository = blockTreeBuilder.ChainLevelInfoRepository;
+
+            Block rewindTarget = blockTree.FindBlock(rewindHeight)!;
+            Block unmarkedBlock = blockTree.FindBlock(unmarkedCanonicalHeight)!;
+            Block rewound8 = blockTree.FindBlock(8)!;
+            Block rewoundTip = blockTree.FindBlock(tipHeight)!;
+            int canonicalTxCountUpToRewind = Enumerable.Range(1, (int)rewindHeight)
+                .Sum(number => blockTree.FindBlock((ulong)number)!.Transactions.Length);
+
+            // Simulate an ancient canonical level below head whose HasBlockOnMainChain flag was not yet set.
+            ChainLevelInfo levelBelowHead = chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!;
+            chainLevelInfoRepository.PersistLevel(unmarkedCanonicalHeight, new ChainLevelInfo(false, levelBelowHead.BlockInfos));
+
+            Block parentForNextFcu;
+            if (scenario == PostShrinkMigrationScenario.AutomaticAfterUnprocessedShorterReorg)
+            {
+                // Unprocessed shorter reorg (BlockDownloader path) clears (6, 10] and clamps the mark to 6
+                // while leaving Head parked at the now non-canonical block 10.
+                Block shorterBranchTip = Core.Test.Builders.Build.A.Block
+                    .WithNumber(rewindHeight + 1)
+                    .WithParent(rewindTarget)
+                    .WithExtraData([0xAA])
+                    .TestObject;
+                blockTree.SuggestBlock(shorterBranchTip);
+                Assert.That(blockTree.TryUpdateMainChain(shorterBranchTip.Header, wereProcessed: false, forceUpdateHeadBlock: false, preloadedBlocks: [shorterBranchTip]), Is.True);
+                parentForNextFcu = shorterBranchTip;
+            }
+            else
+            {
+                Assert.That(blockTree.TryRewindHead(rewindTarget.Hash!), Is.True);
+                parentForNextFcu = rewindTarget;
+            }
+
+            InMemoryReceiptStorage outMemoryReceiptStorage = new(true) { MigratedBlockNumber = tipHeight + 1 };
+            TestReceiptStorage receiptStorage = new(inMemoryReceiptStorage, outMemoryReceiptStorage);
+            TestMemColumnsDb<ReceiptsColumns> receiptColumnDb = new();
+            IKeyValueStoreWithBatching blocksDb = (TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks);
+            ReceiptConfig receiptConfig = new() { StoreReceipts = true, ReceiptsMigration = true };
+            ReceiptArrayStorageDecoder decoder = new(receiptConfig.CompactReceiptStore);
+            foreach (Block seeded in new[] { rewindTarget, rewoundTip })
+            {
+                using ArrayPoolSpan<byte> encoded = decoder.EncodeToArrayPoolSpan(inMemoryReceiptStorage.Get(seeded), RlpBehaviors.Storage);
+                blocksDb.PutSpan(Bytes.Concat(seeded.Number.ToBigEndianByteArray(), seeded.Hash!.BytesToArray()).AsSpan(), encoded);
+            }
+
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+
+            ReceiptMigration migration = new(
+                receiptStorage,
+                blockTree,
+                syncModeSelector,
+                chainLevelInfoRepository,
+                receiptConfig,
+                receiptColumnDb,
+                Substitute.For<IReceiptsRecovery>(),
+                LimboLogs.Instance);
+
+            if (scenario == PostShrinkMigrationScenario.ExplicitAfterRewind)
+            {
+                _ = await migration.Run(0, tipHeight);
+                await migration._migrationTask!;
+            }
+            else
+            {
+                await migration.Run(CancellationToken.None);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                if (scenario == PostShrinkMigrationScenario.AutomaticAfterUnprocessedShorterReorg)
+                {
+                    Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.False, "unmarked level must not be guessed while head is non-canonical");
+                    Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToRewind - unmarkedBlock.Transactions.Length), "unmarked level is deferred until head is canonical");
+                    Assert.That(outMemoryReceiptStorage.MigratedBlockNumber, Is.EqualTo(tipHeight + 1), "skipped unmarked levels below non-canonical head must hold the migration pointer");
+                }
+                else
+                {
+                    Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.True, "unmarked level at or below canonical head must still be repaired");
+                    Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToRewind), "only canonical blocks must be migrated");
+                    if (scenario == PostShrinkMigrationScenario.AutomaticAfterRewind)
+                    {
+                        Assert.That(outMemoryReceiptStorage.MigratedBlockNumber, Is.Zero, "rewound levels above canonical head must not hold the migration pointer");
+                    }
+                }
+
+                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "migration must not mark non-canonical level 8 canonical");
+                Assert.That(blockTree.IsMainChain(rewoundTip.Header), Is.False, "migration must not mark non-canonical tip canonical");
+            }
+
+            Block nextBlock = Core.Test.Builders.Build.A.Block
+                .WithNumber(parentForNextFcu.Number + 1)
+                .WithParent(parentForNextFcu)
+                .WithExtraData([0xBB])
+                .TestObject;
+            blockTree.SuggestBlock(nextBlock);
+            Assert.That(blockTree.TryUpdateMainChain(nextBlock.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [nextBlock]), Is.True);
+
+            if (scenario == PostShrinkMigrationScenario.AutomaticAfterUnprocessedShorterReorg)
+            {
+                await migration.Run(CancellationToken.None);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blockTree.Head!.Hash, Is.EqualTo(nextBlock.Hash));
+                Assert.That(blockTree.IsMainChain(nextBlock.Header), Is.True);
+                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "level 8 must not remain canonical after forced FCU");
+                Assert.That(blockTree.FindCanonicalBlockInfo(8), Is.Null);
+                Assert.That(blockTree.FindCanonicalBlockInfo(tipHeight), Is.Null);
+                Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.True, "deferred unmarked canonical level must be repaired once head is canonical");
+                Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToRewind), "deferred canonical block receipts must be migrated once head is canonical");
+                if (scenario != PostShrinkMigrationScenario.ExplicitAfterRewind)
+                {
+                    Assert.That(outMemoryReceiptStorage.MigratedBlockNumber, Is.Zero);
+                }
+            }
+        }
+
         [Test]
         public async Task Failed_explicit_migration_is_logged_and_does_not_fail_the_next_run()
         {

@@ -62,6 +62,11 @@ TRIM_FLAGS ?= --no-stacktrace-data --ldflags=--strip-all
 # assembled from the .S of the same name in the guest's directory.
 GUEST_OBJECTS ?=
 
+# Flags a guest adds to bflat's, and a command that finishes the linked image,
+# Program, before it replaces bin/$(GUEST_NAME).
+GUEST_LINK_FLAGS ?=
+GUEST_POST_LINK ?=
+
 # What a guest whose toolchain is not the default image overrides: the target
 # architecture, its bindings and the docker arguments that bring
 # its bindings into the image (the Airbender guest, which has no runtime package
@@ -173,6 +178,7 @@ build: dotnet-build $(addprefix $(GUEST_DIR)/,$(GUEST_OBJECTS))
 		$(foreach object,$(GUEST_OBJECTS),--ldflags=$(SRC_DIR)/$(object)) \
 		--map $(SRC_DIR)/Program.map.xml \
 		$(ISA_GATES) \
+		$(GUEST_LINK_FLAGS) \
 		$(BFLAT_EXTRA_FLAGS) \
 		$(GUEST_OUT) \
 		$(GUEST_SOURCES)
@@ -181,8 +187,9 @@ build: dotnet-build $(addprefix $(GUEST_DIR)/,$(GUEST_OBJECTS))
 	if [ -z "$$len" ]; then echo "error: could not read __embedded_resourcedata from the ILC map" >&2; exit 1; fi; \
 	if [ "$$len" != "0" ]; then echo "error: the guest image embeds $$len bytes of manifest resources; the guest reads none, find the assembly that added them" >&2; exit 1; fi; \
 	echo "Resource verification: OK - no manifest resources in the guest image"
-	mkdir -p $(GUEST_DIR)/bin && \
-		mv -f $(GUEST_DIR)/Program $(GUEST_DIR)/bin/$(GUEST_NAME)
+	mkdir -p $(GUEST_DIR)/bin
+	$(GUEST_POST_LINK)
+	mv -f $(GUEST_DIR)/Program $(GUEST_DIR)/bin/$(GUEST_NAME)
 	@# The flat ROM image and instruction section bflat writes beside an Airbender ELF.
 	@for ext in bin text; do \
 		if [ -f $(GUEST_DIR)/Program.$$ext ]; then mv -f $(GUEST_DIR)/Program.$$ext $(GUEST_DIR)/bin/$(GUEST_NAME).$$ext; fi; \

@@ -58,9 +58,9 @@ public partial class EezStatelessExecutorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(input.Execution.Block.Transactions, Has.Length.EqualTo(3), "precondition: the capture has one load/user pair and one inbound delivery");
-            Assert.That(input.Execution.Block.Transactions[0].SourceHash!.ValueHash256,
+            Assert.That(input.Execution.Block.Transactions[0].GetEezSourceHash()!.ValueHash256,
                 Is.EqualTo(new ValueHash256("0x2ebbdb9e2f6794358439b114f00b8ece8683f77ff78c27d0f42c21d381ef250a")), "unchanged upstream outbound source oracle");
-            Assert.That(input.Execution.Block.Transactions[2].SourceHash!.ValueHash256,
+            Assert.That(input.Execution.Block.Transactions[2].GetEezSourceHash()!.ValueHash256,
                 Is.EqualTo(new ValueHash256("0xe026130ff47803ea657e7b52861f5381a98bc2ba7afbf1e05b5204819b8ba52b")), "unchanged upstream inbound source oracle");
         }
         Assert.DoesNotThrow(() => input.Groups.VerifyNativeSuffix(input.Execution, firstTransaction, new ProducingSlice(skip, take), input.Source, input.Rules));
@@ -74,7 +74,7 @@ public partial class EezStatelessExecutorTests
         Transaction native = input.Execution.Block.Transactions[0];
         switch (field)
         {
-            case "source": native.SourceHash = TestItem.KeccakA; break;
+            case "source": native.ExtensionData = TestItem.KeccakA; break;
             case "gas": native.GasLimit--; break;
             case "value": native.Value = native.Value + UInt256.One; break;
             case "data": native.Data = new byte[] { 0 }; break;
@@ -95,7 +95,7 @@ public partial class EezStatelessExecutorTests
     public void VerifyNativeSuffix_RebasedConsumedGroup_Rejects()
     {
         NativeGroupCase input = LoadNativeGroups();
-        input.Execution.Block.Transactions[2].SourceHash = new Hash256(input.Source.Entry(0).Bytes);
+        input.Execution.Block.Transactions[2].ExtensionData = new Hash256(input.Source.Entry(0).Bytes);
         Assert.That(() => input.Groups.VerifyNativeSuffix(input.Execution, 2, new ProducingSlice(1, 1), input.Source, input.Rules),
             Throws.TypeOf<EezSettlementException>(), "an applied suffix retains ordinal one from the complete original stream");
     }
@@ -163,8 +163,8 @@ public partial class EezStatelessExecutorTests
         NativeLiveSource source = otherChain ? new NativeLiveSource(input.Source.ChainId + 1, TestItem.KeccakA.ValueHash256) : input.Source;
         if (otherChain)
         {
-            input.Execution.Block.Transactions[0].SourceHash = new Hash256(source.Entry(0).Bytes);
-            input.Execution.Block.Transactions[2].SourceHash = new Hash256(source.Entry(1).Bytes);
+            input.Execution.Block.Transactions[0].ExtensionData = new Hash256(source.Entry(0).Bytes);
+            input.Execution.Block.Transactions[2].ExtensionData = new Hash256(source.Entry(1).Bytes);
         }
         EezChainRules rules = otherChain ? input.Rules
             : EezChainRules.NativeRollupX(input.Rules.Schedule!, input.Rules.FeeCollector!, NativeSystemTxFormat.RecordedV1);
@@ -215,7 +215,7 @@ public partial class EezStatelessExecutorTests
             Transaction native = window[^1].Block.Transactions[RollupXCheckpointPlan.Create(window[^1].Block).OrdinaryTransactions];
             switch (mutation)
             {
-                case "source": native.SourceHash = TestItem.KeccakA; break;
+                case "source": native.ExtensionData = TestItem.KeccakA; break;
                 case "gas": native.GasLimit--; break;
                 case "chain": native.ChainId = native.ChainId!.Value + 1; break;
             }

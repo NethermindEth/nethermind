@@ -147,7 +147,7 @@ public partial class EezL2SystemCallsTests
             switch (field)
             {
                 case "chain": tx.ChainId = 2; break;
-                case "source": tx.SourceHash = null; break;
+                case "source": tx.ExtensionData = null; break;
                 case "sender": tx.SenderAddress = EezConstants.SystemAddress; break;
                 case "nonce": tx.Nonce = 1; break;
                 case "fees": tx.GasPrice = 1; break;
@@ -309,7 +309,7 @@ public partial class EezL2SystemCallsTests
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = 1,
-            SourceHash = sourceHash ?? TestItem.KeccakC,
+            ExtensionData = sourceHash ?? TestItem.KeccakC,
             SenderAddress = Address.SystemUser,
             To = to ?? EezConstants.RollupXEezl2Address,
             Value = value,

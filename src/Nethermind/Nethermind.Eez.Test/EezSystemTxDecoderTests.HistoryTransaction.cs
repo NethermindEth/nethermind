@@ -38,7 +38,7 @@ public partial class EezSystemTxDecoderTests
         {
             Assert.That(history.Hash, Is.EqualTo(Keccak.Compute(wire)));
             Assert.That(history.Data.IsEmpty, Is.True, "wire input contains hashes, not derived execution calldata");
-            Assert.That(history.SourceHash, Is.Null);
+            Assert.That(history.GetEezSourceHash(), Is.Null);
             Assert.That(history.HasWireFields, Is.True);
             Assert.That(reader.BytesRead, Is.EqualTo(wire.Length));
             Assert.That(output, Is.EqualTo(wrapped ? Rlp.Encode(wire) : wire));
@@ -73,7 +73,7 @@ public partial class EezSystemTxDecoderTests
         {
             case "type": transaction.Type = EezConstants.NativeSystemTxType; break;
             case "chain": transaction.ChainId = 2; break;
-            case "source": transaction.SourceHash = TestItem.KeccakB; break;
+            case "source": transaction.ExtensionData = TestItem.KeccakB; break;
             case "sender": transaction.SenderAddress = TestItem.AddressA; break;
             case "target": transaction.To = TestItem.AddressA; break;
             case "value": transaction.Value = 1; break;

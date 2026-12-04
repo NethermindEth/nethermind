@@ -41,7 +41,7 @@ public class EezNativeSystemTransactionForRpc : EezSystemTransactionForRpc, IFro
     public EezNativeSystemTransactionForRpc() { }
 
     public EezNativeSystemTransactionForRpc(Transaction transaction, in TransactionForRpcContext extraData)
-        : base(transaction, in extraData) => SourceHash = transaction.SourceHash;
+        : base(transaction, in extraData) => SourceHash = transaction.GetEezSourceHash();
 
     public new static EezNativeSystemTransactionForRpc FromTransaction(Transaction tx, in TransactionForRpcContext extraData) =>
         new(tx, in extraData);

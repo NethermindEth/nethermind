@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Diagnostics;
+using Nethermind.Core;
+using Nethermind.Core.Buffers;
+using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
+using Nethermind.Core.Crypto;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Trie;
+
+namespace Nethermind.State.Proofs;
+
+public sealed partial class TxTrie
+{
+    public static byte[][] CalculateProof(ReadOnlySpan<Transaction> transactions, int index)
+    {
+        if (transactions.IsEmpty) return [];
+        if ((uint)index >= (uint)transactions.Length)
+        {
+            bool canBeParallel = transactions.Length > MinItemsForParallelRootHash;
+            using TrackingCappedArrayPool cappedArray = new(transactions.Length * 4, canBeParallel: canBeParallel);
+            return new TxTrie(transactions, canBuildProof: true, bufferPool: cappedArray, canBeParallel: canBeParallel).BuildProof(index);
+        }
+
+        if (RuntimeInformation.IsSingleProcessor || transactions.Length <= MinItemsForParallelRootHash)
+        {
+            return new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, new(_txDecoder))
+                .CalculateProof(index, out _, canBeParallel: false);
+        }
+
+        _ = CalculateParallel<OnFlag>(transactions, new(_txDecoder), index, out byte[][]? proof);
+        return proof!;
+    }
+
+    internal static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, bool canBeParallel) =>
+        CalculateRoot(transactions, new TransactionEncoder(_txDecoder), canBeParallel);
+
+    private static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, TransactionEncoder encoder, bool canBeParallel) =>
+        !canBeParallel || RuntimeInformation.IsSingleProcessor || transactions.Length <= MinItemsForParallelRootHash
+            ? new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, encoder).Calculate(canBeParallel: false)
+            : CalculateParallel<OffFlag>(transactions, encoder, 0, out _);
+
+    private static Hash256 CalculateParallel<TProof>(ReadOnlySpan<Transaction> transactions, TransactionEncoder encoder, int proofIndex, out byte[][]? proof)
+        where TProof : struct, IFlag
+    {
+        using ArrayPoolList<ReadOnlyMemory<byte>> encoded = new(transactions.Length, transactions.Length);
+        using ArrayPoolList<int> lengths = new(transactions.Length, transactions.Length);
+        int totalLength = 0;
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            Transaction transaction = transactions[i];
+            ReadOnlyMemory<byte> value = transaction.PreHash;
+            int length = value.IsEmpty ? encoder.GetLength(transaction) : value.Length;
+            if (length > Array.MaxLength - totalLength)
+            {
+                IndexedTrieRoot.Calculator<Transaction, TransactionEncoder> sequential = new(transactions, encoder);
+                if (typeof(TProof) != typeof(OnFlag))
+                {
+                    proof = null;
+                    return sequential.Calculate(canBeParallel: false);
+                }
+
+                proof = sequential.CalculateProof(proofIndex, out Hash256 sequentialRoot, canBeParallel: false);
+                return sequentialRoot;
+            }
+            lengths[i] = length;
+            totalLength += length;
+        }
+
+        using ArrayPoolDisposableReturn rental = ArrayPoolDisposableReturn.Rent(totalLength, out byte[] buffer);
+        int offset = 0;
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            int length = lengths[i];
+            Memory<byte> value = buffer.AsMemory(offset, length);
+            // An earlier codec can release this transaction's cached RLP by reading its Hash.
+            ReadOnlySpan<byte> cached = transactions[i].PreHash.Span;
+            if (cached.IsEmpty)
+            {
+                RlpWriter writer = RlpWriter.ContentWriter(value.Span);
+                // Registered transaction codecs retain caller-thread encoding; only hashing fans out.
+                encoder.Encode(ref writer, transactions[i]);
+                Debug.Assert(writer.Length == length);
+            }
+            else
+            {
+                // Reading Transaction.Hash can release PreHash's owner before the workers finish.
+                cached.CopyTo(value.Span);
+            }
+            encoded[i] = value;
+            offset += length;
+        }
+
+        IndexedTrieRoot.Calculator<ReadOnlyMemory<byte>, EncodedMemoryEncoder> calculator = new(encoded.AsSpan(), default);
+        if (typeof(TProof) != typeof(OnFlag))
+        {
+            proof = null;
+            return calculator.Calculate();
+        }
+
+        proof = calculator.CalculateProof(proofIndex, out Hash256 root);
+        return root;
+    }
+}

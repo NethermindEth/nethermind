@@ -28,7 +28,7 @@ public partial class EezSystemTransactionForRpcTests
             Type = EezConstants.NativeSystemTxType,
             ChainId = 901,
             Hash = TestItem.KeccakA,
-            SourceHash = TestItem.KeccakB,
+            ExtensionData = TestItem.KeccakB,
             SenderAddress = Address.SystemUser,
             To = history ? EezConstants.L1HistoryAddress : EezConstants.RollupXEezl2Address,
             GasLimit = history ? EezConstants.L1HistoryTxGasCap : 123_456UL,
@@ -44,7 +44,7 @@ public partial class EezSystemTransactionForRpcTests
             Assert.That(root.GetProperty("version").GetString(), Is.EqualTo("0x1"));
             Assert.That(root.GetProperty("chainId").GetString(), Is.EqualTo("0x385"));
             Assert.That(root.GetProperty("hash").GetString(), Is.EqualTo(tx.Hash.ToString()));
-            Assert.That(root.GetProperty("sourceHash").GetString(), Is.EqualTo(tx.SourceHash.ToString()));
+            Assert.That(root.GetProperty("sourceHash").GetString(), Is.EqualTo(TestItem.KeccakB.ToString()));
             Assert.That(root.GetProperty("from").GetString(), Is.EqualTo(Address.SystemUser.ToString()));
             Assert.That(root.GetProperty("to").GetString(), Is.EqualTo(tx.To.ToString()));
             Assert.That(root.GetProperty("input").GetString(), Is.EqualTo("0x0102"));
@@ -66,7 +66,7 @@ public partial class EezSystemTransactionForRpcTests
             ChainId = 901,
             SenderAddress = Address.SystemUser,
             To = EezConstants.RollupXEezl2Address,
-            SourceHash = TestItem.KeccakB,
+            ExtensionData = TestItem.KeccakB,
             GasLimit = 123456,
             Hash = TestItem.KeccakC
         };

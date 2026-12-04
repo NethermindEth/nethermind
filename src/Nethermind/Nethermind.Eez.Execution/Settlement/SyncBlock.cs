@@ -102,7 +102,7 @@ public static class SyncBlock
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = chainId,
-            SourceHash = new(sourceHash.Bytes),
+            ExtensionData = new Hash256(sourceHash.Bytes),
             To = EezConstants.Eezl2Address,
             GasLimit = gas,
             Value = value,

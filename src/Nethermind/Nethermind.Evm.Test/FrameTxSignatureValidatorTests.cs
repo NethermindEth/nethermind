@@ -257,18 +257,26 @@ public class FrameTxSignatureValidatorTests
     }
 
     [Test]
-    public void Validate_P256SignerMismatchesPublicKey_ReturnsFalse()
+    public void Validate_P256SignerMismatchesPublicKey_ReturnsFalse([Values] bool unsetSender, [Values] bool preemptible)
     {
-        // The signer must be keccak256(qx || qy)[12:]; r/s are low-s so the signer check is what is reached.
+        // The signer must be keccak256(qx || qy)[12:], and an unset SenderAddress with no entry signer
+        // must still report InvalidP256Signer rather than dereferencing null; r/s are low-s so the signer check is reached.
         Transaction tx = CreateFrameTx();
+        if (unsetSender) tx.SenderAddress = null;
         byte[] raw = new byte[TxFrameSignature.P256SignatureLength];
         raw[31] = 1; // r = 1
         raw[63] = 1; // s = 1
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeP256, TestItem.AddressB, default, raw)];
+        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeP256, unsetSender ? null : TestItem.AddressB, default, raw)];
+
+        bool preempted = false;
+        bool valid = preemptible
+            ? FrameTxSignatureValidator.Validate(tx, _ethereumEcdsa, SecP256r1Precompile.Instance, _spec, static () => false, out preempted, out string? error)
+            : Validate(tx, out error);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Validate(tx, out string? error), Is.False);
+            Assert.That(valid, Is.False);
+            Assert.That(preempted, Is.False);
             Assert.That(error, Is.EqualTo(FrameTxSignatureValidator.InvalidP256Signer));
         }
     }
@@ -377,7 +385,7 @@ public class FrameTxSignatureValidatorTests
         tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeP256, null, default, signature)];
 
         ValueHash256? sigHash = null;
-        bool ok = FrameTxSignatureValidator.Validate(tx, ref sigHash, _ethereumEcdsa, p256Precompile: null, _spec, out string? error, allowEmptySignatures: true, skipVerification);
+        bool ok = FrameTxSignatureValidator.Validate(tx, ref sigHash, _ethereumEcdsa, p256Precompile: null, _spec, out string? error, allowEmptySignatures: true, skipVerification, cacheP256: true);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ok, Is.False);
@@ -654,6 +662,54 @@ public class FrameTxSignatureValidatorTests
     }
 
     [Test]
+    public void Validate_P256WithCachingDisabled_NeitherReadsNorRecordsResults()
+    {
+        TxFrameSignature signed = FrameTxTestFrames.FreshP256DigestSignature();
+        Transaction tx = CreateFrameTx();
+        tx.FrameSignatures = [signed];
+        CountingPrecompile selected = new(SecP256r1Precompile.Instance);
+
+        // Each validation with caching disabled asks its own verifier and leaves no record.
+        bool first = ValidateWithoutP256Caching(tx, selected, out string? firstError);
+        bool second = ValidateWithoutP256Caching(tx, selected, out string? secondError);
+        int uncachedCalls = selected.Calls;
+        TxFrameSignature.SignerRecovery? uncachedRecord = signed.Recovered;
+
+        // So the protocol's verifier still runs on the same bytes in a new entry, and records its result.
+        CountingPrecompile protocol = new(SecP256r1Precompile.Instance);
+        Transaction fresh = CreateFrameTx();
+        fresh.FrameSignatures = FrameTxTestFrames.Fresh([signed]);
+        bool trusted = FrameTxSignatureValidator.Validate(fresh, _ethereumEcdsa, protocol, _spec, out string? trustedError);
+        TxFrameSignature.SignerRecovery? record = fresh.FrameSignatures[0].Recovered;
+
+        // Neither that record nor the process-wide result answers for the verifier when caching is disabled.
+        bool recorded = ValidateWithoutP256Caching(fresh, selected, out string? recordedError);
+        bool cached = ValidateWithoutP256Caching(tx, selected, out string? cachedError);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.True, firstError);
+            Assert.That(second, Is.True, secondError);
+            Assert.That(uncachedCalls, Is.EqualTo(2));
+            Assert.That(uncachedRecord, Is.Null);
+            Assert.That(trusted, Is.True, trustedError);
+            Assert.That(protocol.Calls, Is.EqualTo(1), "no result was cached while caching was disabled");
+            Assert.That(record, Is.Not.Null);
+            Assert.That(recorded, Is.True, recordedError);
+            Assert.That(cached, Is.True, cachedError);
+            Assert.That(selected.Calls, Is.EqualTo(4), "neither the entry's record nor the process-wide cache is read");
+            Assert.That(fresh.FrameSignatures[0].Recovered, Is.SameAs(record));
+            Assert.That(signed.Recovered, Is.Null);
+        }
+    }
+
+    private bool ValidateWithoutP256Caching(Transaction tx, IPrecompile p256Precompile, out string? error)
+    {
+        ValueHash256? sigHash = null;
+        return FrameTxSignatureValidator.Validate(tx, ref sigHash, _ethereumEcdsa, p256Precompile, _spec, out error, allowEmptySignatures: false, skipVerification: false, cacheP256: false);
+    }
+
+    [Test]
     public void RecoverSigners_PreVerifiesSecp256k1AndP256_SerialAndParallel([Values(2, 6)] int signatureCount)
     {
         Transaction tx = CreateFrameTx();
@@ -764,7 +820,7 @@ public class FrameTxSignatureValidatorTests
         return new TxFrameSignature(TxFrameSignature.SchemeP256, signer, explicitMsg ? digest.ToByteArray() : default, raw);
     }
 
-    private sealed class CountingPrecompile(IPrecompile inner) : IPrecompile
+    internal sealed class CountingPrecompile(IPrecompile inner) : IPrecompile
     {
         public int Calls;
         public string Name => inner.Name;

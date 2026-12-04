@@ -85,7 +85,7 @@ public partial class EezL2SystemCallsTests
             Transaction import = block.Transactions[0];
             switch (field)
             {
-                case "source": import.SourceHash = TestItem.KeccakC; break;
+                case "source": import.ExtensionData = TestItem.KeccakC; break;
                 case "chain": import.ChainId = 2; break;
                 case "gas": import.GasLimit--; break;
                 case "value": import.Value = 1; break;
@@ -97,7 +97,7 @@ public partial class EezL2SystemCallsTests
                     byte[] changed = import.Data.ToArray();
                     changed[field == "cutoff" ? 35 : changed.Length - 1] ^= 1;
                     import.Data = changed;
-                    import.SourceHash = new Hash256(HistorySource.Compute(header.ParentHash!.ValueHash256, header.Number, header.Timestamp, changed));
+                    import.ExtensionData = new Hash256(HistorySource.Compute(header.ParentHash!.ValueHash256, header.Number, header.Timestamp, changed));
                     break;
                 case "missing": block = new Block(header, [block.Transactions[1]], []); break;
                 case "later": block = new Block(header, [block.Transactions[1], import], []); break;

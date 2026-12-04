@@ -59,7 +59,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         RlpSequence sequence = writer.StartSequence(contentLength);
         if (_format == NativeSystemTxFormat.RecordedV1) writer.Encode(EezConstants.NativeSystemTxVersion);
         writer.Encode(transaction.ChainId!.Value);
-        writer.Encode(transaction.SourceHash);
+        writer.Encode(transaction.GetEezSourceHash());
         writer.Encode(transaction.GasLimit);
         writer.Encode(transaction.To);
         writer.Encode(in transaction.ValueRef);
@@ -77,7 +77,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
     private int GetPayloadLength(Transaction transaction) =>
         (_format == NativeSystemTxFormat.RecordedV1 ? Rlp.LengthOf(EezConstants.NativeSystemTxVersion) : 0)
         + Rlp.LengthOf(transaction.ChainId!.Value)
-        + Rlp.LengthOf(transaction.SourceHash)
+        + Rlp.LengthOf(transaction.GetEezSourceHash())
         + Rlp.LengthOf(transaction.GasLimit)
         + Rlp.LengthOf(transaction.To)
         + Rlp.LengthOf(transaction.ValueRef)
@@ -86,7 +86,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
     private static void ValidateEnvelope(Transaction transaction, NativeSystemTxFormat format, bool forSigning = false)
     {
         if (forSigning) throw new RlpReaderException("Native system transactions cannot be signed.");
-        if (transaction.ChainId is null || transaction.SourceHash is null)
+        if (transaction.ChainId is null || transaction.GetEezSourceHash() is null)
             throw new RlpReaderException("Native system transaction chain ID and source hash are required.");
         ulong cap;
         if (transaction.To == ExecutionManager(format))
@@ -105,7 +105,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         if (format == NativeSystemTxFormat.RecordedV1 && decoderContext.DecodeULong<TCanonicalChecks>() != EezConstants.NativeSystemTxVersion)
             throw new RlpReaderException("Unsupported native system transaction version.");
         transaction.ChainId = decoderContext.DecodeULong<TCanonicalChecks>();
-        transaction.SourceHash = decoderContext.DecodeKeccak();
+        transaction.ExtensionData = decoderContext.DecodeKeccak();
         transaction.GasLimit = decoderContext.DecodeULong<TCanonicalChecks>();
         decoderContext.DecodeAddressStructRefNonNull(out AddressStructRef to);
         Address executionManager = ExecutionManager(format);

@@ -253,7 +253,7 @@ public class BatchReconcilerTests
                 ChainId = DerivedChain.Context.ChainId,
                 SenderAddress = Address.SystemUser,
                 To = EezConstants.RollupXEezl2Address,
-                SourceHash = TestItem.KeccakC,
+                ExtensionData = TestItem.KeccakC,
                 GasLimit = EezChainRules.RollupXSystemTxGasCap,
                 Data = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([], []))
             };

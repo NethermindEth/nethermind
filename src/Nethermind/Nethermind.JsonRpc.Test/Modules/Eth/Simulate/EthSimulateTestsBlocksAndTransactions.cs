@@ -126,6 +126,32 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(ErrorCode(response), Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
+    [Test]
+    public async Task Simulate_returns_a_legacy_transaction_without_chain_id([Values("", ",\"chainId\":\"0x1\"")] string requestedChainId)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        const string call = "{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\"";
+        JsonElement payload = ParseJson("{\"returnFullTransactions\":true,\"blockStateCalls\":[{\"calls\":[" +
+            call + ",\"gasPrice\":\"0x0\"" + requestedChainId + "}," +
+            call + ",\"maxFeePerGas\":\"0x0\"}]}]}");
+
+        string response = await chain.TestEthRpc("eth_simulateV1", payload, "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement transactions = document.RootElement.GetProperty("result")[0].GetProperty("transactions");
+        JsonElement legacy = transactions[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(legacy.GetProperty("type").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.TryGetProperty("chainId", out _), Is.False, response);
+            Assert.That(legacy.GetProperty("v").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.GetProperty("r").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.GetProperty("s").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(transactions[1].GetProperty("type").GetString(), Is.EqualTo("0x2"), response);
+            Assert.That(transactions[1].GetProperty("chainId").GetString(), Is.EqualTo($"0x{chain.SpecProvider.ChainId:x}"), response);
+        }
+    }
+
     private const string ConflictingStorage = "\"stateOverrides\":{\"0xc100000000000000000000000000000000000000\":{\"state\":{},\"stateDiff\":{}}}";
     private const string MixedFeeCalls = "\"calls\":[{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\",\"gasPrice\":\"0x1\",\"maxFeePerGas\":\"0x2\"}]";
 
@@ -2215,9 +2241,10 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>Builds a chain on the Amsterdam fork with the EIP-7928 block-access-list path active.</summary>
-    private static async Task<TestRpcBlockchain> BuildAmsterdamBalChain()
+    private static async Task<TestRpcBlockchain> BuildAmsterdamBalChain(bool setCodeFrom = false)
     {
         OverridableReleaseSpec spec = new(Amsterdam.Instance);
+        if (setCodeFrom) spec.IsEip8298Enabled = true;
         TestSpecProvider specProvider = new(spec) { AllowTestChainOverride = false };
         // Pin the EIP-7928 premise so a spec change can't silently turn these into non-BAL tests.
         using (Assert.EnterMultipleScope())
@@ -3292,6 +3319,47 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             Assert.That(calls.Select(static c => c.Error), Is.All.Null);
             Assert.That(calls.Select(static c => c.ReturnData), overrideCode ? Is.All.EqualTo(new UInt256(42).ToBigEndian()) : Is.All.Empty);
+        }
+    }
+
+    [Test]
+    public async Task eth_simulateV1_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
+    {
+        Address precompile = new(BalPrecompileOverrideCases.Origin);
+        LegacyTransactionForRpc Call() => new() { From = TestItem.AddressB, To = precompile, Gas = 200_000, GasPrice = UInt256.Zero };
+        using TestRpcBlockchain chain = await BuildAmsterdamBalChain(setCodeFrom: true);
+        BalPrecompileOverrideCases.AssertSetCodeFromOnBalPath(chain.SpecProvider, chain.BlockTree.Head!.Header);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { precompile, new AccountOverride { Code = BalPrecompileOverrideCases.AdoptingCode } },
+                        { new Address(BalPrecompileOverrideCases.SetCodeSource), new AccountOverride { Code = Bytes.FromHexString(BalPrecompileOverrideCases.Return42) } }
+                    },
+                    Calls = [Call(), Call()]
+                }
+            ],
+            Validation = false
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.Error);
+        IReadOnlyList<SimulateBlockResult<SimulateCallResult>> blocks = result.Data!;
+        Assert.That(blocks, Has.Count.EqualTo(1));
+        SimulateCallResult[] calls = [.. blocks[0].Calls];
+        Assert.That(calls, Has.Length.EqualTo(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.Select(static c => c.Status), Is.All.EqualTo((ulong)ResultType.Success));
+            Assert.That(calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(calls.Select(static c => c.ReturnData), Is.EqualTo(new[] { new UInt256(7).ToBigEndian(), new UInt256(42).ToBigEndian() }));
         }
     }
 

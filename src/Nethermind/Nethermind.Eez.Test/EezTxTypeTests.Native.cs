@@ -59,7 +59,7 @@ public partial class EezTxTypeTests
         {
             case "sender": tx.SenderAddress = EezConstants.SystemAddress; break;
             case "target": tx.To = TestItem.AddressA; break;
-            case "source": tx.SourceHash = null; break;
+            case "source": tx.ExtensionData = null; break;
             case "nonce": tx.Nonce = 1; break;
             case "signature": tx.Signature = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject.Signature; break;
             case "gas-price": tx.GasPrice = 1; break;
@@ -117,7 +117,7 @@ public partial class EezTxTypeTests
         Type = EezConstants.NativeSystemTxType,
         ChainId = ChainId,
         SenderAddress = Address.SystemUser,
-        SourceHash = TestItem.KeccakC,
+        ExtensionData = TestItem.KeccakC,
         To = history ? EezConstants.L1HistoryAddress : EezConstants.RollupXEezl2Address,
         GasLimit = history ? EezConstants.L1HistoryTxGasCap : EezChainRules.RollupXSystemTxGasCap,
     };

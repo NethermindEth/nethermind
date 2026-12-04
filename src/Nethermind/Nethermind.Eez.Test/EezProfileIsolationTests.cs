@@ -118,7 +118,7 @@ public class EezProfileIsolationTests
     {
         Type = EezConstants.NativeSystemTxType,
         ChainId = 123,
-        SourceHash = TestItem.KeccakA,
+        ExtensionData = TestItem.KeccakA,
         To = rules.Eezl2Address,
         GasLimit = 200_000,
     };

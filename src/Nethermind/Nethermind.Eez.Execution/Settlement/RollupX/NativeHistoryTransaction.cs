@@ -13,7 +13,7 @@ internal sealed class NativeHistoryTransaction : Transaction
     internal bool HasWireFields => !IsExecutionView && (byte)Type == NativeHistoryEnvelope.Type
         && ChainId == Envelope.ChainId && SenderAddress == Address.SystemUser && To == EezConstants.L1HistoryAddress
         && GasLimit == EezConstants.L1HistoryTxGasCap && ValueRef.IsZero && Data.IsEmpty && Nonce == 0
-        && SourceHash is null && Signature is null && GasPrice.IsZero && DecodedMaxFeePerGas.IsZero
+        && ExtensionData is null && Signature is null && GasPrice.IsZero && DecodedMaxFeePerGas.IsZero
         && MaxFeePerBlobGas is null && AccessList is null && AuthorizationList is null && BlobVersionedHashes is null;
 
     internal NativeHistoryTransaction(NativeHistoryEnvelope envelope)

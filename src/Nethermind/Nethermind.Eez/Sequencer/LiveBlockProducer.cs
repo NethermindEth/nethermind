@@ -44,18 +44,18 @@ public sealed class LiveBlockProducer(
         (BlockHeader header, IReleaseSpec spec) = headerRules.Build(parent, beneficiary, [], Keccak.Zero);
         Withdrawal[]? withdrawals = headerRules.Withdrawals(spec);
         header.WithdrawalsRoot = withdrawals is null ? null : WithdrawalTrie.CalculateRoot(withdrawals);
-        IEnumerable<Transaction> pool = _env.TxSource.GetTransactions(parent, header, header.GasLimit, null, filterSource: true);
+        IEnumerable<MempoolTransaction> pool = _env.TxSource.GetTransactions(parent, header, header.GasLimit, null, filterSource: true);
         BlockToProduce block = new(header, WithinDa(pool, daBytesPerBlock), [], withdrawals);
         return _env.ChainProcessor.Process(block, ProcessingOptions.ProducingBlock, NullBlockTracer.Instance, token);
     }
 
     /// <summary>The transactions, in order, that fit <paramref name="budget"/> bytes of DA; a larger one is skipped for smaller ones after it.</summary>
-    private static IEnumerable<Transaction> WithinDa(IEnumerable<Transaction> transactions, int budget)
+    private static IEnumerable<MempoolTransaction> WithinDa(IEnumerable<MempoolTransaction> transactions, int budget)
     {
         long left = budget;
-        foreach (Transaction transaction in transactions)
+        foreach (MempoolTransaction transaction in transactions)
         {
-            int size = TxDecoder.Instance.GetLength(transaction, RlpBehaviors.SkipTypedWrapping) + PostBatchGas.DaTransactionOverhead;
+            int size = TxDecoder.Instance.GetLength(transaction.Transaction, RlpBehaviors.SkipTypedWrapping) + PostBatchGas.DaTransactionOverhead;
             if (size <= left)
             {
                 left -= size;

@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -44,7 +45,7 @@ internal sealed partial class NativeTransactions
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = _chainId,
-            SourceHash = new(source.Entry((ulong)group).Bytes),
+            ExtensionData = new Hash256(source.Entry((ulong)group).Bytes),
             SenderAddress = rules.SystemAddress,
             To = rules.Eezl2Address,
             Value = value,
@@ -123,7 +124,7 @@ internal sealed partial class NativeTransactions
         ulong priorGas = position == 0 ? 0 : execution.Receipts[position - 1].GasUsedTotal;
         ulong gasLimit = Math.Min(execution.Block.GasLimit - priorGas, EezChainRules.RollupXSystemTxGasCap);
         if (transaction.Type != EezConstants.NativeSystemTxType || !transaction.HasSystemTransactionFields(rules) ||
-            transaction.ChainId != _chainId || transaction.SourceHash?.ValueHash256 != source.Entry((ulong)group) ||
+            transaction.ChainId != _chainId || transaction.GetEezSourceHash()?.ValueHash256 != source.Entry((ulong)group) ||
             transaction.GasLimit != gasLimit || transaction.To != rules.Eezl2Address || transaction.Value != value ||
             !transaction.Data.Span.SequenceEqual(calldata))
             throw NativeCallTree.Invalid("native transaction differs from its original group and executed position");

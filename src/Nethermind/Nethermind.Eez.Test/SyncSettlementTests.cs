@@ -267,9 +267,9 @@ public class SyncSettlementTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(transactions[2].GasLimit, Is.EqualTo(15_000_000UL));
-            Assert.That(transactions[2].SourceHash, Is.EqualTo(new Hash256(source.Entry(1))));
+            Assert.That(transactions[2].GetEezSourceHash(), Is.EqualTo(new Hash256(source.Entry(1))));
         }
-        if (mutation == "source") transactions[2].SourceHash = new Hash256(source.Entry(0));
+        if (mutation == "source") transactions[2].ExtensionData = new Hash256(source.Entry(0));
         if (mutation == "gas") transactions[2].GasLimit++;
         if (mutation == "parent") parent = Keccak.Compute("other L1 parent");
         Block settling = Build.A.Block.WithNumber(2).WithGasLimit(gasLimit).WithBeneficiary(Beneficiary).WithExtraData([9])
@@ -292,7 +292,7 @@ public class SyncSettlementTests
         Transaction delivery = new NativeRollup0Decoder().Decode(blocks[^1].Transactions[0], RlpBehaviors.SkipTypedWrapping)!;
         NativeLiveSource source = new(ChainId, parent.ValueHash256);
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(delivery.SourceHash, Is.EqualTo(new Hash256(source.Entry(1))));
+        Assert.That(delivery.GetEezSourceHash(), Is.EqualTo(new Hash256(source.Entry(1))));
         Assert.That(delivery.Nonce, Is.Zero);
         Assert.That(delivery.SenderAddress, Is.EqualTo(Address.SystemUser));
     }

@@ -4,9 +4,12 @@
 using System;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Nethermind.Serialization.Rlp;
 
@@ -289,6 +292,51 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder, TxDecoder tx
         Memory<byte> itemsSource = block[(itemLength - items.Remaining)..];
         items.SkipItem();
         return ReadEncodedTransactions(ref items, itemsSource);
+    }
+
+    /// <summary>Computes the transaction hashes of an encoded block without allocating <see cref="Transaction"/> instances.</summary>
+    internal static ArrayPoolSpan<ValueHash256> HashTransactionsOfBlock(ReadOnlySpan<byte> block)
+    {
+        RlpReader items = new RlpReader(block).EnterSequence(out _);
+        items.SkipItem();
+        RlpReader txs = items.EnterSequence(out int txSeqLength);
+        int count = txs.CountItems<OnFlag>(TransactionsCountLimit);
+        if (count == 0) return default;
+
+        ref byte baseRef = ref MemoryMarshal.GetReference(block);
+        using ArrayPoolListRef<(int Start, int Length)> ranges = new(count, count);
+        Span<(int Start, int Length)> rangesSpan = ranges.AsSpan();
+        for (int i = 0; i < count; i++)
+        {
+            if (txs.IsNextItemEmptyList()) ThrowNullArrayElement(i);
+            if (txs.IsNextSequence)
+            {
+                ReadOnlySpan<byte> txSpan = txs.ReadEncodedItem();
+                rangesSpan[i] = ((int)Unsafe.ByteOffset(ref baseRef, ref MemoryMarshal.GetReference(txSpan)), txSpan.Length);
+            }
+            else
+            {
+                ReadOnlySpan<byte> envelope = txs.ReadBytes();
+                // EIP-2718: a typed transaction starts with a type byte in [0x01, 0x7f].
+                if (envelope.IsEmpty || envelope[0] is (byte)TxType.Legacy or > 0x7f)
+                    throw new RlpReaderException($"Transaction {i} is not an EIP-2718 typed transaction");
+
+                rangesSpan[i] = ((int)Unsafe.ByteOffset(ref baseRef, ref MemoryMarshal.GetReference(envelope)), envelope.Length);
+            }
+        }
+
+        items.ExitSequence(in txs, txSeqLength);
+        ArrayPoolSpan<ValueHash256> hashes = new(count);
+        try
+        {
+            KeccakBatch.Hash(block, rangesSpan, hashes);
+            return hashes;
+        }
+        catch
+        {
+            hashes.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Reads the gas limit of each transaction of an encoded block, without decoding the other fields.</summary>

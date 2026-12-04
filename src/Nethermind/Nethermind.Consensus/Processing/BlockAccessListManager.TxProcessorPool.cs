@@ -13,6 +13,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Cpu;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.State;
@@ -180,18 +181,24 @@ public partial class BlockAccessListManager
             TxProcessorWithWorldState? existing = _inUse[idx];
             if (existing is not null) return existing;
 
+            TxProcessorWithWorldState processor = RentForIndex(_currentBlock, idx, _readPlan);
+            _inUse[idx] = processor;
+            if (IsTransactionSlot(idx)) Interlocked.Decrement(ref _txRentsLeft);
+            return processor;
+        }
+
+        private TxProcessorWithWorldState RentForIndex(Block block, int idx, BalReadStoragePlan? readPlan)
+        {
             TxProcessorWithWorldState processor = RentProcessor();
             ParentReaderLease? parentReader = null;
 
             try
             {
-                BlockHeader header = _currentBlock.Header;
+                BlockHeader header = block.Header;
                 parentReader = processor.GetParentReader(header) ?? RentParentReader(header);
                 // Install a fresh BAL before Setup so the worker has somewhere to record changes.
                 processor.WorldState.SetGeneratingBlockAccessList(RentBal(idx));
-                processor.Setup(_currentBlock, _currentCtx, (uint)idx, parentReader, _readPlan);
-                _inUse[idx] = processor;
-                if (IsTransactionSlot(idx)) Interlocked.Decrement(ref _txRentsLeft);
+                processor.Setup(block, _currentCtx, (uint)idx, parentReader, readPlan);
                 return processor;
             }
             catch
@@ -234,6 +241,23 @@ public partial class BlockAccessListManager
             if (lastUse) processor.ReleaseParentReader();
             ReturnProcessor(processor);
             if (lastUse && IsTransactionSlot(idx) && Interlocked.Exchange(ref _keptReadersReleased, 1) == 0) ReleaseKeptParentReaders();
+        }
+
+        public TransactionResult RetryFrame(Block block, int index)
+        {
+            // The first attempt already published its slice. This diagnostic run owns no validation slot.
+            TxProcessorWithWorldState processor = RentForIndex(block, index + 1, readPlan: null);
+            try
+            {
+                return processor.CheckUndeclaredFrameAccess(block.Transactions[index]);
+            }
+            finally
+            {
+                ReturnBal(processor.WorldState.GetGeneratingBlockAccessList()!);
+                processor.WorldState.SetGeneratingBlockAccessList(null);
+                processor.ReleaseParentReader();
+                ReturnProcessor(processor);
+            }
         }
 
         private bool IsTransactionSlot(int idx) => idx > 0 && idx < _lastBalIndex;
@@ -509,6 +533,12 @@ public partial class BlockAccessListManager
                 WorldState.ReadCoverage = coverage;
                 _balWorldState.Setup(block, coverage);
             }
+        }
+
+        public TransactionResult CheckUndeclaredFrameAccess(Transaction tx)
+        {
+            _balWorldState!.AllowUndeclaredFrameReads = true;
+            return TxProcessorAdapter.Execute(tx, NullTxTracer.Instance);
         }
 
         /// <summary>Ends the slice's use of the parent reader and keeps the lease for the next slice of the block.</summary>

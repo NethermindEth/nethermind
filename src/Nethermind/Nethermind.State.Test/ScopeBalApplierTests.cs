@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -214,6 +215,66 @@ public class ScopeBalApplierTests
         ScopeBalApplier.Apply(scope, bal, logManager);
 
         logManager.DidNotReceive().GetLogger(Arg.Any<string>());
+    }
+
+    [Test]
+    public void ApplyBal_PrefetchesChangedAccountsBeforeWriteBatch([Values] bool supportsPrefetch, [Values] bool prefetch, [Values] bool cancelled)
+    {
+        IWorldStateScopeProvider.IScope inner = Substitute.For<IWorldStateScopeProvider.IScope>();
+        inner.StartWriteBatch(Arg.Any<int>()).Returns(Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>());
+        inner.Get(Arg.Any<Address>()).Returns(new Account(nonce: 1, balance: 1));
+        PrefetchRecordingScope scope = new(inner, supportsPrefetch);
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(
+            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithStorageChanges(1, new StorageChange(0, 5)).TestObject,
+            Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithStorageReads(2).TestObject,
+            Build.An.AccountChanges.WithAddress(TestItem.AddressC).WithBalanceChanges(new BalanceChange(0, 10)).TestObject).TestObject;
+
+        ScopeBalApplier.Apply(scope, bal, LimboLogs.Instance, prefetch, new CancellationToken(cancelled));
+
+        bool shouldPrefetch = supportsPrefetch && prefetch && !cancelled;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scope.PrefetchCalls, Is.EqualTo(shouldPrefetch ? 1 : 0));
+            Assert.That(scope.WriteBatchStartedBeforePrefetch, Is.False);
+            Assert.That(scope.PrefetchedAccounts, Is.EquivalentTo(shouldPrefetch ? new[] { TestItem.AddressA, TestItem.AddressC } : Array.Empty<Address>()));
+            Assert.That(scope.PrefetchedSlots, Is.Empty);
+        }
+    }
+
+    private sealed class PrefetchRecordingScope(IWorldStateScopeProvider.IScope inner, bool supportsPrefetch) : IWorldStateScopeProvider.IScope
+    {
+        private bool _writeBatchStarted;
+        public int PrefetchCalls { get; private set; }
+        public bool WriteBatchStartedBeforePrefetch { get; private set; }
+        public List<Address> PrefetchedAccounts { get; } = [];
+        public List<StorageCell> PrefetchedSlots { get; } = [];
+
+        public bool SupportsPrefetch => supportsPrefetch;
+
+        public void Prefetch(Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken = default)
+        {
+            PrefetchCalls++;
+            WriteBatchStartedBeforePrefetch |= _writeBatchStarted;
+            PrefetchedAccounts.AddRange(accounts);
+            PrefetchedSlots.AddRange(slots);
+        }
+
+        public Hash256 RootHash => inner.RootHash;
+        public IWorldStateScopeProvider.ICodeDb CodeDb => inner.CodeDb;
+        public void Dispose() => inner.Dispose();
+        public Account? Get(Address address) => inner.Get(address);
+        public void HintGet(Address address, Account? account) => inner.HintGet(address, account);
+        public IWorldStateScopeProvider.IStorageTree CreateStorageTree(Address address) => inner.CreateStorageTree(address);
+        public void UpdateRootHash() => inner.UpdateRootHash();
+        public void Commit(ulong blockNumber) => inner.Commit(blockNumber);
+        public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink? sink = null) => inner.HintBal(bal, sink);
+        public void ApplyBal(ReadOnlyBlockAccessList bal, CancellationToken cancellationToken = default) => inner.ApplyBal(bal, cancellationToken);
+
+        public IWorldStateScopeProvider.IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNumber)
+        {
+            _writeBatchStarted = true;
+            return inner.StartWriteBatch(estimatedAccountNumber);
+        }
     }
 
     private static (ILogManager LogManager, InterfaceLogger Logger) CreateLogManager()

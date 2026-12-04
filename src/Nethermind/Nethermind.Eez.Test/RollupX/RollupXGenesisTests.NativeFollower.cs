@@ -244,7 +244,7 @@ public partial class RollupXGenesisTests
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = 1,
-            SourceHash = new(new NativeLiveSource(1, settling.ParentHash!.ValueHash256).Entry(0).Bytes),
+            ExtensionData = new Hash256(new NativeLiveSource(1, settling.ParentHash!.ValueHash256).Entry(0).Bytes),
             SenderAddress = rules.SystemAddress,
             To = rules.Eezl2Address,
             GasLimit = EezChainRules.RollupXSystemTxGasCap,
@@ -413,7 +413,7 @@ public partial class RollupXGenesisTests
             Type = EezConstants.NativeSystemTxType,
             ChainId = 1,
             SenderAddress = Address.SystemUser,
-            SourceHash = new Hash256(new NativeLiveSource(1, source.Headers[1].Hash!.ValueHash256).Entry(0).Bytes),
+            ExtensionData = new Hash256(new NativeLiveSource(1, source.Headers[1].Hash!.ValueHash256).Entry(0).Bytes),
             To = rules.Eezl2Address,
             GasLimit = EezChainRules.RollupXSystemTxGasCap,
             Data = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([], []))

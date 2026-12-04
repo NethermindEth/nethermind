@@ -69,7 +69,7 @@ internal sealed class NativeHistoryBlockExecutor(
             if (!import.HasSystemTransactionFields(rules) || import.ChainId != specProvider.ChainId ||
                 import.GasLimit != Math.Min(block.GasLimit, EezConstants.L1HistoryTxGasCap) ||
                 !rules.UsesNativeContract && (block.ParentHash is null ||
-                import.SourceHash!.ValueHash256 != _source!.Compute(block.ParentHash.ValueHash256, block.Number, block.Timestamp, import.Data.Span)))
+                import.GetEezSourceHash()!.ValueHash256 != _source!.Compute(block.ParentHash.ValueHash256, block.Number, block.Timestamp, import.Data.Span)))
                 throw new InvalidBlockException(block, "Native history transaction differs from the recorded transition.");
         }
         if (DeriveOrigin && rules.NativeFormat.UsesProxyHistory() && processingOptions.HasFlag(ProcessingOptions.ProducingBlock))

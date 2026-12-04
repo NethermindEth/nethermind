@@ -37,7 +37,7 @@ public partial class EezSystemTxDecoderTests
             Assert.That(tx.Hash, Is.EqualTo(new Hash256(vector.GetProperty("expectedKeccak256").GetString()!)));
             Assert.That(tx.Type, Is.EqualTo(EezConstants.NativeSystemTxType));
             Assert.That(tx.ChainId, Is.EqualTo(901));
-            Assert.That(tx.SourceHash, Is.EqualTo(new Hash256(fields[1].GetString()!)));
+            Assert.That(tx.GetEezSourceHash(), Is.EqualTo(new Hash256(fields[1].GetString()!)));
             Assert.That(tx.GasLimit, Is.EqualTo(EezChainRules.RollupXSystemTxGasCap));
             Assert.That(tx.To, Is.EqualTo(EezConstants.RollupXEezl2Address));
             Assert.That(tx.Value, Is.EqualTo(new UInt256(Bytes.FromHexString(fields[4].GetString()!), isBigEndian: true)));

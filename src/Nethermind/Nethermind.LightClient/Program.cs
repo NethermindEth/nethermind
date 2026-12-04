@@ -116,6 +116,8 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             "Network.ProtocolValidator",
             "Network.Rlpx.NettyHandshakeHandler",
             "Network.Rlpx.RlpxHost",
+            "Network.Rlpx.Sockets.SocketRlpxConnection",
+            "Network.Rlpx.Sockets.SocketRlpxHost",
             "Synchronization.Peers.SyncPeerPool",
         ];
         foreach (string category in categories)
@@ -274,6 +276,10 @@ async Task RunClientAsync(CancellationToken stoppingToken)
                 logger.LogInformation("Replayed verified light-client state from {Directory}", dataDirectory);
             else
                 logger.LogInformation("Trusted checkpoint accepted");
+            (ulong period, bool knowsNext) = store.SyncProgress;
+            logger.LogInformation("Sync committee period {Period} verified from {Source} ({CommitteeSize} members, next committee {NextCommittee})",
+                period, resumed ? "journal replay" : "the trusted checkpoint", Presets.SyncCommitteeSize,
+                knowsNext ? "verified" : "awaiting proof");
             initialHeader = store.FinalizedHeader;
             if (initialHeader.Execution is { } payload)
             {
@@ -536,8 +542,8 @@ async Task RunClientAsync(CancellationToken stoppingToken)
                 {
                     int beaconPeers = beacon.PeerCount, executionPeers = execution.PeerCount, snapPeers = execution.SnapPeerCount;
                     metrics.SetPeers(beaconPeers, served.PeerCount, served.SnapPeerCount);
-                    logger.LogInformation("Peers: beacon {BeaconPeers}, execution {ExecutionPeers}, SNAP {SnapPeers} ({ExecutionCandidates} candidates, DNS {DnsStatus})",
-                        beaconPeers, executionPeers, snapPeers, execution.CandidateCount, execution.DiscoveryStatus);
+                    logger.LogInformation("Peers: beacon {BeaconPeers}, execution {ExecutionPeers}, SNAP {SnapPeers} ({ExecutionCandidates} candidates)",
+                        beaconPeers, executionPeers, snapPeers, execution.CandidateCount);
                     rollup?.ReportPeers();
                 } while (await timer.WaitForNextTickAsync(cancellationToken));
             }
