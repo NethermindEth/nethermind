@@ -659,7 +659,7 @@ public class McpTransactionToolsTests
         {
             eth.eth_getHeaderByNumber(Arg.Any<BlockParameter>()).Returns(ResultWrapper<BlockHeaderForRpc?>.Success(
                 new BlockHeaderForRpc(block.Header, node.Chain.SpecProvider)));
-            SimulateBlockResult<SimulateCallResult> simulated = new(block, false, node.Chain.SpecProvider)
+            SimulateBlockResult<SimulateCallResult> simulated = new(block, null, false, node.Chain.SpecProvider)
             {
                 Calls = [new SimulateCallResult
                 {
@@ -1804,7 +1804,7 @@ public class McpTransactionToolsTests
             .AddDecorator<IRpcModuleProvider>(static (_, inner) => new FaultInjectingRpcModuleProvider(inner)));
         Block block = (await node.Seed()).Block;
         IEthRpcModule eth = Substitute.For<IEthRpcModule>();
-        BlockForRpc resultBlock = new(block, true, node.Chain.SpecProvider) { Transactions = (TransactionForRpc[])[new DepositRpc()] };
+        BlockForRpc resultBlock = new(block, null, true, node.Chain.SpecProvider) { Transactions = (TransactionForRpc[])[new DepositRpc()] };
         eth.eth_getBlockByNumber(Arg.Any<BlockParameter>(), true).Returns(ResultWrapper<BlockForRpc>.Success(resultBlock));
         eth.eth_getBlockReceipts(Arg.Any<BlockParameter>()).Returns(ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success([]));
         ((FaultInjectingRpcModuleProvider)node.Chain.Container.Resolve<IRpcModuleProvider>()).Override(nameof(IEthRpcModule.eth_getBlockByNumber), eth);

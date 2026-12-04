@@ -42,7 +42,7 @@ public class BlockForRpc
     public BlockForRpc() { }
 
     [SkipLocalsInit]
-    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
+    public BlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
     {
         Difficulty = block.Difficulty;
         ExtraData = block.ExtraData;
@@ -76,13 +76,7 @@ public class BlockForRpc
             SlotNumber = block.SlotNumber;
         }
 
-        // Intentional divergence from Geth: non-merge chains still emit totalDifficulty when it's loaded. A chain that
-        // merges omits it for every block, pre-merge ones included, as the execution-apis test vectors expect. Such a
-        // chain may not know its merge block (mainnet's chainspec has only a TTD), so the TTD also counts.
-        if (specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null)
-        {
-            TotalDifficulty = block.TotalDifficulty;
-        }
+        TotalDifficulty = totalDifficulty;
 
         Number = block.Number;
         ParentHash = block.ParentHash;

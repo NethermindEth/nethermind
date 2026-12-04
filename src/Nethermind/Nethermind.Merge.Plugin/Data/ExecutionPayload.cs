@@ -221,9 +221,8 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <summary>
     /// Creates the execution block from payload.
     /// </summary>
-    /// <param name="totalDifficulty">A total difficulty of the block.</param>
     /// <returns>The decoded execution block or a decoding error.</returns>
-    public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public virtual Result<Block> TryGetBlock()
     {
         byte[][] encodedTransactions = Transactions;
 
@@ -253,7 +252,6 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             MixHash = PrevRandao,
             Author = FeeRecipient,
             IsPostMerge = true,
-            TotalDifficulty = totalDifficulty,
             TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(encodedTransactions),
             WithdrawalsRoot = BuildWithdrawalsRoot(),
         };

@@ -474,7 +474,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             ISyncPeer peer = Substitute.For<ISyncPeer>();
             peer.HeadHash.Returns(Scenario.ChainHead.Hash);
             peer.HeadNumber.Returns(Scenario.ChainHead.Number);
-            peer.TotalDifficulty.Returns(Scenario.ChainHead.TotalDifficulty);
+            peer.TotalDifficulty.Returns(Scenario.TotalDifficultyOf(Scenario.ChainHead));
             peer.IsInitialized.Returns(true);
             ISyncPeerPool pool = Substitute.For<ISyncPeerPool>();
             pool.InitializedPeers.Returns([new PeerInfo(peer)]);

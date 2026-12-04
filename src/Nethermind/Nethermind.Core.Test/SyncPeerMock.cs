@@ -38,7 +38,7 @@ namespace Nethermind.Core.Test
             Block remoteTreeHead = _remoteTree.Head!;
             HeadNumber = remoteTreeHead.Number;
             HeadHash = remoteTreeHead.Hash!;
-            TotalDifficulty = remoteTreeHead.TotalDifficulty ?? 0;
+            TotalDifficulty = _remoteTree.GetTotalDifficulty(remoteTreeHead.Header) ?? 0;
 
             _remoteSyncServer = remoteSyncServer;
             Node = new Node(remotePublicKey ?? TestItem.PublicKeyA, remoteHost, 1234);
@@ -132,11 +132,11 @@ namespace Nethermind.Core.Test
 
         private readonly BlockingCollection<Action> _sendQueue = [];
 
-        public void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (mode == SendBlockMode.FullBlock)
             {
-                SendNewBlock(block);
+                SendNewBlock(block, totalDifficulty);
             }
             else
             {
@@ -144,7 +144,7 @@ namespace Nethermind.Core.Test
             }
         }
 
-        private void SendNewBlock(Block block) => _sendQueue.Add(() => _remoteSyncServer?.AddNewBlock(block, this));
+        private void SendNewBlock(Block block, UInt256 totalDifficulty) => _sendQueue.Add(() => _remoteSyncServer?.AddNewBlock(block, totalDifficulty, this));
 
         private void HintNewBlock(Hash256 blockHash, ulong number) => _sendQueue.Add(() => _remoteSyncServer?.HintBlock(blockHash, number, this));
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
@@ -11,6 +12,7 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Test.ChainSpecStyle;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Merge.Plugin.Test;
@@ -85,8 +87,10 @@ public class ChainSpecBasedSpecProviderTestsTheMerge
         };
 
         ChainSpecBasedSpecProvider provider = new(chainSpec);
-        Block block = Build.A.Block.WithNumber(1).WithTotalDifficulty(UInt256.Zero).TestObject;
-        BlockForRpc blockForRpc = new(block, false, provider);
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns((UInt256?)UInt256.One);
+        BlockForRpc blockForRpc = new BlockForRpcFactory(blockFinder).Create(block, false, provider);
 
         using (Assert.EnterMultipleScope())
         {

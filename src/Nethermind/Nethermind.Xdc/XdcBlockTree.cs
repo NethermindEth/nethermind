@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.State.Repositories;
@@ -74,7 +75,7 @@ internal class XdcBlockTree(
             return true;
 
         return header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            IsSameTdButPreferred(newBlock, headBlock);
+            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), headBlock, FindTotalDifficulty(headBlock));
     }
 
     protected override bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header)
@@ -83,7 +84,7 @@ internal class XdcBlockTree(
             return true;
 
         return header is XdcBlockHeader newBlock && BestSuggestedBody?.Header is XdcBlockHeader bestBlock &&
-            IsSameTdButPreferred(newBlock, bestBlock);
+            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), bestBlock, FindTotalDifficulty(bestBlock));
     }
 
     public override bool IsBetterThanHead(BlockHeader? header)
@@ -92,15 +93,16 @@ internal class XdcBlockTree(
         // (every proposal at a height ties on TD) and would let an arbitrary hash ordering override
         // the round-based tie-break below. Decide equal-TD ties between two XDC headers here first.
         if (header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            newBlock.TotalDifficulty == headBlock.TotalDifficulty)
-            return IsSameTdButPreferred(newBlock, headBlock);
+            FindTotalDifficulty(newBlock) is var newTotalDifficulty && FindTotalDifficulty(headBlock) is var headTotalDifficulty &&
+            newTotalDifficulty == headTotalDifficulty)
+            return IsSameTdButPreferred(newBlock, newTotalDifficulty, headBlock, headTotalDifficulty);
 
         return base.IsBetterThanHead(header);
     }
 
-    internal static bool IsSameTdButPreferred(XdcBlockHeader newHeader, XdcBlockHeader oldHeader)
+    internal static bool IsSameTdButPreferred(XdcBlockHeader newHeader, UInt256? newTotalDifficulty, XdcBlockHeader oldHeader, UInt256? oldTotalDifficulty)
     {
-        if (newHeader.TotalDifficulty != oldHeader.TotalDifficulty)
+        if (newTotalDifficulty != oldTotalDifficulty)
             return false;
 
         ulong? newRound = newHeader.ExtraConsensusData?.BlockRound;

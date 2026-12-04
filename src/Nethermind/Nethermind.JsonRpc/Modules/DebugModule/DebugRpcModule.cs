@@ -1785,11 +1785,6 @@ public class DebugRpcModule(
                 error = GetRlpDecodingFailureResult<TResult>("rlp: too few elements for types.extblock", redactDecodingDiagnostic);
                 return null;
             }
-
-            if (block.TotalDifficulty is null)
-            {
-                block.Header.TotalDifficulty = 1;
-            }
         }
         catch (RlpReaderException exception)
         {

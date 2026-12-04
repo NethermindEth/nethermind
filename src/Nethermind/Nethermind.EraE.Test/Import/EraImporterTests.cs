@@ -21,6 +21,7 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Caching;
 using Nethermind.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
@@ -283,15 +284,18 @@ public class EraImporterTests
 
         await using IContainer targetCtx = EraETestModule.BuildContainerBuilder()
             .AddSingleton<IBlockTree>(targetTree)
+            .AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true })
             .Build();
 
         await targetCtx.Resolve<IEraImporter>().Import(exportPath, 0, ulong.MaxValue, null);
 
         for (ulong i = 1; i < chainLength; i++)
         {
-            Block? imported = targetTree.FindBlock(i, BlockTreeLookupOptions.None);
-            Assert.That(imported, Is.Not.Null, $"block {i} should exist");
-            Assert.That(imported!.TotalDifficulty, Is.Not.Null, $"block {i} should have TotalDifficulty after import");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(targetTree.FindBlock(i, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should exist");
+                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.Not.Null.And.Not.EqualTo(UInt256.Zero), $"block {i} should have TotalDifficulty after import");
+            }
         }
     }
 
@@ -393,11 +397,7 @@ public class EraImporterTests
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(targetTree.FindHeader(parent.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.TotalDifficulty, Is.Null);
-                Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
-            }
+            Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)
@@ -500,30 +500,6 @@ public class EraImporterTests
                 Throws.TypeOf<EraVerificationException>());
             Assert.That(MainChainHashes(targetTree, chainLength), Is.EqualTo(mainBefore));
             AssertNoArchiveBodies(targetTree, sourceTree, chainLength);
-        }
-    }
-
-    [Test]
-    public async Task Import_PreMergeArchiveWithForeignTotalDifficulty_KeepsLocalTotalDifficulty()
-    {
-        const int chainLength = 32;
-        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv(chainLength);
-        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
-        await using IContainer targetCtx = CreateHeaderSyncTarget(sourceTree, static (_, block) =>
-        {
-            block.Header.TotalDifficulty += 1000;
-            return block;
-        });
-        IBlockTree targetTree = targetCtx.Resolve<IBlockTree>();
-        InsertArchiveHeaders(targetTree, sourceTree, 1, chainLength, BlockTreeInsertHeaderOptions.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(
-                () => targetCtx.Resolve<IEraImporter>().Import(sourceCtx.ResolveTempDirPath(), 0, ulong.MaxValue, null),
-                Throws.TypeOf<EraVerificationException>());
-            for (ulong i = 1; i < chainLength; i++)
-                Assert.That(targetTree.FindLevel(i)!.BlockInfos[0].TotalDifficulty, Is.EqualTo(sourceTree.FindHeader(i, BlockTreeLookupOptions.None)!.TotalDifficulty), $"total difficulty {i}");
         }
     }
 
@@ -813,10 +789,10 @@ public class EraImporterTests
             return (block is null ? null : rewrite(number, block), receipts);
         }
 
-        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
         {
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
-            return (block is null ? null : rewrite(number, block), body, receipts);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
+            return (block is null ? null : rewrite(number, block), body, receipts, totalDifficulty);
         }
     }
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Facade.Eth;
@@ -8,6 +9,7 @@ using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Facade.Test.Eth;
@@ -29,8 +31,8 @@ public class BlockForRpcTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(decoded.EncodedSize, Is.Not.Null);
-            Assert.That(new BlockForRpc(decoded, false, MainnetSpecProvider.Instance).Size, Is.EqualTo(decoder.GetLength(block, RlpBehaviors.None)));
-            Assert.That(new BlockForRpc(block, false, MainnetSpecProvider.Instance).Size, Is.EqualTo(decoded.EncodedSize));
+            Assert.That(new BlockForRpc(decoded, null, false, MainnetSpecProvider.Instance).Size, Is.EqualTo(decoder.GetLength(block, RlpBehaviors.None)));
+            Assert.That(new BlockForRpc(block, null, false, MainnetSpecProvider.Instance).Size, Is.EqualTo(decoded.EncodedSize));
         }
     }
 
@@ -43,7 +45,7 @@ public class BlockForRpcTests
         int expected = new BlockDecoder().GetLength(block, RlpBehaviors.None);
         Assert.That(block.EncodedSize, Is.Null, "precondition: a block that was not decoded has no recorded size");
 
-        BlockForRpc rpc = new(block, false, MainnetSpecProvider.Instance);
+        BlockForRpc rpc = new(block, null, false, MainnetSpecProvider.Instance);
 
         using (Assert.EnterMultipleScope())
         {
@@ -58,7 +60,7 @@ public class BlockForRpcTests
         const int recordedSize = 12_345;
         Block block = Build.A.Block.WithNumber(1).WithEncodedSize(recordedSize).TestObject;
 
-        Assert.That(new BlockForRpc(block, false, MainnetSpecProvider.Instance).Size, Is.EqualTo(recordedSize));
+        Assert.That(new BlockForRpc(block, null, false, MainnetSpecProvider.Instance).Size, Is.EqualTo(recordedSize));
     }
 
     [Test]
@@ -71,9 +73,11 @@ public class BlockForRpcTests
             specProvider.UpdateMergeTransitionInfo(10);
         }
 
-        Block block = Build.A.Block.WithNumber(1).WithDifficulty(preMergeBlock ? 17UL : 0UL).WithTotalDifficulty(17L).TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithDifficulty(preMergeBlock ? 17UL : 0UL).TestObject;
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns((UInt256?)17);
         bool chainNeverMerges = !hasTerminalTotalDifficulty && !hasMergeBlock;
 
-        Assert.That(new BlockForRpc(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
+        Assert.That(new BlockForRpcFactory(blockFinder).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
     }
 }

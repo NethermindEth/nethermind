@@ -18,7 +18,7 @@ public class TotalDifficultyStrategyTests
 
         List<(BlockHeader Header, UInt256 ExpectedTotalDifficulty)> headers =
         [
-            (Build.A.BlockHeader.WithDifficulty(10).WithTotalDifficulty(39).TestObject, 39),
+            (Build.A.BlockHeader.WithDifficulty(10).TestObject, 39),
             (Build.A.BlockHeader.WithDifficulty(8).TestObject, 29),
             (Build.A.BlockHeader.WithDifficulty(5).TestObject, 21),
             (Build.A.BlockHeader.WithDifficulty(12).TestObject, 16),
@@ -26,17 +26,11 @@ public class TotalDifficultyStrategyTests
             (Build.A.BlockHeader.WithDifficulty(1).TestObject, 1),
         ];
 
+        UInt256 totalDifficulty = headers[0].ExpectedTotalDifficulty;
         for (int i = 0; i < headers.Count - 1; i++)
         {
-            BlockHeader header = headers[i].Header;
-            BlockHeader parent = headers[i + 1].Header;
-
-            parent.TotalDifficulty = strategy.ParentTotalDifficulty(header);
-        }
-
-        foreach ((BlockHeader? header, UInt256 expectedTotalDifficulty) in headers)
-        {
-            Assert.That(header.TotalDifficulty, Is.EqualTo(expectedTotalDifficulty));
+            totalDifficulty = strategy.ParentTotalDifficulty(headers[i].Header, totalDifficulty);
+            Assert.That(totalDifficulty, Is.EqualTo(headers[i + 1].ExpectedTotalDifficulty));
         }
     }
 
@@ -45,13 +39,13 @@ public class TotalDifficultyStrategyTests
     {
         ITotalDifficultyStrategy strategy = new ZeroTotalDifficultyStrategy();
 
-        BlockHeader withNonZeroDiff = Build.A.BlockHeader.WithDifficulty(1126457).WithTotalDifficulty(0).TestObject;
-        BlockHeader withZeroDiff = Build.A.BlockHeader.WithDifficulty(0).WithTotalDifficulty(100).TestObject;
+        BlockHeader withNonZeroDiff = Build.A.BlockHeader.WithDifficulty(1126457).TestObject;
+        BlockHeader withZeroDiff = Build.A.BlockHeader.WithDifficulty(0).TestObject;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(strategy.ParentTotalDifficulty(withNonZeroDiff), Is.EqualTo(UInt256.Zero));
-            Assert.That(strategy.ParentTotalDifficulty(withZeroDiff), Is.EqualTo(UInt256.Zero));
+            Assert.That(strategy.ParentTotalDifficulty(withNonZeroDiff, 1126457), Is.EqualTo(UInt256.Zero));
+            Assert.That(strategy.ParentTotalDifficulty(withZeroDiff, 0), Is.EqualTo(UInt256.Zero));
         }
     }
 
@@ -66,7 +60,7 @@ public class TotalDifficultyStrategyTests
 
         List<(BlockHeader Header, UInt256 ExpectedTotalDifficulty)> headers =
         [
-            (Build.A.BlockHeader.WithNumber(5).WithDifficulty(0).WithTotalDifficulty(0).TestObject, 0),
+            (Build.A.BlockHeader.WithNumber(5).WithDifficulty(0).TestObject, 0),
             (Build.A.BlockHeader.WithNumber(4).WithDifficulty(0).TestObject, 0),
             (Build.A.BlockHeader.WithNumber(3).WithDifficulty(5).TestObject, 21),
             (Build.A.BlockHeader.WithNumber(2).WithDifficulty(12).TestObject, 16),
@@ -74,17 +68,11 @@ public class TotalDifficultyStrategyTests
             (Build.A.BlockHeader.WithNumber(0).WithDifficulty(1).TestObject, 1),
         ];
 
+        UInt256 totalDifficulty = headers[0].ExpectedTotalDifficulty;
         for (int i = 0; i < headers.Count - 1; i++)
         {
-            BlockHeader header = headers[i].Header;
-            BlockHeader parent = headers[i + 1].Header;
-
-            parent.TotalDifficulty = strategy.ParentTotalDifficulty(header);
-        }
-
-        foreach ((BlockHeader? header, UInt256 expectedTotalDifficulty) in headers)
-        {
-            Assert.That(header.TotalDifficulty, Is.EqualTo(expectedTotalDifficulty));
+            totalDifficulty = strategy.ParentTotalDifficulty(headers[i].Header, totalDifficulty);
+            Assert.That(totalDifficulty, Is.EqualTo(headers[i + 1].ExpectedTotalDifficulty));
         }
     }
 }

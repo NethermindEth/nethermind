@@ -143,7 +143,6 @@ public class XdcBlockHeader(
         header.MixHash = MixHash;
         header.Nonce = Nonce;
         header.TxRoot = TxRoot;
-        header.TotalDifficulty = TotalDifficulty;
         header.ReceiptsRoot = ReceiptsRoot;
         header.BaseFeePerGas = BaseFeePerGas;
         header.WithdrawalsRoot = WithdrawalsRoot;
@@ -176,7 +175,6 @@ public class XdcBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             TxRoot = src.TxRoot,
-            TotalDifficulty = src.TotalDifficulty,
             ReceiptsRoot = src.ReceiptsRoot,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,

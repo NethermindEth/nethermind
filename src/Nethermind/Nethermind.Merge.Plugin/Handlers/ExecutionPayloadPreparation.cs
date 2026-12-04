@@ -10,7 +10,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.State.Proofs;
 using ValidationResult = Nethermind.Merge.Plugin.Data.ValidationResult;
@@ -74,7 +73,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
         }
     }
 
-    public Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public Result<Block> TryGetBlock()
     {
         using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
         Result<Transaction[]> transactions = _payload.TryGetTransactions();
@@ -94,7 +93,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
             _txRootWork?.Dispose();
         }
 
-        return _payload.TryGetBlock(totalDifficulty);
+        return _payload.TryGetBlock();
     }
 
     /// <summary>Transfers sender recovery to the handler so it can continue after preparation is disposed.</summary>

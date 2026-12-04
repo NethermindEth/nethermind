@@ -38,10 +38,10 @@ public class ExecutionPayloadTests
     {
         public bool Converted { get; private set; }
 
-        public override Result<Block> TryGetBlock(Nethermind.Int256.UInt256? totalDifficulty = null)
+        public override Result<Block> TryGetBlock()
         {
             Converted = true;
-            return base.TryGetBlock(totalDifficulty);
+            return base.TryGetBlock();
         }
     }
 

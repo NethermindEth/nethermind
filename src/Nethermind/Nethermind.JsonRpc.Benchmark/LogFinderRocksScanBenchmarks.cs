@@ -69,7 +69,7 @@ public class LogFinderRocksScanBenchmarks
         builder.HeaderStore.BulkInsert(headers);
         foreach (BlockHeader header in headers)
         {
-            builder.ChainLevelInfoRepository.PersistLevel(header.Number, new ChainLevelInfo(true, new BlockInfo(header.Hash!, header.TotalDifficulty ?? 0) { WasProcessed = true }));
+            builder.ChainLevelInfoRepository.PersistLevel(header.Number, new ChainLevelInfo(true, new BlockInfo(header.Hash!, 0) { WasProcessed = true }));
         }
 
         _headersDb.Flush();

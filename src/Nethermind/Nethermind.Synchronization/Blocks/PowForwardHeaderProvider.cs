@@ -492,7 +492,7 @@ public class PowForwardHeaderProvider(
     /// <summary>Whether the seal validator needs a range hint to validate <paramref name="header"/>.</summary>
     protected virtual bool NeedsSealHint(BlockHeader header) => true;
 
-    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > (blockTree.BestSuggestedHeader?.TotalDifficulty ?? UInt256.Zero);
+    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > ((blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero);
 
     /// <summary>Returns the maximum number of headers to request from the selected peer. Values of one or less disable forward requests.</summary>
     /// <param name="peer">The peer selected for the forward-header request.</param>

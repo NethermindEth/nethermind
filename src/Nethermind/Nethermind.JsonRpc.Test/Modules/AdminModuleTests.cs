@@ -21,6 +21,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.JsonRpc.Modules.Subscribe;
@@ -165,7 +166,7 @@ public class AdminModuleTests
             Assert.That(nodeInfo.Ports.Listener, Is.EqualTo(_networkConfig.P2PPort), "listener port comes from network config");
 
             Assert.That(nodeInfo.Protocols, Has.Count.EqualTo(1), "only the eth protocol is registered in this test setup");
-            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(_blockTree.Head?.TotalDifficulty ?? 0), "difficulty mirrors the head total difficulty");
+            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(_blockTree.GetTotalDifficulty(_blockTree.Head!.Header)), "difficulty mirrors the head total difficulty");
             Assert.That(nodeInfo.Protocols["eth"].HeadHash, Is.EqualTo(_blockTree.HeadHash), "head hash mirrors the block tree head");
             Assert.That(nodeInfo.Protocols["eth"].GenesisHash, Is.EqualTo(_blockTree.GenesisHash), "genesis hash mirrors the block tree genesis");
             Assert.That(nodeInfo.Protocols["eth"].NetworkId, Is.EqualTo(_blockTree.NetworkId), "network id mirrors the block tree network id");
@@ -1020,17 +1021,18 @@ public class AdminModuleTests
     [Test]
     public async Task AdminNodeInfo_PairsTheHeadHashWithItsTotalDifficulty()
     {
-        Block head = Build.A.Block.WithNumber(7).WithDifficulty(5).WithTotalDifficulty(42L).TestObject;
+        Block head = Build.A.Block.WithNumber(7).WithDifficulty(5).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.Head.Returns(head);
         blockTree.HeadHash.Returns(TestItem.KeccakA);
+        blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == head.Hash)).Returns((UInt256?)42);
 
         NodeInfo nodeInfo = (await BuildAdminRpcModuleWith(blockTree: blockTree).admin_nodeInfo()).Data;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(nodeInfo.Protocols["eth"].HeadHash, Is.EqualTo(head.Hash), "the hash of the head read");
-            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(head.TotalDifficulty), "that head's total difficulty");
+            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo((UInt256)42), "that head's total difficulty");
         }
     }
 

@@ -8,17 +8,17 @@ namespace Nethermind.Synchronization;
 
 public interface ITotalDifficultyStrategy
 {
-    UInt256 ParentTotalDifficulty(BlockHeader header);
+    UInt256 ParentTotalDifficulty(BlockHeader header, UInt256 totalDifficulty);
 }
 
 public sealed class CumulativeTotalDifficultyStrategy : ITotalDifficultyStrategy
 {
-    public UInt256 ParentTotalDifficulty(BlockHeader header) => (header.TotalDifficulty ?? 0) - header.Difficulty;
+    public UInt256 ParentTotalDifficulty(BlockHeader header, UInt256 totalDifficulty) => totalDifficulty - header.Difficulty;
 }
 
 public sealed class ZeroTotalDifficultyStrategy : ITotalDifficultyStrategy
 {
-    public UInt256 ParentTotalDifficulty(BlockHeader header) => UInt256.Zero;
+    public UInt256 ParentTotalDifficulty(BlockHeader header, UInt256 totalDifficulty) => UInt256.Zero;
 }
 
 public sealed class FixedTotalDifficultyStrategy(
@@ -27,7 +27,7 @@ public sealed class FixedTotalDifficultyStrategy(
     UInt256 toTotalDifficulty
 ) : ITotalDifficultyStrategy
 {
-    public UInt256 ParentTotalDifficulty(BlockHeader header) => header.Number > 0 && header.Number - 1 == fixesBlockNumber
+    public UInt256 ParentTotalDifficulty(BlockHeader header, UInt256 totalDifficulty) => header.Number > 0 && header.Number - 1 == fixesBlockNumber
             ? toTotalDifficulty
-            : strategy.ParentTotalDifficulty(header);
+            : strategy.ParentTotalDifficulty(header, totalDifficulty);
 }

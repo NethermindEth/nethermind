@@ -125,10 +125,8 @@ namespace Nethermind.Merge.Plugin.Synchronization
                 return;
             }
 
-            blockHeader.TotalDifficulty ??= _poSSwitcher.FinalTotalDifficulty;
-
             // BeaconHeaderSync starts from the parent of the pivot, so insert the pivot here.
-            _blockTree.Insert(blockHeader,
+            _blockTree.Insert(blockHeader, _blockTree.GetTotalDifficulty(blockHeader) ?? _poSSwitcher.FinalTotalDifficulty,
                 BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
             if (_blockTree.LowestInsertedBeaconHeader?.Hash != blockHeader.Hash)
             {

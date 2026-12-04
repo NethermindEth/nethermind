@@ -2,18 +2,23 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Text.Json;
+using Nethermind.Blockchain.Find;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Core;
 using Nethermind.LightClient.Rpc;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using NSubstitute;
 using RpcTransport = Nethermind.JsonRpc.Modules.RpcEndpoint;
 
 namespace Nethermind.LightClient.Test;
 
 internal static class RpcTestExtensions
 {
+    internal static IBlockForRpcFactory TestBlockForRpcFactory { get; } = new BlockForRpcFactory(Substitute.For<IBlockFinder>());
+
     internal static async Task<object> InvokeAsync(this RpcBackend rpc, string method, JsonElement parameters, CancellationToken token)
     {
         using RpcService service = new(rpc, NullLogManager.Instance);

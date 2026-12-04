@@ -251,13 +251,15 @@ public class BeaconHeadersSyncTests
 
         // move best pointers forward as proxy for chain merge
         Block highestBlock = syncedBlockTree.FindBlock(700, BlockTreeLookupOptions.None)!;
-        blockTree.Insert(highestBlock, BlockTreeInsertBlockOptions.SaveHeader);
+        blockTree.Insert(highestBlock);
+        blockTree.Insert(highestBlock.Header, syncedBlockTree.GetTotalDifficulty(highestBlock.Header));
 
         pivot.EnsurePivot(syncedBlockTree.FindHeader(900, BlockTreeLookupOptions.None));
         await BuildAndProcessHeaderSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 700UL, 701UL);
 
         highestBlock = syncedBlockTree.FindBlock(900, BlockTreeLookupOptions.None)!;
-        blockTree.Insert(highestBlock, BlockTreeInsertBlockOptions.SaveHeader);
+        blockTree.Insert(highestBlock);
+        blockTree.Insert(highestBlock.Header, syncedBlockTree.GetTotalDifficulty(highestBlock.Header));
         pivot.EnsurePivot(syncedBlockTree.FindHeader(999, BlockTreeLookupOptions.None));
         await BuildAndProcessHeaderSyncBatches(ctx, blockTree, syncedBlockTree, pivot, 900UL, 901UL);
     }
@@ -713,7 +715,7 @@ public class BeaconHeadersSyncTests
             FastSync = true,
             PivotNumber = pivot.Number,
             PivotHash = pivot.Hash!.ToString(),
-            PivotTotalDifficulty = pivot.TotalDifficulty.ToString()!,
+            PivotTotalDifficulty = remote.GetTotalDifficulty(pivot).ToString()!,
             FastHeadersMemoryBudget = 1
         };
         BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(syncConfig);
@@ -771,10 +773,10 @@ public class BeaconHeadersSyncTests
             FastSync = true,
             PivotNumber = syncPivot.Number,
             PivotHash = syncPivot.Hash!.ToString(),
-            PivotTotalDifficulty = syncPivot.TotalDifficulty.ToString()!
+            PivotTotalDifficulty = ctx.RemoteBlockTree.GetTotalDifficulty(syncPivot).ToString()!
         };
         ctx.BlockTree.SyncPivot = (syncPivot.Number, syncPivot.Hash!);
-        Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(ctx.BlockTree.Insert(syncPivot, ctx.RemoteBlockTree.GetTotalDifficulty(syncPivot)), Is.EqualTo(AddBlockResult.Added));
         ctx.BeaconPivot = PreparePivot(beaconPivotNumber, ctx.SyncConfig, ctx.BlockTree,
             ctx.RemoteBlockTree.FindHeader(beaconPivotNumber, BlockTreeLookupOptions.None));
         return ctx;

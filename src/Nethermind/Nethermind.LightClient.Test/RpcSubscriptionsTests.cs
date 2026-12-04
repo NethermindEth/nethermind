@@ -405,7 +405,7 @@ public class RpcSubscriptionsTests
 
         if (logs) AssertLog(await socket.Next(), next.Hash!, false);
         JsonElement head = (await socket.Next()).GetProperty("params").GetProperty("result");
-        JsonElement block = BoundedJson.ToElement(new BlockForRpc(next, false, MainnetSpecProvider.Instance));
+        JsonElement block = BoundedJson.ToElement(new BlockForRpc(next, null, false, MainnetSpecProvider.Instance));
         Dictionary<string, string> expected = block.EnumerateObject()
             .Where(property => property.Name is not ("transactions" or "uncles" or "withdrawals" or "size" or "totalDifficulty"))
             .ToDictionary(property => property.Name, property => property.Value.GetRawText());
@@ -422,7 +422,7 @@ public class RpcSubscriptionsTests
     public async Task Subscription_logs_have_capacity_reserved_from_external_admission([Values] bool cancel)
     {
         using Source source = new();
-        using RpcBackend rpc = new(source, () => Harness.Head(source.Current), 1, specProvider: MainnetSpecProvider.Instance);
+        using RpcBackend rpc = new(source, () => Harness.Head(source.Current), 1, specProvider: MainnetSpecProvider.Instance, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         await using ExecutionLoad load = new();
         await load.Entered;
         JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { source.Current.Hash!.ToString(), false });
@@ -1413,7 +1413,7 @@ public class RpcSubscriptionsTests
         internal Harness(TimeProvider? clock = null, Func<CancellationToken, Task<VerifiedHead>>? waitForLatest = null, LightClientMetrics? metrics = null)
         {
             _rpc = new(Source, () => Head(Source.Current), 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => Head(Source.Current),
-                isLatestHeadFresh: _ => Source.LatestFresh, waitForLatestHead: waitForLatest);
+                isLatestHeadFresh: _ => Source.LatestFresh, waitForLatestHead: waitForLatest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
             _service = new(_rpc, Nethermind.Logging.NullLogManager.Instance);
             Nethermind.JsonRpc.IJsonRpcProcessor processor = _service.CreateProcessor(new RpcServiceDiagnostics(_service.Service, NullLogger.Instance, metrics));
             Subscriptions = new(Source, _rpc, processor, NullLogger.Instance, clock);
@@ -1483,7 +1483,7 @@ public class RpcSubscriptionsTests
         {
             _source = new() { BlockGate = _release };
             _rpc = new(_source, () => Harness.Head(_source.Current), 1, specProvider: MainnetSpecProvider.Instance,
-                getLatestHead: () => Harness.Head(_source.Current));
+                getLatestHead: () => Harness.Head(_source.Current), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
             JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { _source.Current.Hash!.ToString(), false });
             _requests = Enumerable.Range(0, 4).Select(_ => _rpc.InvokeAsync("eth_getBlockByHash", parameters, CancellationToken.None)).ToArray();
         }

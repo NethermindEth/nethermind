@@ -161,7 +161,6 @@ public class BlockHeaderTests
             MixHash = TestItem.KeccakB,
             Nonce = 1,
             Hash = TestItem.KeccakB,
-            TotalDifficulty = UInt256.One,
             BaseFeePerGas = 2,
             WithdrawalsRoot = TestItem.KeccakB,
             BlockAccessListHash = TestItem.KeccakB,

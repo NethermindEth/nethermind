@@ -29,23 +29,23 @@ public class BlockForRpcWireFormatTests
     {
         foreach ((string name, Block block) in BlockShapes())
         {
-            yield return new TestCaseData($"{name}-full", new BlockForRpc(block, includeFullTransactionData: true, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, full");
-            yield return new TestCaseData($"{name}-hashes", new BlockForRpc(block, includeFullTransactionData: false, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, hashes");
+            yield return new TestCaseData($"{name}-full", new BlockForRpc(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, full");
+            yield return new TestCaseData($"{name}-hashes", new BlockForRpc(block, null, includeFullTransactionData: false, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, hashes");
         }
 
         Block cancun = BlockShapes().First().Block;
-        yield return new TestCaseData("cancun-skip", new BlockForRpc(cancun, includeFullTransactionData: true, MainnetSpecProvider.Instance, skipTxs: true)).SetArgDisplayNames("cancun, no transactions field");
-        yield return new TestCaseData("simulate-full", new SimulateBlockResult<SimulateCallResult>(cancun, includeFullTransactionData: true, MainnetSpecProvider.Instance) { Calls = [] })
+        yield return new TestCaseData("cancun-skip", new BlockForRpc(cancun, null, includeFullTransactionData: true, MainnetSpecProvider.Instance, skipTxs: true)).SetArgDisplayNames("cancun, no transactions field");
+        yield return new TestCaseData("simulate-full", new SimulateBlockResult<SimulateCallResult>(cancun, null, includeFullTransactionData: true, MainnetSpecProvider.Instance) { Calls = [] })
             .SetArgDisplayNames("eth_simulateV1, full");
-        yield return new TestCaseData("simulate-hashes", new SimulateBlockResult<SimulateCallResult>(cancun, includeFullTransactionData: false, MainnetSpecProvider.Instance) { Calls = [] })
+        yield return new TestCaseData("simulate-hashes", new SimulateBlockResult<SimulateCallResult>(cancun, null, includeFullTransactionData: false, MainnetSpecProvider.Instance) { Calls = [] })
             .SetArgDisplayNames("eth_simulateV1, hashes");
 
         AuRaBlockHeader aura = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).TestObject);
         aura.AuRaStep = 42;
         aura.AuRaSignature = [7, 8, 9];
         Block auraBlock = new(aura, cancun.Body);
-        yield return new TestCaseData("aura-full", new AuRaBlockForRpc(auraBlock, includeFullTransactionData: true, MainnetSpecProvider.Instance)).SetArgDisplayNames("AuRa, full");
-        yield return new TestCaseData("aura-hashes", new AuRaBlockForRpc(auraBlock, includeFullTransactionData: false, MainnetSpecProvider.Instance)).SetArgDisplayNames("AuRa, hashes");
+        yield return new TestCaseData("aura-full", new AuRaBlockForRpc(auraBlock, null, includeFullTransactionData: true, MainnetSpecProvider.Instance)).SetArgDisplayNames("AuRa, full");
+        yield return new TestCaseData("aura-hashes", new AuRaBlockForRpc(auraBlock, null, includeFullTransactionData: false, MainnetSpecProvider.Instance)).SetArgDisplayNames("AuRa, hashes");
     }
 
     [TestCaseSource(nameof(Blocks))]
@@ -76,7 +76,7 @@ public class BlockForRpcWireFormatTests
         yield return ("cancun", Build.A.Block.WithNumber(25_000_000).WithTimestamp(1_700_000_000).WithBaseFeePerGas(7).WithTransactions(AllTypes())
             .WithWithdrawals(Build.A.Withdrawal.WithIndex(1).WithValidatorIndex(2).WithRecipient(TestItem.AddressB).WithAmount(3).TestObject)
             .WithBlobGasUsed(131072).WithExcessBlobGas(0).WithParentBeaconBlockRoot(TestItem.KeccakE).TestObject);
-        yield return ("pre-merge", Build.A.Block.WithNumber(1).WithDifficulty(17).WithTotalDifficulty(17L).WithUncles(Build.A.BlockHeader.TestObject).TestObject);
+        yield return ("pre-merge", Build.A.Block.WithNumber(1).WithDifficulty(17).WithUncles(Build.A.BlockHeader.TestObject).TestObject);
         yield return ("empty", Build.A.Block.WithNumber(2).WithTransactions([]).WithWithdrawals([]).TestObject);
     }
 }

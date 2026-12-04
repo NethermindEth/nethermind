@@ -430,13 +430,11 @@ public partial class BlockTree
         Block? headBlock = FindBlock(headHash, BlockTreeLookupOptions.None) ?? throw new InvalidOperationException(
                 "An attempt to set a head block that has not been stored in the DB.");
         ChainLevelInfo? level = LoadLevel(headBlock.Number);
-        int? index = level?.FindIndex(headHash);
-        if (!index.HasValue)
+        if (level?.FindIndex(headHash) is null)
         {
             throw new InvalidDataException("Head block data missing from chain info");
         }
 
-        headBlock.Header.TotalDifficulty = level.BlockInfos[index.Value].TotalDifficulty;
         Head = headBlock;
     }
 

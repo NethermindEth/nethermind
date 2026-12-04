@@ -60,8 +60,8 @@ public class GeneratedJsonWriterTests
         yield return new TestCaseData(new BlockForRpc()).SetArgDisplayNames("block, all default");
         foreach ((string name, Block block) in Blocks())
         {
-            yield return new TestCaseData(new BlockForRpc(block, includeFullTransactionData: true, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, full");
-            yield return new TestCaseData(new BlockForRpc(block, includeFullTransactionData: false, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, hashes");
+            yield return new TestCaseData(new BlockForRpc(block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, full");
+            yield return new TestCaseData(new BlockForRpc(block, null, includeFullTransactionData: false, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, hashes");
         }
 
         yield return new TestCaseData(new FilterLog(3, 25_000_000, 1_700_000_000, TestItem.KeccakA, 2, TestItem.KeccakB, TestItem.AddressA, [1, 2, 3], [TestItem.KeccakC, TestItem.KeccakD], removed: true))
@@ -165,7 +165,7 @@ public class GeneratedJsonWriterTests
     {
         // A writer cannot join the enclosing operation's reference resolver, so a repeated block must still become a $ref.
         JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions) { ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.Preserve };
-        BlockForRpc block = new(Blocks().First().Block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        BlockForRpc block = new(Blocks().First().Block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
         object[] value = [block, block];
 
         byte[] json = Serialize(value, typeof(object[]), options);
@@ -215,7 +215,7 @@ public class GeneratedJsonWriterTests
 
         object value = log
             ? new FilterLog(3, 25_000_000, 1_700_000_000, TestItem.KeccakA, 2, TestItem.KeccakB, TestItem.AddressA, [1], [TestItem.KeccakC], removed: true)
-            : new BlockForRpc(Blocks().First().Block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+            : new BlockForRpc(Blocks().First().Block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
         Type type = value.GetType();
         JsonSerializerOptions fallback = GeneratedJsonWriters.CreateMetadataOptions(options);
         Assert.That(fallback.GetTypeInfo(type).Converter, Is.Not.InstanceOf<IGeneratedJsonWriter>());
@@ -282,7 +282,7 @@ public class GeneratedJsonWriterTests
         {
             foreach (bool full in new[] { false, true })
             {
-                BlockForRpc block = new(source, full, MainnetSpecProvider.Instance);
+                BlockForRpc block = new(source, null, full, MainnetSpecProvider.Instance);
                 Assert.That(() => Serialize(block, typeof(BlockForRpc), options), Throws.InstanceOf<JsonException>(), full ? "full" : "hashes");
             }
 
@@ -314,7 +314,7 @@ public class GeneratedJsonWriterTests
         ];
         // STJ keeps metadata, converters included, only for read-only options.
         foreach (JsonSerializerOptions options in all) options.MakeReadOnly();
-        BlockForRpc block = new(Blocks().First().Block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        BlockForRpc block = new(Blocks().First().Block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
         Dictionary<JsonSerializerOptions, (System.Text.Json.Serialization.JsonConverter Block, System.Text.Json.Serialization.JsonConverter Transactions, object? State, byte[] Json)> first = [with(ReferenceEqualityComparer.Instance)];
 
         for (int round = 0; round < 3; round++)
@@ -380,7 +380,7 @@ public class GeneratedJsonWriterTests
         JsonSerializerOptions other = new(bound) { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         other.MakeReadOnly();
         JsonSerializerOptions mutable = new(bound) { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
-        BlockForRpc block = new(Blocks().First().Block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        BlockForRpc block = new(Blocks().First().Block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
         TransactionForRpc transaction = block.Transactions!.Full![0];
 
         // The block writer STJ created for the bound options, and dispatch writers that bind to the first read-only options they serve.
@@ -434,7 +434,7 @@ public class GeneratedJsonWriterTests
     public void Naming_policy_is_applied_at_run_time()
     {
         JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions) { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
-        BlockForRpc value = new(Blocks().First().Block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        BlockForRpc value = new(Blocks().First().Block, null, includeFullTransactionData: true, MainnetSpecProvider.Instance);
 
         using (Assert.EnterMultipleScope())
         {
@@ -517,7 +517,7 @@ public class GeneratedJsonWriterTests
         yield return ("block, cancun", Build.A.Block.WithNumber(25_000_000).WithBaseFeePerGas(7).WithTransactions(transactions)
             .WithWithdrawals(Build.A.Withdrawal.WithIndex(1).WithValidatorIndex(2).WithRecipient(TestItem.AddressB).WithAmount(3).TestObject)
             .WithBlobGasUsed(131072).WithExcessBlobGas(0).WithParentBeaconBlockRoot(TestItem.KeccakE).TestObject);
-        yield return ("block, pre-merge", Build.A.Block.WithNumber(1).WithDifficulty(17).WithTotalDifficulty(17L).WithUncles(Build.A.BlockHeader.TestObject).TestObject);
+        yield return ("block, pre-merge", Build.A.Block.WithNumber(1).WithDifficulty(17).WithUncles(Build.A.BlockHeader.TestObject).TestObject);
         yield return ("block, empty", Build.A.Block.WithNumber(2).WithTransactions([]).WithWithdrawals([]).TestObject);
     }
 

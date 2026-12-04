@@ -50,7 +50,7 @@ public class EvmExecutorTests
         FakeSource source = new(code, contractBalance: 1_000_000_000) { BaseFee = (UInt256)(scenario == "execution-fee" ? 10 : 1) };
         SingleReleaseSpecProvider spec = new(new KeyedFrameSpec(), 1, 1);
         using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         ulong executionGas = scenario switch
         {
             "verify-gas-below" => 299_999,
@@ -167,7 +167,7 @@ public class EvmExecutorTests
         }
         SingleReleaseSpecProvider spec = new(Eip8141Prototype.Instance, 1, 1);
         using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         JsonElement submission = JsonSerializer.SerializeToElement(new[] { "0x" + Convert.ToHexString(encoded) });
         object result = await rpc.InvokeAsync("eth_sendRawTransaction", submission, CancellationToken.None);
@@ -226,7 +226,7 @@ public class EvmExecutorTests
         {
             using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
             using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head,
-                sendPolicy: new SendPolicyRelay(rulesPath, 1, NullLogManager.Instance));
+                sendPolicy: new SendPolicyRelay(rulesPath, 1, NullLogManager.Instance), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
             Transaction transaction = CreateFrameSubmission();
             source.BlockGasLimit = 30_000_000;
             byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
@@ -282,7 +282,7 @@ public class EvmExecutorTests
         byte[] encoded = MempoolTxDecoder.Instance.Encode(mempoolTransaction, RlpBehaviors.SkipTypedWrapping);
         JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { "0x" + Convert.ToHexString(encoded).ToLowerInvariant() });
         using EvmExecutor calls = new(source, specs, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, specs, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, specs, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         if (extra < 0)
         {
@@ -1645,7 +1645,7 @@ public class EvmExecutorTests
             ? new(101, baseHead.Number + 1, Keccak.Compute("advanced optimistic head"), Keccak.Compute("optimistic state"))
             : baseHead;
         using EvmExecutor call = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => finalized, 1, call, spec, () => latest);
+        using RpcBackend rpc = new(source, () => finalized, 1, call, spec, () => latest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         object payload = new
         {
             blockStateCalls = new object[]
@@ -1861,7 +1861,7 @@ public class EvmExecutorTests
         FakeSource source = new([0x00]);
         SingleReleaseSpecProvider spec = new(Istanbul.Instance, 1, 1);
         using EvmExecutor calls = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync("eth_createAccessList",
             JsonSerializer.SerializeToElement(new[] { new { to = Contract.ToString() } }), CancellationToken.None));
@@ -2029,7 +2029,7 @@ public class EvmExecutorTests
         {
             SingleReleaseSpecProvider spec = new(Shanghai.Instance, 1, 1);
             _calls = new(source, spec, NullLogManager.Instance);
-            Rpc = new(source, () => source.Head, 1, _calls, spec, () => source.Head);
+            Rpc = new(source, () => source.Head, 1, _calls, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         }
 
         internal RpcBackend Rpc { get; }

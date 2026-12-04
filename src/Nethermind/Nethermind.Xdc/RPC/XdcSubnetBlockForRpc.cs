@@ -4,6 +4,7 @@
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
+using Nethermind.Int256;
 
 namespace Nethermind.Xdc.RPC;
 
@@ -20,8 +21,8 @@ namespace Nethermind.Xdc.RPC;
 /// </remarks>
 public sealed class XdcSubnetBlockForRpc : BlockForRpc
 {
-    public XdcSubnetBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
-        : base(block, includeFullTransactionData, specProvider, skipTxs)
+    public XdcSubnetBlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
+        : base(block, totalDifficulty, includeFullTransactionData, specProvider, skipTxs)
     {
         XdcSubnetBlockHeader header = (XdcSubnetBlockHeader)block.Header;
         Validator = header.Validator ?? [];

@@ -54,7 +54,6 @@ public class MergeHeaderValidatorBenchmarks
             .WithGasUsed(18_000_000)
             .WithBaseFee(10_000_000_000)
             .WithTimestamp(1_700_000_000)
-            .WithTotalDifficulty(TerminalTotalDifficulty)
             .TestObject;
         _headers[0] = parent;
         for (int i = 1; i <= Headers; i++)
@@ -67,7 +66,6 @@ public class MergeHeaderValidatorBenchmarks
                 .WithGasUsed(parent.GasLimit / 2)
                 .WithBaseFee(BaseFeeCalculator.Calculate(parent, Paris.Instance))
                 .WithTimestamp(parent.Timestamp + 12)
-                .WithTotalDifficulty(TerminalTotalDifficulty)
                 .TestObject;
             _headers[i] = header;
             parent = header;
