@@ -109,7 +109,7 @@ public class ArkivTransactionProcessorTests
         // fails. The fixture's first create, re-sent by a fresh caller, under the number it was mined at and under the
         // highest, both far above the head the call reads.
         Block live = RabdiFixture.Blocks[0];
-        if (held) UseHoldingChain(live);
+        UseChainAt(live, hold: held);
         _chain.Execute(live, commit: true);
         Block mined = RabdiFixture.Blocks[RabdiFixture.EntityBlockIndexes.First()];
         Transaction create = mined.Transactions.First(IsEntityExecute);
@@ -219,6 +219,7 @@ public class ArkivTransactionProcessorTests
         [Values(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps, ExecutionOptions.CommitAndRestore)] ExecutionOptions options)
     {
         // eth_call uses BuildUp. eth_estimateGas uses CommitAndRestore.
+        UseChainAt(RabdiFixture.Blocks[0], hold: false);
         _chain.Execute(RabdiFixture.Blocks[0], commit: true);
         ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
         processor.SetBlockExecutionContext(CallHeader(RabdiFixture.Blocks[0].Header, overrideNumber));
@@ -274,7 +275,7 @@ public class ArkivTransactionProcessorTests
         [Values(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps, ExecutionOptions.CommitAndRestore)] ExecutionOptions options)
     {
         Block live = RabdiFixture.Blocks[0];
-        UseHoldingChain(live);
+        UseChainAt(live);
         _chain.Execute(live, commit: true);
 
         ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
@@ -318,7 +319,7 @@ public class ArkivTransactionProcessorTests
     public void A_call_at_a_true_historical_block_is_refused_when_the_tip_is_held(ExecutionOptions options)
     {
         Block live = RabdiFixture.Blocks[1];
-        UseHoldingChain(live);
+        UseChainAt(live);
         _chain.Execute(RabdiFixture.Blocks[0], commit: true);
         _chain.Execute(live, commit: true);
 
@@ -333,7 +334,7 @@ public class ArkivTransactionProcessorTests
     public void A_call_at_a_same_height_sibling_is_refused_when_the_tip_is_held(ExecutionOptions options)
     {
         Block live = RabdiFixture.Blocks[0];
-        UseHoldingChain(live);
+        UseChainAt(live);
         _chain.Execute(live, commit: true);
 
         TransactionResult result = CallAt(RabdiFixture.Sibling(live).Header, options);
@@ -347,7 +348,7 @@ public class ArkivTransactionProcessorTests
     public void A_stale_held_result_is_not_used_after_native_adoption(ExecutionOptions options)
     {
         Block live = RabdiFixture.Blocks[0];
-        UseHoldingChain(live);
+        UseChainAt(live);
         _chain.Execute(live, commit: true);
         ArkivNative.Adopt(_chain.Handle, live.Hash!.Bytes);
 
@@ -378,14 +379,18 @@ public class ArkivTransactionProcessorTests
 
     private static BlockHeader CallHeader(BlockHeader header, bool overrideNumber) => overrideNumber ? WithCallEnvironmentNumber(header) : header;
 
-    private IBlockTree UseHoldingChain(Block canonicalHead, int blockCount = 2)
+    /// <summary>
+    /// Reopens the chain over a block tree whose canonical head is <paramref name="canonicalHead"/>, holding each head
+    /// block until its child arrives unless <paramref name="hold"/> is false.
+    /// </summary>
+    private IBlockTree UseChainAt(Block canonicalHead, bool hold = true, int blockCount = 2)
     {
         _chain.Dispose();
         Dictionary<Hash256, Block> blocks = [];
         foreach (Block block in RabdiFixture.Blocks.Take(blockCount)) blocks[block.Hash!] = block;
         IBlockTree tree = RabdiFixture.BlockTreeOver(blocks);
         tree.Head.Returns(canonicalHead);
-        _chain = RabdiFixture.OpenChain(_directory, new MemDb(), tree, holdHeadBlock: true);
+        _chain = RabdiFixture.OpenChain(_directory, new MemDb(), tree, holdHeadBlock: hold);
         return tree;
     }
 
@@ -398,7 +403,7 @@ public class ArkivTransactionProcessorTests
         // the child's own and from a fresh account.
         (int child, Address owner) = RepeatedOwnerBlock();
         Block held = RabdiFixture.Blocks[child], next = RabdiFixture.Blocks[child + 1];
-        IBlockTree tree = UseHoldingChain(held, child + 2);
+        IBlockTree tree = UseChainAt(held, blockCount: child + 2);
         for (int i = 0; i <= child; i++) _chain.Execute(RabdiFixture.Blocks[i], commit: true);
 
         ulong? parentNonce = EntityNonceAt(held.Header, owner, options);
