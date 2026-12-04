@@ -42,17 +42,18 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// An Arkiv node composed as the Runner composes one: Nethermind's modules, the Merge plugin's and
-/// <see cref="ArkivPlugin"/>'s, every registration as in production, configured as the Rabdi preset is. It runs Arkiv's
-/// dev genesis (chain 1337), the chain arkiv-reth v1.0.0 and Nethermind ran side by side on 3 Dec 2026 (T3). Blocks
-/// are built by the registered producer and imported through <c>engine_newPayloadV4</c>, so a verdict here is the
-/// node's. What differs from a node is the test environment only: in-memory databases, no peers, nothing to sync.
+/// An Arkiv node for tests: Nethermind's modules, the Merge plugin's and <see cref="ArkivPlugin"/>'s, configured as the
+/// Rabdi preset is. It composes the production Arkiv validator, processor, producer and Merge Engine module within a
+/// test runner; the test substitutes synchronization services and can prepend a private source of candidates. It runs
+/// Arkiv's dev genesis (chain 1337), the chain arkiv-reth v1.0.0 and Nethermind ran side by side. Blocks are built by
+/// the registered producer and imported through <c>engine_newPayloadV4</c>. The databases are in memory, with no peers
+/// and nothing to sync.
 /// </summary>
 internal sealed class ArkivHost : IAsyncDisposable
 {
     public const ulong ChainId = 1337;
 
-    /// <summary>Block 0 of the dev genesis as both clients reported it in T3.</summary>
+    /// <summary>Block 0 of the dev genesis as both clients reported it.</summary>
     public static readonly Hash256 GenesisHash = new("0x72727bc333ceeb135a1a900971b5c08c97f13c007605435757bf3a271c065500");
 
     public static readonly Hash256 GenesisRoot = new("0x76df1e17273b963235561a9ca5032ec694c6a41d79e4c0f39c2d7dea25e5f876");

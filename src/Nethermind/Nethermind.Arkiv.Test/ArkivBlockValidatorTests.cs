@@ -162,7 +162,7 @@ public sealed class ArkivBlockValidatorTests
     }
 
     /// <summary>
-    /// H2: the protocol purge's gas limit is fixed at 1 000 000, below the calldata floor of a purge naming 800 keys,
+    /// The protocol purge's gas limit is fixed at 1 000 000, below the calldata floor of a purge naming 800 keys,
     /// and arkiv-reth v1.0.0 accepts such a block, the purge halting out of gas inside it.
     /// </summary>
     [Test]
@@ -178,7 +178,7 @@ public sealed class ArkivBlockValidatorTests
     }
 
     /// <summary>
-    /// H2's controls: below its calldata floor only the exact protocol purge is taken; every other call is refused, a
+    /// The controls for the purge above: below its calldata floor only the exact protocol purge is taken; every other call is refused, a
     /// user's purgeExpired call to the Arkiv address included.
     /// </summary>
     [TestCase("0xad9e3f1c", "0x4400000000000000000000000000000000000044", TestName = "purgeExpired from a user to the Arkiv address")]
@@ -198,8 +198,8 @@ public sealed class ArkivBlockValidatorTests
     }
 
     /// <summary>
-    /// XT2: a type-3 transaction with an empty list of blob versioned hashes, its destination and blob fee cap set.
-    /// arkiv-reth v1.0.0 accepts a block carrying one (T3); Nethermind's stock rule, which the pool keeps, refuses it.
+    /// A type-3 transaction with an empty list of blob versioned hashes, its destination and blob fee cap set.
+    /// arkiv-reth v1.0.0 accepts a block carrying one; Nethermind's stock rule, which the pool keeps, refuses it.
     /// </summary>
     [Test]
     public void Accepts_blob_transaction_without_blobs()
@@ -213,7 +213,7 @@ public sealed class ArkivBlockValidatorTests
         }
     }
 
-    /// <summary>XT2's controls: every other blob field check is the stock one.</summary>
+    /// <summary>The controls for the case above: every other blob field check is the stock one.</summary>
     [TestCase("no destination", TxErrorMessages.TxMissingTo)]
     [TestCase("no blob fee cap", null)]
     [TestCase("no blob list", null)]

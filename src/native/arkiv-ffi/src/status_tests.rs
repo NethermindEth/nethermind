@@ -150,8 +150,8 @@ fn with_raw_transactions(block: &Block, extra: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// M11: arkiv-reth cannot decode such a block either and refuses it as invalid, so it is [`Status::InvalidBlock`],
-/// which the host reports as an invalid block. [`Status::BadInput`] stays for the host's own mistakes.
+/// arkiv-reth cannot decode such a block either and refuses it as invalid, so it is [`Status::InvalidBlock`], which
+/// the host reports as an invalid block. [`Status::BadInput`] stays for the host's own mistakes.
 #[test]
 fn a_block_that_does_not_decode_is_invalid() {
     let handle = open();
@@ -191,8 +191,8 @@ fn a_block_that_does_not_decode_is_invalid() {
     assert_eq!(execute(handle, &rlp, &senders, 1).0, Status::BadInput as i32, "a closed handle");
 }
 
-/// L19: a candidate Arkiv refuses, or one over the block's remaining gas, is skipped ([`Status::InvalidBlock`]), as
-/// reth's payload builder skips them, and leaves no trace in the block.
+/// A candidate Arkiv refuses, or one over the block's remaining gas, is skipped ([`Status::InvalidBlock`]), as reth's
+/// payload builder skips them, and leaves no trace in the block.
 #[test]
 fn a_build_skips_refused_candidates_and_goes_on() {
     let handle = open();
@@ -283,8 +283,8 @@ fn with_seals_failing<T>(run: impl FnOnce() -> T) -> T {
     out
 }
 
-/// XT1: arkiv-reth's executor logs a seal that failed and goes on, so a block that executed transactions can come
-/// back with no sealed state. It is a local failure ([`Status::Internal`]): taking the header's root, as for a block
+/// arkiv-reth's executor logs a seal that failed and goes on, so a block that executed transactions can come back
+/// with no sealed state. It is a local failure ([`Status::Internal`]): taking the header's root, as for a block
 /// that charged nothing, would accept the block without its state, and holding it would let its adoption move the
 /// head without committing anything. Nothing is kept, and the block executes once the fault is gone.
 #[test]
@@ -319,7 +319,7 @@ fn a_block_whose_state_was_not_sealed_is_a_local_failure() {
     assert_eq!(node.head().unwrap().1, target.header.hash_slow());
 }
 
-/// XT1: a failed seal is not answered by another execution's. A sibling held at the same height with the same
+/// A failed seal is not answered by another execution's. A sibling held at the same height with the same
 /// senders and nonces has the same execution key in the node's registry, and its branch must not stand in for the
 /// state of a block that sealed none.
 #[test]
@@ -343,8 +343,8 @@ fn a_failed_seal_does_not_borrow_a_held_siblings_state() {
     assert_eq!(node.head().unwrap().1, block.header.hash_slow());
 }
 
-/// XT1's control: a block without transactions seals nothing by design (Arkiv charges nothing) and keeps the
-/// header's root, seals failing or not.
+/// The control for the two above: a block without transactions seals nothing by design (Arkiv charges nothing) and
+/// keeps the header's root, seals failing or not.
 #[test]
 fn a_block_without_transactions_needs_no_seal() {
     let node = Node::open(RABDI_GENESIS, None).unwrap();
@@ -369,7 +369,7 @@ fn a_block_without_transactions_needs_no_seal() {
     assert_eq!((tag, head_root), (empty.header.hash_slow(), root));
 }
 
-/// L51: the library says which ABI it implements, so a host built for another refuses it at startup.
+/// The library says which ABI it implements, so a host built for another refuses it at startup.
 #[test]
 fn the_library_reports_its_abi_version() {
     assert_eq!(arkiv_abi_version(), ABI_VERSION);

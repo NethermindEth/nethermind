@@ -20,9 +20,10 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// What <see cref="ArkivChain.Execute"/> makes of each native status (<c>ArkivChain.cs</c>, the catch around
-/// <c>ArkivNative.ExecuteBlock</c>), and what a build makes of a candidate's: a block Arkiv refuses or cannot decode is
-/// an invalid block, the node's own failures stay its own. Real Rabdi blocks on Rabdi's genesis.
+/// What <see cref="ArkivChain.Execute"/> makes of a block Arkiv cannot decode, of a transaction it refuses and of a
+/// closed handle's BadInput, and what a build makes of a refused candidate and of an Internal failure: a block Arkiv
+/// refuses or cannot decode is an invalid block, the node's own failures stay its own. Real Rabdi blocks on Rabdi's
+/// genesis.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -49,7 +50,7 @@ public sealed class ArkivChainExecuteStatusTests
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
     }
 
-    /// <summary>BOT10: a signed transfer replayed with its spent nonce; Arkiv's executor refuses it.</summary>
+    /// <summary>A signed transfer replayed with its spent nonce; Arkiv's executor refuses it.</summary>
     [Test]
     public void A_transfer_Arkiv_refuses_makes_an_invalid_block_and_the_parent_stays_usable()
     {
@@ -63,8 +64,8 @@ public sealed class ArkivChainExecuteStatusTests
     }
 
     /// <summary>
-    /// BOT10 and M11 (V1 X1-2): a fee cap of 2^128, which Arkiv's executor cannot hold, so it cannot decode the block;
-    /// arkiv-reth refuses such a block as invalid. Before the fix this surfaced as the node's own BadInput.
+    /// A fee cap of 2^128, which Arkiv's executor cannot hold, so it cannot decode the block; arkiv-reth refuses such a
+    /// block as invalid, and so does the node.
     /// </summary>
     [Test]
     public void A_block_Arkiv_cannot_decode_is_an_invalid_block_and_the_parent_stays_usable()
@@ -86,7 +87,7 @@ public sealed class ArkivChainExecuteStatusTests
         AssertTheParentImportsItsChild(index);
     }
 
-    /// <summary>BOT10 and L60's control: a closed chain is the node's own failure (BadInput), never an invalid block.</summary>
+    /// <summary>The control: a closed chain is the node's own failure (BadInput), never an invalid block.</summary>
     [Test]
     public void A_closed_chain_is_a_local_failure_not_an_invalid_block()
     {
@@ -98,9 +99,9 @@ public sealed class ArkivChainExecuteStatusTests
     }
 
     /// <summary>
-    /// L19: a build skips a candidate Arkiv refuses and goes on; a failure that is not the candidate's (here, a block
-    /// committed under the open build, so its base is no longer the store's head) ends it. Before the fix that failure
-    /// came back as one more refused candidate, and the build went on to seal a block without them.
+    /// A build skips a candidate Arkiv refuses and goes on; a failure that is not the candidate's (here, a block
+    /// committed under the open build, so its base is no longer the store's head) ends it, rather than counting as one
+    /// more refused candidate.
     /// </summary>
     [Test]
     public void A_build_skips_a_refused_candidate_and_ends_on_a_local_failure()
@@ -129,7 +130,7 @@ public sealed class ArkivChainExecuteStatusTests
         }
     }
 
-    /// <summary>L19's control: with nothing under it, the same build takes the purge and seals the block's root.</summary>
+    /// <summary>The control for the build above: with nothing under it, the same build takes the purge and seals the block's root.</summary>
     [Test]
     public void A_build_with_its_base_in_place_seals_the_blocks_root()
     {

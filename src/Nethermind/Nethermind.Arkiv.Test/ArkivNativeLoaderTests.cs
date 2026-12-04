@@ -15,8 +15,9 @@ using NUnit.Framework;
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
-/// L51: the plugin refuses, before it opens a store, a native library whose ABI is not the one it was built for — one
-/// that predates versioning (no <c>arkiv_abi_version</c>) or reports another version — and says which it found.
+/// The plugin refuses, before it opens a store, a native library whose ABI is not the one it was built for — one that
+/// predates versioning (no <c>arkiv_abi_version</c>) or reports another version — and says which it found. It refuses a
+/// configured library path with no file there too.
 /// </summary>
 [TestFixture]
 [NonParallelizable]

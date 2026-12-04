@@ -123,7 +123,7 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
-    /// L56: the runner's own peer loop. Two arkiv/1 peers on the same endpoint serve the same valid copy and differ only
+    /// The runner's own peer loop. Two arkiv/1 peers on the same endpoint serve the same valid copy and differ only
     /// in their authenticated key; the untrusted one comes first. Only the trusted one is asked for a manifest or a
     /// chunk, and its copy is installed.
     /// </summary>

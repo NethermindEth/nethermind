@@ -26,7 +26,7 @@ namespace Nethermind.Arkiv.Test;
 /// <summary>
 /// The node as the Runner composes it (<see cref="ArkivHost"/>): blocks built by its registered producer and imported
 /// through <c>engine_newPayloadV4</c>, so each verdict below is the one a node gives. The shapes and verdicts are those
-/// arkiv-reth v1.0.0 and Nethermind gave side by side on 3 Dec 2026 (T3, V1), on the same dev genesis.
+/// arkiv-reth v1.0.0 and Nethermind gave side by side on the same dev genesis.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -34,17 +34,17 @@ public sealed class ArkivHostTests
 {
     private static readonly PrivateKey Sender = ArkivHost.Keys[0];
 
-    /// <summary>T3's recipient, hardhat's account #9.</summary>
+    /// <summary>The transfers' recipient, hardhat's account #9.</summary>
     private static readonly Address Recipient = ArkivHost.Keys[8].Address;
 
     private static readonly Address CodeAddress = new("0xabababababababababababababababababababab");
 
-    /// <summary>Block 1 carrying only the protocol purge, with no key to purge: its root and gas, as arkiv-reth built it (V1).</summary>
+    /// <summary>Block 1 carrying only the protocol purge, with no key to purge: its root and gas, as arkiv-reth built it.</summary>
     private static readonly Hash256 PurgeOnlyRoot = new("0x4f13d193e9953e36cc9168fc6d2723c972ba0889b7aa9f3b4727cedcaad83563");
 
     private const ulong PurgeOnlyGas = 21_830;
 
-    // L32 --------------------------------------------------------------------------------------------------------------
+    // Genesis----------------------------------------------------------------------------------------------------------
 
     [Test]
     public async Task Starts_on_the_dev_genesis_arkiv_reth_ran()
@@ -116,7 +116,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    // L55 --------------------------------------------------------------------------------------------------------------
+    // Admission--------------------------------------------------------------------------------------------------------
 
     /// <summary>
     /// The block validator the node resolves (Arkiv's, as decorated) takes a type-1 transfer with an access list at
@@ -139,26 +139,26 @@ public sealed class ArkivHostTests
         }
     }
 
-    // DP1 --------------------------------------------------------------------------------------------------------------
+    // Shapes-----------------------------------------------------------------------------------------------------------
 
     private static readonly AccessList OneSlot = new AccessList.Builder().AddAddress(Recipient).AddStorage(UInt256.Zero).Build();
 
     private static byte[] NonZero(int count) => Enumerable.Repeat((byte)0xab, count).ToArray();
 
-    /// <summary>T3's "mixed" calldata: 40 non-zero bytes, then 60 zero bytes.</summary>
+    /// <summary>"Mixed" calldata: 40 non-zero bytes, then 60 zero bytes.</summary>
     private static readonly byte[] Mixed = [.. NonZero(40), .. new byte[60]];
 
     /// <summary>EIP-7623's floor for <paramref name="data"/>, which Arkiv's executor charges at least.</summary>
     private static ulong Floor(byte[] data) => 21_000 + 10 * (ulong)data.Sum(static b => b == 0 ? 1 : 4);
 
-    /// <summary>The shapes arkiv-reth v1.0.0 and Nethermind both took in T3 (run 1), each in a block of its own.</summary>
+    /// <summary>The shapes arkiv-reth v1.0.0 and Nethermind both took, each in a block of its own.</summary>
     public static IEnumerable<TestCaseData> AcceptedShapes()
     {
-        yield return Case("H1-type2-access-list-1addr-1key-gas-21000", () => Tx(TxType.EIP1559, 21_000, accessList: OneSlot));
-        yield return Case("H1-type1-access-list-1addr-1key-gas-21000", () => Tx(TxType.AccessList, 21_000, accessList: OneSlot));
-        yield return Case("H1-type4-one-auth-gas-21000", () => Tx(TxType.SetCode, 21_000, authorizations: 1));
-        yield return Case("H1-type4-empty-auth-list-gas-100000", () => Tx(TxType.SetCode, 100_000, authorizations: 0));
-        yield return Case("H1-control-type2-access-list-gas-25300", () => Tx(TxType.EIP1559, 25_300, accessList: OneSlot));
+        yield return Case("type2-access-list-1addr-1key-gas-21000", () => Tx(TxType.EIP1559, 21_000, accessList: OneSlot));
+        yield return Case("type1-access-list-1addr-1key-gas-21000", () => Tx(TxType.AccessList, 21_000, accessList: OneSlot));
+        yield return Case("type4-one-auth-gas-21000", () => Tx(TxType.SetCode, 21_000, authorizations: 1));
+        yield return Case("type4-empty-auth-list-gas-100000", () => Tx(TxType.SetCode, 100_000, authorizations: 0));
+        yield return Case("control-type2-access-list-gas-25300", () => Tx(TxType.EIP1559, 25_300, accessList: OneSlot));
         yield return Case("7702-empty-list-gas-21000", () => Tx(TxType.SetCode, 21_000, authorizations: 0));
         foreach ((string label, byte[] data) in Calldata())
         {
@@ -171,7 +171,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    /// <summary>The shapes both clients refused in T3 (run 1), carried after the purge in a block of their own.</summary>
+    /// <summary>The shapes both clients refused, carried after the purge in a block of their own.</summary>
     public static IEnumerable<TestCaseData> RefusedShapes()
     {
         foreach (TxType type in (TxType[])[TxType.Legacy, TxType.AccessList, TxType.EIP1559])
@@ -236,14 +236,14 @@ public sealed class ArkivHostTests
         }
     }
 
-    // H2 ---------------------------------------------------------------------------------------------------------------
+    // Purge------------------------------------------------------------------------------------------------------------
 
     private static readonly Hash256[] Keys800 = [.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), 800)];
 
     /// <summary>
-    /// H2: block 1 carrying the protocol purge naming 800 keys. Its calldata floor is above the purge's fixed gas
-    /// limit; arkiv-reth v1.0.0 accepts the block, the purge halting out of gas inside it (a failed receipt using no
-    /// gas, the state as after an empty purge). Before the fix the node refused it ("intrinsic gas too low").
+    /// Block 1 carrying the protocol purge naming 800 keys. Its calldata floor is above the purge's fixed gas limit;
+    /// arkiv-reth v1.0.0 accepts the block, the purge halting out of gas inside it (a failed receipt using no gas, the
+    /// state as after an empty purge), and so does the node.
     /// </summary>
     [Test]
     public async Task Imports_the_protocol_purge_naming_800_keys_with_its_failed_receipt()
@@ -269,7 +269,7 @@ public sealed class ArkivHostTests
     }
 
     /// <summary>
-    /// H2's controls: a purgeExpired call from anyone but the protocol sender is not the protocol purge, so it pays its
+    /// The controls for the purge above: a purgeExpired call from anyone but the protocol sender is not the protocol purge, so it pays its
     /// calldata floor like an ordinary call below its floor, and both are refused (arkiv-reth v1.0.0's executor refuses
     /// the first as "purgeExpired is protocol-only").
     /// </summary>
@@ -301,12 +301,12 @@ public sealed class ArkivHostTests
         }
     }
 
-    // XT2 --------------------------------------------------------------------------------------------------------------
+    // Blobs------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// T3 (3 Dec, newPayloadV4): a type-3 transaction with an empty list of blob versioned hashes, its destination and
-    /// blob fee cap set. arkiv-reth v1.0.0 accepts the block; before the fix the node refused it ("blob transaction must
-    /// have at least 1 blob"). The pool's rule stays the stock one.
+    /// A type-3 transaction with an empty list of blob versioned hashes, its destination and blob fee cap set, imported
+    /// through newPayloadV4. arkiv-reth v1.0.0 accepts the block, and so does the node. The pool's rule stays the stock
+    /// one.
     /// </summary>
     [Test]
     public async Task Imports_a_blob_transaction_without_blobs()
@@ -329,7 +329,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    /// <summary>XT2's control: a type-3 transfer carrying one blob hash imports as before (T3: VALID on both clients).</summary>
+    /// <summary>A control: a type-3 transfer carrying one blob hash imports (VALID on both clients).</summary>
     [Test]
     public async Task Imports_a_blob_transaction_with_one_blob_hash()
     {
@@ -348,7 +348,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    /// <summary>XT2's control: a blob hash of another version is refused as before.</summary>
+    /// <summary>A control: a blob hash of another version is refused.</summary>
     [Test]
     public async Task Refuses_a_blob_hash_of_another_version()
     {
@@ -366,7 +366,7 @@ public sealed class ArkivHostTests
         }
     }
 
-    /// <summary>A type-3 transfer from <see cref="Sender"/>'s first nonce carrying <paramref name="blobVersionedHashes"/>, priced as T3 priced it.</summary>
+    /// <summary>A type-3 transfer from <see cref="Sender"/>'s first nonce carrying <paramref name="blobVersionedHashes"/>, at the fees the comparison with arkiv-reth used.</summary>
     private static Transaction BlobTx(byte[][] blobVersionedHashes) => Build.A.Transaction
         .WithType(TxType.Blob)
         .WithChainId(ArkivHost.ChainId)
@@ -381,10 +381,10 @@ public sealed class ArkivHostTests
         .SignedAndResolved(ArkivHost.Ecdsa, Sender)
         .TestObject;
 
-    // M11 --------------------------------------------------------------------------------------------------------------
+    // Decoding---------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// V1 X1-2: a fee cap of 2^128 does not fit Arkiv's executor, which refuses the block as one it cannot decode; the
+    /// A fee cap of 2^128 does not fit Arkiv's executor, which refuses the block as one it cannot decode; the
     /// node reports it invalid. A fee cap of 2^128 - 1 decodes and is refused for the sender's funds.
     /// </summary>
     [TestCase(false, "block rlp")]
@@ -418,7 +418,7 @@ public sealed class ArkivHostTests
         await host.Import(template);
     }
 
-    // L61 --------------------------------------------------------------------------------------------------------------
+    // Budget-----------------------------------------------------------------------------------------------------------
 
     /// <summary>
     /// With a byte budget below the protocol purge's size, the producer still puts the purge in (it is exempt), once,
@@ -445,8 +445,8 @@ public sealed class ArkivHostTests
     // Helpers ----------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A transfer (or, with <paramref name="create"/>, a creation) from <see cref="Sender"/>'s first nonce, priced as T3
-    /// priced it. A type-4 one carries <paramref name="authorizations"/> (0 or 1) delegations signed by the sender.
+    /// A transfer (or, with <paramref name="create"/>, a creation) from <see cref="Sender"/>'s first nonce, at the
+    /// fees the comparison with arkiv-reth used. A type-4 one carries <paramref name="authorizations"/> (0 or 1) delegations signed by the sender.
     /// </summary>
     private static Transaction Tx(TxType type, ulong gas, byte[]? data = null, AccessList? accessList = null, bool create = false, int authorizations = 1, Address? to = null)
     {
