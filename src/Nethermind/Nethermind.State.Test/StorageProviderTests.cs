@@ -2830,10 +2830,11 @@ public partial class StorageProviderTests(bool useFlat)
         }
     }
 
-    [TestCase(false, false)]
-    [TestCase(false, true)]
-    [TestCase(true, false)]
-    public void GetOriginal_ClearAfterPendingReads_PreservesOriginalValue(bool destroy, bool restore)
+    [TestCase(false, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, false, false)]
+    [TestCase(false, false, true)]
+    public void GetOriginal_ClearAfterPendingReads_UsesTransactionStartValue(bool destroy, bool restore, bool nextTransaction)
     {
         using Context ctx = new(useFlat, preBlockCaches: null);
         WorldState provider = BuildStorageProvider(ctx);
@@ -2850,12 +2851,13 @@ public partial class StorageProviderTests(bool useFlat)
         if (destroy) provider.MarkStorageDestroyed(ctx.Address1);
         else provider.ClearStorage(ctx.Address1);
 
+        if (nextTransaction) provider.TakeSnapshot(newTransactionStart: true);
         provider.Get(first, out UInt256 cleared);
         provider.GetOriginal(first, out UInt256 original);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cleared, Is.EqualTo(UInt256.Zero));
-            Assert.That(original, Is.EqualTo((UInt256)17));
+            Assert.That(original, Is.EqualTo(nextTransaction ? UInt256.Zero : (UInt256)17));
         }
 
         if (restore)
