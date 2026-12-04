@@ -199,13 +199,46 @@ public partial class EezSystemTxDecoderTests
     }
 
     [Test]
-    public void NativeDecode_InvalidHistoryImport_Rejects([Values] bool excessiveGas)
+    public void NativeDecode_InvalidHistoryImport_Rejects([Values("excessive-gas", "value", "import")] string field)
     {
         byte[][] fields = NativeFields();
-        fields[2] = excessiveGas ? [0x1e, 0x84, 0x81] : [0x1e, 0x84, 0x80];
+        fields[2] = field == "excessive-gas" ? [0x1e, 0x84, 0x81] : [0x1e, 0x84, 0x80];
         fields[3] = EezConstants.L1HistoryAddress.Bytes.ToArray();
-        fields[4] = excessiveGas ? [] : [1];
+        fields[4] = field == "value" ? [1] : [];
         Assert.That(() => DecodeNative(EncodeNativeFields(fields)), Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void NativeEncode_WrongExecutionManager_Rejects([Values] bool length)
+    {
+        Transaction tx = DecodeNative(EncodeNativeFields(NativeFields()));
+        tx.To = EezConstants.L1HistoryAddress;
+        tx.GasLimit = EezConstants.L1HistoryTxGasCap;
+        EezNativeSystemTxDecoder decoder = new(EezConstants.RollupXEezl2Address);
+        Assert.That(() =>
+        {
+            if (length)
+                decoder.GetLength(tx, RlpBehaviors.SkipTypedWrapping);
+            else
+            {
+                RlpWriter writer = RlpWriter.ContentWriter(new byte[512]);
+                decoder.Encode(tx, ref writer, RlpBehaviors.SkipTypedWrapping);
+            }
+        }, Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void NativeDecode_ChainIdBoundaries_RoundTrip([Values(0UL, 1UL, ulong.MaxValue)] ulong chainId)
+    {
+        byte[][] fields = NativeFields();
+        fields[0] = chainId == 0 ? [] : chainId.ToBigEndianByteArrayWithoutLeadingZeros();
+        byte[] encoded = EncodeNativeFields(fields);
+        Transaction tx = DecodeNative(encoded);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.ChainId, Is.EqualTo(chainId));
+            Assert.That(new NativeDecoder().Encode(tx, RlpBehaviors.SkipTypedWrapping), Is.EqualTo(encoded));
+        }
     }
 
     [Test]

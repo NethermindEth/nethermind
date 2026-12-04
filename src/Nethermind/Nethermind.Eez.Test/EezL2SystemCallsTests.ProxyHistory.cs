@@ -61,6 +61,54 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
+    public void Process_ProxyHistory_SetsApplicationRandomnessAndAccountsReceipts([Values] bool import) =>
+        WithProxyHistory((scope, state, header, chain, rules) =>
+        {
+            ulong origin = import ? 100UL : 99UL;
+            Block block = ProxyHistoryBlock(header, chain, import ? [new(origin, chain.At(origin).Hash)] : null);
+            NativeHistoryBlockExecutor executor = ProxyHistoryExecutor(scope, state, chain, rules);
+            header.IsPostMerge = false;
+            header.Difficulty = 7;
+            header.MixHash = TestItem.KeccakC;
+            executor.SetBlockExecutionContext(new BlockExecutionContext(header, Osaka.Instance));
+            header.MixHash = new Hash256(chain.At(origin).PrevRandao);
+            TxReceipt[] receipts = ExecuteHistory(executor, block);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReadStorage(state, TestItem.AddressB).ToValueHash(), Is.EqualTo(chain.At(origin).PrevRandao),
+                    "the application must execute PREVRANDAO with the selected L1 mixHash");
+                Assert.That(receipts.Length, Is.EqualTo(import ? 2 : 1));
+                Assert.That(receipts[^1].StatusCode, Is.EqualTo(StatusCode.Success));
+                Assert.That(state.GetNonce(Address.SystemUser), Is.Zero);
+                Assert.That(state.GetBalance(TestItem.PrivateKeyA.Address), Is.EqualTo(1.Ether - receipts[^1].GasUsed * 2.GWei));
+                Assert.That(header.GasUsed, Is.EqualTo(receipts[^1].GasUsedTotal));
+                Assert.That(header.MixHash!.ValueHash256, Is.EqualTo(chain.At(origin).PrevRandao));
+                if (import)
+                {
+                    Assert.That(receipts[0].TxType, Is.EqualTo((TxType)NativeHistoryEnvelope.Type));
+                    Assert.That(receipts[0].StatusCode, Is.EqualTo(StatusCode.Success));
+                    Assert.That(receipts[0].Logs, Is.Empty);
+                    Assert.That(receipts[0].GasUsed, Is.GreaterThan(21_000UL).And.LessThan(EezConstants.L1HistoryTxGasCap));
+                    Assert.That(receipts[^1].GasUsedTotal, Is.EqualTo(receipts[0].GasUsed + receipts[1].GasUsed));
+                }
+            }
+        });
+
+    [Test]
+    public void Process_ProxyHistoryGroups_RejectsIncompleteOrInterruptedLoadBeforeExecution([Values("unfinished", "native")] string interruption) =>
+        WithProxyHistory((scope, state, header, chain, rules) =>
+        {
+            header.Timestamp = 126;
+            header.ParentHash = TestItem.KeccakD;
+            header.MixHash = new Hash256(chain.At(99).PrevRandao);
+            Transaction load = GroupTransaction(EezCalldata.LoadExecutionTableSelector, 0);
+            Transaction[] transactions = interruption == "native"
+                ? [load, GroupTransaction(EezCalldata.ExecuteIncomingCrossChainCallSelector, 0)]
+                : [load];
+            AssertHistoryRejected(ProxyHistoryExecutor(scope, state, chain, rules), new Block(header, transactions, []), state);
+        });
+
+    [Test]
     public void Process_ProxyHistory_IncreasedProxyNonceAndChangedImplementation_AreResolvedFromState([Values(2UL, 3UL)] ulong nonce) =>
         WithProxyHistory((scope, state, header, chain, rules) =>
         {
@@ -100,7 +148,7 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
-    public void Process_ProxyHistory_WrongRandomness_OnlyExplicitV6DerivationCanReplaceIt([Values] bool derived, [Values] bool producing) =>
+    public void Process_ProxyHistory_WrongRandomness_OnlyExplicitDerivationCanReplaceIt([Values] bool derived, [Values] bool producing) =>
         WithProxyHistory((scope, state, header, chain, rules) =>
         {
             Block block = ProxyHistoryBlock(header, chain, [new(100, chain.At(100).Hash)]);

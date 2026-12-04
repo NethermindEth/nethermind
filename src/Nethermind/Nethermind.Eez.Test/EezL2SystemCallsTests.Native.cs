@@ -50,7 +50,7 @@ public partial class EezL2SystemCallsTests
             state.CreateAccount(TestItem.AddressD, 11);
             state.InsertCode(EezConstants.RollupXEezl2Address, code, Osaka.Instance);
             state.Commit(Osaka.Instance);
-            Transaction tx = NativeTransaction(7, EezChainRules.RollupXSystemTxGasCap);
+            Transaction tx = NativeTransaction(7, EezChainRules.RollupXSystemTxGasCap, Selector(EezCalldata.LoadExecutionTableSelector));
             CallOutputTracer tracer = new();
             TransactionResult result = processor.Execute(tx, tracer);
             using (Assert.EnterMultipleScope())
@@ -58,8 +58,8 @@ public partial class EezL2SystemCallsTests
                 Assert.That(result.TransactionExecuted, Is.True);
                 Assert.That(tracer.StatusCode, Is.EqualTo(outcome == "success" ? 1 : 0));
                 Assert.That(state.GetNonce(Address.SystemUser), Is.EqualTo(8UL));
-                Assert.That(state.GetBalance(Address.SystemUser), Is.EqualTo(UInt256.Zero));
-                Assert.That(state.GetBalance(EezConstants.RollupXEezl2Address), Is.EqualTo(UInt256.Zero));
+                Assert.That(state.GetBalance(Address.SystemUser), Is.EqualTo((UInt256)17));
+                Assert.That(state.GetBalance(EezConstants.RollupXEezl2Address), Is.EqualTo((UInt256)(outcome == "success" ? 12 : 5)));
                 Assert.That(state.GetBalance(TestItem.AddressC), Is.EqualTo((UInt256)13));
                 Assert.That(state.GetBalance(TestItem.AddressD), Is.EqualTo((UInt256)11));
                 Assert.That(header.GasUsed, Is.EqualTo(expectedGas));

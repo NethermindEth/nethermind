@@ -26,7 +26,7 @@ public partial class RollupXGenesisTests
     ];
 
     [Test]
-    public void LoadEthereum_CapturedL1_ProducesIndependentGenesisRulesAndProfileHashes()
+    public void LoadEthereum_CapturedL1_ProducesIndependentGenesisAndRuleHashes()
     {
         NativeL1Rules rules = NativeL1Rules.LoadEthereum(L1Bytes(L1Document()));
         using (Assert.EnterMultipleScope())
@@ -104,7 +104,7 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public void LoadEthereum_UnsupportedHeaderForks_SelectEarliestAndKeepBothEpochs()
+    public void LoadEthereum_UnsupportedHeaderForks_SelectEarliest()
     {
         JsonObject document = L1Document();
         document["config"]!["amsterdamTime"] = 2000000000;

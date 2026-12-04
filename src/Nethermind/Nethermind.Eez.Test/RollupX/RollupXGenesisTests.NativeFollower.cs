@@ -56,7 +56,7 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public void FromGenesis_PreviousNativeProfile_RequiresAnExplicitHistoricalLoader()
+    public void FromGenesis_PreviousNativeProfile_Rejects()
     {
         string path = StatelessFixtures.PathOf("rollupx/native-offline-v4", "l2-genesis.json");
         Assert.That(() => EezChainRules.FromGenesisFile(path), Throws.TypeOf<InvalidDataException>());
