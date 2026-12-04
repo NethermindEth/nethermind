@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -508,6 +509,30 @@ public class RlpxHostTests
         finally
         {
             await host.Shutdown();
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_closes_the_connections_after_the_listener_fails_unexpectedly()
+    {
+        ScriptedListener listener = new();
+        TcpStreamSocket dialed = new(new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp));
+        await using IContainer container = CreateScriptedContainer(listener, dialed);
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
+        NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
+        await host.Init();
+        using Socket peer = await ConnectPeerAsync(host, outbound: true);
+        Assert.That(() => host.ConnectionCount, Is.EqualTo(1).After(5000, 10));
+
+        listener.Fail(new IOException("listener"));
+        Assert.That(() => listenerState.RlpxAddress, Is.Null.After(5000, 10));
+        await host.Shutdown();
+
+        using CancellationTokenSource timeout = new(Timeout);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(host.ConnectionCount, Is.Zero);
+            Assert.That(await ReceiveAsync(peer, timeout.Token), Is.Zero, "the peer sees the connection close");
         }
     }
 

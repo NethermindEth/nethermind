@@ -249,6 +249,11 @@ public sealed class RlpxHost : IRlpxHost, IStoppableService
                 Accept(socket);
             }
         }
+        catch (Exception e)
+        {
+            // A listener or connection from a channel factory may fail in other ways; the host still shuts down cleanly.
+            if (_logger.IsError) _logger.Error("Stopped accepting RLPx connections after the listener failed", e);
+        }
         finally
         {
             _listenerClosed.TrySetResult();
