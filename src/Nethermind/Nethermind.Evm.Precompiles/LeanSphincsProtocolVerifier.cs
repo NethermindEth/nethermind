@@ -9,19 +9,20 @@ using Nethermind.Crypto;
 
 namespace Nethermind.Evm.Precompiles;
 
-/// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c>: succeeds with the word 1 when <c>proof</c> is a leanSPHINCS signature
-/// of <c>msg</c> under the public key <c>key</c>.</summary>
+/// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a leanSPHINCS
+/// signature of <c>msg</c> under the public key <c>key</c>.</summary>
 /// <remarks>Input <c>key (32) || msg (32) || signature</c>; any other input fails. A verifier without a verdict throws
-/// <see cref="NativeLeanBackendException"/>, a fault of the node rather than of the call.</remarks>
+/// <see cref="NativeLeanBackendException"/>, a fault of the node rather than of the claim.
+/// <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
 /// <param name="verifier">Checks the signature; the native Lean backend in a node.</param>
-public sealed partial class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsVerifierPrecompile>
+public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>
 {
     // EIP8141-ISSUE: the spec fixes a 7,740-byte signature; the native backend uses leanVM's parameters, which agree.
     private const int InputLength = 2 * 32 + Eip8141Constants.LeanSphincsSignatureSize;
 
     private const int VerifiedInputCapacity = 1 << 12;
 
-    public static LeanSphincsVerifierPrecompile Instance { get; } = new(DefaultVerifier);
+    public static LeanSphincsProtocolVerifier Instance { get; } = new(DefaultVerifier);
 
     // Per instance, so a verdict is only ever reused with the verifier that reached it.
     private readonly VerifiedInputCache? _verified = ZkEvmFlag.IsActive ? null : new(VerifiedInputCapacity);
@@ -46,10 +47,10 @@ public sealed partial class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier v
 
         ValueHash256 key = default;
         // Tested on the flag, not the null field, so the guest links none of the cache.
-        if (!ZkEvmFlag.IsActive && _verified!.Contains(input, out key)) return FrameTxVerifierResult.Success;
+        if (!ZkEvmFlag.IsActive && _verified!.Contains(input, out key)) return Array.Empty<byte>();
         if (!verifier.Verify(new ValueHash256(input[..32]), new ValueHash256(input[32..64]), input[64..])) return Errors.Failed;
 
         if (!ZkEvmFlag.IsActive) _verified!.Add(in key);
-        return FrameTxVerifierResult.Success;
+        return Array.Empty<byte>();
     }
 }

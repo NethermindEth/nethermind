@@ -64,7 +64,7 @@ internal class FrameTxVerifyGasFilterTest
     public void Accept_CountsProofFramesInTheConfiguredBudget(
         [Values(300_000UL, 500_000UL)] ulong budget, [Values(Secp256k1ProofGas, 50_000UL)] ulong proofGas, [Values(0UL, 1UL)] ulong excessGas)
     {
-        Transaction tx = FrameTx(Secp256k1Proof(TestItem.AddressA, proofGas), DefaultSelfVerify(0, budget - proofGas + excessGas));
+        Transaction tx = FrameTx(Secp256k1Proof(TestItem.AddressA, proofGas), SelfVerify(budget - proofGas + excessGas));
         FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = budget }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
@@ -135,7 +135,7 @@ internal class FrameTxVerifyGasFilterTest
             .SetName("a proof frame limit exactly at the default fallback is accepted with the ceiling lifted");
         yield return new TestCaseData(Proofs(1, Fallback + 1, Execution()), AcceptTxResult.FrameTxVerifyGasTooHigh)
             .SetName("a proof frame limit one gas over the default fallback is rejected with the ceiling lifted");
-        yield return new TestCaseData(Proofs(2, Fallback / 2, DefaultSelfVerify(0, Fallback), Execution(3_000_000)), AcceptTxResult.Accepted)
+        yield return new TestCaseData(Proofs(2, Fallback / 2, SelfVerify(Fallback), Execution(3_000_000)), AcceptTxResult.Accepted)
             .SetName("only the proof frames are bounded with the ceiling lifted");
     }
 

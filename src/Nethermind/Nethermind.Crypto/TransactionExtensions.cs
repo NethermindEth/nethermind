@@ -12,6 +12,8 @@ namespace Nethermind.Crypto
         private static readonly TxDecoder _txDecoder = TxDecoder.Instance;
 
         public static Hash256 CalculateHash(this Transaction transaction)
-            => _txDecoder.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
+            => transaction.Type == TxType.FrameTx
+                ? FrameTxHash.Compute(transaction)
+                : _txDecoder.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
     }
 }

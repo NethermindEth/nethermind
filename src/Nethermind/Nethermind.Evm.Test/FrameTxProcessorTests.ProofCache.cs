@@ -19,20 +19,20 @@ using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
 
-/// <summary>A verifier precompile's verdict, reached once on pool admission, settles the claim again on block import.</summary>
+/// <summary>A protocol verifier's verdict, reached once on pool admission, settles the claim again on block import.</summary>
 public partial class FrameTxProcessorTests
 {
     [Test]
     public void Execute_LeanClaimVerifiedOnAdmission_IsNotVerifiedAgainOnImport()
     {
         CountingLeanSphincsVerifier backend = new();
-        LeanSphincsVerifierPrecompile lean = new(backend);
+        LeanSphincsProtocolVerifier lean = new(backend);
         EthereumTransactionProcessor processor = BuildProcessor(_stateProvider, WithVerifier(_stateProvider, lean));
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0, LeanProof(), SelfVerifyFrame());
 
-        bool admitted = FrameTxProofVerifier.VerifyPrecompileClaims(tx, Spec, preempt: null, out _, out string? error,
-            address => address == Eip8141Constants.LeanSphincsVerifierAddress ? lean : FrameTxProofVerifier.GetVerifierPrecompile(address));
+        bool admitted = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out _, out string? error,
+            address => address == Eip8141Constants.LeanSphincsVerifierAddress ? lean : FrameTxProofVerifier.GetProtocolVerifier(address));
         TransactionResult result = Process(processor, tx);
 
         using (Assert.EnterMultipleScope())
@@ -49,7 +49,7 @@ public partial class FrameTxProcessorTests
     {
         CountingLeanSphincsVerifier backend = new();
         TracedAccessWorldState tracedState = new(_stateProvider, false);
-        EthereumTransactionProcessor processor = BuildProcessor(tracedState, WithVerifier(tracedState, new LeanSphincsVerifierPrecompile(backend)));
+        EthereumTransactionProcessor processor = BuildProcessor(tracedState, WithVerifier(tracedState, new LeanSphincsProtocolVerifier(backend)));
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
 
         (ulong missGas, BlockAccessListAtIndex missBal) = ProcessTraced(nonce: 0);
@@ -59,9 +59,9 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(backend.Calls, Is.EqualTo(1), "the second claim is settled from the cache");
             Assert.That(hitGas, Is.EqualTo(missGas));
-            Assert.That(missBal.GetAccountChanges(Eip8141Constants.LeanSphincsVerifierAddress), Is.Not.Null);
-            Assert.That(hitBal.GetAccountChanges(Eip8141Constants.LeanSphincsVerifierAddress), Is.Not.Null,
-                "the verifier's access is recorded on a hit as on a miss");
+            Assert.That(missBal.GetAccountChanges(Eip8141Constants.LeanSphincsVerifierAddress), Is.Null);
+            Assert.That(hitBal.GetAccountChanges(Eip8141Constants.LeanSphincsVerifierAddress), Is.Null,
+                "a protocol verifier enters the BAL on neither a hit nor a miss");
         }
 
         (ulong Gas, BlockAccessListAtIndex Bal) ProcessTraced(ulong nonce)
@@ -80,7 +80,7 @@ public partial class FrameTxProcessorTests
     public void LeanSphincsVerifier_RunTwice_VerifiesAgainOnlyARejectedInput([Values] bool accepted)
     {
         CountingLeanSphincsVerifier backend = new() { Accepts = accepted };
-        LeanSphincsVerifierPrecompile lean = new(backend);
+        LeanSphincsProtocolVerifier lean = new(backend);
         byte[] input = FrameTxTestFrames.ProofData(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
 
         bool first = lean.Run(input, Spec);
@@ -98,7 +98,7 @@ public partial class FrameTxProcessorTests
         FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes,
             new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost);
 
-    private static CacheCodeInfoRepository WithVerifier(IWorldState state, LeanSphincsVerifierPrecompile lean)
+    private static CacheCodeInfoRepository WithVerifier(IWorldState state, LeanSphincsProtocolVerifier lean)
     {
         Dictionary<AddressAsKey, CodeInfo> precompiles = new(new EthereumPrecompileProvider().GetPrecompiles())
         {

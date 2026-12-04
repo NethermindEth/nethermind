@@ -416,8 +416,12 @@ namespace Nethermind.Evm.TransactionProcessing
             if (recipient is null || !IsSimpleTransferFastPathCandidate(tx)) return null;
 
             preloadedCodeInfo = ResolveTopLevelCodeInfo(_codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out preloadedDelegationAddress);
+            if (preloadedDelegationAddress is null && ProtocolVerifiers.IsActive(recipient, spec)) preloadedCodeInfo = ProtocolVerifiers.HaltingCode;
             return HasNoExecutableCode(preloadedCodeInfo, preloadedDelegationAddress) ? recipient : null;
         }
+
+        /// <summary>The code a transaction's message call to <paramref name="recipient"/> runs, before any delegation is followed.</summary>
+        /// <remarks>An EIP-8141 protocol verifier is claim-only, so a transaction calling it halts.</remarks>
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private TransactionResult ExecuteEvmTransaction(
@@ -1454,6 +1458,7 @@ namespace Nethermind.Evm.TransactionProcessing
                 else
                 {
                     codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
+                    if (delegationAddress is null && ProtocolVerifiers.IsActive(recipient, spec)) codeInfo = ProtocolVerifiers.HaltingCode;
                 }
 
                 if (delegationAddress is not null)

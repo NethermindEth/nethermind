@@ -71,8 +71,8 @@ public class FrameTxRecentRootAdmissionTests
     {
         await BuildHarness(Eip8272Constants.RecentRootCode.ToArray(), committedSlot: HeadSlot);
         TxFrame[] frames = ahead
-            ? [RecentRootFrame(HeadSlot), FrameTxTestFrames.Secp256k1Proof(Sender), SelfVerifyFrame(proofIndex: 1)]
-            : [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.Secp256k1Proof(Sender), RecentRootFrame(HeadSlot), SelfVerifyFrame(proofIndex: 1)];
+            ? [RecentRootFrame(HeadSlot), FrameTxTestFrames.Secp256k1Proof(Sender), SelfVerifyFrame()]
+            : [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.Secp256k1Proof(Sender), RecentRootFrame(HeadSlot), SelfVerifyFrame()];
 
         AcceptTxResult result = Submit(frames);
 
@@ -117,7 +117,7 @@ public class FrameTxRecentRootAdmissionTests
 
     private static TxFrame RecentRootFrame(ulong slot) => FrameTxTestFrames.RecentRootVerify(60_000, (SourceId, slot, Root));
 
-    private static TxFrame SelfVerifyFrame(byte proofIndex = 0) => FrameTxTestFrames.DefaultSelfVerify(proofIndex, gasLimit: 60_000);
+    private static TxFrame SelfVerifyFrame() => FrameTxTestFrames.SelfVerify(gasLimit: 60_000);
 
     private static TxFrame ExpiryFrame() => FrameTxTestFrames.ExpiryAt(ulong.MaxValue, gasLimit: 50_000);
 

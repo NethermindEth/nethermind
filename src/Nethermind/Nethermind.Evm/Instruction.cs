@@ -168,7 +168,7 @@ public enum Instruction : byte
     FRAMEDATALOAD = 0xb1,
     FRAMEDATACOPY = 0xb2,
     FRAMEPARAM = 0xb3,
-    PROOFPARAM = 0xb4,
+    HASCLAIM = 0xb4,
 
     // EIP-7906 transaction outcome assertions
     TXTRACE = 0xb6,

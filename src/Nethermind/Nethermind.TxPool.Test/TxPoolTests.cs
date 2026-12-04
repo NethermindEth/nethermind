@@ -4568,8 +4568,8 @@ namespace Nethermind.TxPool.Test
             TxFrame proof = FrameTxTestFrames.Secp256k1Proof(TestItem.PrivateKeyA.Address);
             byte proofIndex = ahead ? (byte)1 : (byte)0;
             tx.Frames = ahead
-                ? [expiry, proof, FrameTxTestFrames.DefaultSelfVerify(proofIndex, 50_000)]
-                : [proof, expiry, FrameTxTestFrames.DefaultSelfVerify(proofIndex, 50_000)];
+                ? [expiry, proof, FrameTxTestFrames.SelfVerify(50_000)]
+                : [proof, expiry, FrameTxTestFrames.SelfVerify(50_000)];
             FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex);
             tx.Hash = tx.CalculateHash();
 
@@ -4915,7 +4915,7 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        // A claim a verifier precompile refutes is invalid for every future chain state, so pooling one and
+        // A claim a protocol verifier refutes is invalid for every future chain state, so pooling one and
         // gossiping it costs peers work they must repeat and can only end in a peer-side rejection.
         [TestCase(FrameSignatureDefect.None, true)]
         [TestCase(FrameSignatureDefect.HighS, false)]
@@ -4964,23 +4964,11 @@ namespace Nethermind.TxPool.Test
 
         public enum FrameSignatureDefect { None, HighS, LegacyRecoveryId, ForeignSigner, TamperedProof, FrameEditedAfterSigning }
 
-        /// <summary>Leads <paramref name="tx"/> with a secp256k1 proof frame by its sender, points each of the sender's
-        /// data-less VERIFY frames at it so the default code approves on that claim, and signs it with
-        /// <paramref name="defect"/> applied.</summary>
+        /// <summary>Leads <paramref name="tx"/> with a secp256k1 proof frame by its sender, the claim the sender's default code
+        /// approves on, and signs it with <paramref name="defect"/> applied.</summary>
         private static void SignFrameTx(Transaction tx, FrameSignatureDefect defect = FrameSignatureDefect.None)
         {
-            Address sender = tx.SenderAddress!;
-            TxFrame[] frames = [FrameTxTestFrames.Secp256k1Proof(sender), .. tx.Frames!];
-            for (int i = 1; i < frames.Length; i++)
-            {
-                TxFrame frame = frames[i];
-                if (frame.Mode == FrameMode.Verify && (frame.Target ?? sender) == sender && frame.Data.IsEmpty)
-                {
-                    frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, new byte[] { 0 });
-                }
-            }
-
-            tx.Frames = frames;
+            tx.Frames = [FrameTxTestFrames.Secp256k1Proof(tx.SenderAddress!), .. tx.Frames!];
             FrameTxTestFrames.SignSecp256k1(tx, defect == FrameSignatureDefect.ForeignSigner ? TestItem.PrivateKeyB : TestItem.PrivateKeyA);
             TxFrame proof = tx.Frames[0];
             byte[] bytes = proof.Proof.ToArray();
@@ -7843,13 +7831,13 @@ namespace Nethermind.TxPool.Test
             TxFrame[] frames = deadline is null
                 ?
                 [
-                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 100_000, UInt256.Zero, new byte[] { 0 }),
+                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
                     new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, target: sponsorKey.Address, gasLimit: 0, UInt256.Zero, Array.Empty<byte>()),
                 ]
                 :
                 [
                     FrameTxTestFrames.ExpiryAt(deadline.Value, gasLimit: 50_000),
-                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 100_000, UInt256.Zero, new byte[] { 0 }),
+                    new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
                     new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, target: sponsorKey.Address, gasLimit: 0, UInt256.Zero, Array.Empty<byte>()),
                 ];
             Transaction tx = new()

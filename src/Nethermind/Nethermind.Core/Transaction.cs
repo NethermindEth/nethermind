@@ -196,6 +196,10 @@ namespace Nethermind.Core
 
         private Memory<byte> _preHash;
         internal ref readonly Memory<byte> PreHash => ref _preHash;
+
+        /// <summary>Sets the hash while keeping the encoding the transaction root reads.</summary>
+        /// <remarks>For an EIP-8141 frame transaction, whose hash is not that of its encoding.</remarks>
+        internal void SetHashKeepingPreHashNoLock(Hash256 hash) => _hash = hash;
         private IMemoryOwner<byte>? _preHashMemoryOwner;
         public void SetPreHash(ReadOnlySpan<byte> transactionSequence)
         {

@@ -17,7 +17,7 @@ public ref struct TxFilteringState(Transaction tx, IAccountStateProvider account
     /// <remarks>Replaced inside the pool when its proofs are translated or its blobs are recovered from cells.</remarks>
     public ShardBlobNetworkWrapper? NetworkWrapper { get; internal set; }
 
-    /// <summary>Set once every proof frame claim the pool evaluates directly, those with a verifier precompile, has
+    /// <summary>Set once every proof frame claim the pool evaluates directly, those with a protocol verifier, has
     /// held against the head spec.</summary>
     /// <remarks>Lets a downstream filter assert pre-validation from what actually ran rather than from
     /// its position in the chain, so a reorder degrades to re-verifying instead of trusting a stranger.

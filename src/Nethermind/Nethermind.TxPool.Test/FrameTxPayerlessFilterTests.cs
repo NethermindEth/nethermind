@@ -54,7 +54,7 @@ public class FrameTxPayerlessFilterTests
     public void Accept_PayerApprovingPrefix_Accepted()
     {
         // self_verify approves a payer, so the structural filter must let it through to later filters.
-        Transaction tx = FrameTx(TestItem.AddressA, Secp256k1Proof(TestItem.AddressA), DefaultSelfVerify(0, PrefixFrameGas));
+        Transaction tx = FrameTx(TestItem.AddressA, Secp256k1Proof(TestItem.AddressA), SelfVerify(PrefixFrameGas));
 
         Assert.That(Accept(tx), Is.EqualTo(AcceptTxResult.Accepted));
     }
