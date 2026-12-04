@@ -402,7 +402,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         // SaveChange and backend hints must not re-enter the journal while its heads are enumerated.
         foreach (nint head in _intraBlockCache.Values)
         {
-            Debug.Assert((uint)head < (uint)changes.Length);
+            Debug.Assert((nuint)head < (uint)changes.Length);
             ref readonly Change change = ref changes[(int)(uint)head];
             Debug.Assert(change.ChangeType == StorageChangeType.Update);
             Debug.Assert(_intraBlockCache[change.StorageCell] == head);
