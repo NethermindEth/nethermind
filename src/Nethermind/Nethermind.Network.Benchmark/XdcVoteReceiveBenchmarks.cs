@@ -13,6 +13,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.Peers;
@@ -90,7 +91,7 @@ public class XdcVoteReceiveBenchmarks
         XdcConsensusContext context = new();
         context.SetNewRound(Round);
         _votesManager = new VotesManager(context, _syncPeerPool, _blockTree, _epochSwitchManager, _snapshotManager,
-            _quorumCertificateManager, _specProvider, _signer, _forensicsProcessor, NullLogManager.Instance);
+            _quorumCertificateManager, _specProvider, _signer, _forensicsProcessor, new MemDb(), NullLogManager.Instance);
     }
 
     [IterationCleanup]
