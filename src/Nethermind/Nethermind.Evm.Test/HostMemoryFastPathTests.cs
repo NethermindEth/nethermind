@@ -327,7 +327,9 @@ public class HostMemoryFastPathTests
     {
         // MLOAD is a host fast path on either side of SSTORE's state-charging slow body.
         byte[] code = [PUSH0, MLOAD, PUSH1, 1, PUSH0, SSTORE, PUSH0, MLOAD, STOP];
-        EthereumGasPolicy initial = SentinelPolicy(ulong.MaxValue, outOfGas: false);
+        // This direct table harness exercises the scalar checked table at long.MaxValue; the full-width fallback
+        // is selected by the VM driver.
+        EthereumGasPolicy initial = SentinelPolicy((ulong)long.MaxValue, outOfGas: false);
 
         (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: true);
 
@@ -345,7 +347,7 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
-    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries([Values(0UL, 1UL, ulong.MaxValue)] ulong value)
+    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries([Values(0UL, 1UL, (ulong)long.MaxValue)] ulong value)
     {
         byte[] code = [PUSH0, MLOAD, PUSH0, MLOAD, STOP];
         EthereumGasPolicy initial = SentinelPolicy(value, outOfGas: true);
@@ -356,12 +358,74 @@ public class HostMemoryFastPathTests
         {
             Assert.That(fast, Is.EqualTo(plain));
             Assert.That(fast.Exception, Is.EqualTo(value <= 1 ? EvmExceptionType.OutOfGas : EvmExceptionType.Stop));
-            // An out-of-gas halt keeps the unspent gas it observed, as the traced handlers do.
             Assert.That(fast.Policy, Is.EqualTo(initial with
             {
-                Value = value <= 1 ? 0UL : ulong.MaxValue - BoundaryGasCost,
+                Value = value <= 1 ? 0UL : value - BoundaryGasCost,
                 UnspentGasBeforeHalt = value <= 1 ? value : 0UL,
             }));
+        }
+    }
+
+    [Test]
+    public void Fixed_dispatch_stops_at_the_first_unaffordable_opcode()
+    {
+        Harness harness = new();
+        byte[] code = [PUSH1, 1, PUSH1, 2, ADD, PUSH1, 3, STOP];
+        Outcome outcome = harness.Run(code, 10, Table.NoTrace, Setup.Fresh);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+            Assert.That(outcome.GasLeft, Is.Zero);
+            Assert.That(outcome.Pc, Is.EqualTo((nint)6));
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)4));
+            Assert.That(outcome.Head, Is.EqualTo((nint)1));
+            Assert.That(outcome.Stack, Is.EqualTo("03" + new string('0', EvmStack.WordSize * 2 - 2)));
+            Assert.That(outcome.Policy.UnspentGasBeforeHalt, Is.EqualTo(1UL));
+        }
+    }
+
+    [TestCase((ulong)long.MaxValue + GasCostOf.VeryLow + 1)]
+    [TestCase(ulong.MaxValue)]
+    public void Fixed_dispatch_accepts_unsigned_gas_for_checked_body(ulong gas)
+    {
+        byte[] stack = new byte[2 * EvmStack.WordSize];
+        stack[0] = 1;
+        stack[EvmStack.WordSize] = 2;
+        byte[] code = [ADD, STOP];
+        Harness harness = new();
+
+        Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, Setup.Fresh, stack: stack);
+        Outcome fast = harness.Run(code, gas, Table.NoTrace, Setup.Fresh, stack: stack);
+        Outcome traced = harness.Run(code, gas, Table.Traced, Setup.Fresh, stack: stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fast, Is.EqualTo(plain));
+            Assert.That(fast.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(fast.GasLeft, Is.EqualTo(gas - GasCostOf.VeryLow));
+            Assert.That(fast.Head, Is.EqualTo((nint)1));
+            Assert.That(fast.Stack, Is.EqualTo("03" + new string('0', EvmStack.WordSize * 2 - 2)));
+            Assert.That(traced.Exception, Is.EqualTo(fast.Exception));
+            Assert.That(traced.GasLeft, Is.EqualTo(fast.GasLeft));
+            Assert.That(traced.Head, Is.EqualTo(fast.Head));
+            Assert.That(traced.Stack, Is.EqualTo(fast.Stack));
+        }
+    }
+
+    [TestCase(EvmStack.MaxStackSize - 2, EvmExceptionType.Stop, EvmStack.MaxStackSize - 1, 2)]
+    [TestCase(EvmStack.MaxStackSize - 1, EvmExceptionType.StackOverflow, EvmStack.MaxStackSize - 1, 1)]
+    public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)
+    {
+        byte[] stack = new byte[depth * EvmStack.WordSize];
+        Outcome outcome = new Harness().Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(exception));
+            Assert.That(outcome.GasLeft, Is.EqualTo(AmpleGas - GasCostOf.Base));
+            Assert.That(outcome.Head, Is.EqualTo((nint)head));
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)opCodeCount));
         }
     }
 
