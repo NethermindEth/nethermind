@@ -28,6 +28,161 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     private ISnapTrieFactory _snapTrieFactory = null!;
     private IStateSyncPivot _pivot = null!;
 
+    // On chains with second-long blocks the header download keeps the header just over
+    // `StateMinDistanceFromHead` behind the target, so a round must start anywhere in the union of the header and
+    // sticky StateNodes windows, and only wait once the header falls out of both.
+    [TestCase(32UL, 0UL, true)]
+    [TestCase(33UL, 0UL, true)]
+    [TestCase(63UL, 0UL, true)]
+    [TestCase(64UL, 0UL, false)]
+    [TestCase(48UL, 16UL, true)]
+    [TestCase(63UL, 16UL, true)]
+    [TestCase(64UL, 16UL, false)]
+    public async Task Starts_a_state_sync_round_only_within_the_union_of_state_nodes_windows(
+        ulong distanceFromTarget,
+        ulong headerStateDistance,
+        bool starts)
+    {
+        const ulong header = 100;
+        await using IContainer container = PrepareDownloader(new RemoteDbContext(_logManager), configureBuilder: builder => builder
+            .AddDecorator<ISyncConfig>((_, cfg) =>
+            {
+                cfg.HeaderStateDistance = headerStateDistance;
+                return cfg;
+            })
+            .AddSingleton<ISyncProgressResolver>(_ =>
+            {
+                ISyncProgressResolver resolver = Substitute.For<ISyncProgressResolver>();
+                resolver.FindBestHeader().Returns(header);
+                return resolver;
+            })
+            .AddSingleton<IBeaconSyncStrategy>(_ =>
+            {
+                IBeaconSyncStrategy strategy = Substitute.For<IBeaconSyncStrategy>();
+                strategy.GetTargetBlockHeight().Returns((ulong?)(header + distanceFromTarget));
+                return strategy;
+            }));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+
+        using CancellationTokenSource cts = new();
+        Task round = runner.RunStateSyncRounds(cts.Token);
+        try
+        {
+            if (starts)
+            {
+                await round.WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
+            }
+            else
+            {
+                bool completed = await Task.WhenAny(round, Task.Delay(TimeSpan.FromMilliseconds(2500))) == round;
+                if (completed)
+                {
+                    await round;
+                    Assert.Fail("State sync started outside the expected window.");
+                }
+            }
+        }
+        finally
+        {
+            await CancelAndDrain(cts, round);
+        }
+    }
+
+    [Test]
+    public async Task Does_not_start_requests_after_state_nodes_mode_drops_while_polling_the_pivot()
+    {
+        int waitCount = 0;
+        TaskCompletionSource secondWaitEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task WaitForSecondModeWait(CancellationToken cancellationToken)
+        {
+            secondWaitEntered.TrySetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        using IContainer container = BuildRunnerContainer(builder => builder
+            .AddSingleton<ISyncModeSelector>(_ =>
+            {
+                ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) == 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
+                    .Returns(call => Interlocked.Increment(ref waitCount) == 1
+                        ? Task.CompletedTask
+                        : WaitForSecondModeWait(call.Arg<CancellationToken>()));
+                return selector;
+            }));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        IBlockTree blockTree = container.Resolve<IBlockTree>();
+        TreeSync treeSync = container.Resolve<TreeSync>();
+
+        _pivot.GetPivotHeader().Returns(blockTree.FindHeader(10));
+
+        using CancellationTokenSource cts = new();
+        Task round = runner.RunStateSyncRounds(cts.Token);
+        try
+        {
+            await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(treeSync.GetDetailedProgress().RequestedNodesCount, Is.Zero);
+        }
+        finally
+        {
+            await CancelAndDrain(cts, round);
+        }
+    }
+
+    [Test]
+    public async Task Does_not_dispatch_snap_when_state_nodes_mode_drops_after_lag_poll()
+    {
+        int waitCount = 0;
+        TaskCompletionSource secondWaitEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task WaitForSecondModeWait(CancellationToken cancellationToken)
+        {
+            secondWaitEntered.TrySetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        using IContainer container = BuildRunnerContainer(builder => builder
+            .AddSingleton<ISyncModeSelector>(_ =>
+            {
+                ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) == 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
+                    .Returns(call => Interlocked.Increment(ref waitCount) == 1
+                        ? Task.CompletedTask
+                        : WaitForSecondModeWait(call.Arg<CancellationToken>()));
+                return selector;
+            }));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        BlockHeader pivot = container.Resolve<IBlockTree>().FindHeader(10)!;
+
+        using CancellationTokenSource cts = new();
+        Task snap = runner.RunSnapSyncWithBalHealing(pivot, cts.Token);
+        try
+        {
+            await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await CancelAndDrain(cts, snap);
+        }
+
+        _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+    }
+
+    private static async Task CancelAndDrain(CancellationTokenSource cancellation, Task task)
+    {
+        await cancellation.CancelAsync();
+        try
+        {
+            await task;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+    }
+
     [Test]
     public async Task Heals_round_by_round_and_finalizes_at_the_last_pivot()
     {
@@ -392,161 +547,6 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
 
         Assert.That(runner.GetResumedAnchor()?.Hash, Is.EqualTo(resumes ? anchor.Hash : null));
         _snapTrieFactory.Received(resumes ? 0 : 1).SaveCheckpoint(null);
-    }
-
-    // On chains with second-long blocks the header download keeps the header just over
-    // `StateMinDistanceFromHead` behind the target, so a round must start anywhere in the union of the header and
-    // sticky StateNodes windows, and only wait once the header falls out of both.
-    [TestCase(32UL, 0UL, true)]
-    [TestCase(33UL, 0UL, true)]
-    [TestCase(63UL, 0UL, true)]
-    [TestCase(64UL, 0UL, false)]
-    [TestCase(48UL, 16UL, true)]
-    [TestCase(63UL, 16UL, true)]
-    [TestCase(64UL, 16UL, false)]
-    public async Task Starts_a_state_sync_round_only_within_the_union_of_state_nodes_windows(
-        ulong distanceFromTarget,
-        ulong headerStateDistance,
-        bool starts)
-    {
-        const ulong header = 100;
-        await using IContainer container = PrepareDownloader(new RemoteDbContext(_logManager), configureBuilder: builder => builder
-            .AddDecorator<ISyncConfig>((_, cfg) =>
-            {
-                cfg.HeaderStateDistance = headerStateDistance;
-                return cfg;
-            })
-            .AddSingleton<ISyncProgressResolver>(_ =>
-            {
-                ISyncProgressResolver resolver = Substitute.For<ISyncProgressResolver>();
-                resolver.FindBestHeader().Returns(header);
-                return resolver;
-            })
-            .AddSingleton<IBeaconSyncStrategy>(_ =>
-            {
-                IBeaconSyncStrategy strategy = Substitute.For<IBeaconSyncStrategy>();
-                strategy.GetTargetBlockHeight().Returns((ulong?)(header + distanceFromTarget));
-                return strategy;
-            }));
-        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
-
-        using CancellationTokenSource cts = new();
-        Task round = runner.RunStateSyncRounds(cts.Token);
-        try
-        {
-            if (starts)
-            {
-                await round.WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
-            }
-            else
-            {
-                bool completed = await Task.WhenAny(round, Task.Delay(TimeSpan.FromMilliseconds(2500))) == round;
-                if (completed)
-                {
-                    await round;
-                    Assert.Fail("State sync started outside the expected window.");
-                }
-            }
-        }
-        finally
-        {
-            await CancelAndDrain(cts, round);
-        }
-    }
-
-    [Test]
-    public async Task Does_not_start_requests_after_state_nodes_mode_drops_while_polling_the_pivot()
-    {
-        int waitCount = 0;
-        TaskCompletionSource secondWaitEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        Task WaitForSecondModeWait(CancellationToken cancellationToken)
-        {
-            secondWaitEntered.TrySetResult();
-            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-        }
-
-        using IContainer container = BuildRunnerContainer(builder => builder
-            .AddSingleton<ISyncModeSelector>(_ =>
-            {
-                ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) == 1 ? SyncMode.FastSync : SyncMode.StateNodes);
-                selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
-                    .Returns(call => Interlocked.Increment(ref waitCount) == 1
-                        ? Task.CompletedTask
-                        : WaitForSecondModeWait(call.Arg<CancellationToken>()));
-                return selector;
-            }));
-        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
-        IBlockTree blockTree = container.Resolve<IBlockTree>();
-        TreeSync treeSync = container.Resolve<TreeSync>();
-
-        _pivot.GetPivotHeader().Returns(blockTree.FindHeader(10));
-
-        using CancellationTokenSource cts = new();
-        Task round = runner.RunStateSyncRounds(cts.Token);
-        try
-        {
-            await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.That(treeSync.GetDetailedProgress().RequestedNodesCount, Is.Zero);
-        }
-        finally
-        {
-            await CancelAndDrain(cts, round);
-        }
-    }
-
-    [Test]
-    public async Task Does_not_dispatch_snap_when_state_nodes_mode_drops_after_lag_poll()
-    {
-        int waitCount = 0;
-        TaskCompletionSource secondWaitEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        Task WaitForSecondModeWait(CancellationToken cancellationToken)
-        {
-            secondWaitEntered.TrySetResult();
-            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-        }
-
-        using IContainer container = BuildRunnerContainer(builder => builder
-            .AddSingleton<ISyncModeSelector>(_ =>
-            {
-                ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) == 1 ? SyncMode.FastSync : SyncMode.StateNodes);
-                selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
-                    .Returns(call => Interlocked.Increment(ref waitCount) == 1
-                        ? Task.CompletedTask
-                        : WaitForSecondModeWait(call.Arg<CancellationToken>()));
-                return selector;
-            }));
-        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
-        BlockHeader pivot = container.Resolve<IBlockTree>().FindHeader(10)!;
-
-        using CancellationTokenSource cts = new();
-        Task snap = runner.RunSnapSyncWithBalHealing(pivot, cts.Token);
-        try
-        {
-            await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
-        }
-        finally
-        {
-            await CancelAndDrain(cts, snap);
-        }
-
-        _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
-    }
-
-    private static async Task CancelAndDrain(CancellationTokenSource cancellation, Task task)
-    {
-        await cancellation.CancelAsync();
-        try
-        {
-            await task;
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-        }
     }
 
     private IContainer BuildRunnerContainer(Action<ContainerBuilder>? configure = null)
