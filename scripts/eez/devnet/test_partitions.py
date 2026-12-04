@@ -87,6 +87,31 @@ class PartitionTests(unittest.TestCase):
                             partitions.report(root)
                         self.assertFalse((root / "partition.json").exists())
 
+    def test_composer_report_requires_a_passed_candidate_composer(self):
+        for composer in ("pass", "fail", None):
+            with self.subTest(composer=composer), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                manifest = {"profile": "rollupx", "revision": "a" * 40, "core_revision": "b" * 40}
+                plan = self.coverage_plan("rollupx")
+                plan["upstream"] = manifest
+                files = {"upstream.json": manifest, "partitions.json": plan,
+                         "result.json": {"profile": "rollupx", "suite": "composer", "result": "pass", "exit_code": 0,
+                                         "commits": {"root": manifest["revision"], "protocol": manifest["core_revision"]}},
+                         "scenario-hooks.json": ["verify-eezl2-deployment", "verify-cross-chain-waves"],
+                         "verify-eezl2-deployment.json": {"result": "pass"}, "verify-cross-chain-waves.json": {"result": "pass"},
+                         "candidate-follower.json": {"result": "pass"}}
+                if composer: files["composer/composer.json"] = {"result": composer}
+                for name, value in files.items():
+                    (root / name).parent.mkdir(exist_ok=True)
+                    (root / name).write_text(json.dumps(value))
+                with patch.dict(os.environ, {"EEZ_PROFILE": "rollupx", "EEZ_SUITE": "composer", "GITHUB_SHA": "d" * 40}):
+                    if composer == "pass":
+                        partitions.report(root)
+                    else:
+                        with self.assertRaises((AssertionError, ValueError, FileNotFoundError)):
+                            partitions.report(root)
+                self.assertEqual(composer == "pass", (root / "partition.json").exists())
+
     def test_plan_uses_current_supported_targets_and_assigns_each_once(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -133,7 +158,7 @@ run_check "cross-chain-wave-mixed-pure" env EEZ_WAVE_MODE=mixed-pure EEZ_WAVE_CO
 
 run_check "state-chaining" bash "$HERE/verify-state-chaining.sh"
 '''
-        for suite, selected in partitions.WAVE_GROUPS.items():
+        for suite, selected in partitions.wave_groups("rollupx").items():
             with self.subTest(selected=selected), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "waves.sh"
                 path.write_text(original)
@@ -337,7 +362,7 @@ echo 7331
         result = {"upstream": {"profile": profile}, "protocol_cases": ["bridge", "bridgeL2"],
                   "suites": {suite: {} for suite in partitions.suites(profile)}}
         result["suites"]["protocol"]["targets"] = ["bridge", "bridgeL2"]
-        for suite, waves in partitions.WAVE_GROUPS.items():
+        for suite, waves in partitions.wave_groups(profile).items():
             result["suites"][suite]["waves"] = list(waves)
         return result
 

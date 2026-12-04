@@ -131,30 +131,62 @@ public sealed class OperationsPayload
     /// <exception cref="EezSettlementException">The runs are empty, a run with transactions spans several blocks, or a field exceeds its limit.</exception>
     public static byte[] Encode(IReadOnlyList<OperationsRun> runs, OperationsVersion version = OperationsVersion.V0)
     {
+        List<byte> bytes = [];
+        OperationsWriter output = new(bytes);
+        Write(runs, version, ref output);
+        return bytes.ToArray();
+    }
+
+    internal static int EncodedLength(ArraySegment<OperationsRun> runs, OperationsVersion version)
+    {
+        OperationsWriter output = new(null);
+        Write(runs, version, ref output);
+        return output.Length;
+    }
+
+    private static void Write<TRuns>(TRuns runs, OperationsVersion version, ref OperationsWriter output) where TRuns : IReadOnlyList<OperationsRun>
+    {
         if (version is not (OperationsVersion.V0 or OperationsVersion.V1)) throw DaReader.Invalid("unsupported operations version");
         uint blockCount = CountBlocks(runs);
-        List<byte> output = [(byte)version];
-        AddVarint(output, blockCount);
-        EncodeCounts(output, runs);
-        EncodeMetadata(output, runs, static run => run.Beneficiary.Bytes.ToArray(), static (a, b) => a.Beneficiary == b.Beneficiary, variable: false);
-        EncodeMetadata(output, runs, static run => run.ExtraData.ToArray(), static (a, b) => a.ExtraData.Span.SequenceEqual(b.ExtraData.Span), variable: true);
-        foreach (OperationsRun run in runs)
+        output.Byte((byte)version);
+        AddVarint(ref output, blockCount);
+        EncodeCounts(ref output, runs);
+        EncodeMetadata(ref output, runs, static (a, b) => a.Beneficiary == b.Beneficiary, variable: false);
+        EncodeMetadata(ref output, runs, static (a, b) => a.ExtraData.Span.SequenceEqual(b.ExtraData.Span), variable: true);
+        for (int i = 0; i < runs.Count; i++)
         {
+            OperationsRun run = runs[i];
             foreach (ReadOnlyMemory<byte> transaction in run.Transactions)
             {
-                AddVarint(output, (uint)transaction.Length);
+                AddVarint(ref output, (uint)transaction.Length);
             }
         }
 
-        foreach (OperationsRun run in runs)
+        for (int i = 0; i < runs.Count; i++)
         {
+            OperationsRun run = runs[i];
             foreach (ReadOnlyMemory<byte> transaction in run.Transactions)
             {
-                output.AddRange(transaction.Span);
+                output.Bytes(transaction.Span);
             }
         }
+    }
 
-        return output.ToArray();
+    private struct OperationsWriter(List<byte>? bytes)
+    {
+        public int Length { get; private set; }
+
+        public void Byte(byte value)
+        {
+            bytes?.Add(value);
+            Length = checked(Length + 1);
+        }
+
+        public void Bytes(ReadOnlySpan<byte> value)
+        {
+            if (bytes is not null) bytes.AddRange(value);
+            Length = checked(Length + value.Length);
+        }
     }
 
     private static CountRun[] DecodeCounts(ref DaReader reader, uint blockCount, out long transactionCount)
@@ -295,11 +327,12 @@ public sealed class OperationsPayload
         }
     }
 
-    private static uint CountBlocks(IReadOnlyList<OperationsRun> runs)
+    private static uint CountBlocks<TRuns>(TRuns runs) where TRuns : IReadOnlyList<OperationsRun>
     {
         ulong blocks = 0;
-        foreach (OperationsRun run in runs)
+        for (int i = 0; i < runs.Count; i++)
         {
+            OperationsRun run = runs[i];
             if (run.Blocks == 0 || (run.Transactions.Length != 0 && run.Blocks != 1))
             {
                 throw DaReader.Invalid("a run must have blocks, and a run with transactions exactly one");
@@ -316,55 +349,56 @@ public sealed class OperationsPayload
         return blocks is > 0 and <= uint.MaxValue ? (uint)blocks : throw DaReader.Invalid($"the operations cover {blocks} blocks");
     }
 
-    private static void EncodeCounts(List<byte> output, IReadOnlyList<OperationsRun> runs)
+    private static void EncodeCounts<TRuns>(ref OperationsWriter output, TRuns runs) where TRuns : IReadOnlyList<OperationsRun>
     {
         uint empty = 0;
-        foreach (OperationsRun run in runs)
+        for (int i = 0; i < runs.Count; i++)
         {
+            OperationsRun run = runs[i];
             if (run.Transactions.Length == 0)
             {
                 empty += run.Blocks;
                 continue;
             }
 
-            AddEmptyRun(output, empty);
+            AddEmptyRun(ref output, empty);
             empty = 0;
             int count = run.Transactions.Length;
             if (count < FirstTwoByteCount)
             {
-                output.Add((byte)count);
+                output.Byte((byte)count);
             }
             else
             {
-                output.Add((byte)(FirstTwoByteCount | (count >> 8)));
-                output.Add((byte)count);
+                output.Byte((byte)(FirstTwoByteCount | (count >> 8)));
+                output.Byte((byte)count);
             }
         }
 
-        AddEmptyRun(output, empty);
+        AddEmptyRun(ref output, empty);
     }
 
-    private static void AddEmptyRun(List<byte> output, uint blocks)
+    private static void AddEmptyRun(ref OperationsWriter output, uint blocks)
     {
         switch (blocks)
         {
             case 0:
                 return;
             case 1:
-                output.Add(EmptyBlock);
+                output.Byte(EmptyBlock);
                 return;
             case <= ShortEmptyRunMax:
-                output.Add((byte)(FirstEmptyRun + blocks - 2));
+                output.Byte((byte)(FirstEmptyRun + blocks - 2));
                 return;
             default:
-                output.Add(LongEmptyRun);
-                AddVarint(output, blocks);
+                output.Byte(LongEmptyRun);
+                AddVarint(ref output, blocks);
                 return;
         }
     }
 
-    private static void EncodeMetadata(List<byte> output, IReadOnlyList<OperationsRun> runs, Func<OperationsRun, byte[]> value,
-        Func<OperationsRun, OperationsRun, bool> equal, bool variable)
+    private static void EncodeMetadata<TRuns>(ref OperationsWriter output, TRuns runs,
+        Func<OperationsRun, OperationsRun, bool> equal, bool variable) where TRuns : IReadOnlyList<OperationsRun>
     {
         for (int start = 0; start < runs.Count;)
         {
@@ -376,27 +410,27 @@ public sealed class OperationsPayload
                 end++;
             }
 
-            AddVarint(output, blocks);
-            byte[] bytes = value(runs[start]);
+            AddVarint(ref output, blocks);
+            ReadOnlySpan<byte> bytes = variable ? runs[start].ExtraData.Span : runs[start].Beneficiary.Bytes;
             if (variable)
             {
-                output.Add((byte)bytes.Length);
+                output.Byte((byte)bytes.Length);
             }
 
-            output.AddRange(bytes);
+            output.Bytes(bytes);
             start = end;
         }
     }
 
-    private static void AddVarint(List<byte> output, uint value)
+    private static void AddVarint(ref OperationsWriter output, uint value)
     {
         while (value >= 0x80)
         {
-            output.Add((byte)(value | 0x80));
+            output.Byte((byte)(value | 0x80));
             value >>= 7;
         }
 
-        output.Add((byte)value);
+        output.Byte((byte)value);
     }
 
     private readonly record struct CountRun(uint Blocks, int Transactions);

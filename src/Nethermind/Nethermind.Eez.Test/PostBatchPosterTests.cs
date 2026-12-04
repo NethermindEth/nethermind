@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using CkzgLib;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus;
@@ -47,7 +49,7 @@ public class PostBatchPosterTests
     {
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
 
-        SignedPostBatch signed = await Poster().Sign([0xca, 0xfe], CancellationToken.None);
+        SignedPostBatch signed = await Poster().Sign([0xca, 0xfe], null, CancellationToken.None);
 
         Transaction decoded = TxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping)!;
         using (Assert.EnterMultipleScope())
@@ -60,20 +62,84 @@ public class PostBatchPosterTests
         }
     }
 
-    [Test]
-    public async Task Sign_AgainAtTheSameNonce_PaysEnoughToReplaceTheFirst()
+    [TestCase(ProofVersion.V0, Ckzg.BytesPerProof, TestName = "Sign_Blobs_IsABlobTransactionWithABlobProof")]
+    [TestCase(ProofVersion.V1, Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof, TestName = "Sign_Blobs_IsABlobTransactionWithCellProofs")]
+    public async Task Sign_Blobs_IsABlobTransaction(ProofVersion version, int proofBytes)
     {
+        await KzgPolynomialCommitments.InitializeAsync();
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
-        PostBatchPoster poster = Poster();
-        Transaction first = Decode(await poster.Sign([0x01], CancellationToken.None));
+        _posting.GetBlobBaseFee(Arg.Any<CancellationToken>()).Returns((UInt256?)3);
+        byte[] blob = new byte[Ckzg.BytesPerBlob];
+        blob[1] = 0xee;
+        (ShardBlobNetworkWrapper built, Hash256[] versionedHashes) = PostBatchPoster.Sidecar([blob], version);
 
-        Transaction second = Decode(await poster.Sign([0x02], CancellationToken.None));
+        SignedPostBatch signed = await Poster().Sign([0xca, 0xfe], built, CancellationToken.None);
+
+        Transaction decoded = TxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm)!;
+        ShardBlobNetworkWrapper sidecar = (ShardBlobNetworkWrapper)decoded.NetworkWrapper!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((decoded.Type, decoded.MaxFeePerBlobGas), Is.EqualTo((TxType.Blob, (UInt256?)6)), "a blob transaction paying twice the blob base fee");
+            Assert.That(decoded.BlobVersionedHashes!.Select(static hash => new Hash256(hash!)), Is.EqualTo(versionedHashes), "the hashes the public inputs bind");
+            Assert.That(IBlobProofsManager.For(version).ValidateProofs(sidecar), Is.True, "proofs a node of that fork accepts");
+            Assert.That((sidecar.Version, sidecar.Proofs.Length), Is.EqualTo((version, proofBytes)), "the proof format of the target fork");
+            Assert.That(signed.Hash, Is.EqualTo(Keccak.Compute(TxDecoder.Instance.Encode(decoded, RlpBehaviors.SkipTypedWrapping))),
+                "the hash of the transaction without its sidecar");
+            Assert.That(new EthereumEcdsa(ChainId).RecoverAddress(decoded), Is.EqualTo(PosterKey.Address), "signed by the poster");
+        }
+    }
+
+    [TestCase(false, 0, false, true, TestName = "Sign_AgainAfterAMempoolBroadcast_PaysEnoughToReplaceIt")]
+    [TestCase(true, -32601, false, true, TestName = "Sign_AgainAfterTheFirstFallbackToTheMempool_PaysEnoughToReplaceIt")]
+    [TestCase(true, 0, false, false, TestName = "Sign_AgainAfterAMissedBundle_PaysTheUsualFees")]
+    [TestCase(true, -32000, false, false, TestName = "Sign_AgainAfterTheBuilderRefusedTheBundle_PaysTheUsualFees")]
+    [TestCase(false, 0, true, false, TestName = "Sign_AgainAfterABundleNothingTook_PaysTheUsualFees")]
+    public async Task Sign_AgainAtTheSameNonce_ReplacesOnlyWhatMayBePending(bool hasBuilder, int bundleError, bool bundlesOnly, bool replaces)
+    {
+        bool refused = bundlesOnly || bundleError == -32000;
+        _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
+            .Returns(bundleError == 0 ? new RpcAnswer<object>("0x1", null, null) : new RpcAnswer<object>(null, bundleError, "bundle rejected"));
+        _posting.SendRawTransaction(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<Hash256>(PostBatch, null, null));
+        PostBatchPoster poster = Poster(bundlesOnly, hasBuilder);
+        SignedPostBatch submitted = await poster.Sign([0x01], null, CancellationToken.None);
+        Assert.That(() => poster.Submit(submitted, new BundleTarget(11, 1_000), CancellationToken.None), refused ? Throws.TypeOf<PostException>() : Throws.Nothing);
+        Transaction first = Decode(submitted);
+
+        Transaction second = Decode(await poster.Sign([0x02], null, CancellationToken.None));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(second.Nonce, Is.EqualTo(first.Nonce), "precondition: the first batch never landed");
-            Assert.That((second.MaxPriorityFeePerGas > first.MaxPriorityFeePerGas * 110 / 100, second.MaxFeePerGas > first.MaxFeePerGas * 110 / 100), Is.EqualTo((true, true)),
-                "a batch still pending in the mempool at that nonce is replaced, not queued behind");
+            Assert.That((second.MaxPriorityFeePerGas > first.MaxPriorityFeePerGas * 110 / 100, second.MaxFeePerGas > first.MaxFeePerGas * 110 / 100), Is.EqualTo((replaces, replaces)),
+                "only a batch in the mempool may still be pending at that nonce; a bundle is gone once its block passes");
+        }
+    }
+
+    [Test]
+    public async Task Submit_OverlappingSign_KeepsTheFeesOfTheBatchSentToTheMempool()
+    {
+        CancellationToken token = CancellationToken.None;
+        _posting.GetNonce(PosterKey.Address, token).Returns(42UL);
+        _l1.GetLatestBlock(token).Returns(new EezL1Block { Number = 100, BaseFeePerGas = 100_000_000_000 },
+            new EezL1Block { Number = 101, BaseFeePerGas = 7 });
+        TaskCompletionSource<RpcAnswer<object>> builder = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), 11, Arg.Any<BundleTarget>(), token).Returns(builder.Task);
+        _posting.SendRawTransaction(Arg.Any<byte[]>(), token).Returns(new RpcAnswer<Hash256>(PostBatch, null, null));
+        PostBatchPoster poster = Poster();
+
+        SignedPostBatch first = await poster.Sign([0x01], null, token);
+        Task<ulong> submitting = poster.Submit(first, new BundleTarget(11, 1_000), token);
+        SignedPostBatch second = await poster.Sign([0x02], null, token);
+        builder.SetResult(new RpcAnswer<object>(null, -32601, "method not found"));
+        await submitting;
+        SignedPostBatch replacement = await poster.Sign([0x03], null, token);
+
+        await _posting.Received(1).SendRawTransaction(first.Raw, token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.MaxFee, Is.LessThan(first.MaxFee));
+            Assert.That(replacement.MaxFee, Is.GreaterThan(first.MaxFee * 110 / 100));
         }
     }
 
@@ -81,10 +147,10 @@ public class PostBatchPosterTests
     public async Task Sign_NextNonce_PaysTheUsualFees()
     {
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL, 43UL);
-        PostBatchPoster poster = Poster();
-        await poster.Sign([0x01], CancellationToken.None);
+        PostBatchPoster poster = Poster(hasBuilder: false);
+        await poster.Sign([0x01], null, CancellationToken.None);
 
-        Transaction next = Decode(await poster.Sign([0x02], CancellationToken.None));
+        Transaction next = Decode(await poster.Sign([0x02], null, CancellationToken.None));
 
         Assert.That((next.MaxPriorityFeePerGas, next.MaxFeePerGas), Is.EqualTo((Tip, 2 * (UInt256)7 + Tip)), "nothing to replace once the previous batch landed");
     }
@@ -94,7 +160,7 @@ public class PostBatchPosterTests
     {
         _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), 11, Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<object>("0x1", null, null));
 
-        ulong block = await Poster().Submit([[0x01]], new BundleTarget(11, 1_000), CancellationToken.None);
+        ulong block = await Poster().Submit(new SignedPostBatch([0x01], PostBatch, 0, default, default), new BundleTarget(11, 1_000), CancellationToken.None);
 
         Assert.That(block, Is.EqualTo(11), "a pinned bundle targets its slot's block");
         await _posting.DidNotReceiveWithAnyArgs().SendRawTransaction(default!, default);
@@ -108,11 +174,26 @@ public class PostBatchPosterTests
         _posting.SendRawTransaction(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<Hash256>(PostBatch, null, null));
         PostBatchPoster poster = Poster();
 
-        await poster.Submit([[0x01], [0x02]], new BundleTarget(11, 1_000), CancellationToken.None);
-        await poster.Submit([[0x03]], new BundleTarget(12, 1_012), CancellationToken.None);
+        await poster.Submit(new SignedPostBatch([0x01], PostBatch, 0, default, default), new BundleTarget(11, 1_000), CancellationToken.None, [[0x02]]);
+        await poster.Submit(new SignedPostBatch([0x03], PostBatch, 0, default, default), new BundleTarget(12, 1_012), CancellationToken.None);
 
         await _posting.Received(3).SendRawTransaction(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
         await _posting.Received(1).SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+    }
+
+    [TestCase(true, TestName = "Submit_BundlesOnlyAndTheBuilderLacksBundles_ThrowsWithoutTheMempool")]
+    [TestCase(false, TestName = "Submit_BundlesOnlyWithoutABuilder_ThrowsWithoutTheMempool")]
+    public async Task Submit_BundlesOnlyWithNoBundleSupport_ThrowsWithoutTheMempool(bool hasBuilder)
+    {
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
+            .Returns(new RpcAnswer<object>(null, -32601, "method not found"));
+        PostBatchPoster poster = Poster(bundlesOnly: true, hasBuilder);
+
+        Assert.That(() => poster.Submit(new SignedPostBatch([0x01], PostBatch, 0, default, default), new BundleTarget(11, 1_000), CancellationToken.None), Throws.TypeOf<PostException>());
+        Assert.That(() => poster.Submit(new SignedPostBatch([0x02], PostBatch, 0, default, default), new BundleTarget(12, 1_012), CancellationToken.None), Throws.TypeOf<PostException>());
+        // A builder that lacked bundles is asked again, as it may have recovered.
+        await _posting.Received(hasBuilder ? 2 : 0).SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await _posting.DidNotReceiveWithAnyArgs().SendRawTransaction(default!, default);
     }
 
     [Test]
@@ -121,7 +202,7 @@ public class PostBatchPosterTests
         _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
             .Returns(new RpcAnswer<object>(null, -32000, "bundle rejected"));
 
-        await Assert.ThrowsAsync<PostException>(() => Poster().Submit([[0x01]], new BundleTarget(11, 1_000), CancellationToken.None),
+        await Assert.ThrowsAsync<PostException>(() => Poster().Submit(new SignedPostBatch([0x01], PostBatch, 0, default, default), new BundleTarget(11, 1_000), CancellationToken.None),
             "a refusal other than an unknown method is the batch's failure, not a reason to leave the builder");
     }
 
@@ -139,7 +220,7 @@ public class PostBatchPosterTests
             .Returns([new EezL1Log { BlockHash = landedIn, BlockNumber = 11, Data = [.. SyncBlock.ToByteArray(), .. new byte[32]] }]);
         PostBatchPoster poster = Poster();
 
-        ulong block = await poster.Submit([[0x01]], target, CancellationToken.None);
+        ulong block = await poster.Submit(new SignedPostBatch([0x01], PostBatch, 0, default, default), target, CancellationToken.None);
         PostResult result = await poster.Observe(PostBatch, block, target, SyncBlock, CancellationToken.None);
 
         Assert.That(result, Is.EqualTo(new PostResult(PostOutcome.Settled, 11)));
@@ -155,7 +236,7 @@ public class PostBatchPosterTests
         _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), 11, target, caller.Token)
             .Returns(Task.FromCanceled<RpcAnswer<object>>(caller.Token));
 
-        await Assert.CatchAsync<System.OperationCanceledException>(() => Poster().Submit([[0x01]], target, caller.Token));
+        await Assert.CatchAsync<System.OperationCanceledException>(() => Poster().Submit(new SignedPostBatch([0x01], PostBatch, 0, default, default), target, caller.Token));
     }
 
     [TestCase(true, PostOutcome.Settled, TestName = "StoresTheSyncBlock")]
@@ -186,7 +267,7 @@ public class PostBatchPosterTests
 
     private static Transaction Decode(SignedPostBatch signed) => TxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping)!;
 
-    private PostBatchPoster Poster() =>
-        new(_posting, _l1, new Signer(ChainId, PosterKey, LimboLogs.Instance), new PostingSettings(ChainId, Registry, RollupId, PosterKey.Address, Tip, 16_777_216, true),
-            LimboLogs.Instance);
+    private PostBatchPoster Poster(bool bundlesOnly = false, bool hasBuilder = true) =>
+        new(_posting, _l1, new Signer(ChainId, PosterKey, LimboLogs.Instance),
+            new PostingSettings(ChainId, Registry, RollupId, PosterKey.Address, Tip, 16_777_216, hasBuilder, bundlesOnly), LimboLogs.Instance);
 }

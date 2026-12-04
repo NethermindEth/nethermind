@@ -53,3 +53,9 @@ This derived unit vector is not evidence of L1 acceptance. The original
 `postbatch.hex` and `oracle.json` remain historical evidence. A signing test
 requires the original system-bearing request to fail without live context.
 Upstream conformance requests and expected outputs are replayed unchanged.
+
+`rollupx/devnet-anchor` holds two anchor-only batches recorded on 2026-11-27 from a local Kurtosis devnet of
+`eez-association/eez-rollupX` at `7d7e6a74` with core protocol `84a5b52`, run by
+`testing/kurtosis/start.sh` with `ci-args.yaml` minus the UI and explorers. Each directory holds the raw L2 blocks
+from `debug_getRawBlock` (the settled block's child through the Sync block), the mined `postAndVerifyBatch` calldata
+and the physical blob from the beacon node. `sync-1380` carries two EIP-1559 transfers and `sync-1410` a legacy one.

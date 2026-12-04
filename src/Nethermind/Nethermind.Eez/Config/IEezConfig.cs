@@ -94,8 +94,10 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "How long before the next L1 block a proven batch must reach the builder, in milliseconds.", DefaultValue = "100")]
     uint SubmissionSlackMs { get; set; }
 
-    [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the prove.v1 endpoint, the address " +
-        "it signs with and the proof system that verifies it. Required when `Eez.SequencerEnabled` is set; at most 16.", DefaultValue = "[]")]
+    [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the prove.v1 endpoint, or the " +
+        "prove.v2 one with `Eez.ComposerEnabled`, the address it signs with and the proof system that verifies it. The node dials it over " +
+        "HTTP/2 without a client certificate, so a prover behind mutual TLS is reached through a local TLS proxy that holds one. Required " +
+        "when `Eez.SequencerEnabled` or `Eez.ComposerEnabled` is set; at most 16.", DefaultValue = "[]")]
     string[] Provers { get; set; }
 
     [ConfigItem(Description = "How long to keep collecting proofs once the threshold is met, in milliseconds, so the same fastest attesters are " +
@@ -128,6 +130,17 @@ public interface IEezConfig : IConfig
 
     [ConfigItem(Description = "How many blocks the sequencer may build above what L1 settled before it waits; 0 for no limit.", DefaultValue = "64")]
     ulong MaxSpeculativeDepth { get; set; }
+
+    [ConfigItem(Description = "Whether to settle a RollupX chain the upstream sequencer produces: compose batches from the blocks the follower " +
+        "takes from `Eez.SequencerRpcUrl` and post them with the proofs of `Eez.Provers`. Requires `Eez.FollowerEnabled`.", DefaultValue = "false")]
+    bool ComposerEnabled { get; set; }
+
+    [ConfigItem(Description = "The JSON-RPC URL serving `eez_executionWitnessByBlockHash` for the sequencer's blocks. Required when " +
+        "`Eez.ComposerEnabled` is set.", DefaultValue = "null")]
+    string? WitnessRpcUrl { get; set; }
+
+    [ConfigItem(Description = "How many blocks above what L1 settled the composer waits for before it settles them.", DefaultValue = "150")]
+    ulong ComposerSettleBlocks { get; set; }
 
     [ConfigItem(Description = "The beneficiary of the blocks the sequencer produces; the batch's DA carries it. The zero address when not set.",
         DefaultValue = "null")]

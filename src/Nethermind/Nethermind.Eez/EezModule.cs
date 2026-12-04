@@ -88,7 +88,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddSingleton<IUnsafeHeadSource>(NullUnsafeHeadSource.Instance)
             .AddSingleton<EezFollower>()
             .AddSingleton<EezDriver>(static ctx => new EezDriver(ctx.Resolve<EezFollower>(),
-                ctx.Resolve<IEezConfig>().SequencerEnabled ? ctx.Resolve<IEezSequencer>() : null, ctx.Resolve<IEezConfig>(), ctx.Resolve<ITimestamper>(),
+                ctx.Resolve<IEezConfig>() is { SequencerEnabled: true } or { ComposerEnabled: true } ? ctx.Resolve<IEezSequencer>() : null, ctx.Resolve<IEezConfig>(), ctx.Resolve<ITimestamper>(),
                 ctx.Resolve<IProcessExitSource>(), ctx.Resolve<ILogManager>(),
                 ctx.Resolve<IEezConfig>().PeerSyncEnabled ? ctx.Resolve<EezPeerNetwork>() : null));
 

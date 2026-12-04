@@ -46,4 +46,7 @@ public class EezConfig : IEezConfig
     public ulong MaxBlocksPerBatch { get; set; } = RollupTiming.MaxBlocksPerCatchup;
     public ulong MaxSpeculativeDepth { get; set; } = 64;
     public string? SequencerFeeRecipient { get; set; }
+    public bool ComposerEnabled { get; set; }
+    public string? WitnessRpcUrl { get; set; }
+    public ulong ComposerSettleBlocks { get; set; } = 150;
 }

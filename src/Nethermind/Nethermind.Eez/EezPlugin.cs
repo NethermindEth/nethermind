@@ -52,6 +52,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         if (eezConfig.SnapBootstrapEnabled)
             EnsureSnapBootstrapConfig(eezConfig, Rules, api.Config<ISyncConfig>(), initConfig, api.Config<IJsonRpcConfig>());
         EnsureSequencerConfig(eezConfig, api.Config<IKeyStoreConfig>());
+        EnsureComposerConfig(eezConfig, Rules, api.Config<IKeyStoreConfig>());
         ProfileModule.RegisterTransactionTypes(api);
     }
 
@@ -182,21 +183,51 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         {
             { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}, which confirms what L1 settled",
             { SequencerRpcUrl: { Length: > 0 } } => $"excludes {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerRpcUrl)}: the node is the sequencer",
-            { Provers.Length: 0 or > AttestationQuorum.MaxAttesters } => $"requires 1 to {AttestationQuorum.MaxAttesters} {nameof(IEezConfig)}.{nameof(IEezConfig.Provers)}",
-            _ when !Address.TryParse(config.PosterAddress, out _) => $"requires a valid {nameof(IEezConfig)}.{nameof(IEezConfig.PosterAddress)}",
-            { PosterPasswordFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.PosterPasswordFile)}",
-            _ when keyStoreConfig.FindUnlockAccountIndex(new Address(config.PosterAddress!)) >= 0 =>
-                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.PosterAddress)} to stay out of {nameof(IKeyStoreConfig)}.{nameof(IKeyStoreConfig.UnlockAccounts)}, " +
-                "where the node's JSON-RPC signing methods would reach it",
             { SequencerFeeRecipient: { Length: > 0 } recipient } when !Address.TryParse(recipient, out _) =>
                 $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerFeeRecipient)} to be an address",
-            _ => timing.FindViolation() is { } rule ? $"needs a timing where {rule}" : ProversViolation(config.Provers) ?? DaViolation(config, timing),
+            _ => PostingViolation(config, keyStoreConfig)
+                ?? (timing.FindViolation() is { } rule ? $"needs a timing where {rule}" : ProversViolation(config.Provers) ?? DaViolation(config, timing)),
         };
         if (violation is not null)
         {
             throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)} {violation}.", ExitCodes.ConflictingConfigurations);
         }
     }
+
+    internal static void EnsureComposerConfig(IEezConfig config, EezChainRules rules, IKeyStoreConfig keyStoreConfig)
+    {
+        if (!config.ComposerEnabled) return;
+        string? violation = config switch
+        {
+            _ when !rules.IsRollupX || !rules.UsesNativeContract => "requires a native RollupX chain",
+            { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}, which confirms what L1 settled",
+            { SequencerEnabled: true } => $"excludes {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)}",
+            _ when !Uri.TryCreate(config.SequencerRpcUrl, UriKind.Absolute, out _) =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerRpcUrl)}, the source of the blocks it settles",
+            _ when !Uri.TryCreate(config.WitnessRpcUrl, UriKind.Absolute, out _) => $"requires a valid {nameof(IEezConfig)}.{nameof(IEezConfig.WitnessRpcUrl)}",
+            { ComposerSettleBlocks: 0 } => $"requires a positive {nameof(IEezConfig)}.{nameof(IEezConfig.ComposerSettleBlocks)}",
+            _ when config.MaxBlocksPerBatch < rules.Schedule!.SyncIntervalBlocks =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.MaxBlocksPerBatch)} of at least one Sync interval, the shortest batch it settles",
+            { ProofTimeMs: 0 } => $"requires a positive {nameof(IEezConfig)}.{nameof(IEezConfig.ProofTimeMs)}",
+            _ when (ulong)config.ProofTimeMs + config.SubmissionSlackMs >= rules.Schedule!.L1SlotSeconds * 1000 =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ProofTimeMs)} plus {nameof(IEezConfig)}.{nameof(IEezConfig.SubmissionSlackMs)} below the L1 slot",
+            { L1BuilderRpcUrl: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.L1BuilderRpcUrl)}, which pins a batch to the slot it was proven for",
+            _ => PostingViolation(config, keyStoreConfig) ?? ProversViolation(config.Provers),
+        };
+        if (violation is not null)
+            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.ComposerEnabled)} {violation}.", ExitCodes.ConflictingConfigurations);
+    }
+
+    private static string? PostingViolation(IEezConfig config, IKeyStoreConfig keyStoreConfig) => config switch
+    {
+        { Provers.Length: 0 or > AttestationQuorum.MaxAttesters } => $"requires 1 to {AttestationQuorum.MaxAttesters} {nameof(IEezConfig)}.{nameof(IEezConfig.Provers)}",
+        _ when !Address.TryParse(config.PosterAddress, out _) => $"requires a valid {nameof(IEezConfig)}.{nameof(IEezConfig.PosterAddress)}",
+        { PosterPasswordFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.PosterPasswordFile)}",
+        _ when keyStoreConfig.FindUnlockAccountIndex(new Address(config.PosterAddress!)) >= 0 =>
+            $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.PosterAddress)} to stay out of {nameof(IKeyStoreConfig)}.{nameof(IKeyStoreConfig.UnlockAccounts)}, " +
+            "where the node's JSON-RPC signing methods would reach it",
+        _ => null,
+    };
 
     private static string? DaViolation(IEezConfig config, RollupTiming timing)
     {

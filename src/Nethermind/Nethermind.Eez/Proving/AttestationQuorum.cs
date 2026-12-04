@@ -42,7 +42,7 @@ public sealed record QuorumRegistration(int Threshold, ValueHash256[] Verificati
 /// still reaches its block, are kept too, so the same fastest attesters are not the only ones ever recorded; the rest
 /// are cancelled.
 /// </summary>
-public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveRetry retry, TimeSpan grace, ILogManager logManager)
+public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveRetry retry, TimeSpan grace, ILogManager logManager) : IDisposable
 {
     public const int MaxAttesters = 16;
 
@@ -59,6 +59,15 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
     public Address[] ProofSystems => _proofSystems;
 
     public IReadOnlyList<IAttester> Attesters => _attesters;
+
+    /// <summary>Releases the attesters' connections; the quorum owns its attesters.</summary>
+    public void Dispose()
+    {
+        foreach (IAttester attester in _attesters)
+        {
+            if (attester is IDisposable disposable) disposable.Dispose();
+        }
+    }
 
     /// <returns>The proofs, ascending by proof system, at least as many as the threshold.</returns>
     /// <exception cref="ProveException">The quorum was not reached.</exception>
@@ -122,6 +131,21 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
         return [.. tally.Attestations.OrderBy(static a => a.ProofSystem)];
     }
 
+    /// <summary><paramref name="batch"/> carrying <paramref name="attestations"/>, each naming its proof system.</summary>
+    /// <param name="attestations">Ascending by proof system, as <see cref="Attest"/> returns them.</param>
+    public static PostBatch Attested(PostBatch batch, ulong rollupId, Attestation[] attestations)
+    {
+        Address[] proofSystems = new Address[attestations.Length];
+        byte[][] proofs = new byte[attestations.Length][];
+        ulong[] indexes = new ulong[attestations.Length];
+        for (int i = 0; i < attestations.Length; i++)
+        {
+            (proofSystems[i], proofs[i], indexes[i]) = (attestations[i].ProofSystem, attestations[i].Proof, (ulong)i);
+        }
+
+        return batch with { ProofSystems = proofSystems, RollupIdsWithProofSystems = [new RollupProofSystems(rollupId, indexes)], Proofs = proofs };
+    }
+
     /// <summary>Cancels the attesters still proving and waits for them, so none outlives the batch.</summary>
     private async Task Abandon(List<Task<Attestation>> pending, CancellationTokenSource cancel)
     {
@@ -145,7 +169,7 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
     private async Task<Attestation> ProveOne(IAttester attester, ValueHash256 verificationKey, ProveRequest request, BundleTarget target, CancellationToken token)
     {
         ProveRequest own = request.For(attester.ProofSystem);
-        ValueHash256 expected = PostBatchProfile.PublicInputsHash(own.Batch, request.RollupId, verificationKey);
+        ValueHash256 expected = own.PublicInputsHash(verificationKey);
         byte[] proof;
         try
         {

@@ -30,6 +30,9 @@ public interface IEezL1Api
 
     /// <returns>What a view call on the latest block returns, or <see langword="null"/> when the node refuses it.</returns>
     Task<byte[]?> Call(Address to, byte[] data, CancellationToken token);
+
+    /// <returns>What a view call on canonical block <paramref name="block"/> returns, or <see langword="null"/> when the node refuses it.</returns>
+    Task<byte[]?> Call(Address to, byte[] data, Hash256 block, CancellationToken token);
 }
 
 public static class EezL1ApiExtensions

@@ -71,6 +71,7 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
         if (!config.FollowerEnabled) return;
         if (rules.UsesNativeContract) LoadNativeFollower(builder);
         LoadRollupXDerivation(builder);
+        if (config.ComposerEnabled) LoadRollupXComposer(builder);
     }
 
     /// <summary>RollupX derives from the blobs a beacon node serves, under its genesis-pinned grid and seeds.</summary>

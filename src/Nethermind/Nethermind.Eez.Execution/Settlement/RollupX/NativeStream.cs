@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using Nethermind.Core;
 using Nethermind.Int256;
 
@@ -83,6 +84,9 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
         output.Add(CloseBlobStream);
         return output.ToArray();
     }
+
+    internal static int OperationsOnlyLength(int operationsLength) =>
+        checked(operationsLength + 2 + sizeof(ulong) + (BitOperations.Log2((uint)operationsLength | 1) / 7 + 1) + 1);
 
     private static StreamMessage DecodeMessage(byte type, ref DaReader reader) => type switch
     {

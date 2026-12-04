@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: >-
       ${{ inputs.profile == 'rollupx' && matrix.suite == 'protocol' && 60
           || matrix.suite == 'protocol' && 30
+          || matrix.suite == 'composer' && 40
           || inputs.profile == 'rollupx' && !startsWith(matrix.suite, 'embedded-') && 24
           || (matrix.suite == 'wave-mixed' || matrix.suite == 'wave-state-chaining') && 20 || 15 }}
     env:
@@ -62,6 +63,10 @@ jobs:
           echo "$EEZ_RUNTIME_DIR" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$EEZ_RUNTIME_DIR/lib" >> "$GITHUB_ENV"
           echo 'RUST_MIN_STACK=16777216' >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v5
+        if: matrix.suite == 'composer'
+        with:
+          global-json-file: global.json
       - name: Install Kurtosis
         if: matrix.suite != 'contracts' && !startsWith(matrix.suite, 'embedded-')
         run: |

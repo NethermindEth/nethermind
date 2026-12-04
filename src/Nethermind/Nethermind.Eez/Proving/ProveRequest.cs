@@ -7,12 +7,21 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Prove.V2;
+using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
 
 namespace Nethermind.Eez.Proving;
 
 /// <summary>A window to prove: the blocks it settles, each with its witness, and the batch that settles them, without proofs.</summary>
-public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock, PostBatch Batch, IReadOnlyList<ProvedBlock> Blocks)
+/// <param name="RollupX">The streamed evidence and blob settlement of a RollupX window, which replace <paramref name="Blocks"/>.</param>
+public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock, PostBatch Batch, IReadOnlyList<ProvedBlock> Blocks,
+    RollupXEvidence? RollupX = null)
 {
+    /// <summary>The hash an attester signs for the proof system registered with <paramref name="verificationKey"/>.</summary>
+    public ValueHash256 PublicInputsHash(in ValueHash256 verificationKey) => RollupX is { } native
+        ? RollupXPostBatchProfile.PublicInputsHash(Batch, RollupId, in verificationKey, native.BlobHashes, native.Target)
+        : PostBatchProfile.PublicInputsHash(Batch, RollupId, in verificationKey);
+
     /// <summary>The request one attester is sent: the batch names only its own proof system, the shape it signs.</summary>
     public ProveRequest For(Address proofSystem) => this with
     {
@@ -23,6 +32,14 @@ public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock
             Proofs = [],
         },
     };
+}
+
+/// <param name="Begin">The anchor the window executes on.</param>
+/// <param name="Sidecar">The blobs the batch carries, with the proofs its L1 block expects.</param>
+/// <param name="Posting">The L1 block the batch is posted in, which its public inputs bind.</param>
+public sealed record RollupXEvidence(Begin Begin, IReadOnlyList<BlockWitness> Blocks, ShardBlobNetworkWrapper Sidecar, Hash256[] BlobHashes, L1PostingContext Posting)
+{
+    public L1PostingTarget Target => new(Posting.TargetTimestamp, new Hash256(Posting.ParentHash.Span));
 }
 
 public sealed record ProvedBlock(ulong Number, Hash256 Hash, Hash256 ParentHash, byte[] Rlp, Witness Witness);

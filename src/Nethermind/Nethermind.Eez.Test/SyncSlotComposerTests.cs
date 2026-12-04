@@ -56,8 +56,8 @@ public class SyncSlotComposerTests
         _registrations.Read(Arg.Any<IReadOnlyList<IAttester>>(), Arg.Any<CancellationToken>()).Returns(new QuorumRegistration(1, [VerificationKey]));
         _observed = new TaskCompletionSource<PostResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _poster = Substitute.For<IPostBatchPoster>();
-        _poster.Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(static call => new SignedPostBatch(call.ArgAt<byte[]>(0), Keccak.Compute(call.ArgAt<byte[]>(0)), 0));
-        _poster.Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(SettledIn);
+        _poster.Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>()).Returns(static call => new SignedPostBatch(call.ArgAt<byte[]>(0), Keccak.Compute(call.ArgAt<byte[]>(0)), 0, default, default));
+        _poster.Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(SettledIn);
         _poster.Observe(Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>()).Returns(_ => _observed.Task);
     }
 
@@ -73,7 +73,7 @@ public class SyncSlotComposerTests
             Assert.That(sync.Number, Is.EqualTo(2), "the Sync block follows its parent");
             Assert.That(ProvenBlocks(), Is.EqualTo(new ulong[] { 1, 2 }), "the batch settles every block after the cursor up to the Sync block");
         }
-        await _poster.Received(1).Submit(Arg.Any<IReadOnlyList<byte[]>>(), Pinned, Arg.Any<CancellationToken>());
+        await _poster.Received(1).Submit(Arg.Any<SignedPostBatch>(), Pinned, Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -81,7 +81,7 @@ public class SyncSlotComposerTests
     {
         await Composer().Compose(_heads.Head, SlotPlan.Catchup(10), _heads, CancellationToken.None);
 
-        await _poster.Received(1).Submit(Arg.Any<IReadOnlyList<byte[]>>(), BundleTarget.NextBlock, Arg.Any<CancellationToken>());
+        await _poster.Received(1).Submit(Arg.Any<SignedPostBatch>(), BundleTarget.NextBlock, Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -92,7 +92,7 @@ public class SyncSlotComposerTests
 
         BlockHeader next = await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
-        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
         Assert.That(_blocks.Empties.Last(), Is.EqualTo(next), "the slot still gets its Sync block; a second batch from the cursor would revert");
     }
 
@@ -107,7 +107,7 @@ public class SyncSlotComposerTests
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, followed), _heads, CancellationToken.None);
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, followed), _heads, CancellationToken.None);
 
-        await _poster.Received(posted).Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await _poster.Received(posted).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -122,7 +122,7 @@ public class SyncSlotComposerTests
         await _heads.RetreatSafe(_chain.Genesis!);
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
-        await _poster.Received(2).Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await _poster.Received(2).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
     }
 
     [TestCase(SyncSlotMode.Empty, false, TestName = "LateSlot")]
@@ -190,7 +190,7 @@ public class SyncSlotComposerTests
         await Composer(maxPostBatchGas: oneSlot).Compose(head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
         Assert.That(ProvenBlocks(), Is.EqualTo(new ulong[] { 1, 2, 3, 4, 5, 6 }), "one slot, ending on the grid, within one batch's gas");
-        await _poster.Received(1).Submit(Arg.Any<IReadOnlyList<byte[]>>(), BundleTarget.NextBlock, Arg.Any<CancellationToken>());
+        await _poster.Received(1).Submit(Arg.Any<SignedPostBatch>(), BundleTarget.NextBlock, Arg.Any<CancellationToken>());
     }
 
     [Test]

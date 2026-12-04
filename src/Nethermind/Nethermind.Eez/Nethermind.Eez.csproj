@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Nethermind.Eez.Test" />
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
     <InternalsVisibleTo Include="Nethermind.Eez.Rollup0" />
     <InternalsVisibleTo Include="Nethermind.Eez.RollupX" />
   </ItemGroup>

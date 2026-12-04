@@ -16,6 +16,7 @@ WAVE_GROUPS = {
     "wave-state-chaining": ("inbound", "state-chaining"),
     "recovery": ("inbound", "outbound"),
 }
+NATIVE_WAVE_GROUPS = {"composer": ("inbound",)}
 
 
 NATIVE_PROTOCOL_CHECK = """jq -e '.suite.complete == true and .suite.excluded_from_all == [] and
@@ -26,10 +27,14 @@ NATIVE_PROTOCOL_CHECK = """jq -e '.suite.complete == true and .suite.excluded_fr
 """
 
 
+def wave_groups(profile):
+    return {**WAVE_GROUPS, **NATIVE_WAVE_GROUPS} if profile == "rollupx" else WAVE_GROUPS
+
+
 def suites(profile, selection="full"):
     if profile not in PROFILES:
         raise ValueError("unexpected profile")
-    result = [*WAVE_GROUPS, "protocol"]
+    result = [*wave_groups(profile), "protocol"]
     if profile == "rollup0":
         result += ["ingress", "faults", "contracts"]
         result += ["embedded-" + suite for suite in CASES]
@@ -70,7 +75,7 @@ def plan(upstream, manifest):
     cases = protocol_cases(upstream, profile)
     result = {"upstream": manifest, "protocol_cases": cases, "suites": {suite: {} for suite in suites(profile)}}
     result["suites"]["protocol"]["targets"] = cases
-    for suite, waves in WAVE_GROUPS.items():
+    for suite, waves in wave_groups(profile).items():
         result["suites"][suite]["waves"] = list(waves)
     return result
 
@@ -84,7 +89,7 @@ def replace_once(source, old, new):
 def check_plan(value, profile):
     equal(set(value["suites"]), set(suites(profile)), "prepared suite inventory")
     for suite, group in value["suites"].items():
-        equal(group.get("waves", []), list(WAVE_GROUPS.get(suite, ())), "required wave prerequisites")
+        equal(group.get("waves", []), list(wave_groups(profile).get(suite, ())), "required wave prerequisites")
     targets = value["suites"]["protocol"]["targets"]
     if not targets or len(targets) != len(set(targets)):
         raise ValueError("missing or duplicate upstream protocol cases")
@@ -94,7 +99,7 @@ def check_plan(value, profile):
 def adapt_driver(commands, package, profile, suite):
     if suite not in suites(profile) or suite.startswith("embedded-") or suite == "contracts":
         raise ValueError("unexpected live partition")
-    selected = "verify-cross-chain-waves" if suite.startswith("wave-") or suite == "recovery" else {
+    selected = "verify-cross-chain-waves" if suite in wave_groups(profile) else {
         "ingress": "verify-ingress-admission", "faults": "verify-fault-recovery",
     }.get(suite, "run-protocol-e2e")
     names = ["verify-eezl2-deployment", "verify-cross-chain-waves", "run-protocol-e2e"]
@@ -115,7 +120,7 @@ def adapt_driver(commands, package, profile, suite):
         else:
             retained.append(name)
     if selected == "verify-cross-chain-waves":
-        adapt_waves(package / "scripts/verify-cross-chain-waves.sh", WAVE_GROUPS[suite])
+        adapt_waves(package / "scripts/verify-cross-chain-waves.sh", wave_groups(profile)[suite])
     if suite == "faults":
         adapt_fault_readiness(package)
     if profile == "rollupx":
@@ -191,7 +196,7 @@ def adapt_waves(path, selected):
     basic, rest = blocks.split('\nrun_check "cross-chain-wave-mixed-pure"', 1)
     pure, state = ('run_check "cross-chain-wave-mixed-pure"' + rest).split('\nrun_check "state-chaining"', 1)
     state = 'run_check "state-chaining"' + state
-    if selected not in WAVE_GROUPS.values():
+    if selected not in (*WAVE_GROUPS.values(), *NATIVE_WAVE_GROUPS.values()):
         raise ValueError("unexpected wave partition")
     modes = " ".join(mode for mode in selected if mode in ("inbound", "outbound", "mixed"))
     chosen = basic.replace("for mode in inbound outbound mixed; do", "for mode in " + modes + "; do")
@@ -244,6 +249,8 @@ def report(directory):
             equal(observation["result"], "pass", "candidate observation")
         candidate = "candidate-prover.json" if profile == "rollup0" else "candidate-follower.json"
         equal(json.loads((directory / candidate).read_text())["result"], "pass", "candidate proof/follower path")
+        if suite == "composer":
+            equal(json.loads((directory / "composer/composer.json").read_text())["result"], "pass", "candidate composer")
         if suite == "recovery" and profile == "rollup0":
             equal(json.loads((directory / "streaming-controls.json").read_text())["result"], "pass", "live streaming controls")
         if suite == "protocol":

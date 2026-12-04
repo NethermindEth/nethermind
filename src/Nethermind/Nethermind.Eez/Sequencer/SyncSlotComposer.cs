@@ -203,21 +203,8 @@ public sealed class SyncSlotComposer(
 
     private async Task Post(PostBatch batch, Attestation[] attestations, BlockHeader last, BundleTarget target, CancellationToken token)
     {
-        Address[] proofSystems = new Address[attestations.Length];
-        byte[][] proofs = new byte[attestations.Length][];
-        ulong[] indexes = new ulong[attestations.Length];
-        for (int i = 0; i < attestations.Length; i++)
-        {
-            (proofSystems[i], proofs[i], indexes[i]) = (attestations[i].ProofSystem, attestations[i].Proof, (ulong)i);
-        }
-
-        PostBatch attested = batch with
-        {
-            ProofSystems = proofSystems,
-            RollupIdsWithProofSystems = [new RollupProofSystems(context.RollupId, indexes)],
-            Proofs = proofs,
-        };
-        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(attested), token);
+        PostBatch attested = AttestationQuorum.Attested(batch, context.RollupId, attestations);
+        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(attested), null, token);
         ulong height = last.Number;
         ledger.Begin(new PostedBatch(height, signed.Hash, last));
         _ = Follow(signed, height, last.Hash!, target, token);
@@ -228,7 +215,7 @@ public sealed class SyncSlotComposer(
     {
         try
         {
-            ulong block = await poster.Submit([signed.Raw], target, token);
+            ulong block = await poster.Submit(signed, target, token);
             PostResult result = await poster.Observe(signed.Hash, block, target, settles.ValueHash256, token);
             if (result.Outcome == PostOutcome.Settled)
             {
