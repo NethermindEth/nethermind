@@ -322,13 +322,14 @@ To publish a build of any ref to the development registry, run the
 
 ```sh
 gh workflow run publish-docker.yml --ref YOUR_REF \
-  -f image-name=nethermind -f tag=light-client-2.4.0 \
+  -f image-name=nethermind -f tag=light-client-VERSION \
   -f dockerfile=src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile
 ```
 
-It publishes `nethermindeth/nethermind:light-client-<version>`, where the version
-comes from `src/Nethermind/Directory.Build.props` on that ref, and rejects any other
-tag for this Dockerfile. `light-client-` tags are reserved for this Dockerfile. Every ref
+Replace `VERSION` with the version in `src/Nethermind/Directory.Build.props` on that
+ref, such as `2.4.0-preview` on `master`. The workflow publishes
+`nethermindeth/nethermind:light-client-VERSION` and rejects any other tag for this
+Dockerfile. `light-client-` tags are reserved for this Dockerfile. Every ref
 with the same version publishes to the same development tag, so a later run overwrites
 it; released images are only ever published as `nethermind/light-client`.
 
