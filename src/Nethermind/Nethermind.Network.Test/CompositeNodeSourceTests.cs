@@ -36,9 +36,9 @@ public class CompositeNodeSourceTests
     }
 
     [Test]
-    public async Task DiscoverNodes_ShouldDrainHealthySourceBeforePropagatingFailure()
+    public async Task DiscoverNodes_ShouldDrainHealthySourceBeforePropagatingFailure([Values] bool sourceCancels)
     {
-        InvalidOperationException failure = new("Node source failed");
+        Exception failure = sourceCancels ? new OperationCanceledException("Source timed out") : new InvalidOperationException("Node source failed");
         INodeSource failingSource = Substitute.For<INodeSource>();
         failingSource.DiscoverNodes(Arg.Any<CancellationToken>()).Returns(_ => throw failure);
         Channel<Node> channel = Channel.CreateUnbounded<Node>();
@@ -62,7 +62,30 @@ public class CompositeNodeSourceTests
         }
 
         channel.Writer.Complete();
-        Assert.That(await Assert.ThrowsAsync<InvalidOperationException>(async () => await reader.MoveNextAsync()), Is.SameAs(failure));
+        Assert.That(await Assert.CatchAsync(async () => await reader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))), Is.SameAs(failure));
+    }
+
+    [Test]
+    public async Task DiscoverNodes_ShouldLogFailureOnce_WhenNestedCompositeIsCancelled()
+    {
+        InvalidOperationException failure = new("Node source failed");
+        INodeSource failingSource = Substitute.For<INodeSource>();
+        failingSource.DiscoverNodes(Arg.Any<CancellationToken>()).Returns(_ => throw failure);
+
+        TestErrorLogManager logs = new();
+        using CompositeNodeSource inner = new([failingSource, new TestNodeSource()], logs);
+        using CompositeNodeSource outer = new([inner], logs);
+        using CancellationTokenSource cancellationTokenSource = new();
+        Task<List<Node>> enumeration = outer.DiscoverNodes(cancellationTokenSource.Token).ToListAsync().AsTask();
+
+        await cancellationTokenSource.CancelAsync();
+
+        Exception? thrown = await Assert.CatchAsync(async () => await enumeration.WaitAsync(TimeSpan.FromSeconds(10)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.That(logs.Errors.Select(error => error.Exception), Is.EqualTo(new[] { failure }));
+        }
     }
 
     [Test]

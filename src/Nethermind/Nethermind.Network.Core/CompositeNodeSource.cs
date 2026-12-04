@@ -83,7 +83,8 @@ public class CompositeNodeSource : INodeSource, IDisposable
         }
         catch (Exception e)
         {
-            if (_logger.IsError) _logger.Error($"Node discovery source {source.GetType().Name} failed", e);
+            // After cancellation a nested composite rethrows a failure that it has already logged.
+            if (!token.IsCancellationRequested && _logger.IsError) _logger.Error($"Node discovery source {source.GetType().Name} failed", e);
             throw;
         }
     }
