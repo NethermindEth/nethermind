@@ -226,6 +226,33 @@ public partial class SnapProviderTests
             Is.EqualTo(expected));
     }
 
+    // The leaf before the range sits under the root's child 0, where a proof of absence once checked it against a
+    // first slot at 0x00.. it does not have.
+    [Test]
+    public void AddStorageRange_ProofOfAbsenceAfterALeafUnderNibbleZero_IsAccepted()
+    {
+        ValueHash256 leftLeaf = new("0x0100000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 rightLeaf = new("0xf000000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 start = new("0x0500000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 limit = new("0x0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        (PathWithAccount account, _, StateTree stateTree) = BuildAccountWithStorage([leftLeaf, rightLeaf]);
+
+        using IContainer container = CreateContainerBuilder(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 })
+            .WithSuggestedHeaderOfStateRoot(Keccak.EmptyTreeHash)
+            .Build();
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+
+        using StorageRange request = new()
+        {
+            StartingHash = start,
+            LimitHash = limit,
+            Accounts = new ArrayPoolList<PathWithAccount>(1) { account },
+        };
+
+        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], new ByteArrayListAdapter(ProveStorage(stateTree, account.Path, start, limit).ToPooledList())),
+            Is.EqualTo(AddRangeResult.OK));
+    }
+
     // A proof that does not prove the rest of the range empty must fail the range, and the account must be re-proven
     // from its origin rather than have its storage restarted from 0.
     [TestCase(false, TestName = "{m} (junk proof)")]
@@ -2305,7 +2332,10 @@ public partial class SnapProviderTests
     /// Builds the storage trie of one account from <paramref name="slotCount"/> slots, and a state trie holding that
     /// account to take storage proofs from.
     /// </summary>
-    private static (PathWithAccount Account, PathWithStorageSlot[] Slots, StateTree StateTree) BuildAccountWithStorage(int slotCount)
+    private static (PathWithAccount Account, PathWithStorageSlot[] Slots, StateTree StateTree) BuildAccountWithStorage(int slotCount) =>
+        BuildAccountWithStorage([.. Enumerable.Range(0, slotCount).Select(static i => Keccak.Compute(i.ToBigEndianByteArray()).ValueHash256)]);
+
+    private static (PathWithAccount Account, PathWithStorageSlot[] Slots, StateTree StateTree) BuildAccountWithStorage(ValueHash256[] slotKeys)
     {
         TestMemDb stateDb = new();
         TestRawTrieStore store = new(stateDb);
@@ -2313,10 +2343,10 @@ public partial class SnapProviderTests
         // Build storage tree with RLP-encoded 32-byte values
         Hash256 accountHash = TestItem.Tree.AccountAddress0;
         StorageTree storageTree = new(store.GetTrieStore(accountHash), LimboLogs.Instance);
-        PathWithStorageSlot[] slots = new PathWithStorageSlot[slotCount];
-        for (int i = 0; i < slotCount; i++)
+        PathWithStorageSlot[] slots = new PathWithStorageSlot[slotKeys.Length];
+        for (int i = 0; i < slotKeys.Length; i++)
         {
-            ValueHash256 slotKey = Keccak.Compute(i.ToBigEndianByteArray());
+            ValueHash256 slotKey = slotKeys[i];
             byte[] value = (i + 1).ToBigEndianByteArray();
             byte[] rlpValue = Rlp.Encode(value);
             storageTree.Set(slotKey, rlpValue, false);
