@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 
@@ -265,7 +266,7 @@ public partial struct EvmPooledMemory
     }
 
     /// <summary>Loads a range that remains valid after this memory owner is reused.</summary>
-    internal bool TryLoadOwned(in UInt256 location, in UInt256 length, out ReadOnlyMemory<byte> data)
+    internal bool TryLoadOwned(in UInt256 location, in UInt256 length, out ReadOnlyMemory<byte> data, bool forExecution = false)
     {
         if (!TryLoad(in location, in length, out data))
         {
@@ -274,7 +275,7 @@ public partial struct EvmPooledMemory
 
         if (_memory is null && !data.IsEmpty)
         {
-            data = data.ToArray();
+            data = forExecution ? ExecutableCodeMemory.Copy(data.Span) : data.ToArray();
         }
 
         return true;

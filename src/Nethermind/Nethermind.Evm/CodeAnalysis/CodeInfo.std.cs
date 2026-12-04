@@ -44,7 +44,7 @@ public sealed partial class CodeInfo
     internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth) => new(initCode);
 
     internal static partial bool TryLoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out ReadOnlyMemory<byte> initCode) =>
-        memory.TryLoadOwned(in location, in length, out initCode);
+        memory.TryLoadOwned(in location, in length, out initCode, forExecution: true);
 
     public partial ReadOnlyMemory<byte> Code => ViewOf(_code);
 
