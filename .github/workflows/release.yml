@@ -261,3 +261,50 @@ jobs:
               --build-arg BUILD_TIMESTAMP=$build_timestamp \
               --push
           done
+
+  publish-docker-light-client:
+    name: Publish light client to Docker Hub
+    runs-on: ubuntu-latest
+    needs: [approval, build]
+    # The release Docker Hub OIDC connection only trusts tokens issued for this environment
+    environment: Releases
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out Nethermind repository
+        uses: actions/checkout@v6
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_RELEASE_OIDC_CONNECTIONID }}
+          # The token must outlive the multi-platform build, as buildx only pushes at the end
+          DOCKERHUB_OIDC_EXPIREIN: 3600
+        with:
+          username: ${{ vars.DOCKERHUB_RELEASE_ORGANIZATION }}
+
+      - name: Build and push image to Docker Hub
+        run: |
+          image=nethermind/light-client
+          # The OCI created label must be RFC 3339 and must come from the same commit timestamp
+          # as SOURCE_DATE_EPOCH, or the image stops being reproducible.
+          source_date_epoch=$(git log -1 --format=%ct)
+          build_timestamp=$(date -u -d @$source_date_epoch +%Y-%m-%dT%H:%M:%SZ)
+
+          docker buildx build . --platform=linux/amd64,linux/arm64 \
+            -f src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile \
+            ${{ needs.build.outputs.prerelease == 'false' && '-t $image:latest' || '' }} \
+            -t "$image:${{ needs.build.outputs.version }}" \
+            --build-arg CI=$CI \
+            --build-arg COMMIT_HASH=$GITHUB_SHA \
+            --build-arg VERSION=${{ needs.build.outputs.version }} \
+            --build-arg SOURCE_DATE_EPOCH=$source_date_epoch \
+            --build-arg BUILD_TIMESTAMP=$build_timestamp \
+            --push
