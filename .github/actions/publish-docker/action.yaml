@@ -14,7 +14,7 @@ inputs:
     required: true
     default: "Dockerfile"
   version-file:
-    description: "Project or props file declaring the OCI image version (derived from Dockerfile when empty)"
+    description: "Project or props file declaring the OCI image version (src/Nethermind/Directory.Build.props when empty)"
     required: false
     default: ""
   build-config:
@@ -90,24 +90,15 @@ runs:
           tag=$(echo "$TAG" | sed 's/\//-/g') # replace '/' with '-'
         fi
 
-        # LC and EL share a registry repository but have independent release versions.
+        # LC and EL share the client version; in this registry repository LC builds use light-client- tags.
         light_client_dockerfile=$(realpath -m -- src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile)
-        light_client_project=$(realpath -m -- src/Nethermind/Nethermind.LightClient/Nethermind.LightClient.csproj)
         is_light_client=false
+        VERSION_FILE=${VERSION_FILE:-src/Nethermind/Directory.Build.props}
         if [ "$(realpath -m -- "$DOCKERFILE")" = "$light_client_dockerfile" ]; then
           is_light_client=true
-          VERSION_FILE=${VERSION_FILE:-$light_client_project}
-          if [ "$(realpath -m -- "$VERSION_FILE")" != "$light_client_project" ]; then
-            echo "::error::The light-client Dockerfile requires its own project version file"
-            exit 1
-          fi
-        else
-          VERSION_FILE=${VERSION_FILE:-src/Nethermind/Directory.Build.props}
-          if [[ "$tag" =~ ^light-client-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
-            [ "$(realpath -m -- "$VERSION_FILE")" = "$light_client_project" ]; then
-            echo "::error::Light-client tags and its project version are reserved for src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile"
-            exit 1
-          fi
+        elif [[ "$tag" =~ ^light-client-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Light-client tags are reserved for src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile"
+          exit 1
         fi
 
         # Validate captured CLI output before it enters the evaluated Docker command.

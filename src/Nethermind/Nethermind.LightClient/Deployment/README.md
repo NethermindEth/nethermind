@@ -270,16 +270,16 @@ Run from the repository root. The build context must contain the source tree:
 
 ```sh
 docker build --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile \
-  --build-arg VERSION=1.0.1 \
-  --tag nethermindeth/nethermind:light-client-1.0.1 .
+  --build-arg VERSION=2.4.0 \
+  --tag nethermind/light-client:2.4.0 .
 ```
 
 For both supported architectures with a configured Buildx builder:
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 \
-  --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile --build-arg VERSION=1.0.1 \
-  --tag your-registry/light-client:1.0.1 --push .
+  --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile --build-arg VERSION=2.4.0 \
+  --tag your-registry/light-client:2.4.0 --push .
 ```
 
 The image copies Microsoft's `libmsquic` and its `libnuma` dependency into the chiseled runtime for beacon QUIC; without them beacon P2P falls back to TCP.
@@ -300,7 +300,7 @@ docker run --rm --name nethermind-lc \
   -p 30303:30303/tcp -p 30303:30303/udp \
   -p 9050:9050/tcp -p 9050:9050/udp -p 9051:9051/udp \
   -v nethermind-light-client_light-client-data:/data \
-  nethermindeth/nethermind:light-client-1.0.1 \
+  nethermind/light-client:latest \
   --network mainnet --checkpoint-url https://mainnet.checkpoint.sigp.io
 ```
 
@@ -312,23 +312,23 @@ and identities. To use it from Compose, explicitly add an override file with
 Compose project volumes likewise need their actual name. The Compose defaults
 continue to use the same project-scoped volumes.
 
-The repository's [Publish Docker image workflow](../../../../.github/workflows/publish-docker.yml)
-publishes the release using these inputs:
+The light client shares Nethermind's version and is released with it: the
+[Release workflow](../../../../.github/workflows/release.yml) publishes
+`nethermind/light-client:<version>` for each Nethermind release, and `latest` for
+releases that are not prereleases. Pin a version in `LC_IMAGE` to control upgrades.
+
+To publish a build of any ref to the development registry, run the
+[Publish Docker image workflow](../../../../.github/workflows/publish-docker.yml):
 
 ```sh
-gh workflow run publish-docker.yml --ref YOUR_RELEASE_REF \
-  -f image-name=nethermind -f tag=light-client-1.0.1 \
-  -f dockerfile=src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile \
-  -f version-file=src/Nethermind/Nethermind.LightClient/Nethermind.LightClient.csproj
+gh workflow run publish-docker.yml --ref YOUR_REF \
+  -f image-name=nethermind -f tag=light-client-2.4.0 \
+  -f dockerfile=src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile
 ```
 
-The selected ref must contain the deployment and independent LC version. The
-workflow publishes `nethermindeth/nethermind:light-client-1.0.1` using the repository's
-configured registry credentials. The action couples this Dockerfile to its
-independent project version and requires `light-client-<version>`; omitting the
-version-file input derives the LC project automatically. It rejects EL version
-files and execution-client tags for LC builds, and reserves versioned LC release
-tags for this Dockerfile.
+It publishes `nethermindeth/nethermind:light-client-<version>`, where the version
+comes from `src/Nethermind/Directory.Build.props` on that ref, and rejects any other
+tag for this Dockerfile. `light-client-` tags are reserved for this Dockerfile.
 
 ## Check the deployment
 
