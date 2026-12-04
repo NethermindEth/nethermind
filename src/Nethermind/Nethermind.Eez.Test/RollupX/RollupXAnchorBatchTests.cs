@@ -43,13 +43,16 @@ public class RollupXAnchorBatchTests
         PostBatch built = RollupXAnchorBatch.Build(RollupId, span[0].ParentHash!.ValueHash256, span[^1].Hash!.ValueHash256,
             blobs.Length / BlobStream.BytesPerBlob, recorded.ProofSystems) with
         { Proofs = recorded.Proofs };
-        byte[] packed = BlobStream.Pack(RollupXAnchorBatch.Stream(RollupId, span)).SelectMany(static blob => blob).ToArray();
+        OperationsRun[] runs = RollupXAnchorBatch.Runs(span);
+        byte[] stream = RollupXAnchorBatch.Stream(RollupId, runs);
+        byte[] packed = BlobStream.Pack(stream).SelectMany(static blob => blob).ToArray();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Convert.ToHexStringLower(EezCalldata.EncodePostAndVerifyBatch(built)), Is.EqualTo(Convert.ToHexStringLower(mined)),
                 "the calldata the reference composer mined, byte for byte");
             Assert.That(packed, Is.EqualTo(blobs), "the blobs the reference composer mined, byte for byte");
+            Assert.That(RollupXAnchorBatch.StreamLength(runs), Is.EqualTo(stream.Length), "the size probe matches the canonical stream framing");
         }
     }
 

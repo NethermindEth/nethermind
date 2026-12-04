@@ -13,7 +13,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Proving;
-using Nethermind.Serialization.Json;
 using NUnit.Framework;
 
 namespace Nethermind.Eez.Test.RollupX;
@@ -40,6 +39,18 @@ public class StreamingEvidenceTests
     public void FrontWitness_Read_Refused_Throws(string reply, long maxBytes, Type expected) =>
         Assert.That(() => ReadWitness(reply, maxBytes), Throws.TypeOf(expected));
 
+    [Test]
+    public async Task FrontWitness_Read_CountsItemsAcrossAllListsBeforeDecoding()
+    {
+        const string valid = """{"jsonrpc":"2.0","id":1,"result":{"state":["0x01"],"codes":[],"keys":["0x02"],"headers":[]}}""";
+        const string overBudget = """{"jsonrpc":"2.0","id":1,"result":{"state":["0x01"],"codes":[],"keys":["not hex"],"headers":[]}}""";
+
+        FrontWitness? result = await ReadWitness(valid, 1024, 2);
+
+        Assert.That(result!.Keys.Single(), Is.EqualTo(new byte[] { 2 }));
+        Assert.That(() => ReadWitness(overBudget, 1024, 1), Throws.TypeOf<HttpRequestException>());
+    }
+
     [TestCase(9UL, 12UL, TestName = "L1Ranges_ImportBelowTheEndpoint_Throws")]
     [TestCase(12UL, 11UL, TestName = "L1Ranges_TargetBelowTheImport_Throws")]
     public void L1Ranges_Inconsistent_Throws(ulong import, ulong through) =>
@@ -48,10 +59,10 @@ public class StreamingEvidenceTests
     private static Block Importing(params ulong[] last) => new(Build.A.BlockHeader.TestObject, last.Length == 0 ? [] :
         [new NativeHistoryTransaction(NativeHistoryEnvelope.CreateBlocks(1, [new NativeHistoryBlock(last[0], TestItem.KeccakA.ValueHash256)]))], []);
 
-    private static async Task<FrontWitness?> ReadWitness(string reply, long maxBytes)
+    private static async Task<FrontWitness?> ReadWitness(string reply, long maxBytes, int maxItems = 1_000)
     {
         using HttpClient front = new(new Reply(reply)) { BaseAddress = new Uri("http://front.invalid") };
-        return await FrontWitness.Read(front, new EthereumJsonSerializer(), Keccak.Compute("block"), maxBytes, CancellationToken.None);
+        return await new FrontWitnessReader(front).Read(Keccak.Compute("block"), maxBytes, maxItems, CancellationToken.None);
     }
 
     private sealed class Reply(string json) : HttpMessageHandler

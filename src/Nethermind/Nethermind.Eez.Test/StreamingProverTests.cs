@@ -20,7 +20,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
-using Nethermind.Logging;
 using NUnit.Framework;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
 
@@ -73,45 +72,41 @@ public class StreamingProverTests
         Assert.That(prover.Sent, Is.EqualTo(new[] { "v1", "v2" }), "an upgraded prover's identity reaches the sessions after its capabilities are read again");
     }
 
-    [TestCase(3, 120UL, 500UL, TestName = "Tightest_AttesterTakingLessThanASyncInterval_IsLeftOut")]
-    [TestCase(1, 120UL, 2_000UL, TestName = "Tightest_QuorumOfOne_TakesTheAttesterTakingTheMostBytes")]
-    [TestCase(2, 120UL, 1_000UL, TestName = "Tightest_SmallerAttesterBeyondTheQuorum_DoesNotShrinkTheBatch")]
-    public void Tightest_Answers_SizesTheBatchForAQuorum(int threshold, ulong blocks, ulong bytes)
+    [Test]
+    public void For_KnownQuorum_FiltersAllLimitsForTheActualBatch()
     {
-        (Address, CapabilitiesResponse?)[] answers =
-        [
-            (TestItem.AddressA, Capabilities(blocks: 300, bytes: 1_000)),
-            (TestItem.AddressB, Capabilities(blocks: 5, bytes: 10)),
-            (TestItem.AddressC, Capabilities(blocks: 120, bytes: 2_000)),
-            (TestItem.AddressD, null),
-            (TestItem.AddressE, Capabilities(blocks: 300, bytes: 500)),
-        ];
+        ValueHash256[] keys = [Keccak.Compute("a"), Keccak.Compute("b"), Keccak.Compute("c"), default];
+        SessionLimits required = new(12, 800, 200, 300);
+        SessionQuorum quorum = new(new QuorumRegistration(2, keys),
+            [new(30, 2_000, 199, 100), new(12, 1_000, 200, 400), new(18, 900, 400, 300), SessionLimits.None]);
 
-        Assert.That(SessionLimits.Tightest(answers, threshold, syncInterval: 6, LimboLogs.Instance.GetClassLogger<StreamingProverTests>()),
-            Is.EqualTo(new SessionLimits(blocks, bytes, bytes, bytes)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(quorum.CanProve(required), Is.True);
+            Assert.That(quorum.For(required).VerificationKeys, Is.EqualTo(new[] { default, keys[1], keys[2], default }));
+            Assert.That(quorum.CanProve(required with { Blocks = 18 }), Is.False);
+        }
     }
 
     [Test]
-    public void Asked_AttesterTakingLessThanTheLimits_IsNotAsked()
+    public void UpperBound_UsesTheThresholdRankForEveryLimit()
     {
-        ValueHash256[] keys = [Keccak.Compute("a"), Keccak.Compute("b"), Keccak.Compute("c"), default];
-        (Address, CapabilitiesResponse?)[] answers =
-        [
-            (TestItem.AddressA, Capabilities(blocks: 300, bytes: 1_000)),
-            (TestItem.AddressB, Capabilities(blocks: 300, bytes: 500)),
-            (TestItem.AddressC, null),
-            (TestItem.AddressD, Capabilities(blocks: 300, bytes: 1_000)),
-        ];
+        ValueHash256[] keys = [Keccak.Compute("a"), Keccak.Compute("b"), Keccak.Compute("c")];
+        SessionQuorum quorum = new(new QuorumRegistration(2, keys),
+            [new(300, 900, 200, 400), new(60, 800, 300, 500), new(60, 700, 400, 300)]);
 
-        QuorumRegistration asked = SessionLimits.Asked(new QuorumRegistration(2, keys), answers, new SessionLimits(120, 1_000, 1_000, 1_000),
-            LimboLogs.Instance.GetClassLogger<StreamingProverTests>());
-
-        Assert.That(asked.VerificationKeys, Is.EqualTo(new[] { keys[0], default, keys[2], default }),
-            "an attester that would refuse the batch is not asked; one whose limits are unknown still is");
+        Assert.That(quorum.UpperBound, Is.EqualTo(new SessionLimits(60, 800, 300, 400)));
     }
 
-    private static CapabilitiesResponse Capabilities(ulong blocks, ulong bytes) =>
-        new() { MaxWindowBlocks = blocks, MaxRequestBytes = bytes, MaxRequestWitnessItems = bytes, MaxMessageBytes = bytes };
+    [Test]
+    public void For_TooFewCapabilities_UsesAnUnknownRegisteredProver()
+    {
+        ValueHash256[] keys = [Keccak.Compute("a"), Keccak.Compute("b")];
+        SessionLimits required = new(12, 800, 200, 300);
+        SessionQuorum quorum = new(new QuorumRegistration(2, keys), [required, null]);
+
+        Assert.That(quorum.For(required).VerificationKeys, Is.EqualTo(keys));
+    }
 
     private static StreamingProveRequest Request(int blocks) =>
         new(new Begin(), [.. Enumerable.Range(1, blocks).Select(static n => new BlockWitness { Number = (ulong)n, Hash = ByteString.CopyFrom([(byte)n]) })],

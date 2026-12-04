@@ -215,7 +215,7 @@ public sealed class SyncSlotComposer(
     {
         try
         {
-            ulong block = await poster.Submit([signed.Raw], target, token);
+            ulong block = await poster.Submit(signed, target, token);
             PostResult result = await poster.Observe(signed.Hash, block, target, settles.ValueHash256, token);
             if (result.Outcome == PostOutcome.Settled)
             {

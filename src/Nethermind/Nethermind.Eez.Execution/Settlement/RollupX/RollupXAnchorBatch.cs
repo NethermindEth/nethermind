@@ -27,7 +27,29 @@ internal static class RollupXAnchorBatch
 
     /// <summary>The native stream carrying <paramref name="span"/>, the blocks after the settled one through the Sync block.</summary>
     public static byte[] Stream(ulong rollupId, IReadOnlyList<Block> span, OperationsVersion version = OperationsVersion.V1) =>
-        NativeStream.Encode(rollupId, OperationsPayload.Encode(Runs(span), version), []);
+        Stream(rollupId, Runs(span), version);
+
+    internal static byte[] Stream(ulong rollupId, IReadOnlyList<OperationsRun> runs, OperationsVersion version = OperationsVersion.V1) =>
+        NativeStream.Encode(rollupId, OperationsPayload.Encode(runs, version), []);
+
+    internal static int StreamLength(ArraySegment<OperationsRun> runs, OperationsVersion version = OperationsVersion.V1) =>
+        NativeStream.OperationsOnlyLength(OperationsPayload.EncodedLength(runs, version));
+
+    /// <summary>A lower bound on the wire size. The operations codec copies these transaction bytes verbatim.</summary>
+    internal static ulong PayloadBytes(Block block)
+    {
+        ulong bytes = 0;
+        foreach (Transaction transaction in block.Transactions)
+        {
+            if (EndsPayload(transaction)) break;
+            bytes += (ulong)TxDecoder.Instance.GetLength(transaction, RlpBehaviors.SkipTypedWrapping);
+        }
+
+        return bytes;
+    }
+
+    private static bool EndsPayload(Transaction transaction) =>
+        transaction.Type is EezConstants.NativeSystemTxType or EezConstants.SystemTxType;
 
     /// <remarks>Each block carries its transactions up to the first cross-chain system one, so the history import travels.</remarks>
     public static OperationsRun[] Runs(IReadOnlyList<Block> span)
@@ -39,7 +61,7 @@ internal static class RollupXAnchorBatch
             List<ReadOnlyMemory<byte>> ordinary = [];
             foreach (Transaction transaction in block.Transactions)
             {
-                if (transaction.Type is EezConstants.NativeSystemTxType or EezConstants.SystemTxType)
+                if (EndsPayload(transaction))
                 {
                     break;
                 }

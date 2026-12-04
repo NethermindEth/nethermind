@@ -94,11 +94,14 @@ internal sealed class RollupXComposer(
         try
         {
             QuorumRegistration registration = await registrations.Read(quorum.Attesters, token);
-            (SessionLimits limits, QuorumRegistration asked) = await SessionLimits.Of(quorum.Attesters, registration, policy.SyncInterval, _logger, token);
-            PreparedWindow window = await windows.Prepare(anchor, terminal, limits, token);
+            if (registration.Threshold > registration.Registered)
+                throw new EezSequencerException($"The threshold of {registration.Threshold} is not reachable with {registration.Registered} registered provers.");
+
+            SessionQuorum sessions = await SessionQuorum.Read(quorum.Attesters, registration, policy.SyncInterval, _logger, token);
+            PreparedWindow window = await windows.Prepare(anchor, terminal, sessions.UpperBound, token);
             EezL1Block parent = await NextL1Block(token);
             BundleTarget target = new(parent.Number + 1, parent.Timestamp + timing.L1BlockTimeMs / 1000);
-            ProveRequest request = await windows.Bind(window, parent, target, limits, quorum.ProofSystems, token);
+            (ProveRequest request, QuorumRegistration asked) = await windows.Bind(window, parent, target, sessions, quorum.ProofSystems, token);
             Block settles = window.Blocks[checked((int)(request.ToBlock - anchor.Number)) - 1];
             if (await RootAt(parent.Hash, request.RollupId, token) is var root && root != anchor.Hash)
             {
@@ -124,7 +127,7 @@ internal sealed class RollupXComposer(
                 sending.CancelAfter(Until(target.Timestamp, 0));
                 try
                 {
-                    block = await poster.Submit([signed.Raw], target, sending.Token);
+                    block = await poster.Submit(signed, target, sending.Token);
                 }
                 catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
                 {

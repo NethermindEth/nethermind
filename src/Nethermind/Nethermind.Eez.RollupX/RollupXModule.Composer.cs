@@ -53,7 +53,7 @@ internal sealed partial class RollupXModule
                         config.PostBatchPriorityFee, config.MaxPostBatchGas, HasBuilder: true, BundlesOnly: true), logManager))
             .AddKeyedSingleton<HttpClient>(WitnessRpcClientKey, _ => NativeL1Client(config.WitnessRpcUrl!))
             .AddSingleton<IRollupXWindows>(ctx => new RollupXWindows(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(),
-                ctx.Resolve<NativeL1Rules>(), ctx.ResolveKeyed<HttpClient>(WitnessRpcClientKey), ctx.Resolve<IJsonSerializer>(), config.RollupId,
+                ctx.Resolve<NativeL1Rules>(), ctx.ResolveKeyed<HttpClient>(WitnessRpcClientKey), config.RollupId,
                 config.L1ChainId, rules.Schedule!.SyncIntervalBlocks, ctx.Resolve<ILogManager>()))
             .AddSingleton<IEezSequencer>(ctx => new RollupXComposer(ctx.Resolve<IBlockTree>(), ctx.Resolve<IRollupXWindows>(), ctx.Resolve<AttestationQuorum>(),
                 ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<IPostBatchPoster>(), ctx.Resolve<IEezL1Api>(), new Address(config.RegistryAddress!), timing,

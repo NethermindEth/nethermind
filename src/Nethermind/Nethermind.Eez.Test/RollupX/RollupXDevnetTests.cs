@@ -70,7 +70,7 @@ public class RollupXDevnetTests
         SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Sidecar, devnet.Token);
         TimeSpan lead = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(7_500) - DateTimeOffset.UtcNow;
         if (lead > TimeSpan.Zero) await Task.Delay(lead, devnet.Token);
-        ulong block = await poster.Submit([signed.Raw], target, devnet.Token);
+        ulong block = await poster.Submit(signed, target, devnet.Token);
         PostResult result = await poster.Observe(signed.Hash, block, target, new ValueHash256(request.RollupX.Blocks[^1].Hash.Span), devnet.Token);
 
         Assert.That(result, Is.EqualTo(new PostResult(PostOutcome.Settled, target.Block)), $"batch {signed.Hash} settles block {terminal}");
@@ -126,10 +126,11 @@ public class RollupXDevnetTests
         {
             Block anchorBlock = (await RawBlock(anchor)).Block;
             List<(Block Block, byte[] Rlp, FrontWitness Witness)> span = [];
+            FrontWitnessReader reader = new(_witnesses);
             for (ulong n = anchor + 1; n <= terminal; n++)
             {
                 (Block block, byte[] rlp) = await RawBlock(n);
-                span.Add((block, rlp, await FrontWitness.Read(_witnesses, _serializer, block.Hash!, int.MaxValue, Token) ?? throw new InvalidOperationException($"no witness of {n}")));
+                span.Add((block, rlp, await reader.Read(block.Hash!, int.MaxValue, 1_000_000, Token) ?? throw new InvalidOperationException($"no witness of {n}")));
             }
 
             UInt256 endpoint = new(Bytes.FromHexString((await _l2.Post<string>("eth_getStorageAt", EezConstants.L1HistoryAddress, "0x1", anchorBlock.Hash!))!), true);

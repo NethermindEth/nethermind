@@ -20,7 +20,6 @@ using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
-using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Block = Nethermind.Core.Block;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
@@ -29,7 +28,9 @@ namespace Nethermind.Eez.Composer;
 
 /// <summary>A window's blocks with their witnesses, gathered before the L1 block the batch is posted in is known.</summary>
 /// <param name="AnchorHistory">The L1 history the anchor holds, whose endpoint the window's L1 headers start from.</param>
-internal sealed record PreparedWindow(BlockHeader Anchor, Block[] Blocks, byte[][] Rlp, FrontWitness[] Witnesses, NativeHistoryState AnchorHistory);
+internal sealed record PreparedWindow(BlockHeader Anchor, Block[] Blocks, PreparedBlock[] Evidence, NativeHistoryState AnchorHistory);
+
+internal readonly record struct PreparedBlock(byte[] Rlp, FrontWitness Witness, ulong FrameBytes, ulong WitnessItems, ulong PayloadPrefixBytes);
 
 /// <summary>Gathers the evidence of a RollupX window and binds it to the L1 block its batch is posted after.</summary>
 internal interface IRollupXWindows
@@ -42,9 +43,10 @@ internal interface IRollupXWindows
 
     /// <summary>
     /// The proofless anchor-only batch of the longest prefix of <paramref name="window"/> ending on a Sync block that fits the
-    /// blobs of <paramref name="target"/> and <paramref name="limits"/>, posted in <paramref name="target"/> after <paramref name="parent"/>.
+    /// blobs of <paramref name="target"/> and the limits of a viable <paramref name="quorum"/>.
     /// </summary>
-    Task<ProveRequest> Bind(PreparedWindow window, EezL1Block parent, BundleTarget target, SessionLimits limits, Address[] proofSystems, CancellationToken token);
+    Task<(ProveRequest Request, QuorumRegistration Registration)> Bind(PreparedWindow window, EezL1Block parent, BundleTarget target,
+        SessionQuorum quorum, Address[] proofSystems, CancellationToken token);
 }
 
 /// <remarks>
@@ -55,9 +57,10 @@ internal interface IRollupXWindows
 /// shorter.
 /// </remarks>
 internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeCanonicalHistory l1, NativeL1Rules l1Rules,
-    HttpClient witnesses, IJsonSerializer serializer, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager) : IRollupXWindows
+    HttpClient witnesses, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager) : IRollupXWindows
 {
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXWindows>();
+    private readonly FrontWitnessReader _reader = new(witnesses);
 
     /// <summary>How many L1 headers are read at once, as the follower reads them.</summary>
     private const int L1ReadConcurrency = 8;
@@ -78,6 +81,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
 
     /// <summary>The most witness bytes a window holds when the attesters take more, as the reference signer takes by default.</summary>
     private const ulong MaxWindowBytes = 512 * 1024 * 1024;
+    private const ulong MaxWindowWitnessItems = 1_000_000;
 
     /// <summary>The hex JSON of a witness besides its payload.</summary>
     private const ulong JsonBytes = 1024 * 1024;
@@ -103,38 +107,42 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             throw new EezSequencerException($"Block {anchor.Number + 1} does not build on the settled block {anchor.Hash}.");
         }
 
-        List<byte[]> rlp = [];
-        List<FrontWitness> witnessed = [];
+        PreparedBlock[] evidence = new PreparedBlock[blocks.Length];
+        int count = 0;
+        ulong payloadBytes = 0;
+        ulong itemLimit = Math.Min(limits.WitnessItems, MaxWindowWitnessItems);
         (ulong Bytes, ulong Items) session = (0, 0);
         foreach (Block next in blocks)
         {
+            payloadBytes += RollupXAnchorBatch.PayloadBytes(next);
+            if (payloadBytes > MaxBlobsPerTransaction * BlobStream.DataBytesPerBlob) break;
+
             byte[] encoded = Rlp.Encode(next);
-            FrontWitness witness;
+            FrontWitness? witness;
             try
             {
-                witness = await FrontWitness.Read(witnesses, serializer, next.Hash!, ReplyBytes(limits, session.Bytes), token)
-                    ?? throw new EezSequencerException($"The witness RPC does not serve block {next.Number} {next.Hash}.");
+                witness = await _reader.Read(next.Hash!, ReplyBytes(limits, session.Bytes), checked((int)(itemLimit - session.Items)), token);
             }
-            catch (HttpRequestException e) when (rlp.Count > 0)
+            catch (HttpRequestException e) when (count > 0)
             {
                 if (_logger.IsDebug) _logger.Debug($"The window ends at block {next.Number - 1}: the witness RPC failed on block {next.Number}: {e.Message}");
                 break;
             }
 
-            (ulong bytes, ulong items) = Size(encoded, witness);
-            session = (session.Bytes + bytes, session.Items + items);
-            if (bytes > limits.MessageBytes || session.Bytes > WindowBytes(limits) || session.Items > limits.WitnessItems) break;
-            rlp.Add(encoded);
-            witnessed.Add(witness);
+            if (witness is null) break;
+            PreparedBlock prepared = Measure(encoded, witness, payloadBytes);
+            session = (session.Bytes + prepared.FrameBytes, session.Items + prepared.WitnessItems);
+            if (prepared.FrameBytes > limits.MessageBytes || session.Bytes > WindowBytes(limits)) break;
+            evidence[count++] = prepared;
         }
 
-        return rlp.Count == 0
-            ? throw new EezSequencerException($"The witness of block {blocks[0].Number} exceeds what the attesters take in one frame.")
-            : new PreparedWindow(anchor, blocks[..rlp.Count], [.. rlp], [.. witnessed], history.ReadParent(anchor));
+        return count == 0
+            ? throw new EezSequencerException($"Block {blocks[0].Number} and its witness do not fit or the witness is unavailable.")
+            : new PreparedWindow(anchor, blocks[..count], evidence, history.ReadParent(anchor));
     }
 
-    public async Task<ProveRequest> Bind(PreparedWindow window, EezL1Block parent, BundleTarget target, SessionLimits limits, Address[] proofSystems,
-        CancellationToken token)
+    public async Task<(ProveRequest Request, QuorumRegistration Registration)> Bind(PreparedWindow window, EezL1Block parent,
+        BundleTarget target, SessionQuorum quorum, Address[] proofSystems, CancellationToken token)
     {
         NativeHistoryState from = window.AnchorHistory;
         NativeL1HeaderChain l1History = await ReadL1(from.Endpoint, parent.Number, l1.TryRead(), l1.ReadCanonical, token);
@@ -146,7 +154,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         ulong l1Bytes = 0;
         for (ulong n = l1History.FirstNumber; n <= parent.Number; n++) l1Bytes += (ulong)l1History.At(n).Encoded.Length;
         ulong blobLimit = Math.Min(l1Rules.PostingBlobLimit(target.Timestamp, parent.Number), MaxBlobsPerTransaction);
-        (int count, byte[][] blobs) = Fit(window, ((ulong)l1History.Count, l1Bytes), blobLimit, limits, rollupId, syncInterval);
+        (int count, byte[][] blobs, QuorumRegistration registration) = Fit(window, ((ulong)l1History.Count, l1Bytes), blobLimit, quorum, rollupId, syncInterval);
         Block[] blocks = window.Blocks[..count];
         (ulong From, ulong To)[] ranges = StreamingEvidence.L1Ranges(l1History.FirstNumber, blocks, parent.Number);
         BlockWitness[] evidence = new BlockWitness[count];
@@ -154,7 +162,8 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         {
             List<ReadOnlyMemory<byte>> headers = [];
             for (ulong n = ranges[i].From; n <= ranges[i].To; n++) headers.Add(l1History.At(n).Encoded);
-            evidence[i] = StreamingEvidence.Block(blocks[i], window.Rlp[i], window.Witnesses[i], headers);
+            PreparedBlock prepared = window.Evidence[i];
+            evidence[i] = StreamingEvidence.Block(blocks[i], prepared.Rlp, prepared.Witness, headers);
         }
 
         BlockHeader anchor = window.Anchor;
@@ -176,7 +185,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         ProofVersion version = l1Rules.Specs.GetSpec(new ForkActivation(target.Block, target.Timestamp)).BlobProofVersion;
         (ShardBlobNetworkWrapper sidecar, Hash256[] versionedHashes) = PostBatchPoster.Sidecar(blobs, version);
         RollupXEvidence native = new(begin, evidence, sidecar, versionedHashes, posting);
-        return new ProveRequest(rollupId, anchor.Number + 1, blocks[^1].Number, batch, [], native);
+        return (new ProveRequest(rollupId, anchor.Number + 1, blocks[^1].Number, batch, [], native), registration);
     }
 
     /// <summary>L1 blocks <paramref name="first"/> through <paramref name="last"/>, each checked to follow the one before.</summary>
@@ -217,7 +226,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
     /// <param name="l1Headers">The L1 headers the window carries, up to the posting parent.</param>
     /// <remarks>Every L1 header is counted in the largest frame too, since the terminal bridges on to the parent.</remarks>
     /// <exception cref="EezSequencerException">Not even the first Sync interval fits.</exception>
-    internal static (int Count, byte[][] Blobs) Fit(PreparedWindow window, (ulong Count, ulong Bytes) l1Headers, ulong blobLimit, SessionLimits limits,
+    internal static (int Count, byte[][] Blobs, QuorumRegistration Registration) Fit(PreparedWindow window, (ulong Count, ulong Bytes) l1Headers, ulong blobLimit, SessionQuorum quorum,
         ulong rollupId, ulong syncInterval)
     {
         ulong l1Bytes = l1Headers.Bytes + l1Headers.Count * FieldBytes;
@@ -225,36 +234,63 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         (ulong Bytes, ulong Items, ulong Frame)[] prefixes = new (ulong, ulong, ulong)[window.Blocks.Length];
         for (int i = 0; i < prefixes.Length; i++)
         {
-            (ulong bytes, ulong items) = Size(window.Rlp[i], window.Witnesses[i]);
-            prefixes[i] = session = (session.Bytes + bytes, session.Items + items, Math.Max(session.Frame, bytes + l1Bytes));
+            PreparedBlock prepared = window.Evidence[i];
+            prefixes[i] = session = (session.Bytes + prepared.FrameBytes, session.Items + prepared.WitnessItems, Math.Max(session.Frame, prepared.FrameBytes + l1Bytes));
         }
 
+        OperationsRun[]? runs = null;
+        int fallbackCount = 0;
+        SessionLimits fallbackLimits = default;
         for (int n = window.Blocks.Length; n > 0; n--)
         {
             if (window.Blocks[n - 1].Number % syncInterval != 0) continue;
             (ulong bytes, ulong items, ulong frame) = prefixes[n - 1];
-            if (bytes > limits.RequestBytes || items > limits.WitnessItems || frame > limits.MessageBytes) continue;
-            // Sized as BlobStream.Pack fills them, so only the prefix that fits is packed.
-            byte[] stream = RollupXAnchorBatch.Stream(rollupId, window.Blocks[..n]);
-            ulong count = Math.Max(1, ((ulong)stream.Length + BlobStream.DataBytesPerBlob - 1) / BlobStream.DataBytesPerBlob);
-            ulong blobBytes = count * BlobBytes;
-            if (count <= blobLimit && blobBytes + SessionBytes <= limits.MessageBytes && bytes + blobBytes <= limits.RequestBytes) return (n, BlobStream.Pack(stream));
+            ulong minimumBlobs = BlobsFor(window.Evidence[n - 1].PayloadPrefixBytes);
+            if (minimumBlobs > blobLimit || !quorum.CanProve(WithBlobs(minimumBlobs), includeUnknown: true)) continue;
+
+            runs ??= RollupXAnchorBatch.Runs(new ArraySegment<Block>(window.Blocks, 0, n));
+            ArraySegment<OperationsRun> prefix = new(runs, 0, n);
+            ulong count = BlobsFor((ulong)RollupXAnchorBatch.StreamLength(prefix));
+            SessionLimits required = WithBlobs(count);
+            if (count > blobLimit) continue;
+            if (quorum.CanProve(required)) return Pack(n, required, runs);
+            if (fallbackCount == 0 && quorum.CanProve(required, includeUnknown: true))
+            {
+                if (!quorum.HasKnownQuorum) return Pack(n, required, runs);
+                fallbackCount = n;
+                fallbackLimits = required;
+            }
+
+            SessionLimits WithBlobs(ulong blobCount)
+            {
+                ulong blobBytes = blobCount * BlobBytes;
+                return new((ulong)n, bytes + blobBytes, items, Math.Max(frame, blobBytes + SessionBytes));
+            }
         }
+
+        if (fallbackCount != 0) return Pack(fallbackCount, fallbackLimits, runs!);
 
         throw new EezSequencerException(
             $"No Sync block in {window.Blocks[0].Number}-{window.Blocks[^1].Number} settles within {blobLimit} blobs and the attesters' limits.");
+
+        (int, byte[][], QuorumRegistration) Pack(int count, SessionLimits required, OperationsRun[] operations) =>
+            (count, BlobStream.Pack(RollupXAnchorBatch.Stream(rollupId, new ArraySegment<OperationsRun>(operations, 0, count))), quorum.For(required));
     }
 
-    /// <returns>An upper bound on a block's frame, besides its L1 headers, and its witness items.</returns>
-    private static (ulong Bytes, ulong Items) Size(byte[] rlp, FrontWitness witness)
-    {
-        ulong bytes = FrameBytes + (ulong)rlp.Length + FieldBytes, items = 0;
-        foreach (byte[][] list in (byte[][][])[witness.State, witness.Codes, witness.Keys, witness.Headers])
-        {
-            foreach (byte[] item in list) bytes += (ulong)item.Length + FieldBytes;
-            items += (ulong)list.Length;
-        }
+    private static ulong BlobsFor(ulong bytes) => Math.Max(1, (bytes + BlobStream.DataBytesPerBlob - 1) / BlobStream.DataBytesPerBlob);
 
-        return (bytes, items);
+    /// <returns>An upper bound on a block's frame, besides its L1 headers, and its witness items.</returns>
+    internal static PreparedBlock Measure(byte[] rlp, FrontWitness witness, ulong payloadPrefixBytes)
+    {
+        ulong bytes = FrameBytes + (ulong)rlp.Length + FieldBytes + Bytes(witness.State) + Bytes(witness.Codes) + Bytes(witness.Keys) + Bytes(witness.Headers);
+        ulong items = (ulong)witness.State.Length + (ulong)witness.Codes.Length + (ulong)witness.Keys.Length + (ulong)witness.Headers.Length;
+        return new PreparedBlock(rlp, witness, bytes, items, payloadPrefixBytes);
+
+        static ulong Bytes(byte[][] items)
+        {
+            ulong sum = 0;
+            foreach (byte[] item in items) sum += (ulong)item.Length + FieldBytes;
+            return sum;
+        }
     }
 }

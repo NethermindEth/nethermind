@@ -56,12 +56,13 @@ public class RollupXComposerTests
         _windows = Substitute.For<IRollupXWindows>();
         _windows.Prepare(Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<SessionLimits>(), Arg.Any<CancellationToken>()).Returns(call =>
             Window(call.ArgAt<BlockHeader>(0), call.ArgAt<ulong>(1)));
-        _windows.Bind(Arg.Any<PreparedWindow>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<SessionLimits>(), Arg.Any<Address[]>(), Arg.Any<CancellationToken>())
-            .Returns(call => Request(call.ArgAt<PreparedWindow>(0), call.ArgAt<EezL1Block>(1), call.ArgAt<BundleTarget>(2), call.ArgAt<Address[]>(4)));
+        _windows.Bind(Arg.Any<PreparedWindow>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<SessionQuorum>(), Arg.Any<Address[]>(), Arg.Any<CancellationToken>())
+            .Returns(call => (Request(call.ArgAt<PreparedWindow>(0), call.ArgAt<EezL1Block>(1), call.ArgAt<BundleTarget>(2), call.ArgAt<Address[]>(4)),
+                call.ArgAt<SessionQuorum>(3).For(SessionLimits.None)));
         RegistryHolds(_chain.Genesis!.Hash!);
         _poster = Substitute.For<IPostBatchPoster>();
-        _poster.Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>()).Returns(new SignedPostBatch([0x03], Keccak.Compute("batch"), 0));
-        _poster.Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(call => call.ArgAt<BundleTarget>(1).Block);
+        _poster.Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>()).Returns(new SignedPostBatch([0x03], Keccak.Compute("batch"), 0, default, default));
+        _poster.Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(call => call.ArgAt<BundleTarget>(1).Block);
         _poster.Observe(Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
             .Returns(call => new PostResult(PostOutcome.Settled, call.ArgAt<ulong>(1)));
     }
@@ -86,10 +87,10 @@ public class RollupXComposerTests
         using (Assert.EnterMultipleScope())
         {
             await _windows.Received(1).Prepare(_chain.Genesis!, 12, SessionLimits.None, Arg.Any<CancellationToken>());
-            await _windows.Received(1).Bind(Arg.Any<PreparedWindow>(), Arg.Is<EezL1Block>(static b => b.Number == 11), target, SessionLimits.None, Arg.Any<Address[]>(),
+            await _windows.Received(1).Bind(Arg.Any<PreparedWindow>(), Arg.Is<EezL1Block>(static b => b.Number == 11), target, Arg.Any<SessionQuorum>(), Arg.Any<Address[]>(),
                 Arg.Any<CancellationToken>());
             await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Is<ShardBlobNetworkWrapper?>(static s => s != null && s.Blobs.Length == 1), Arg.Any<CancellationToken>());
-            await _poster.Received(1).Submit(Arg.Any<IReadOnlyList<byte[]>>(), target, Arg.Any<CancellationToken>());
+            await _poster.Received(1).Submit(Arg.Any<SignedPostBatch>(), target, Arg.Any<CancellationToken>());
             await _poster.Received(1).Observe(Arg.Any<Hash256>(), 12, target, _chain.FindHeader(12, BlockTreeLookupOptions.None)!.Hash!.ValueHash256, Arg.Any<CancellationToken>());
         }
     }
@@ -100,7 +101,7 @@ public class RollupXComposerTests
         _poster.Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>()).Returns(async _ =>
         {
             await _heads.AdvanceSafe(_chain.FindHeader(6, BlockTreeLookupOptions.None)!);
-            return new SignedPostBatch([0x03], Keccak.Compute("batch"), 0);
+            return new SignedPostBatch([0x03], Keccak.Compute("batch"), 0, default, default);
         });
         RollupXComposer composer = Composer(settleBlocks: 6);
 
@@ -108,7 +109,7 @@ public class RollupXComposerTests
         await composer.Settling;
 
         await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
-        await _poster.DidNotReceive().Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await _poster.DidNotReceive().Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -123,7 +124,7 @@ public class RollupXComposerTests
         await composer.Settling;
 
         await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
-        await _poster.DidNotReceive().Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await _poster.DidNotReceive().Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -207,7 +208,7 @@ public class RollupXComposerTests
     public async Task Advance_NoOutcomeWithinTheObservedSlots_GivesTheAttemptUp()
     {
         TaskCompletionSource<CancellationToken> observing = ObserveUntilCancelled();
-        _poster.Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(call =>
+        _poster.Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             _clock.Add(TimeSpan.FromMinutes(1));
             return call.ArgAt<BundleTarget>(1).Block;
@@ -223,7 +224,7 @@ public class RollupXComposerTests
     [Test]
     public async Task Advance_BuilderDoesNotAnswerBeforeTheSlot_ObservesTheBatchOnL1()
     {
-        _poster.Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        _poster.Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             await Task.Delay(Timeout.Infinite, call.ArgAt<CancellationToken>(2));
             return 0UL;
@@ -273,7 +274,7 @@ public class RollupXComposerTests
     };
 
     private PreparedWindow Window(BlockHeader anchor, ulong terminal) =>
-        new(anchor, [.. Enumerable.Range((int)anchor.Number + 1, (int)(terminal - anchor.Number)).Select(n => _chain.FindBlock((ulong)n, BlockTreeLookupOptions.None)!)], [], [], default);
+        new(anchor, [.. Enumerable.Range((int)anchor.Number + 1, (int)(terminal - anchor.Number)).Select(n => _chain.FindBlock((ulong)n, BlockTreeLookupOptions.None)!)], [], default);
 
     /// <summary>Has the registry hold <paramref name="root"/> as the rollup's root on L1 block 11, the parent of the next batch.</summary>
     private void RegistryHolds(Hash256 root) =>

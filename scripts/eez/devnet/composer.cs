@@ -4,6 +4,7 @@
 
 #:property PublishAot=false
 #:include ../../ci/script-process.helpers.cs
+#:include composer-builder.helpers.cs
 
 using System.Diagnostics;
 using System.Net;
@@ -36,6 +37,7 @@ try
     var l1 = await Endpoint("el-1-reth-lighthouse", "rpc");
     var beacon = await Endpoint("cl-1-lighthouse-reth", "http");
     var builder = await Endpoint("el-2-reth-builder-lighthouse", "rbuilder-rpc");
+    await using var builderProbe = new ComposerBuilderProbe(builder, FreePort(), token);
     var l2 = await Endpoint("eez-node", "l2-rpc");
     var front = await Endpoint("eez-node", "l2-xchain");
     await Run("kurtosis", ["files", "download", enclave, "eez-deployments", Path.Combine(work, "out")]);
@@ -100,8 +102,10 @@ try
         Prover(members[member]), Path.Combine(results, $"upstream-prover-{member}.log"));
     async Task StopUpstream(int member)
     {
-        upstreamProvers[member]!.Kill(entireProcessTree: true);
-        await upstreamProvers[member]!.WaitForExitAsync(token);
+        var prover = upstreamProvers[member]!;
+        prover.Kill(entireProcessTree: true);
+        upstreamProvers[member] = null;
+        using (prover) await prover.WaitForExitAsync(token);
     }
     StartUpstream(UpstreamA);
     StartUpstream(UpstreamB);
@@ -131,7 +135,7 @@ try
         "--Eez.L1PollingIntervalMs", "500", "--Eez.L2BlockTimeSeconds", "2", "--Eez.L1LogScanBlocks", "128",
         "--Eez.SequencerRpcUrl", l2, "--Eez.ComposerEnabled", "true", "--Eez.WitnessRpcUrl", front, "--Eez.ComposerSettleBlocks", "12",
         "--Eez.Provers", provers, "--Eez.PosterAddress", poster, "--Eez.PosterPasswordFile", "/data/password",
-        "--Eez.L1BuilderRpcUrl", builder, "--Eez.PostBatchPriorityFee", "1000000000",
+        "--Eez.L1BuilderRpcUrl", builderProbe.Endpoint, "--Eez.PostBatchPriorityFee", "1000000000",
         "--Eez.ProofTimeMs", "2500", "--Eez.SubmissionSlackMs", "7500",
         "--Sync.FastSync", "false", "--Sync.SnapSync", "false", "--Init.DiscoveryEnabled", "false", "--Pruning.Mode", "None",
         "--JsonRpc.Enabled", "true", "--JsonRpc.Host", "127.0.0.1", "--JsonRpc.Port", FreePort().ToString(),
@@ -182,12 +186,14 @@ try
     await StopUpstream(UpstreamA);
     await Blocks(l1, 2);
     var nonce = await Cast(["nonce", poster, "--rpc-url", l1]);
+    var submissions = builderProbe.Requests;
     var failures = Checks.Retried().Count(await ComposerLog());
     var from = await Cast(["block-number", "--rpc-url", l1]);
     await Blocks(l1, 5);
+    if (builderProbe.Requests != submissions) throw new InvalidOperationException("The composer called the builder without a quorum.");
     if (await Cast(["nonce", poster, "--rpc-url", l1]) != nonce) throw new InvalidOperationException("The composer posted a batch without a quorum.");
     if (Checks.Retried().Count(await ComposerLog()) <= failures) throw new InvalidOperationException("The composer did not try to settle without a quorum.");
-    report["withoutQuorum"] = new JsonObject { ["fromBlock"] = from, ["toBlock"] = await Cast(["block-number", "--rpc-url", l1]), ["nonce"] = nonce };
+    report["withoutQuorum"] = new JsonObject { ["fromBlock"] = from, ["toBlock"] = await Cast(["block-number", "--rpc-url", l1]), ["nonce"] = nonce, ["builderRequests"] = 0 };
 
     settled = await Count();
     StartUpstream(UpstreamA);
@@ -207,8 +213,11 @@ catch (Exception error)
 finally
 {
     using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-    foreach (var prover in upstreamProvers)
+    foreach (var process in upstreamProvers)
+    {
+        using var prover = process;
         if (prover is { HasExited: false }) prover.Kill(entireProcessTree: true);
+    }
     foreach (var (container, name) in containers.Zip(new[] { "composer.log", "candidate-prover.log" }))
     {
         var logs = await ScriptProcess.Run("docker", ["logs", container], cleanup.Token);

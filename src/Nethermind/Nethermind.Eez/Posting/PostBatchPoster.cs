@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Eez.Follower;
@@ -21,7 +22,7 @@ using Nethermind.TxPool;
 namespace Nethermind.Eez.Posting;
 
 /// <summary>A signed <c>postAndVerifyBatch</c> transaction, ready to submit.</summary>
-public sealed record SignedPostBatch(byte[] Raw, Hash256 Hash, ulong Nonce);
+public sealed record SignedPostBatch(byte[] Raw, Hash256 Hash, ulong Nonce, UInt256 Tip, UInt256 MaxFee);
 
 public enum PostOutcome
 {
@@ -46,9 +47,10 @@ public interface IPostBatchPoster
     /// <exception cref="L1SourceIncompleteException">L1 does not serve the poster's nonce or the base fee yet.</exception>
     Task<SignedPostBatch> Sign(byte[] calldata, ShardBlobNetworkWrapper? sidecar, CancellationToken token);
 
-    /// <param name="bundle">The postBatch first, then any L1 transactions that must land with it, in order.</param>
+    /// <param name="batch">The signed settlement transaction that goes first in the bundle.</param>
+    /// <param name="following">Any L1 transactions that must land after the batch, in order.</param>
     /// <returns>The L1 block the bundle targets.</returns>
-    Task<ulong> Submit(IReadOnlyList<byte[]> bundle, BundleTarget target, CancellationToken token);
+    Task<ulong> Submit(SignedPostBatch batch, BundleTarget target, CancellationToken token, IReadOnlyList<byte[]>? following = null);
 
     /// <summary>Waits until the batch lands, or its target block passes without it.</summary>
     Task<PostResult> Observe(Hash256 postBatch, ulong targetBlock, BundleTarget target, ValueHash256 settles, CancellationToken token);
@@ -78,9 +80,9 @@ public sealed class PostBatchPoster(
 
     private readonly ILogger _logger = logManager.GetClassLogger<PostBatchPoster>();
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(settings.RollupId);
-    private bool _bundlesUnsupported = !settings.HasBuilder;
-    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee)? _lastSigned;
-    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee)? _signed;
+    private volatile bool _bundlesUnsupported = !settings.HasBuilder;
+    private readonly LruCache<ulong, (UInt256 Tip, UInt256 MaxFee)> _pendingFees = new(16, nameof(PostBatchPoster));
+    private readonly Lock _pendingFeesLock = new();
 
     public async Task<SignedPostBatch> Sign(byte[] calldata, ShardBlobNetworkWrapper? sidecar, CancellationToken token)
     {
@@ -89,8 +91,8 @@ public sealed class PostBatchPoster(
         Task<EezL1Block?> latestRead = l1.GetLatestBlock(token);
         Task<UInt256?> blobFeeRead = blobs is null ? Task.FromResult<UInt256?>(null) : posting.GetBlobBaseFee(token);
         await Task.WhenAll(nonceRead, latestRead, blobFeeRead);
-        ulong nonce = nonceRead.Result ?? throw new L1SourceIncompleteException(0, $"L1 does not serve the nonce of poster {settings.Poster}.");
-        UInt256 baseFee = latestRead.Result?.BaseFeePerGas ?? throw new L1SourceIncompleteException(0, "L1 does not serve the latest base fee.");
+        ulong nonce = await nonceRead ?? throw new L1SourceIncompleteException(0, $"L1 does not serve the nonce of poster {settings.Poster}.");
+        UInt256 baseFee = (await latestRead)?.BaseFeePerGas ?? throw new L1SourceIncompleteException(0, "L1 does not serve the latest base fee.");
         UInt256? blobFee = blobs is null ? null
             : UInt256.Max((await blobFeeRead ?? throw new L1SourceIncompleteException(0, "L1 does not serve the blob base fee.")) * 2, UInt256.One);
         (UInt256 tip, UInt256 maxFee) = Fees(nonce, baseFee * 2 + settings.PriorityFee);
@@ -119,10 +121,9 @@ public sealed class PostBatchPoster(
             throw new EezSequencerException($"The poster key {settings.Poster} did not sign the batch.");
         }
 
-        _signed = (nonce, tip, maxFee);
         byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
         Hash256 hash = blobs is null ? Keccak.Compute(raw) : Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
-        return new SignedPostBatch(raw, hash, nonce);
+        return new SignedPostBatch(raw, hash, nonce, tip, maxFee);
     }
 
     /// <summary>The sidecar carrying <paramref name="blobs"/> with the proofs <paramref name="version"/> stands for.</summary>
@@ -145,7 +146,7 @@ public sealed class PostBatchPoster(
     private (UInt256 Tip, UInt256 MaxFee) Fees(ulong nonce, UInt256 maxFee)
     {
         UInt256 tip = settings.PriorityFee;
-        if (_lastSigned is { } last && last.Nonce == nonce)
+        if (_pendingFees.TryGet(nonce, out (UInt256 Tip, UInt256 MaxFee) last))
         {
             tip = UInt256.Max(tip, Bumped(last.Tip));
             maxFee = UInt256.Max(maxFee, Bumped(last.MaxFee));
@@ -156,14 +157,15 @@ public sealed class PostBatchPoster(
 
     private static UInt256 Bumped(in UInt256 fee) => fee * ReplacementBumpPercent / 100 + 1;
 
-    public async Task<ulong> Submit(IReadOnlyList<byte[]> bundle, BundleTarget target, CancellationToken token)
+    public async Task<ulong> Submit(SignedPostBatch batch, BundleTarget target, CancellationToken token, IReadOnlyList<byte[]>? following = null)
     {
         ulong block = target.IsPinned
             ? target.Block
             : ((await l1.GetLatestBlock(token))?.Number ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.")) + NextBlockSlack;
         try
         {
-            await Send(bundle, block, target, token);
+            byte[][] bundle = following is null ? [batch.Raw] : [batch.Raw, .. following];
+            await Send(batch, bundle, block, target, token);
         }
         catch (Exception e) when (!token.IsCancellationRequested && e is HttpRequestException or DataException or JsonException or OperationCanceledException)
         {
@@ -173,7 +175,7 @@ public sealed class PostBatchPoster(
         return block;
     }
 
-    private async Task Send(IReadOnlyList<byte[]> bundle, ulong block, BundleTarget target, CancellationToken token)
+    private async Task Send(SignedPostBatch batch, IReadOnlyList<byte[]> bundle, ulong block, BundleTarget target, CancellationToken token)
     {
         if (!_bundlesUnsupported)
         {
@@ -204,7 +206,11 @@ public sealed class PostBatchPoster(
         }
 
         // Only a batch sent to the mempool can still be pending at its nonce; a bundle is gone once its block passes.
-        _lastSigned = _signed;
+        lock (_pendingFeesLock)
+        {
+            (UInt256 tip, UInt256 maxFee) = _pendingFees.Get(batch.Nonce);
+            _pendingFees.Set(batch.Nonce, (UInt256.Max(tip, batch.Tip), UInt256.Max(maxFee, batch.MaxFee)));
+        }
         for (int i = 0; i < bundle.Count; i++)
         {
             RpcAnswer<Hash256> sent = await posting.SendRawTransaction(bundle[i], token);

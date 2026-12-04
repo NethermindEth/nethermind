@@ -6,10 +6,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.JsonRpc.Client;
@@ -20,16 +23,24 @@ using ExecutionWitness = Nethermind.Eez.Prove.ExecutionWitness;
 namespace Nethermind.Eez.Proving;
 
 /// <summary>The augmented execution witness a RollupX composer front serves.</summary>
-internal sealed record FrontWitness(byte[][] State, byte[][] Codes, byte[][] Keys, byte[][] Headers)
+internal sealed record FrontWitness(byte[][] State, byte[][] Codes, byte[][] Keys, byte[][] Headers);
+
+/// <summary>Reads a window's witnesses sequentially, with a byte and item budget per reply.</summary>
+internal sealed class FrontWitnessReader(HttpClient front)
 {
     public const string Method = "eez_executionWitnessByBlockHash";
 
+    private readonly WitnessArrayConverter _converter = new();
+    private readonly Lock _decodeLock = new();
+    private JsonSerializerOptions? _options;
+
     /// <param name="maxBytes">The most bytes of the reply read, so an oversized witness is refused before it is decoded.</param>
+    /// <param name="maxItems">The most witness values decoded across the four lists.</param>
     /// <returns>The witness, or <see langword="null"/> when the front does not hold the block.</returns>
     /// <exception cref="HttpRequestException">The front failed, or its reply exceeds <paramref name="maxBytes"/>.</exception>
     /// <exception cref="InvalidDataException">The front answered with an error or not as JSON-RPC.</exception>
     /// <remarks>The client's timeout bounds reading the body too, which <see cref="HttpCompletionOption.ResponseHeadersRead"/> leaves out.</remarks>
-    public static async Task<FrontWitness?> Read(HttpClient front, IJsonSerializer serializer, Hash256 hash, long maxBytes, CancellationToken token)
+    public async Task<FrontWitness?> Read(Hash256 hash, long maxBytes, int maxItems, CancellationToken token)
     {
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(front.Timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromSeconds(100) : front.Timeout);
@@ -41,10 +52,54 @@ internal sealed record FrontWitness(byte[][] State, byte[][] Codes, byte[][] Key
         response.EnsureSuccessStatusCode();
         await response.Content.LoadIntoBufferAsync(maxBytes, deadline.Token);
         using Stream body = await response.Content.ReadAsStreamAsync(deadline.Token);
-        JsonRpcResponse<FrontWitness?>? reply = serializer.Deserialize<JsonRpcResponse<FrontWitness?>>(body);
+        JsonRpcResponse<FrontWitness?>? reply = Decode(body, maxItems);
         return reply is null || reply.Id is not 1L || reply.JsonRpc != "2.0" ? throw new InvalidDataException($"The witness RPC answered block {hash} not as JSON-RPC.")
             : reply.Error is { } error ? throw new InvalidDataException($"The witness RPC refused block {hash}: {error.Message}")
-            : reply.Result;
+            : reply.Result is { } witness && (witness.State is null || witness.Codes is null || witness.Keys is null || witness.Headers is null)
+                ? throw new InvalidDataException($"The witness RPC omitted a witness list for block {hash}.")
+                : reply.Result;
+    }
+
+    private JsonRpcResponse<FrontWitness?>? Decode(Stream body, int maxItems)
+    {
+        lock (_decodeLock)
+        {
+            if (_options is null)
+            {
+                _options = new JsonSerializerOptions(EthereumJsonSerializer.JsonOptions);
+                _options.Converters.Insert(0, _converter);
+            }
+
+            // The body is buffered. Keep the four arrays on the same budget for this synchronous decode.
+            _converter.Remaining = maxItems;
+            return JsonSerializer.Deserialize<JsonRpcResponse<FrontWitness?>>(body, _options);
+        }
+    }
+
+    private sealed class WitnessArrayConverter : JsonConverter<byte[][]>
+    {
+        public int Remaining { private get; set; }
+
+        public override byte[][] Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.StartArray || !reader.Read()) throw new JsonException();
+            if (reader.TokenType == JsonTokenType.EndArray) return [];
+
+            using ArrayPoolListRef<byte[]> items = new(Math.Clamp(Remaining, 1, 16));
+            while (reader.TokenType != JsonTokenType.EndArray)
+            {
+                if (Remaining == 0) throw new HttpRequestException("The witness reply exceeds the remaining witness item limit.");
+                Remaining--;
+                if (reader.TokenType != JsonTokenType.String) throw new JsonException("Witness items must be hex strings.");
+                items.Add(ByteArrayConverter.Convert(ref reader) ?? throw new JsonException("Missing witness item."));
+                if (!reader.Read()) throw new JsonException();
+            }
+
+            return items.ToArray();
+        }
+
+        public override void Write(Utf8JsonWriter writer, byte[][] value, JsonSerializerOptions options) =>
+            throw new NotSupportedException("The witness converter only reads replies.");
     }
 }
 
