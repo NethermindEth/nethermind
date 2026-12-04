@@ -1032,6 +1032,7 @@
           "Nethermind.Evm": "[2.4.0-preview, )",
           "Nethermind.Serialization.Json": "[2.4.0-preview, )",
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
+          "Nethermind.State.Journal": "[2.4.0-preview, )",
           "Nethermind.Trie": "[2.4.0-preview, )"
         }
       },
@@ -1059,6 +1060,14 @@
           "Nethermind.State": "[2.4.0-preview, )",
           "Nethermind.State.Flat": "[2.4.0-preview, )",
           "Nethermind.Trie": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.state.journal": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Evm": "[2.4.0-preview, )",
+          "Nethermind.Logging": "[2.4.0-preview, )"
         }
       },
       "nethermind.statediff.core": {

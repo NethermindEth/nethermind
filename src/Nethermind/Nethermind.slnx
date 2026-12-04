@@ -192,6 +192,7 @@
   <Project Path="Nethermind.Specs/Nethermind.Specs.csproj" />
   <Project Path="Nethermind.State.Flat/Nethermind.State.Flat.csproj" />
   <Project Path="Nethermind.State.Flat.History/Nethermind.State.Flat.History.csproj" />
+  <Project Path="Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
   <Project Path="Nethermind.State/Nethermind.State.csproj" />
   <Project Path="Nethermind.Stateless.Executor/Nethermind.Stateless.Executor.csproj" />
   <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />

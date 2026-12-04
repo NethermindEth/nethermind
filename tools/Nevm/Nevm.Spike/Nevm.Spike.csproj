@@ -14,8 +14,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Evm\Nethermind.Evm.csproj" />
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Evm.Precompiles\Nethermind.Evm.Precompiles.csproj" />
-    <!-- For the WorldState journal only, which needs no Trie or Db types; the project still drags them in. -->
-    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.State\Nethermind.State.csproj" />
+    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.State.Journal\Nethermind.State.Journal.csproj" />
   </ItemGroup>
 
 </Project>

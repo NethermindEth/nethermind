@@ -21,6 +21,7 @@
   <Project Path="../../src/Nethermind/Nethermind.Specs.ChainSpec/Nethermind.Specs.ChainSpec.csproj" />
   <Project Path="../../src/Nethermind/Nethermind.Specs/Nethermind.Specs.csproj" />
   <Project Path="../../src/Nethermind/Nethermind.State/Nethermind.State.csproj" />
+  <Project Path="../../src/Nethermind/Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
   <Project Path="../../src/Nethermind/Nethermind.Trie/Nethermind.Trie.csproj" />
   <Project Path="../../src/Nethermind/Nethermind.TxPool/Nethermind.TxPool.csproj" />
   <Project Path="TxParser.csproj" />

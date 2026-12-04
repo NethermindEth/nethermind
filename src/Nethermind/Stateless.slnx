@@ -32,6 +32,7 @@
     <Project Path="Nethermind.Specs.ChainSpec/Nethermind.Specs.ChainSpec.csproj" />
     <Project Path="Nethermind.Specs/Nethermind.Specs.csproj" />
     <Project Path="Nethermind.State/Nethermind.State.csproj" />
+    <Project Path="Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
     <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />
     <Project Path="Nethermind.Trie/Nethermind.Trie.csproj" />
     <Project Path="Nethermind.TxPool/Nethermind.TxPool.csproj" />

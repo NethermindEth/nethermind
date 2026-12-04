@@ -18,7 +18,7 @@ public class WorldStateForwarderTests
 
     /// <summary>In-tree <see cref="IWorldState"/> implementations that wrap another world state.</summary>
     private static IEnumerable<TestCaseData> Forwarders() =>
-        new[] { typeof(IWorldState).Assembly, typeof(WorldState).Assembly, typeof(StatelessExecutingWorldState).Assembly }
+        new[] { typeof(IWorldState).Assembly, typeof(WorldState).Assembly, typeof(BlockAccessListBasedWorldState).Assembly, typeof(StatelessExecutingWorldState).Assembly }
             .SelectMany(static a => a.GetTypes())
             .Where(static t => t.IsClass && typeof(IWorldState).IsAssignableFrom(t)
                 && t.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)

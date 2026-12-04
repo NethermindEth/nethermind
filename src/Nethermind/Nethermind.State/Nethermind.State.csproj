@@ -5,6 +5,18 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Ethereum.Test.Base" />
+    <InternalsVisibleTo Include="Ethereum.Blockchain.Test" />
+    <InternalsVisibleTo Include="Nethermind.Benchmark" />
+    <InternalsVisibleTo Include="Nethermind.Blockchain.Test" />
+    <InternalsVisibleTo Include="Nethermind.Consensus" />
+    <InternalsVisibleTo Include="Nethermind.Consensus.Test" />
+    <InternalsVisibleTo Include="Nethermind.Merge.Plugin" />
+    <InternalsVisibleTo Include="Nethermind.State.Flat.Test" />
+    <InternalsVisibleTo Include="Nethermind.State.Test" />
+    <InternalsVisibleTo Include="Nethermind.State.ZkEvm.Test" />
+    <InternalsVisibleTo Include="Nethermind.Synchronization" />
+    <InternalsVisibleTo Include="Nethermind.Synchronization.Test" />
     <InternalsVisibleTo Include="Nethermind.Trie.PruningTrieStore.Test" />
   </ItemGroup>
 
@@ -15,5 +27,6 @@
     <ProjectReference Include="..\Nethermind.Serialization.Rlp\Nethermind.Serialization.Rlp.csproj" />
     <ProjectReference Include="..\Nethermind.Trie\Nethermind.Trie.csproj" />
     <ProjectReference Include="..\Nethermind.Evm\Nethermind.Evm.csproj" />
+    <ProjectReference Include="..\Nethermind.State.Journal\Nethermind.State.Journal.csproj" />
   </ItemGroup>
 </Project>
