@@ -111,7 +111,8 @@ public class BlockAccessListStore : IBlockAccessListStore
     /// <inheritdoc/>
     /// <remarks>
     /// Reads the lists that are not pending in one batch. The pending lists are appended first, so their bytes count
-    /// against <paramref name="byteLimit"/> before the stored lists.
+    /// against <paramref name="byteLimit"/> before the stored lists. A pending list after a skipped list is appended
+    /// again by the call that reads it, which costs little because only recent blocks are pending.
     /// </remarks>
     public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit = long.MaxValue)
     {
