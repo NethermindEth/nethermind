@@ -20,7 +20,10 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.BeaconChain.Types;
-using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core.Crypto;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
@@ -76,14 +79,17 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v2/beacon/blocks/{blockId} ssz+json",
         "GET /eth/v2/beacon/blocks/{blockId}/attestations json",
         "GET /eth/v2/debug/beacon/states/{stateId} ssz+json",
+        "GET /eth/v2/validator/aggregate_attestation json",
         "GET /eth/v2/validator/duties/proposer/{epoch} json",
         "POST /eth/v1/beacon/states/{stateId}/validator_balances json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validator_identities ssz+json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validators json body:*/*",
+        "POST /eth/v1/validator/beacon_committee_subscriptions json body:*/*",
         "POST /eth/v1/validator/duties/attester/{epoch} json body:*/*",
         "POST /eth/v1/validator/duties/sync/{epoch} json body:*/*",
         "POST /eth/v1/validator/{**path} none",
         "POST /eth/v2/beacon/pool/attestations json body:*/*",
+        "POST /eth/v2/validator/aggregate_and_proofs json body:*/*",
     ];
 
     /// <summary>A handler that is not public, lacks its attribute or whose service is not mapped is otherwise only a 404.</summary>
@@ -497,7 +503,7 @@ public class BeaconApiHostTests : BeaconApiFixture
     {
         BeaconApiConfig apiConfig = new() { Enabled = true, Host = "127.0.0.1", Port = 0 };
         BeaconApiHost host = new(apiConfig, Spec, _host.StatusHolder, _host.Clock, _host.Store,
-            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), new());
+            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IAttesterApi>(), Substitute.For<IAggregatorApi>(), Substitute.For<IProposerApi>(), Substitute.For<ISyncCommitteeApi>(), new());
 
         await host.StartAsync(CancellationToken.None);
         await host.DisposeAsync();

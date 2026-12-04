@@ -19,6 +19,10 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.Api;
@@ -34,7 +38,7 @@ internal static class BeaconApiEndpoints
     public static void AddServices(IServiceCollection services,
         BeaconChainSpec spec, IBeaconChainStatusSource statusSource, SlotClock slotClock,
         BeaconChainStore store, LocalMetadataSource metadataSource, IEngineDriver engine,
-        ILogManager logManager, IBeaconNodeValidatorApi validatorApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, PeerManager? peerManager = null,
+        ILogManager logManager, IAttesterApi attesterApi, IAggregatorApi aggregatorApi, IProposerApi proposerApi, ISyncCommitteeApi syncCommitteeApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, PeerManager? peerManager = null,
         BeaconDiscovery? discovery = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
         HeadSnapshotHolder? headSnapshots = null, DataColumnSidecarPool? columnPool = null)
     {
@@ -46,7 +50,10 @@ internal static class BeaconApiEndpoints
         services.AddSingleton(metadataSource);
         services.AddSingleton(engine);
         services.AddSingleton(logManager);
-        services.AddSingleton(validatorApi);
+        services.AddSingleton(attesterApi);
+        services.AddSingleton(aggregatorApi);
+        services.AddSingleton(proposerApi);
+        services.AddSingleton(syncCommitteeApi);
         if (p2p is not null) services.AddSingleton(p2p);
         if (peerManager is not null) services.AddSingleton(peerManager);
         if (discovery is not null) services.AddSingleton(discovery);
