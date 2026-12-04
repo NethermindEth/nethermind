@@ -92,7 +92,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
             }
             catch (Exception e)
             {
-                OnRequestFailed(toRefresh);
+                OnRefreshPingFailed(toRefresh, token);
                 if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
             }
 
@@ -167,13 +167,43 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         TKadKey hash = nodeHashProvider.GetHash(node);
         lock (_stateGate)
         {
-            if (_peerFailures.RecordFailure(hash, config.NodeRequestFailureThreshold))
+            RecordFailureUnderGate(hash);
+        }
+    }
+
+    /// <summary>
+    /// Charges a failed refresh ping only when this task still owns the refresh marker: a faulting ping
+    /// that has been superseded proves nothing about the current registration's node, so it must neither
+    /// charge a failure nor disturb the newer registration's marker.
+    /// </summary>
+    /// <param name="node">The node the ping was sent to.</param>
+    /// <param name="token">The registration token this refresh task owns.</param>
+    private void OnRefreshPingFailed(TNode node, long token)
+    {
+        TKadKey nodeHash = nodeHashProvider.GetHash(node);
+        lock (_stateGate)
+        {
+            if (_isRefreshing.TryGetValue(nodeHash, out long current) && current == token)
             {
-                // The eviction ends the entry this refresh was armed against: disarm it so a stale
-                // ping timeout cannot later remove a re-admitted entry.
-                _isRefreshing.TryRemove(hash, out _);
-                routingTable.Remove(hash);
+                RecordFailureUnderGate(nodeHash);
             }
+        }
+    }
+
+    /// <summary>
+    /// Records one request failure for <paramref name="hash"/>; evicts the entry when the failure threshold
+    /// is reached. Must be called under <see cref="_stateGate"/> so the failure attribution is atomic with
+    /// the liveness disarm and refresh re-registration that run under the same gate.
+    /// </summary>
+    /// <param name="hash">The hash of the node the request to failed.</param>
+    private void RecordFailureUnderGate(TKadKey hash)
+    {
+        if (_peerFailures.RecordFailure(hash, config.NodeRequestFailureThreshold))
+        {
+            // The eviction ends the current entry: disarm any pending refresh so a stale
+            // ping timeout cannot later remove a re-admitted entry.
+            _isRefreshing.TryRemove(hash, out _);
+            routingTable.Remove(hash);
         }
     }
 
