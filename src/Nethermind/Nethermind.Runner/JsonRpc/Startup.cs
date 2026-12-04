@@ -156,14 +156,12 @@ public class Startup : IStartup
         });
     }
 
-    internal static void AddJsonRpcRequestDecompression(IServiceCollection services)
-    {
+    internal static void AddJsonRpcRequestDecompression(IServiceCollection services) =>
         services.AddRequestDecompression(options =>
         {
             options.DecompressionProviders.Remove("zstd");
             options.DecompressionProviders["x-gzip"] = options.DecompressionProviders["gzip"];
         });
-    }
 
     private static ServiceProvider Build(IServiceCollection services) => services.BuildServiceProvider();
 
@@ -313,7 +311,7 @@ public class Startup : IStartup
         {
             JsonRpcRequestFeature request = ctx.Features.Get<JsonRpcRequestFeature>()
                 ?? throw new InvalidOperationException("JSON-RPC request state was not initialized.");
-            if (StringValues.IsNullOrEmpty(ctx.Request.Headers.ContentEncoding) is false)
+            if (!StringValues.IsNullOrEmpty(ctx.Request.Headers.ContentEncoding))
             {
                 return PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, UnsupportedContentEncodingMessage);
             }
