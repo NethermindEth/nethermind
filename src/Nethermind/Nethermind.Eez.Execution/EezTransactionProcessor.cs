@@ -23,7 +23,7 @@ namespace Nethermind.Eez.Execution;
 /// <remarks>
 /// The mint happens in <see cref="PayValue"/>, which the base processor runs after it snapshots state for the
 /// call, so a reverted or halted call discards the mint while gas use remains. Legacy envelopes advance
-/// the system nonce; native-v1 envelopes never change it.
+/// the system nonce; native envelopes never change it.
 /// </remarks>
 public sealed class EezTransactionProcessor(
     EezChainRules rules,
@@ -42,7 +42,7 @@ public sealed class EezTransactionProcessor(
     private IReleaseSpec? _withoutFeeCollector;
 
     /// <remarks>
-    /// Legacy envelopes carry no gas and receive the position's budget here. Native-v1 envelopes encode
+    /// Legacy envelopes carry no gas and receive the position's budget here. Native envelopes encode
     /// that budget; their exact value is checked without changing the received transaction.
     /// </remarks>
     protected override TransactionResult Execute(Transaction tx, ITxTracer tracer, ExecutionOptions opts)
@@ -197,7 +197,7 @@ public sealed class EezTransactionProcessor(
         ILogManager? logManager)
         : SystemTransactionProcessor<EthereumGasPolicy>(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager)
     {
-        // Native-v1 shares Ethereum's system sender, but remains a metered transaction with normal call rollback.
+        // Native envelopes share Ethereum's system sender, but remains a metered transaction with normal call rollback.
         protected override TransactionResult Execute(Transaction tx, ITxTracer tracer, ExecutionOptions opts) =>
             tx.IsEezSystemTransaction() ? owner.Execute(tx, tracer, opts) : base.Execute(tx, tracer, opts);
     }
