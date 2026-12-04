@@ -698,11 +698,9 @@ public class ReadOnlyTxProcessingScopeTests
         }
     }
 
-    private static IContainer CreateContainer(TestStateHeaderProvider headers)
-    {
-        return new ContainerBuilder()
+    private static IContainer CreateContainer(TestStateHeaderProvider headers) =>
+        new ContainerBuilder()
             .AddModule(new TestNethermindModule())
             .AddSingleton<IStateHeaderProvider>(headers)
             .Build();
-    }
 }
