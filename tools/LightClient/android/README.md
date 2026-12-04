@@ -47,6 +47,38 @@ python tools/LightClient/android/prepare-bls.py `
   --output src/Nethermind/artifacts/android-native/managed
 ```
 
+## MsQuic and libp2p
+
+Use [Microsoft MsQuic v2.6.4](https://github.com/microsoft/msquic/tree/4504c53564948c8075d6854a08c77e574c5cd3f9)
+with the bundled OpenSSL backend. On Linux with PowerShell, CMake, a C/C++
+toolchain, make, Perl and the Linux Android NDK, build the upstream source:
+
+```sh
+git clone --branch v2.6.4 --depth 1 --recurse-submodules --shallow-submodules https://github.com/microsoft/msquic.git
+cd msquic
+export ANDROID_NDK_LATEST_HOME=/path/to/linux/android-ndk
+pwsh ./scripts/build.ps1 -Platform android -Arch arm64 -Config Release -Tls openssl
+```
+
+Copy the real `libmsquic.so` from the build's `artifacts` directory, dereferencing
+any symlink, to `src/Nethermind/artifacts/android-native/arm64-v8a/libmsquic.so`.
+Include `LICENSE` from MsQuic and `submodules/openssl/LICENSE.txt` in the
+`arm64-v8a/licenses` directory as `msquic.txt` and `msquic-openssl.txt`. Use an
+Android AArch64 ELF with only Bionic system dependencies and 16 KB load segment
+alignment. The upstream build targets Android API 29.
+
+Build the Android variant of the pinned libp2p QUIC assembly alongside the BLS
+binding. Both endpoints still require libp2p peer identity certificates. The
+listener disables TLS hostname matching because SNI identifies the server, and
+the libp2p callback authenticates the client's peer identity. This also avoids
+the .NET OpenSSL hostname check on Android. [Runtime issue](https://github.com/dotnet/runtime/issues/111019)
+
+```powershell
+python tools/LightClient/android/prepare-quic.py `
+  --work-dir C:/Temp/lc-android-bindings `
+  --output src/Nethermind/artifacts/android-native/managed
+```
+
 The build and symbol checks do not execute ARM64 code. Before reporting a working
 mobile client, run cryptographic verification, P2P startup and balance proofs on
 the phone. No remote balance fallback is provided by these scripts.

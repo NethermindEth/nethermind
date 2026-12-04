@@ -367,7 +367,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
                 throw new InvalidOperationException($"Beacon chain P2P failed to bind TCP port {_config.P2PPort}; check whether the port is already in use");
             }
             if (_quicListenPort is int quicPort && (quicEndpoint is null || quicEndpoint.Port == 0 || quicPort != 0 && quicEndpoint.Port != quicPort))
-                throw new InvalidOperationException($"Beacon chain P2P failed to bind QUIC UDP port {quicPort}; check whether the port is already in use");
+                throw new QuicBindException(quicPort);
 
             _router = _serviceProvider.GetRequiredService<PubsubRouter>();
             if (_messageValidator is not null)
@@ -405,6 +405,9 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
             throw;
         }
     }
+
+    internal sealed class QuicBindException(int port) : InvalidOperationException(
+        $"Beacon chain P2P failed to bind QUIC UDP port {port}; check whether the port is already in use");
 
     /// <summary>Gets (and subscribes) the pubsub topic; available after <see cref="StartAsync"/>.</summary>
     public ITopic GetTopic(string topicId) =>

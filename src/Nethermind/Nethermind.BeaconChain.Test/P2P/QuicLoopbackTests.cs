@@ -83,6 +83,32 @@ public class QuicLoopbackTests
     }
 
     [Test]
+    [CancelAfter(45_000)]
+    public async Task Quic_bind_failure_is_distinct_and_releases_the_tcp_listener(CancellationToken token)
+    {
+        RequireQuic();
+        using Socket occupied = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { ExclusiveAddressUse = true };
+        occupied.Bind(new IPEndPoint(IPAddress.Any, 0));
+        int quicPort = ((IPEndPoint)occupied.LocalEndPoint!).Port;
+        PeerSessionNodes.Node server = PeerSessionNodes.Create(quicPort: quicPort);
+        using (TcpListener tcp = new(IPAddress.Any, 0))
+        {
+            tcp.Start();
+            server.Config.P2PPort = ((IPEndPoint)tcp.LocalEndpoint).Port;
+        }
+        await using BeaconP2P host = server.P2P;
+
+        Assert.That(async () => await host.StartAsync(token), Throws.TypeOf<BeaconP2P.QuicBindException>());
+        Assert.That(host.ListenAddresses, Is.Empty);
+
+        PeerSessionNodes.Node fallback = PeerSessionNodes.Create();
+        fallback.Config.P2PPort = server.Config.P2PPort;
+        await using BeaconP2P tcpHost = fallback.P2P;
+        await tcpHost.StartAsync(token);
+        Assert.That(tcpHost.ListenAddresses.Single().ToEndPoint().Port, Is.EqualTo(server.Config.P2PPort));
+    }
+
+    [Test]
     [CancelAfter(60_000)]
     public async Task Discovered_peer_falls_back_to_tcp_after_a_quic_dial_failure(CancellationToken token)
     {

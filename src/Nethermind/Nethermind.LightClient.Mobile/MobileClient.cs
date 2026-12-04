@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using DotNetty.Buffers;
 using Microsoft.Extensions.Logging;
+using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
@@ -62,10 +63,9 @@ public static class MobileClient
         // A new key accompanies a new ENR sequence; consensus provenance and journals remain durable.
         using MemColumnsDb<BeaconChainDbColumns> beaconDb = new();
         using IFullDb peersDb = BoundedEnrStorage.OpenDb(Path.Combine(dataDirectory, "cl", "1", "discovery"), logs, beacon: true);
-        await using BeaconPeerTransport beacon = new(spec, logs, beaconDb,
-            new BoundedEnrStorage(new NetworkStorage(peersDb, logs)), time: clock, quicPort: 0);
         report(new("Discovering beacon peers", Settings: settings));
-        await beacon.StartAsync(token);
+        await using BeaconPeerTransport beacon = await StartBeaconAsync(spec, logs, beaconDb,
+            new BoundedEnrStorage(new NetworkStorage(peersDb, logs)), clock, logger, token);
         ConsensusJournal journal = new(dataDirectory, spec, "mainnet", checkpoint, logger);
         report(new("Verifying checkpoint", BeaconPeers: beacon.PeerCount, Settings: settings));
         (LightClientStore store, _) = await ConsensusSync.BootstrapAsync(spec, checkpoint, journal,
@@ -241,6 +241,36 @@ public static class MobileClient
             catch (Exception error) when (!requestToken.IsCancellationRequested)
             {
                 logger.LogDebug("Optimistic update waiting: {Reason}", error.Message);
+            }
+        }
+    }
+
+    private static async Task<BeaconPeerTransport> StartBeaconAsync(BeaconChainSpec spec, ILogManager logs,
+        IColumnsDb<BeaconChainDbColumns> db, INetworkStorage peerStorage, TimeProvider clock, ILogger logger, CancellationToken token)
+    {
+        int quicPort = OperatingSystem.IsAndroidVersionAtLeast(29) ? BeaconPeerTransport.DefaultQuicPort : 0;
+        try
+        {
+            return await StartAsync(quicPort);
+        }
+        catch (BeaconP2P.QuicBindException exception)
+        {
+            logger.LogWarning(exception, "Beacon QUIC listener unavailable. Starting with TCP.");
+            return await StartAsync(0);
+        }
+
+        async Task<BeaconPeerTransport> StartAsync(int port)
+        {
+            BeaconPeerTransport beacon = new(spec, logs, db, peerStorage, time: clock, quicPort: port);
+            try
+            {
+                await beacon.StartAsync(token);
+                return beacon;
+            }
+            catch
+            {
+                await beacon.DisposeAsync();
+                throw;
             }
         }
     }

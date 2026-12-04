@@ -20,6 +20,7 @@ def load(name, filename):
 
 binding = load("binding_build", "prepare-bls.py")
 native = binding.native_build
+quic = load("quic_build", "prepare-quic.py")
 
 
 class AndroidBuildTests(unittest.TestCase):
@@ -33,6 +34,15 @@ class AndroidBuildTests(unittest.TestCase):
         for source in ("", binding.ANCHOR * 2, binding.ANCHOR + binding.ANDROID_LOADER):
             with self.subTest(source=source), self.assertRaises(RuntimeError):
                 binding.adapt_resolver(source)
+
+    def test_quic_adaptation_preserves_client_certificate_requirement_and_callback(self):
+        original = quic.ANCHOR + "                RemoteCertificateValidationCallback = ValidateClientCertificate,\n"
+        changed = quic.adapt_listener(original)
+        self.assertEqual(changed.count(quic.PEER_ID_POLICY), 1)
+        self.assertEqual(changed.replace(quic.PEER_ID_POLICY, ""), original)
+        for source in ("", quic.ANCHOR * 2, changed):
+            with self.subTest(source=source), self.assertRaises(RuntimeError):
+                quic.adapt_listener(source)
 
     def test_elf_validation_rejects_wrong_abi_dependencies_alignment_or_exports(self):
         elf = "ELF64 little endian AArch64\nLOAD 0 0x4000\nShared library: [libc.so]\n"

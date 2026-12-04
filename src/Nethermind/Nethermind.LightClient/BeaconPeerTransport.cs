@@ -33,6 +33,7 @@ namespace Nethermind.LightClient;
 /// <summary>Obtains light-client SSZ messages directly from connected beacon peers.</summary>
 internal sealed class BeaconPeerTransport : IAsyncDisposable
 {
+    internal const int DefaultQuicPort = 9051;
     private const int MaxPeerCount = 32;
     private static readonly TimeSpan PeerRequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PeerSearchInterval = TimeSpan.FromSeconds(3);
@@ -65,7 +66,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
 
     internal BeaconPeerTransport(BeaconChainSpec spec, ILogManager logManager, IColumnsDb<BeaconChainDbColumns> db,
         INetworkStorage? peerStorage = null, int p2pPort = 9050, int discoveryPort = 9050,
-        TimeProvider? time = null, int quicPort = 9051)
+        TimeProvider? time = null, int quicPort = DefaultQuicPort)
     {
         _logger = logManager.GetClassLogger<BeaconPeerTransport>();
         _time = time ?? TimeProvider.System;
@@ -75,7 +76,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         _optimisticRequests = new(time, _logger, _providers, concurrency: 3);
         _finalityRequests = new(time, _logger, _providers, concurrency: 3);
         _gossip = new(spec, logManager, time);
-        bool quicSupported = QuicListener.IsSupported && QuicConnection.IsSupported;
+        bool quicSupported = quicPort != 0 && QuicListener.IsSupported && QuicConnection.IsSupported;
         if (!quicSupported && quicPort > 0 && _logger.IsWarn)
             _logger.Warn("QUIC is unavailable on this platform; beacon P2P will use TCP. Install the platform's MsQuic runtime to enable QUIC.");
         LightClientBeaconConfig config = new()

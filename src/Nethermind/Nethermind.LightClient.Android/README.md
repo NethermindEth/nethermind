@@ -44,7 +44,7 @@ dotnet build src/Nethermind/Nethermind.LightClient.Android/Nethermind.LightClien
   -p:JavaSdkDirectory=C:/Temp/android-jdk -p:AcceptAndroidSdkLicenses=true -p:SaveDiskSpace=true
 ```
 
-Build the three native libraries and the Android BLS binding using the linked
+Build the native libraries and the Android BLS and QUIC bindings using the linked
 instructions. Their default output is `src/Nethermind/artifacts/android-native`.
 Then build the dedicated solution; the desktop solution does not require an
 Android workload:
@@ -124,7 +124,13 @@ to reach each other; do not expose ADB to the public internet.
 - This Android host tracks one chosen account's ETH and selected mainnet USDT,
   DAI and USDC balances. It does not expose a
   local HTTP/WS RPC server, wallet signing, general `eth_call`, or hosted storage.
-- Beacon transport uses TCP/Noise with yamux/mplex; QUIC is disabled on Android.
+- Beacon transport prefers QUIC v1 on Android 10/API 29 and later when MsQuic is
+  available. The app uses TCP/Noise with yamux/mplex on Android 8 and 9 or when
+  the QUIC listener cannot start, and retries advertised TCP endpoints when an
+  outbound QUIC dial fails.
+- With stock MsQuic v2.6.4, inbound connections from quic-go can time out when
+  the ClientHello spans multiple datagrams. MsQuic can send an early ACK and
+  then change its source connection ID. [Upstream fix](https://github.com/microsoft/msquic/pull/6521)
 - The app uses the .NET 11 Android CoreCLR runtime. This is a device
   prototype, not a production mobile release.
 - Android's foreground data-sync time limits and power management still apply.
