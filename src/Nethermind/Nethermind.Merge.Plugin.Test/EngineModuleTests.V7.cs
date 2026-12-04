@@ -842,6 +842,45 @@ public partial class EngineModuleTests
         }
     }
 
+    [Test]
+    public async Task ForkchoiceUpdatedV5_starts_no_build_through_a_three_argument_handler_while_the_head_verdict_is_undecidable()
+    {
+        HeadStateInterceptor headState = new();
+        PayloadPreparationCounter preparations = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState,
+            configure: builder => builder
+                .AddDecorator<IPayloadPreparationService>((_, inner) =>
+                {
+                    preparations.Inner = inner;
+                    return preparations;
+                })
+                .AddDecorator<IForkchoiceUpdatedHandler>((_, inner) => new ThreeArgumentForkchoiceUpdatedHandler(inner)));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoice = new(payload.BlockHash, payload.BlockHash, payload.BlockHash);
+        PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: [], timestamp: payload.Timestamp + 1, slotNumber: 2);
+
+        await NewPayloadV6(rpc, payload, [], []);
+        headState.PrunedBlock = payload.BlockHash;
+        await NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        int startedBefore = preparations.Started;
+        ResultWrapper<ForkchoiceUpdatedV1Result> whileUndecidable = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
+        int startedWhileUndecidable = preparations.Started - startedBefore;
+        headState.PrunedBlock = null;
+        ResultWrapper<ForkchoiceUpdatedV1Result> decided = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(whileUndecidable.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(whileUndecidable.Data.PayloadId, Is.Null);
+            Assert.That(startedWhileUndecidable, Is.Zero);
+            Assert.That(decided.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(decided), Is.False);
+            Assert.That(decided.Data.PayloadId, Is.Not.Null);
+            Assert.That(preparations.Started - startedBefore, Is.EqualTo(1));
+        }
+    }
+
     [TestCase(false, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_a_valid_tip_past_many_later_verdicts")]
     [TestCase(true, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_an_accepted_tip_past_many_later_verdicts")]
     public async Task ForkchoiceUpdatedV5_reports_the_verdict_of_a_live_tip_past_many_later_verdicts(bool undecidedAtFirst)
@@ -1877,6 +1916,13 @@ public partial class EngineModuleTests
         public ValueTask<IBlockProductionContext?> GetPayload(string payloadId, bool skipCancel = false) => Inner.GetPayload(payloadId, skipCancel);
 
         public void CancelBlockProduction(string payloadId) => Inner.CancelBlockProduction(payloadId);
+    }
+
+    /// <summary>Hides <see cref="IForkchoiceUpdatedBuildHandler"/> of the chain's <see cref="IForkchoiceUpdatedHandler"/>.</summary>
+    private sealed class ThreeArgumentForkchoiceUpdatedHandler(IForkchoiceUpdatedHandler inner) : IForkchoiceUpdatedHandler
+    {
+        public Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int fcuVersion)
+            => inner.Handle(forkchoiceState, payloadAttributes, fcuVersion);
     }
 
     /// <summary>Builds a Bogota chain whose <see cref="NewPayloadHandler"/> reads state through <paramref name="headState"/>.</summary>
