@@ -565,13 +565,12 @@ public static partial class EvmInstructions
         if (vmState.IsStatic) goto StaticCallViolation;
 
         IReleaseSpec spec = vm.Spec;
-        SpecGasCosts gasCosts = spec.GasCosts;
 
         // In net metering with stipend fix, ensure extra gas pressure is reported and that sufficient gas remains.
         if (TUseNetGasStipendFix.IsActive)
         {
             if (vm.IsTracingRefunds)
-                vm.TxTracer.ReportExtraGasPressure(GasCostOf.CallStipend - gasCosts.NetMeteredSStoreCost + 1);
+                vm.TxTracer.ReportExtraGasPressure(GasCostOf.CallStipend - spec.GasCosts.NetMeteredSStoreCost + 1);
             if (TGasPolicy.GetRemainingGas(in gas) <= GasCostOf.CallStipend)
             {
                 if (TTracingInst.IsActive)
@@ -586,7 +585,6 @@ public static partial class EvmInstructions
         }
 
         if (!stack.PopUInt256(out UInt256 result, out UInt256 newValue)) goto StackUnderflow;
-        bool newIsZero = newValue.IsZero;
 
         // Construct the storage cell for the executing account.
         StorageCell storageCell = new(vmState.Env.ExecutingAccount, in result);
@@ -607,15 +605,12 @@ public static partial class EvmInstructions
             goto OutOfGas;
 
         vm.WorldState.Get(in storageCell, out UInt256 currentValue);
-        bool currentIsZero = currentValue.IsZero;
 
         // Determine whether the new value is identical to the current stored value.
         bool newSameAsCurrent = currentValue == newValue;
+        bool newIsZero = false;
 
-        // Retrieve the refund value associated with clearing storage.
-        long sClearRefunds = TGasPolicy.GetStorageClearRefund(spec);
-
-        ulong traceExecutionCost = traceStorageAccessCost + (Eip8038.IsActive ? 0 : gasCosts.NetMeteredSStoreCost);
+        ulong traceExecutionCost = TTracingInst.IsActive ? traceStorageAccessCost + (Eip8038.IsActive ? 0 : spec.GasCosts.NetMeteredSStoreCost) : 0;
 
         if (newSameAsCurrent)
         {
@@ -627,6 +622,10 @@ public static partial class EvmInstructions
         }
         else
         {
+            newIsZero = newValue.IsZero;
+            bool currentIsZero = currentValue.IsZero;
+            long sClearRefunds = TGasPolicy.GetStorageClearRefund(spec);
+
             // Retrieve the original storage value to determine if this is a reversal.
             vm.WorldState.GetOriginal(in storageCell, out UInt256 originalValue);
             EvmExceptionType accountingResult = TGasPolicy.ApplyStorageTransitionAccounting(
@@ -644,9 +643,12 @@ public static partial class EvmInstructions
 
             if (currentSameAsOriginal)
             {
-                traceExecutionCost = traceStorageAccessCost + (currentIsZero
-                    ? TEip8037.IsActive ? Eip8038.IsActive ? Eip8038Constants.StorageWrite : GasCostOf.SSetExecution : GasCostOf.SSet
-                    : Eip8038.IsActive ? Eip8038Constants.StorageWrite : gasCosts.SStoreResetCost);
+                if (TTracingInst.IsActive)
+                {
+                    traceExecutionCost = traceStorageAccessCost + (currentIsZero
+                        ? TEip8037.IsActive ? Eip8038.IsActive ? Eip8038Constants.StorageWrite : GasCostOf.SSetExecution : GasCostOf.SSet
+                        : Eip8038.IsActive ? Eip8038Constants.StorageWrite : spec.GasCosts.SStoreResetCost);
+                }
                 if (currentIsZero)
                 {
                     bool ssetOutOfGas = !TGasPolicy.TryConsumeStorageWrite<TEip8037, OnFlag, Eip8038>(ref gas, spec);
@@ -668,7 +670,7 @@ public static partial class EvmInstructions
                     {
                         if (TTracingInst.IsActive && !TEip8037.IsActive && !Eip8038.IsActive)
                         {
-                            vm.TraceOperationGasCost(traceStorageAccessCost + gasCosts.SStoreResetCost);
+                            vm.TraceOperationGasCost(traceStorageAccessCost + spec.GasCosts.SStoreResetCost);
                         }
                         if (TTracingInst.IsActive)
                         {

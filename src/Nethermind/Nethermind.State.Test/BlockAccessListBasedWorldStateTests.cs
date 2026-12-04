@@ -541,6 +541,8 @@ public class BlockAccessListBasedWorldStateTests
             long readsBefore = metrics.StorageTreeReads;
             Snapshot snapshot = parent.TakeSnapshot();
             ReadAlternatingSlots(0);
+            StorageCell undeclared = new(TestItem.AddressA, UInt256.MaxValue);
+            Assert.Throws<BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException>(() => bws.Get(in undeclared, out _));
             bws.Restore(snapshot);
             bws.SetBlockAccessIndex(2);
             coverage?.StartSlice();

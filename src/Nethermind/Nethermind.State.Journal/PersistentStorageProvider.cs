@@ -59,6 +59,9 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     private UInt256 _lastCapturedOriginal;
     private readonly OptimizedHashSet<AddressAsKey> _destroyedThisRound = [];
     private readonly List<StorageClearChange> _storageClearJournal = [];
+    // Each clear owns a consecutive range. Restoring clears in reverse order removes the tail.
+    private List<KeyValuePair<StorageCell, UInt256>>? _clearOriginals;
+    private const int MaxRetainedClearOriginals = 1024; // 72 KiB of entries on 64-bit hosts.
 
     // The low bit belongs to StorageChangeTrace.IsInitialValue; zero means never captured.
     private ulong _originalsRound = 2;
@@ -95,13 +98,11 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     {
         if (!resetBlockChanges)
         {
-            for (int i = _storageClearJournal.Count - 1; i >= 0; i--)
-            {
-                RestoreStorageClear(i);
-            }
+            RestoreStorageClears();
         }
 
         _storageClearJournal.Clear();
+        TruncateClearOriginals(0);
         base.Reset();
         EndOriginalsRound();
         _destroyedThisRound.ClearAndTrim();
@@ -124,12 +125,21 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         // The mark precedes the journal add so no order of operations can observe a journalled cell
         // behind a false flag, which would read the pre-write value.
         PerContractState state = GetOrCreateStorage(storageCell.Address);
-        state.MarkJournalled(in storageCell.Index);
-        base.Set(in storageCell, newValue);
+        if (!TryCoalesceUpdate(in storageCell, in newValue))
+        {
+            state.MarkJournalled(in storageCell.Index);
+            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(storageCell, out bool exists);
+            PushUpdate(in storageCell, in newValue, ref head, exists);
+        }
+        else
+        {
+            Debug.Assert(state.MayHaveJournalled(_originalsRound, in storageCell.Index),
+                "ClearStorage protects unmarked journal entries from coalescing.");
+        }
         HintStorageWrite(in storageCell, currentScope, state);
     }
 
-    protected override void ClearSlot(in StorageCell storageCell, ref HeadChange head, bool exists)
+    protected override void ClearSlot(in StorageCell storageCell, ref nint head, bool exists)
     {
         IWorldStateScopeProvider.IScope currentScope = CurrentScope;
         _metrics.IncrementStorageWrites();
@@ -215,18 +225,19 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetJournalledTransactionStartValue(in StorageCell storageCell, int currentSnapshot, out UInt256 value)
     {
-        ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+        ref Change head = ref FindJournalHead(in storageCell, out nint position);
         if (!Unsafe.IsNullRef(ref head))
         {
-            if (head.CurrentIdx <= currentSnapshot)
+            if (position <= currentSnapshot)
             {
                 value = head.Value;
                 return true;
             }
 
-            if (head.OriginalIdx != -1)
+            int originalIdx = head.OriginalIdx;
+            if (originalIdx != -1)
             {
-                value = CollectionsMarshal.AsSpan(_changes)[head.OriginalIdx].Value;
+                value = CollectionsMarshal.AsSpan(_changes)[originalIdx].Value;
                 return true;
             }
         }
@@ -363,6 +374,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         finally
         {
             _storageClearJournal.Clear();
+            TruncateClearOriginals(0);
         }
     }
 
@@ -398,12 +410,12 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         // Heads come mostly grouped by contract, so the root set is probed once per run of one.
         Address? lastRootUpdate = null;
         // SaveChange and backend hints must not re-enter the journal while its heads are enumerated.
-        foreach (HeadChange head in _intraBlockCache.Values)
+        foreach (nint head in _intraBlockCache.Values)
         {
-            Debug.Assert((uint)head.CurrentIdx < (uint)changes.Length);
-            ref readonly Change change = ref changes[head.CurrentIdx];
+            Debug.Assert((nuint)head < (uint)changes.Length);
+            ref readonly Change change = ref changes[(int)(uint)head];
             Debug.Assert(change.ChangeType == StorageChangeType.Update);
-            Debug.Assert(_intraBlockCache[change.StorageCell].CurrentIdx == head.CurrentIdx);
+            Debug.Assert(_intraBlockCache[change.StorageCell] == head);
 
             // A SaveChange would resurrect the dead value over the Clear() marker;
             // tracers still see the cell zeroed, as the journaled path reported it.
@@ -836,7 +848,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         EnsureOriginalsIndexed();
-        List<KeyValuePair<StorageCell, UInt256>>? originalValues = null;
+        int originalStart = _clearOriginals?.Count ?? 0;
         // Every storage read/write registers the contract before adding originals or journal entries.
         if (contractState is not null)
         {
@@ -844,18 +856,18 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             {
                 if (readCell.Key.Address == address)
                 {
-                    (originalValues ??= []).Add(readCell);
+                    (_clearOriginals ??= []).Add(readCell);
                 }
             }
 
             base.ClearStorage(address);
         }
 
-        if (originalValues is not null)
+        if (_clearOriginals is not null)
         {
-            foreach (KeyValuePair<StorageCell, UInt256> readCell in originalValues)
+            foreach (KeyValuePair<StorageCell, UInt256> readCell in CollectionsMarshal.AsSpan(_clearOriginals)[originalStart..])
             {
-                ref HeadChange head = ref _intraBlockCache.GetValueRefOrAddDefault(readCell.Key, out bool exists);
+                ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(readCell.Key, out bool exists);
                 if (!exists)
                 {
                     ClearSlot(readCell.Key, ref head, exists: false);
@@ -870,7 +882,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         _toUpdateRoots[address] = true;
         if (contractState.TakeAccountWarmHint()) currentScope.HintWarmAccount(address);
         int journalIndex = _storageClearJournal.Count;
-        _storageClearJournal.Add(new StorageClearChange(address, blockChange, originalValues, rootUpdate, wasCleared, _changes.Count));
+        _storageClearJournal.Add(new StorageClearChange(address, blockChange, originalStart, rootUpdate, wasCleared, _changes.Count));
         PushStorageClear(journalIndex);
     }
 
@@ -902,6 +914,12 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         return !CurrentScope.StorageRootsAreAuthoritative || CurrentScope.Get(address)?.HasStorage == true;
     }
 
+    protected override void RestoreStorageClears()
+    {
+        for (int i = _storageClearJournal.Count - 1; i >= 0; i--)
+            RestoreStorageClear(i);
+    }
+
     protected override void RestoreStorageClear(int journalIndex)
     {
         EnsureOriginalsIndexed();
@@ -924,12 +942,13 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             }
         }
 
-        if (change.OriginalValues is not null)
+        if (_clearOriginals is not null)
         {
-            foreach (KeyValuePair<StorageCell, UInt256> original in change.OriginalValues)
+            foreach (KeyValuePair<StorageCell, UInt256> original in CollectionsMarshal.AsSpan(_clearOriginals)[change.OriginalStart..])
             {
                 _originalValues[original.Key] = original.Value;
             }
+            TruncateClearOriginals(change.OriginalStart);
         }
 
         if (change.RootUpdate is { } rootUpdate)
@@ -942,10 +961,19 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
     }
 
+    private void TruncateClearOriginals(int count)
+    {
+        if (_clearOriginals is not { } originals) return;
+        if (count == 0 && originals.Capacity > MaxRetainedClearOriginals)
+            _clearOriginals = null;
+        else
+            originals.RemoveRange(count, originals.Count - count);
+    }
+
     private readonly record struct StorageClearChange(
         Address Address,
         DefaultableDictionary.ClearSnapshot BlockChange,
-        List<KeyValuePair<StorageCell, UInt256>>? OriginalValues,
+        int OriginalStart,
         bool? RootUpdate,
         bool WasCleared,
         int ChangeIndex);
@@ -1198,10 +1226,17 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         private UInt256 _lastReadIndex;
         private UInt256 _lastReadValue;
         private ulong _lastReadRound;
+        private const int SmallSlotCount = 16;
+        private UInt256[]? _smallReads;
+        private nuint _smallReadMask;
 
         /// <summary>Drops the memo of the last slot read, for anything that can change what a read returns.</summary>
         /// <remarks>Round 0 is never issued, so it is the "no memo" sentinel.</remarks>
-        private void ForgetLastRead() => _lastReadRound = 0;
+        private void ForgetLastRead()
+        {
+            _lastReadRound = 0;
+            _smallReadMask = 0;
+        }
 
         private PersistentStorageProvider Provider =>
             _provider ?? throw new InvalidOperationException("A returned storage state cannot be used.");
@@ -1438,13 +1473,27 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         public void LoadFromTree(in StorageCell storageCell, out UInt256 value)
         {
             PersistentStorageProvider provider = Provider;
-            if (_lastReadRound == provider._originalsRound && _lastReadIndex.Equals(storageCell.Index))
+            ulong round = provider._originalsRound;
+            int slot = (int)storageCell.Index.u0 & (SmallSlotCount - 1);
+            if (_lastReadRound == round)
             {
-                // Still a served repeat read: keep DbMetrics.StorageTreeCache (and the per-block
-                // processing stats built on it) counting the workload it always counted.
-                provider._metrics.IncrementStorageTreeCache();
-                value = _lastReadValue;
-                return;
+                if (_lastReadIndex.Equals(in storageCell.Index))
+                {
+                    provider._metrics.IncrementStorageTreeCache();
+                    value = _lastReadValue;
+                    return;
+                }
+
+                if ((_smallReadMask & ((nuint)1 << slot)) != 0 && storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
+                {
+                    provider._metrics.IncrementStorageTreeCache();
+                    value = _smallReads![slot];
+                    return;
+                }
+            }
+            else
+            {
+                _smallReadMask = 0;
             }
 
             ref StorageChangeTrace valueChange = ref BlockChange.GetValueRefOrAddDefault(storageCell.Index, out bool exists);
@@ -1462,12 +1511,23 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
                 value = valueChange.After;
             }
 
-            ulong round = provider._originalsRound;
             if (valueChange.CapturedRound != round)
             {
                 // Capture updates the provider's separate originals map, leaving this dictionary ref valid.
                 provider.CaptureOriginalValue(storageCell, value);
                 valueChange.SetCapturedRound(round);
+            }
+            else if (storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
+            {
+                UInt256[] reads = _smallReads ??= new UInt256[SmallSlotCount];
+                if (_smallReadMask == 0 && _lastReadRound == round && _lastReadIndex.IsUint64 && _lastReadIndex.u0 < SmallSlotCount)
+                {
+                    int previous = (int)_lastReadIndex.u0;
+                    reads[previous] = _lastReadValue;
+                    _smallReadMask = (nuint)1 << previous;
+                }
+                reads[slot] = value;
+                _smallReadMask |= (nuint)1 << slot;
             }
 
             _lastReadIndex = storageCell.Index;
