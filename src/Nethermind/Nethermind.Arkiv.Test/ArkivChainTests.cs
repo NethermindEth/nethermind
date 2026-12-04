@@ -2212,6 +2212,38 @@ public class ArkivChainTests
         }
     }
 
+    [Test]
+    public void Entries_the_node_did_not_make_survive_serving_and_rotation()
+    {
+        string root = Path.Combine(_directory, "store.served");
+        string notes = Path.Combine(root, "operator-notes");
+        Directory.CreateDirectory(notes);
+        File.WriteAllText(Path.Combine(notes, "readme.txt"), "kept");
+        File.WriteAllText(Path.Combine(root, "operator.label"), "kept");
+        using ArkivChain chain = OpenServing(new SpaceProbe(), servedCopyAge: 0);
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+
+        Assert.That(chain.ServedCopy(6), Is.Null, "a request past the head starts nothing");
+        bool keptByTheFirstRequest = File.Exists(Path.Combine(notes, "readme.txt"));
+        for (int n = 5; n <= 7; n++)
+        {
+            if (n > 5) chain.Execute(B(n), commit: true);
+            Assert.That(() => chain.ServedCopy((ulong)n), Is.Not.Null.After(60_000, 50));
+            AwaitCopy(chain);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(keptByTheFirstRequest, Is.True);
+            Assert.That(ServedEntries(), Is.EquivalentTo(new[]
+            {
+                "operator-notes", "operator.label",
+                $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", $"{7:D12}-{B(7).Hash}", $"{7:D12}-{B(7).Hash}.label",
+            }), "the rotation removed the copy at 5 and nothing else");
+            Assert.That(File.ReadAllText(Path.Combine(notes, "readme.txt")), Is.EqualTo("kept"));
+        }
+    }
+
     /// <summary>Waits for the served-copy worker started last, so that what follows sees that attempt over.</summary>
     private static void AwaitCopy(ArkivChain chain) => AwaitWorker(CopyWorker(chain));
 

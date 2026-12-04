@@ -2087,7 +2087,7 @@ public sealed class ArkivChain : IDisposable
                 _lastCopyAttempt = copy.Number;
                 foreach (string old in Directory.GetDirectories(ServedRoot))
                 {
-                    if (old == _served.Directory || old == _servedBefore?.Directory) continue;
+                    if (old == _served.Directory || old == _servedBefore?.Directory || !IsServedGeneration(old, out _)) continue;
                     Directory.Delete(old, recursive: true);
                     File.Delete(old + ServedLabelSuffix);
                 }
@@ -2110,7 +2110,8 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Offers the copies already on disk: only those labelled once they were shown to hold their block. A staging
     /// directory, or a copy without its label file (published by an earlier build, which labelled a copy by the live
-    /// head, or left by a process that stopped before labelling it), is removed.
+    /// head, or left by a process that stopped before labelling it), is removed. Only names a copy or its staging
+    /// directory has are touched: anything else under the directory stays.
     /// </summary>
     private void LoadServedCopies()
     {
@@ -2118,18 +2119,38 @@ public sealed class ArkivChain : IDisposable
         List<string> copies = [];
         foreach (string directory in Directory.GetDirectories(ServedRoot))
         {
-            if (!directory.EndsWith(".partial", StringComparison.Ordinal) && File.Exists(directory + ServedLabelSuffix)) copies.Add(directory);
+            if (!IsServedGeneration(directory, out bool staging)) continue;
+            if (!staging && File.Exists(directory + ServedLabelSuffix)) copies.Add(directory);
             else Directory.Delete(directory, recursive: true);
         }
         foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
         {
-            if (!Directory.Exists(label[..^ServedLabelSuffix.Length])) File.Delete(label);
+            string directory = label[..^ServedLabelSuffix.Length];
+            if (IsServedGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) File.Delete(label);
         }
         copies.Sort(StringComparer.Ordinal);
         if (copies.Count > 0) _served = DescribeCopy(copies[^1]);
         if (copies.Count > 1) _servedBefore = DescribeCopy(copies[^2]);
         _lastCopyAttempt = _served?.Number;
     }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> names a served copy (<c>{number:D12}-0x{hash}</c>), or its staging directory when
+    /// <paramref name="staging"/> is set: the only entries under the served directory this node creates or removes.
+    /// </summary>
+    private static bool IsServedGeneration(string path, out bool staging)
+    {
+        ReadOnlySpan<char> name = Path.GetFileName(path.AsSpan());
+        staging = name.EndsWith(PartialSuffix, StringComparison.Ordinal);
+        if (staging) name = name[..^PartialSuffix.Length];
+        return name.Length == 12 + 1 + 2 + 2 * Hash256.Size
+            && !name[..12].ContainsAnyExceptInRange('0', '9')
+            && name[12..15] is "-0x"
+            && !name[15..].ContainsAnyExcept(LowerHexDigits);
+    }
+
+    private const string PartialSuffix = ".partial";
+    private static readonly SearchValues<char> LowerHexDigits = SearchValues.Create("0123456789abcdef");
 
     private static ArkivStoreCopy DescribeCopy(string directory)
     {
