@@ -802,6 +802,40 @@ public class PersistenceManagerTests
         toPersist?.Dispose();
     }
 
+    // A backstop within CompactSize of ulong.MaxValue ("never force-persist") must not wrap the
+    // backstop + CompactSize threshold into a small depth.
+    [Test]
+    public void DetermineSnapshotAction_NearMaxBackstop_NeverForces([Values(ulong.MaxValue, ulong.MaxValue - 15)] ulong backstop)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 16,
+            MinReorgDepth = 128,
+            LongFinalityMaxReorgDepth = backstop,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        using Snapshot expected = CreateSnapshot(Block0, CreateStateId(config.CompactSize), compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId(90000));
+
+        Assert.That(toPersist, Is.Null);
+        toPersist?.Dispose();
+    }
+
     // EIP-8252: under the default long-finality config the force-persist backstop depth IS the
     // REORG_RETENTION_WINDOW. MinReorgDepth + CompactSize (128 + 32) stays far below it, so the effective
     // backstop is the window itself. A CompactSize fold right past the window would advance the base ahead

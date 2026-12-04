@@ -58,10 +58,11 @@ public class PersistenceManager(
     private readonly ulong _compactSize = configuration.CompactSize;
     private readonly long _maxInMemorySnapshotBytes = (long)configuration.MaxInMemorySnapshotBytes;
     private readonly bool _enableLongFinality = configuration.EnableLongFinality;
-    // A forced fold advances the base by up to CompactSize. Under long finality it waits one CompactSize past
-    // the backstop, so the new base stays at or below the EIP-8252 window floor (head - backstop) and every
+    // Under long finality a forced fold waits one CompactSize past the backstop, so a fold of at most CompactSize
+    // keeps the new base at or below the EIP-8252 window floor (head - backstop) and every
     // in-window post-state stays reconstructable — including the last finalized block's, which a reorg may fork at.
-    private ulong ForcedPersistDepth => _backstopReorgDepth + (_enableLongFinality ? _compactSize : 0);
+    // A wider bulk-imported base is persisted whole; it never held per-block states, so no stored state is lost.
+    private ulong ForcedPersistDepth => _backstopReorgDepth.SaturatingAdd(_enableLongFinality ? _compactSize : 0);
     // SemaphoreSlim rather than a Lock: the AddToPersistence drain awaits the compactor's async
     // Enqueue while holding the mutex, which a Lock.Scope (a ref struct) cannot span.
     private readonly SemaphoreSlim _persistenceLock = new(1, 1);
@@ -117,7 +118,7 @@ public class PersistenceManager(
     ///   <item>Backstop fallback (if the finalized trigger persisted nothing): if
     ///   <c>snapshotsDepth &gt; </c> the backstop depth (<c>LongFinalityMaxReorgDepth</c> when long
     ///   finality is enabled, otherwise <c>MaxReorgDepth</c>, raised to at least
-    ///   <c>MinReorgDepth + CompactSize</c>) plus <c>CompactSize</c> when long finality is enabled, so the fold
+    ///   <c>MinReorgDepth + CompactSize</c>) plus <c>CompactSize</c> when long finality is enabled, so a fold of at most <c>CompactSize</c>
     ///   keeps the new base at or below the window floor (<c>head - backstop</c>), both measured from the forkchoice head
     ///   (<see cref="IStateHeaderProvider.ForkchoiceHead"/>) -> seed = that head; when it is unknown or at or
     ///   below the persisted base, the committed head, then the longest chain, then <c>latestSnapshot</c>.</item>
