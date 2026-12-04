@@ -26,7 +26,16 @@ public partial class EngineRpcModule : IEngineRpcModule
         ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
         => forkchoiceState is { HeadBlockHash: not null, SafeBlockHash: not null, FinalizedBlockHash: not null }
             ? ForkchoiceUpdated(forkchoiceState, payloadAttributes, version, startBuild)
-            : Task.FromResult(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("Forkchoice state must set headBlockHash, safeBlockHash and finalizedBlockHash", ErrorCodes.InvalidParams));
+            : InvalidForkchoiceState();
+
+    protected Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedV3WithoutPayloadBuild(
+        ForkchoiceStateV1 forkchoiceState, int version, IForkchoiceUpdatedBuildHandler handler)
+        => forkchoiceState is { HeadBlockHash: not null, SafeBlockHash: not null, FinalizedBlockHash: not null }
+            ? ForkchoiceUpdatedWithoutPayloadBuild(forkchoiceState, version, handler)
+            : InvalidForkchoiceState();
+
+    private static Task<ResultWrapper<ForkchoiceUpdatedV1Result>> InvalidForkchoiceState() =>
+        Task.FromResult(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("Forkchoice state must set headBlockHash, safeBlockHash and finalizedBlockHash", ErrorCodes.InvalidParams));
 
     public Task<ResultWrapper<PayloadStatusV1>> engine_newPayloadV3(ExecutionPayloadV3 executionPayload, Hash256?[] blobVersionedHashes, Hash256? parentBeaconBlockRoot) =>
         NewPayload(new ExecutionPayloadParams<ExecutionPayloadV3>(executionPayload, blobVersionedHashes, parentBeaconBlockRoot), EngineApiVersions.NewPayload.V3);

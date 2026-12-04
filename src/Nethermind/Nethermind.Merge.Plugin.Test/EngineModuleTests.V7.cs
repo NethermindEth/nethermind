@@ -705,6 +705,34 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task ForkchoiceUpdatedV5_applies_the_forkchoice_and_starts_the_build_once()
+    {
+        PayloadPreparationCounter preparations = new();
+        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance,
+            new MergeConfig { TerminalTotalDifficulty = "0" },
+            configurer: builder => builder.AddDecorator<IPayloadPreparationService>((_, inner) =>
+            {
+                preparations.Inner = inner;
+                return preparations;
+            }));
+        int forkchoiceUpdates = 0;
+        chain.BlockTree.OnForkChoiceUpdated += (_, _) => forkchoiceUpdates++;
+        int startedBefore = preparations.Started;
+        Hash256 head = chain.BlockTree.HeadHash;
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributes(inclusionList: []));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(result.Data.PayloadId, Is.Not.Null);
+            Assert.That(forkchoiceUpdates, Is.EqualTo(1));
+            Assert.That(preparations.Started - startedBefore, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
     public async Task ForkchoiceUpdatedV5_starts_no_build_when_the_head_inputs_are_retained_during_the_call()
     {
         HeadStateInterceptor headState = new();

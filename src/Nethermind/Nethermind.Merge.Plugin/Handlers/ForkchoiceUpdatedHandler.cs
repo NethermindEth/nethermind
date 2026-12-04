@@ -51,7 +51,7 @@ public class ForkchoiceUpdatedHandler(
     ILogManager logManager,
     IBlockProcessingPauseControl pauseControl,
     BlockTreeMutationLock mutationLock,
-    IStateReader stateReader) : IForkchoiceUpdatedHandler
+    IStateReader stateReader) : IForkchoiceUpdatedHandler, IForkchoiceUpdatedBuildHandler
 {
     /// <summary>How long a forkchoice update gives the head block's commit after its verdict before answering SYNCING.</summary>
     /// <remarks>
@@ -87,6 +87,14 @@ public class ForkchoiceUpdatedHandler(
                 ? StartBuildingPayload(newHeadHeader!, forkchoiceState, payloadAttributes)
                 : ForkchoiceUpdatedV1Result.Valid(null, forkchoiceState.HeadBlockHash));
     }
+
+    public Task<ResultWrapper<ForkchoiceUpdatedV1Result>> HandleWithoutPayloadBuild(ForkchoiceStateV1 forkchoiceState, int fcuVersion) =>
+        Handle(forkchoiceState, null, fcuVersion, startBuild: false);
+
+    public ResultWrapper<ForkchoiceUpdatedV1Result> StartPayloadBuild(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int fcuVersion) =>
+        ValidateAttributes(payloadAttributes, fcuVersion)
+        ?? StartBuildingPayload(GetBlockHeader(forkchoiceState.HeadBlockHash)!, forkchoiceState, payloadAttributes);
 
     /// <summary>
     /// MAY-skip clause from

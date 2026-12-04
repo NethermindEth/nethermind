@@ -31,23 +31,42 @@ internal sealed class ReprocessingForkchoiceUpdatedHandler(
     IStateReader stateReader,
     IBlockProcessingQueue processingQueue,
     IReceiptConfig receiptConfig,
-    ILogManager logManager) : IForkchoiceUpdatedHandler
+    ILogManager logManager) : IForkchoiceUpdatedHandler, IForkchoiceUpdatedBuildHandler
 {
     private readonly ProcessingOptions _processingOptions = receiptConfig.StoreReceipts ? ProcessingOptions.EthereumMerge | ProcessingOptions.StoreReceipts : ProcessingOptions.EthereumMerge;
     private readonly ILogger _logger = logManager.GetClassLogger<ReprocessingForkchoiceUpdatedHandler>();
     private Task _reprocessing = Task.CompletedTask;
 
-    public bool SimulatesBlockProduction => inner.SimulatesBlockProduction;
+    internal bool SupportsDeferredPayloadBuild => inner is IForkchoiceUpdatedBuildHandler;
+
+    private IForkchoiceUpdatedBuildHandler BuildHandler => (IForkchoiceUpdatedBuildHandler)inner;
+
+    public bool SimulatesBlockProduction => BuildHandler.SimulatesBlockProduction;
 
     public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
     {
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await inner.Handle(forkchoiceState, payloadAttributes, version, startBuild);
+        TryReprocess(result, forkchoiceState.HeadBlockHash);
+        return result;
+    }
+
+    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> HandleWithoutPayloadBuild(ForkchoiceStateV1 forkchoiceState, int fcuVersion)
+    {
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await BuildHandler.HandleWithoutPayloadBuild(forkchoiceState, fcuVersion);
+        TryReprocess(result, forkchoiceState.HeadBlockHash);
+        return result;
+    }
+
+    public ResultWrapper<ForkchoiceUpdatedV1Result> StartPayloadBuild(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int fcuVersion) =>
+        BuildHandler.StartPayloadBuild(forkchoiceState, payloadAttributes, fcuVersion);
+
+    private void TryReprocess(ResultWrapper<ForkchoiceUpdatedV1Result> result, Hash256 headBlockHash)
+    {
         if (result.Data?.PayloadStatus.Status is PayloadStatus.Syncing && _reprocessing.IsCompleted && processingQueue.Count == 0)
         {
-            TryReprocess(forkchoiceState.HeadBlockHash);
+            TryReprocess(headBlockHash);
         }
-
-        return result;
     }
 
     private void TryReprocess(Hash256 headHash)

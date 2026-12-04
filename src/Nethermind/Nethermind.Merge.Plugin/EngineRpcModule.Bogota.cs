@@ -133,7 +133,10 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// simulated, starts only after the head verdict is known, since <c>SYNCING</c> must not begin a payload build.</remarks>
     private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithHeadInclusionVerdict(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
     {
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await ForkchoiceUpdatedV3(forkchoiceState, null, EngineApiVersions.Fcu.V5, startBuild: false);
+        IForkchoiceUpdatedBuildHandler? buildHandler = GetForkchoiceUpdatedBuildHandler();
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = buildHandler is null
+            ? await ForkchoiceUpdatedV3(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5)
+            : await ForkchoiceUpdatedV3WithoutPayloadBuild(forkchoiceState, EngineApiVersions.Fcu.V5, buildHandler);
         if (result.Result.ResultType != ResultType.Success) return result;
         if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(forkchoiceState.FinalizedBlockHash);
 
@@ -142,9 +145,10 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         if (undecidable)
             return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV2 { Status = PayloadStatus.Syncing } });
 
-        if (status.Status == PayloadStatus.Valid && (payloadAttributes is not null || _forkchoiceUpdatedV1Handler.SimulatesBlockProduction))
+        if (buildHandler is not null && status.Status == PayloadStatus.Valid
+            && (payloadAttributes is not null || buildHandler.SimulatesBlockProduction))
         {
-            result = await StartBuildUnlessSuperseded(forkchoiceState, payloadAttributes, result);
+            result = await StartBuildUnlessSuperseded(forkchoiceState, payloadAttributes, result, buildHandler);
             if (result.Result.ResultType != ResultType.Success) return result;
 
             status = result.Data.PayloadStatus;
@@ -164,11 +168,20 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         });
     }
 
+    private IForkchoiceUpdatedBuildHandler? GetForkchoiceUpdatedBuildHandler() =>
+        _forkchoiceUpdatedV1Handler switch
+        {
+            ReprocessingForkchoiceUpdatedHandler { SupportsDeferredPayloadBuild: true } reprocessing => reprocessing,
+            IForkchoiceUpdatedBuildHandler handler => handler,
+            _ => null
+        };
+
     /// <summary>Starts the build for a forkchoice already applied by this call, under the engine lock.</summary>
     /// <returns><paramref name="applied"/>, with no build, when a later forkchoice update replaced that state while
     /// the head check ran, so the earlier update is not applied over the later one.</returns>
     private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> StartBuildUnlessSuperseded(
-        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, ResultWrapper<ForkchoiceUpdatedV1Result> applied)
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes,
+        ResultWrapper<ForkchoiceUpdatedV1Result> applied, IForkchoiceUpdatedBuildHandler buildHandler)
     {
         if (!await _locker.WaitAsync(LockTimeout))
         {
@@ -182,7 +195,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
                 || IsReplaced(forkchoiceState.SafeBlockHash, _blockFinder.SafeHash)
                 || IsReplaced(forkchoiceState.FinalizedBlockHash, _blockFinder.FinalizedHash);
 
-            return superseded ? applied : await _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5);
+            return superseded ? applied : buildHandler.StartPayloadBuild(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5);
         }
         finally
         {
