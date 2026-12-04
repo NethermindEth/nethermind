@@ -61,7 +61,7 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     partial void InitializeCode(ReadOnlyMemory<byte> code);
 
     /// <summary>Creates the code info that a creation frame at <paramref name="callDepth"/> runs <paramref name="initCode"/> with.</summary>
-    /// <param name="initCode">The init code, from <see cref="TryLoadInitCode"/> or owned by the caller.</param>
+    /// <param name="initCode">The init code, from <see cref="LoadInitCode"/> or owned by the caller.</param>
     /// <param name="callDepth">The call depth of the creation frame.</param>
     internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth);
 
@@ -73,9 +73,8 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     /// <param name="location">The start of the init code in <paramref name="memory"/>.</param>
     /// <param name="length">The length of the init code.</param>
     /// <param name="callDepth">The call depth of the creation frame.</param>
-    /// <param name="initCode">The init code, in natural byte order.</param>
-    /// <returns>Whether the range lies within the addressable memory.</returns>
-    internal static partial bool TryLoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out ReadOnlyMemory<byte> initCode);
+    /// <returns>The init code in natural byte order.</returns>
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth);
 
     /// <summary>The number of zero bytes that follow <see cref="ExecutionCodeSpan"/> in its backing array.</summary>
     /// <remarks>

@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Runtime.CompilerServices;
 using Nethermind.Core.Collections;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -20,6 +24,19 @@ public partial struct EvmPooledMemory
     private static readonly TraceMemory EmptyTraceMemory = new(0, default);
 
     internal static partial bool IsSwizzled => false;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ReadOnlyMemory<byte> LoadInitCodeAfterGas(in UInt256 location, in UInt256 length)
+    {
+        if (length.IsZero) return default;
+
+        PrepareAccessAfterGas(location.u0 + length.u0);
+        int offset = TruncateToInt32(location.u0);
+        int count = TruncateToInt32(length.u0);
+        return _memory is { } pooled
+            ? new ReadOnlyMemory<byte>(pooled, offset, count)
+            : ExecutableCodeMemory.Copy(GetInlineSpan().Slice(offset, count));
+    }
 
     private static byte[] RentLarge(int minLength, out ulong initializedSize)
     {

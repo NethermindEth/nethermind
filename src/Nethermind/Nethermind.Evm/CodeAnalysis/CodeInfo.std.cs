@@ -59,10 +59,9 @@ public sealed partial class CodeInfo
         return new CodeInfo(executionBuffer, initCode.Length);
     }
 
-    // Keep the memory load and inline-copy setup out of each fork's CREATE handler.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static partial bool TryLoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out ReadOnlyMemory<byte> initCode) =>
-        memory.TryLoadOwned(in location, in length, out initCode, forExecution: true);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth) =>
+        memory.LoadInitCodeAfterGas(in location, in length);
 
     public partial ReadOnlyMemory<byte> Code => ViewOf(_code);
 

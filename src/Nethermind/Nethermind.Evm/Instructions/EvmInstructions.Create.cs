@@ -233,9 +233,9 @@ public static partial class EvmInstructions
             initCode = precheck.InitCode;
             reusedPrecheckInitCode = true;
         }
-        else if (!CodeInfo.TryLoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1, out initCode))
+        else
         {
-            goto OutOfGas;
+            initCode = CodeInfo.LoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1);
         }
 
         // Check that the executing account has sufficient balance to transfer the specified value.

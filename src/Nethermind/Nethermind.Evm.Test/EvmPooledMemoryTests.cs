@@ -1013,22 +1013,25 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     }
 
     [Test]
-    public void Create_frame_owns_its_padded_initcode([Values(0, EvmPooledMemory.InlineCapacity)] int offset)
+    public void Create_frame_owns_its_padded_initcode([Values(0, EvmPooledMemory.InlineCapacity - 64, EvmPooledMemory.InlineCapacity)] int offset)
     {
         using EvmFrameMemory owner = new();
         EvmPooledMemory memory = new(owner);
-        byte[] expected = CreatePattern(96, 0x31);
+        byte[] written = CreatePattern(32, 0x31);
+        byte[] expected = new byte[96];
+        written.CopyTo(expected, 0);
         try
         {
-            bool saved = memory.TrySave((UInt256)offset, expected);
-            bool loaded = CodeInfo.TryLoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1, out ReadOnlyMemory<byte> initCode);
+            bool saved = memory.TrySave((UInt256)offset, written);
+            memory.CalculateMemoryCost((UInt256)offset, (ulong)expected.Length, out bool outOfGas);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1);
             bool padded = ExecutableCodeMemory.TryGetExecutionBuffer(initCode, out byte[]? buffer);
             CodeInfo code = CodeInfo.ForInitCode(initCode, 1);
             bool overwritten = memory.TrySaveByte((UInt256)offset, (byte)~expected[0]);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(saved && loaded && overwritten, Is.True);
-                Assert.That(padded, Is.EqualTo(offset == 0));
+                Assert.That(saved && !outOfGas && overwritten, Is.True);
+                Assert.That(padded, Is.EqualTo(offset + expected.Length <= EvmPooledMemory.InlineCapacity));
                 Assert.That(code.ExecutionCodeSpan.SequenceEqual(expected), Is.True);
                 if (buffer is not null)
                 {
