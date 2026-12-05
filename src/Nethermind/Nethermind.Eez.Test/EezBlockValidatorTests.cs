@@ -7,9 +7,11 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Logging;
 using Nethermind.Specs;
@@ -21,6 +23,7 @@ namespace Nethermind.Eez.Test;
 public class EezBlockValidatorTests
 {
     private readonly EezBlockValidator _validator = new(Always.Valid, Always.Valid, Always.Valid, new TestSpecProvider(Osaka.Instance), LimboLogs.Instance);
+    private readonly Rollup0NativeBlockValidator _rollup0 = new(Always.Valid, Always.Valid, Always.Valid, new TestSpecProvider(Osaka.Instance), LimboLogs.Instance, EezChainRules.Rollup0);
 
     [TestCaseSource(nameof(RejectedBlocks))]
     public void Validate_BlockBreakingAnEezRule_IsRejectedByThatRule(Block block, bool bodyOnly, string expected, string reason)
@@ -45,6 +48,39 @@ public class EezBlockValidatorTests
             true, EezBlockValidator.WithdrawalsNotAllowed, "bodies fetched for a known header follow the same withdrawal rule")
             { TestName = "ValidateBodyAgainstHeader_WithWithdrawals_IsInvalid" },
     ];
+
+    [TestCase("L", false, "block ends inside an outbound load/user group", TestName = "ValidateOrphanedBlock_Rollup0BlockEndingAfterALoad_IsInvalid")]
+    [TestCase("L", true, "block ends inside an outbound load/user group", TestName = "ValidateBodyAgainstHeader_Rollup0BlockEndingAfterALoad_IsInvalid")]
+    [TestCase("LD", false, "native load must be followed immediately by its user transaction", TestName = "ValidateOrphanedBlock_Rollup0LoadFollowedByADelivery_IsInvalid")]
+    [TestCase("S", false, "An ordinary Rollup0 transaction cannot use the system sender.", TestName = "ValidateOrphanedBlock_Rollup0OrdinaryTransactionFromTheSystemSender_IsInvalid")]
+    [TestCase("S", true, "An ordinary Rollup0 transaction cannot use the system sender.", TestName = "ValidateBodyAgainstHeader_Rollup0OrdinaryTransactionFromTheSystemSender_IsInvalid")]
+    public void Validate_Rollup0BlockBreakingANativeGroupRule_IsInvalid(string layout, bool bodyOnly, string expected)
+    {
+        using NativeDecoderScope decoder = new(EezChainRules.Rollup0);
+        Block block = Build.A.Block.WithNumber(1).WithBlobGasUsed(0).WithExcessBlobGas(0).WithTransactions(Rollup0Layout(layout)).WithWithdrawals(0).TestObject;
+        (bool isValid, string? error) = bodyOnly
+            ? (_rollup0.ValidateBodyAgainstHeader(block.Header, block.Body, out string? bodyError), bodyError)
+            : (_rollup0.ValidateOrphanedBlock(block, out string? blockError), blockError);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(isValid, Is.False, "the native group rule rejects the block");
+        Assert.That(error, Does.Contain(expected));
+    }
+
+    [Test]
+    public void ValidateOrphanedBlock_Rollup0LoadFollowedByItsUser_IsValid()
+    {
+        using NativeDecoderScope decoder = new(EezChainRules.Rollup0);
+        Block block = Build.A.Block.WithNumber(1).WithBlobGasUsed(0).WithExcessBlobGas(0).WithTransactions(Rollup0Layout("LUD")).WithWithdrawals(0).TestObject;
+        Assert.That(_rollup0.ValidateOrphanedBlock(block, out string? error), Is.True, $"a complete load/user group and a delivery are valid, got: {error}");
+    }
+
+    private static Transaction[] Rollup0Layout(string layout) => Array.ConvertAll(layout.ToCharArray(), static c => c switch
+    {
+        'L' => SystemTransactions.Native(1, data: Bytes.FromHexString(EezCalldata.LoadExecutionTableSelector.ToString("x8"))),
+        'D' => SystemTransactions.Native(1, data: Bytes.FromHexString(EezCalldata.ExecuteIncomingCrossChainCallSelector.ToString("x8"))),
+        'S' => Build.A.Transaction.WithSenderAddress(Address.SystemUser).TestObject,
+        _ => Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject,
+    });
 
     [Test]
     public void ValidateOrphanedBlock_WithEmptyWithdrawalsAndNoBlobs_IsValid()

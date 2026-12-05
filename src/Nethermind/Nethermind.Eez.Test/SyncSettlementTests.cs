@@ -5,13 +5,19 @@ using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Eez.Attester;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 using static Nethermind.Eez.Test.TestWords;
 using static Nethermind.Eez.Test.SyncSettlementFixture;
@@ -68,21 +74,89 @@ public class SyncSettlementTests
             RollupId, 0, Source));
     }
 
+    [Test]
+    public void Verify_SyncEffectWindow_EveryCheckPassesAndSignsTheLiveDigest()
+    {
+        SyncSettlementFixture fixture = new();
+        TestSpecProvider specs = new(London.Instance);
+        EezSettlementContext context = new(RollupId, ChainId, TestItem.AddressC, Keccak.Compute("verification key").ValueHash256, 2);
+        BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithTimestamp(1_000).WithGasLimit(GasLimit).TestObject;
+        genesis.Hash = genesis.CalculateHash();
+        Block preceding = Derived(genesis, context, [], fixture.PrecedingBlock.Transactions);
+        Block settling = Derived(preceding.Header, context, [9], fixture.Settling.Transactions);
+        ValueHash256 emptyPrefix = Keccak.Compute("empty prefix").ValueHash256;
+        ValueHash256 outboundEnd = Keccak.Compute("outbound end").ValueHash256;
+        EezStatelessBlockResult[] window =
+        [
+            new(preceding, genesis, [new TxReceipt { StatusCode = StatusCode.Success, Logs = [] }], []),
+            new(settling, preceding.Header, fixture.SettlingReceipts(),
+            [
+                new(EezTransactionCheckpoint.PreExecution, Keccak.Zero, new Hash256(emptyPrefix)),
+                new(1, Keccak.Zero, new Hash256(outboundEnd)),
+                new(2, Keccak.Zero, settling.Hash!),
+            ]),
+        ];
+        RollupUpdate anchorUpdate = new(RollupId, genesis.Hash.ValueHash256, emptyPrefix, Int256.Int256.Zero);
+        ExecutionEntry anchor = new([anchorUpdate], default, [], [], RollingHash.SeedL1(anchorUpdate, default), RollupId, true, []);
+        (ExecutionEntry outbound, _, ExecutionEntry inbound, _) = fixture.ClaimedEntries(emptyPrefix, outboundEnd, settling.Hash!.ValueHash256);
+        PostBatch batch = new([], [anchor, outbound, inbound], [], 2, 0, [context.ProofSystem], [new RollupProofSystems(RollupId, [0])], [],
+            fixture.Payload(), [], ulong.MaxValue, false);
+        byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(batch);
+
+        ValueHash256 digest = EezSettlementVerifier.Verify(calldata, window, context, specs, Target);
+
+        ValueHash256 reference = PublicInputs.Compute(PostBatchRules.EntryHashes(batch), [], [], batch.CallData,
+            [new RollupProofAssignment(RollupId, [0], [context.VerificationKey], Target.CustomData())], 1, Address.Zero)[0];
+        EezAttestationSigner signer = new(TestItem.PrivateKeyD);
+        byte[] signature = signer.Sign(digest);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(digest, Is.EqualTo(reference), "the verified window signs the public inputs hash of its entries, DA and live L1 context");
+        Assert.That(new EthereumEcdsa(0).RecoverAddress(new Signature(signature.AsSpan(0, 64), signature[64] - 27), in digest), Is.EqualTo(signer.Address),
+            "the attester signs the raw digest");
+        Assert.That(EezSettlementVerifier.Verify(calldata, window, context, specs, Target with { Timestamp = Target.Timestamp + 1 }),
+            Is.Not.EqualTo(digest), "the target time is part of the digest");
+        Assert.That(() => EezSettlementVerifier.Verify(calldata, window, context, specs, Target with { ParentHash = TestItem.KeccakA }),
+            Throws.TypeOf<EezSettlementException>(), "the native source hashes bind the effects to the posting L1 parent");
+    }
+
+    [TestCase(false, TestName = "Verify_EffectsWithoutPostingContext_Throws")]
+    [TestCase(true, TestName = "Verify_EffectsWithZeroL1Parent_Throws")]
+    public void Verify_EffectsWithoutLiveParent_Throw(bool zeroParent)
+    {
+        SyncSettlementFixture f = new();
+        L1PostingTarget? target = zeroParent ? Target with { ParentHash = Hash256.Zero } : null;
+        Assert.That(Assert.Throws<EezSettlementException>(() =>
+            DaVerification.Verify(f.Payload(), f.Window, f.Outbound, f.Inbound, ChainId, RollupId, target, f.SettlingReceipts()))!.Message,
+            Does.Contain("live L1 parent"));
+    }
+
+    [TestCase("L", TestName = "EffectTransactionsOf_BlockEndingInsideAGroup_Throws")]
+    [TestCase("LD", TestName = "EffectTransactionsOf_LoadWithoutItsUser_Throws")]
+    public void EffectTransactionsOf_IncompleteNativeGroup_Throws(string layout) =>
+        Assert.That(() => SettlingBlock.EffectTransactionsOf(Build.A.Block.WithTransactions(Layout(layout)).TestObject), Throws.TypeOf<EezSettlementException>());
+
     [TestCase("", new int[0], TestName = "NoTransactions")]
     [TestCase("UUU", new int[0], TestName = "UserTransactionsEndNoEffect")]
     [TestCase("LU", new[] { 1 }, TestName = "LoadPairsWithItsUser")]
     [TestCase("DD", new[] { 0, 1 }, TestName = "DeliveriesStandAlone")]
     [TestCase("UD", new[] { 1 }, TestName = "TrailingDelivery")]
     [TestCase("LULU", new[] { 1, 3 }, TestName = "TwoOutboundPairs")]
-    public void EffectTransactionsOf_EndsAnEffectAtEachCompleteNativeGroup(string layout, int[] expected)
+    public void EffectTransactionsOf_EndsAnEffectAtEachCompleteNativeGroup(string layout, int[] expected) =>
+        Assert.That(SettlingBlock.EffectTransactionsOf(Build.A.Block.WithTransactions(Layout(layout)).TestObject), Is.EqualTo(expected));
+
+    private static Transaction[] Layout(string layout) => Array.ConvertAll(layout.ToCharArray(), static c => c switch
     {
-        Transaction[] transactions = Array.ConvertAll(layout.ToCharArray(), static c => c switch
-        {
-            'L' => SystemTransactions.Native(1, data: Bytes.FromHexString(EezCalldata.LoadExecutionTableSelector.ToString("x8"))),
-            'D' => SystemTransactions.Native(1, data: Bytes.FromHexString(EezCalldata.ExecuteIncomingCrossChainCallSelector.ToString("x8"))),
-            _ => Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject,
-        });
-        Assert.That(SettlingBlock.EffectTransactionsOf(Build.A.Block.WithTransactions(transactions).TestObject), Is.EqualTo(expected));
+        'L' => SystemTransactions.Native(1, data: Bytes.FromHexString(EezCalldata.LoadExecutionTableSelector.ToString("x8"))),
+        'D' => SystemTransactions.Native(1, data: Bytes.FromHexString(EezCalldata.ExecuteIncomingCrossChainCallSelector.ToString("x8"))),
+        _ => Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject,
+    });
+
+    private static Block Derived(BlockHeader parent, EezSettlementContext context, byte[] extraData, Transaction[] transactions)
+    {
+        IReleaseSpec spec = London.Instance;
+        BlockHeader header = DerivedHeader.Build(parent, spec, context, Beneficiary, extraData);
+        header.Hash = header.CalculateHash();
+        return new Block(header, transactions, [], DerivedHeader.Withdrawals(spec));
     }
 
     [Test]

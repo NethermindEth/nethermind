@@ -18,8 +18,10 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Attester;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
@@ -28,6 +30,7 @@ using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
+using L1PostingContext = Nethermind.Eez.Prove.V2.L1PostingContext;
 using StreamBlock = Nethermind.Eez.Prove.V2.Block;
 using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 
@@ -48,7 +51,8 @@ public class StreamingEndpointTests(string fixture, int from, int to)
     }
 
     [Test]
-    public async Task ProveStream_GrantedComposer_ReturnsIndependentProofAndEof([Values] bool tls, [Values("prove.v1", "prove.v2")] string wire)
+    public async Task ProveStream_GrantedComposer_ReturnsIndependentProofAndEof([Values] bool tls, [Values("prove.v1", "prove.v2")] string wire,
+        [Values] bool live)
     {
         if (!tls)
         {
@@ -65,6 +69,18 @@ public class StreamingEndpointTests(string fixture, int from, int to)
             current = call.ResponseStream.Current;
             Assert.That(current.Validated?.Hash, Is.EqualTo(block.Hash), "production DI resolves the actual block executor");
         }
+        JsonElement oracle = StatelessFixtures.ReadJson(fixture, "oracle.json");
+        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(_server.Window.Calldata.Span);
+        ulong timestamp = Rlp.Decode<Nethermind.Core.Block>(_server.Window.Blocks[^1].Rlp.ToByteArray())!.Timestamp;
+        L1PostingTarget target = new(timestamp, TestItem.KeccakA);
+        if (live) batch = batch with { BlockNumber = ulong.MaxValue };
+        EezSettlementContext context = new(1, 0, Address.Zero, new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!), 0);
+        string expectedHash = live
+            ? Rollup0ConditionalFinalizerTests.LiveDigest(batch, context, target).Bytes.ToHexString(true)
+            : oracle.GetProperty("public_inputs_hash").GetString()!;
+        string expectedSignature = live
+            ? new EezAttestationSigner(AttesterServer.AttesterKey).Sign(new ValueHash256(expectedHash)).ToHexString(true)
+            : (oracle.TryGetProperty("mined_proof", out JsonElement mined) ? mined : oracle.GetProperty("expected_test_signature")).GetString()!;
         await call.RequestStream.WriteAsync(new ClientFrame
         {
             SessionId = current.SessionId,
@@ -75,18 +91,21 @@ public class StreamingEndpointTests(string fixture, int from, int to)
                 FromBlock = (ulong)from,
                 ToBlock = (ulong)to,
                 TerminalHash = _server.Window.Blocks[^1].Hash,
-                Settlement = new SettlementInput { AbiCalldata = _server.Window.Calldata },
+                Settlement = new SettlementInput
+                {
+                    AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch)),
+                    PostingContext = live ? new L1PostingContext { ParentHash = ByteString.CopyFrom(TestItem.KeccakA.Bytes), TargetTimestamp = timestamp } : null,
+                },
             }
         });
         await call.RequestStream.CompleteAsync();
         Assert.That(await call.ResponseStream.MoveNext(), Is.True, "accepted Finalize drains through a client half-close");
         Proof proof = call.ResponseStream.Current.Proof;
         Assert.That(proof, Is.Not.Null, "production endpoint must execute and sign, not return a placeholder");
-        JsonElement oracle = StatelessFixtures.ReadJson(fixture, "oracle.json");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(proof.PublicInputsHash.ToByteArray().ToHexString(true), Is.EqualTo(oracle.GetProperty("public_inputs_hash").GetString()), "independent public-input oracle");
-            Assert.That(proof.Proof_.ToByteArray().ToHexString(true), Is.EqualTo((oracle.TryGetProperty("mined_proof", out JsonElement mined) ? mined : oracle.GetProperty("expected_test_signature")).GetString()), "independent signature");
+            Assert.That(proof.PublicInputsHash.ToByteArray().ToHexString(true), Is.EqualTo(expectedHash), "independent public-input oracle, bound to the live target");
+            Assert.That(proof.Proof_.ToByteArray().ToHexString(true), Is.EqualTo(expectedSignature), "independent signature");
             Assert.That(call.ResponseStream.Current.RequestId, Is.EqualTo(999), "Proof preserves Finalize correlation");
         }
         Assert.That(await call.ResponseStream.MoveNext(), Is.False, "Proof ends the server stream");

@@ -24,6 +24,7 @@ using Nethermind.Specs;
 using NSubstitute;
 using NSubstitute.Core;
 using NUnit.Framework;
+using NUnit.Framework.Constraints;
 
 namespace Nethermind.Eez.Test;
 
@@ -441,6 +442,24 @@ public class EezFollowerTests
         GrowL1(to: 5, fork: "b", from: SettlingL1Block);
         return Task.FromException<SettledHead>(new EezFollowerException("diverges"));
     });
+
+    [TestCase(0, false, TestName = "ValidateSettlement_Rollup0WithoutEmittedRoots_Passes")]
+    [TestCase(2, false, TestName = "ValidateSettlement_Rollup0EndpointAtTheLastEmittedRoot_Passes")]
+    [TestCase(2, true, TestName = "ValidateSettlement_Rollup0EndpointAtAnEarlierEmittedRoot_Throws")]
+    public void ValidateSettlement_Rollup0_RequiresTheLastEmittedRoot(int roots, bool endpointAtFirst)
+    {
+        BlockHeader endpoint = Build.A.BlockHeader.WithNumber(7).TestObject;
+        ValueHash256 reached = endpoint.Hash!.ValueHash256;
+        ValueHash256 other = TestItem.KeccakD.ValueHash256;
+        SettledRoot[] emitted = roots == 0 ? [] : [Root(0, endpointAtFirst ? reached : other), Root(1, endpointAtFirst ? other : reached)];
+        L1SettlingBlock block = new(SettlingL1Block, TestItem.KeccakC, [], emitted);
+        IResolveConstraint expected = endpointAtFirst
+            ? Throws.TypeOf<EezFollowerException>().With.Message.Contains("did not derive the last emitted root")
+            : Throws.Nothing;
+        Assert.That(() => Rollup0FollowerRules.Instance.ValidateSettlement(block, new SettledHead(endpoint, Keccak.Zero)), expected);
+
+        static SettledRoot Root(ulong logIndex, ValueHash256 root) => new(SettlingL1Block, TestItem.KeccakC, 0, logIndex, root);
+    }
 
     private Task<SettledHead> Reconcile() =>
         _reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>());

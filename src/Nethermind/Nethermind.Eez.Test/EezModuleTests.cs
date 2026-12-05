@@ -276,7 +276,7 @@ public class EezModuleTests
         Assert.That(_scope.Resolve<ITransactionProcessorFactory>(), Is.InstanceOf<EezTransactionProcessorFactory>(),
             "block-level access list execution builds its processors through the factory");
         Assert.That(_scope.Resolve<ISpecProvider>(), Is.InstanceOf<EezSpecProvider>(), "every spec consumer sees the EEZ deposit contract default");
-        Assert.That(_scope.Resolve<IBlockValidator>(), Is.InstanceOf<EezBlockValidator>(), "block import rejects blobs and withdrawals");
+        Assert.That(_scope.Resolve<IBlockValidator>(), Is.TypeOf<Rollup0NativeBlockValidator>(), "block import rejects blobs and withdrawals");
         Assert.That(_scope.ResolveKeyed<ITxValidator>(ITxValidator.SpecChangeTxValidatorKey), Is.InstanceOf<EezSpecChangeTxValidator>(),
             "pool admission rejects system and blob transactions");
     }

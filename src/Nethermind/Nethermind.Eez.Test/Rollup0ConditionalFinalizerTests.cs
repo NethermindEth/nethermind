@@ -168,6 +168,28 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to)
     }
 
     [Test]
+    public async Task Finalize_LivePostingContext_SignsTheTargetBoundDigest()
+    {
+        StreamingSession session = ExecutedSession();
+        Finalize finalization = Finalization();
+        ulong timestamp = Rlp.Decode<Nethermind.Core.Block>(_window.Blocks[^1].Rlp.ToByteArray())!.Timestamp;
+        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(finalization.Settlement.AbiCalldata.Span) with { BlockNumber = ulong.MaxValue };
+        finalization.Settlement.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch));
+        finalization.Settlement.PostingContext = new L1PostingContext { ParentHash = ByteString.CopyFrom(TestItem.KeccakA.Bytes), TargetTimestamp = timestamp };
+        using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, finalization);
+        Proof proof = await _finalizer.Finalize(operation, CancellationToken.None);
+        ValueHash256 expected = LiveDigest(batch, _context, new L1PostingTarget(timestamp, TestItem.KeccakA));
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(Hex(proof.PublicInputsHash), Is.EqualTo(expected.Bytes.ToHexString(true)), "the posting context reaches the verifier as the L1 target");
+        Assert.That(Hex(proof.PublicInputsHash), Is.Not.EqualTo(ExpectedHash()), "the live target changes the digest");
+        Assert.That(Hex(proof.Proof_), Is.EqualTo(new EezAttestationSigner(AttesterServer.AttesterKey).Sign(expected).ToHexString(true)));
+    }
+
+    internal static ValueHash256 LiveDigest(SettlementBatch batch, EezSettlementContext context, L1PostingTarget target) =>
+        PublicInputs.Compute(PostBatchRules.EntryHashes(batch), [], [], batch.CallData,
+            [new RollupProofAssignment(context.RollupId, [0], [context.VerificationKey], target.CustomData())], 1, Address.Zero)[0];
+
+    [Test]
     public async Task Finalize_L2OnlyProfile_PreservesIndependentDigestWhenConsensusContractsAreAbsent()
     {
         ISpecProvider specs = StatelessFixtures.ReadSpecProvider(_fixture, "chain-config.json");

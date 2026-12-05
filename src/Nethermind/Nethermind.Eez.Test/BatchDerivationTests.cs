@@ -6,7 +6,9 @@ using System.Linq;
 using System.Text.Json;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Stateless;
@@ -155,6 +157,23 @@ public class BatchDerivationTests
         DerivedBlock[] derived = BatchDerivation.Derive(DaPayloadCodec.Decode(batch.CallData), ProducingSlice.OfSettledRun(0, batch.Entries.Length),
             context.ChainId, context.RollupId, null);
         return (recorded, derived, context);
+    }
+
+    [TestCase(0UL, TestName = "Derive_Rollup0EffectsOutsideALiveL1Block_Throws")]
+    [TestCase(ulong.MaxValue, TestName = "Derive_Rollup0EffectsInALiveL1Block_RebuildsTheWindow")]
+    public void Derive_Rollup0Effects_SettleOnlyInALiveL1Block(ulong anchorSelector)
+    {
+        EezSettlementContext context = new(SyncSettlementFixture.RollupId, SyncSettlementFixture.ChainId, Address.Zero, default, 2);
+        DecodedBatch decoded = new Rollup0BatchDerivation(context).Decode(_fixture.Payload());
+        DerivationInputs inputs = new(0, Keccak.Zero, Build.A.BlockHeader.TestObject,
+            new L1Anchor(1, Keccak.Zero, 0, Keccak.Zero) { ParentHash = SyncSettlementFixture.L1Parent }, false)
+        { AnchorSelector = anchorSelector };
+        if (anchorSelector == ulong.MaxValue)
+            Assert.That(decoded.Derive(new ProducingSlice(0, 2), in inputs)[1].Transactions, Is.EqualTo(_fixture.SyncTransactions),
+                "a live L1 block settles the native effects");
+        else
+            Assert.That(() => decoded.Derive(new ProducingSlice(0, 2), in inputs),
+                Throws.TypeOf<EezSettlementException>().With.Message.Contains("outside a live L1 block"));
     }
 
     private static DerivedBlock[] Derive(ProducingSlice slice, byte[] payload) =>
