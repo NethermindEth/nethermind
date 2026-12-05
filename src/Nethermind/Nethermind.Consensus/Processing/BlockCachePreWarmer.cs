@@ -1328,6 +1328,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     // For tests: true once a session has published its handoff marker.
     internal bool SpeculativeMarkerPublished => Volatile.Read(ref _warmMarker) is not null;
 
+    internal PreBlockCaches? GetWarmedProducerAccounts(Hash256? parentHash) =>
+        Volatile.Read(ref _warmMarker) is { } marker && marker.ParentHash == parentHash ? _preBlockCaches : null;
+
     // For tests: the recovery tracker the container wired in.
     internal ISenderRecoveryTracker? SenderRecovery => _senderRecovery;
 
@@ -2132,9 +2135,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             running = true;
             TransactionResult result = scope.TransactionProcessor.Process(tx, recorder.Outcome,
                 ExecutionOptions.Warmup | ExecutionOptions.SkipValidation | ExecutionOptions.StrictWarmup);
-            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint)
+            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint && footprints.Store(position, footprint, seededAt))
             {
-                footprints.Store(position, footprint, seededAt);
                 Blockchain.Metrics.PrewarmRefreshesStored++;
             }
             else
@@ -2428,8 +2430,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         private void PrefetchKnownState(Block block, IWorldState worldState, CancellationToken token)
         {
             int count = block.Transactions.Length + (block.InclusionListTransactions?.Length ?? 0);
-            int accountCapacity = 2 * count + 1 + (WarmWithdrawals ? block.Withdrawals!.Length : 0);
-            int slotCapacity = 0;
+            PayloadStatePrefetch? hints = PayloadStatePrefetch.For(block, worldState);
+            int accountCapacity = 2 * count + 1 + (WarmWithdrawals ? block.Withdrawals!.Length : 0) + (hints?.Accounts.Length ?? 0);
+            int slotCapacity = hints?.Slots.Length ?? 0;
             for (int i = 0; i < count; i++)
             {
                 if (TransactionAt(block, i).AccessList is { IsEmpty: false } accessList)
@@ -2445,8 +2448,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             StorageCell[] slots = ArrayPool<StorageCell>.Shared.Rent(slotCapacity);
             try
             {
-                int accountCount = 0;
-                int slotCount = 0;
+                hints?.Accounts.CopyTo(accounts, 0);
+                hints?.Slots.CopyTo(slots, 0);
+                int accountCount = hints?.Accounts.Length ?? 0;
+                int slotCount = hints?.Slots.Length ?? 0;
                 for (int i = 0; i < count; i++)
                 {
                     if ((i & 0x3F) == 0 && token.IsCancellationRequested) return;

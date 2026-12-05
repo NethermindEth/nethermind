@@ -1283,6 +1283,64 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(logs.First().Address == (eip7708 ? TransferLog.Sender : TransferLog.Erc20Sender));
     }
 
+    private static readonly Address CallCodeCaller = new("0xc100000000000000000000000000000000000000");
+    private static readonly Address CallCodeTarget = new("0xc200000000000000000000000000000000000000");
+    private static readonly Address CallCodeInnerTarget = new("0xc300000000000000000000000000000000000000");
+    private const string Log0Code = "60006000a0";
+
+    private static IEnumerable<TestCaseData> CallCodeTransferLogCases()
+    {
+        yield return new TestCaseData("00", false, Array.Empty<Address>())
+            .SetName("CALLCODE logs no transfer to the code address");
+        // The code at 0xc2 runs as 0xc1, so its CALL with value 1 moves ether from 0xc1 to 0xc3.
+        yield return new TestCaseData($"6000600060006000600173{CallCodeInnerTarget.Bytes.ToHexString()}5af15000", false, new[] { TransferLog.Erc20Sender })
+            .SetName("CALL inside a CALLCODE frame logs its transfer");
+        yield return new TestCaseData("60006000fd", true, new[] { CallCodeCaller })
+            .SetName("CALLCODE frame that reverts keeps the caller's earlier log");
+    }
+
+    [TestCaseSource(nameof(CallCodeTransferLogCases))]
+    public async Task Test_eth_simulateV1_traces_transfers_of_callcode(string targetCode, bool callerLogsFirst, Address[] expectedLogAddresses)
+    {
+        // CALLCODE(gas, 0xc2, 1, 0, 0, 0, 0), discard the success flag, STOP.
+        string callerCode = (callerLogsFirst ? Log0Code : "") + $"6000600060006000600173{CallCodeTarget.Bytes.ToHexString()}5af25000";
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            TraceTransfers = true,
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 100.Ether } },
+                        { CallCodeCaller, new AccountOverride { Balance = 10, Code = Bytes.FromHexString(callerCode) } },
+                        { CallCodeTarget, new AccountOverride { Code = Bytes.FromHexString(targetCode) } }
+                    },
+                    Calls = [new LegacyTransactionForRpc { From = TestItem.AddressA, To = CallCodeCaller, Gas = 200_000, GasPrice = 0 }]
+                }
+            ]
+        };
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(new OverridableReleaseSpec(London.Instance));
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result = chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That((bool)result.Result, Is.True, result.Result.ToString());
+        SimulateCallResult call = result.Data[0].Calls.First();
+        Log[] logs = call.Logs.ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Status, Is.EqualTo(StatusCode.Success));
+            Assert.That(logs.Select(static l => l.Address), Is.EqualTo(expectedLogAddresses));
+            foreach (Log transfer in logs.Where(static l => l.Address == TransferLog.Erc20Sender))
+            {
+                Assert.That(transfer.Topics, Is.EqualTo(new[] { TransferLog.TransferSignature, CallCodeCaller.ToHash().ToHash256(), CallCodeInnerTarget.ToHash().ToHash256() }));
+                Assert.That(new UInt256(transfer.Data, isBigEndian: true), Is.EqualTo(UInt256.One));
+            }
+        }
+    }
+
     [Test]
     public async Task TestSerializationEthSimulate()
     {
@@ -2241,9 +2299,10 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>Builds a chain on the Amsterdam fork with the EIP-7928 block-access-list path active.</summary>
-    private static async Task<TestRpcBlockchain> BuildAmsterdamBalChain()
+    private static async Task<TestRpcBlockchain> BuildAmsterdamBalChain(bool setCodeFrom = false)
     {
         OverridableReleaseSpec spec = new(Amsterdam.Instance);
+        if (setCodeFrom) spec.IsEip8298Enabled = true;
         TestSpecProvider specProvider = new(spec) { AllowTestChainOverride = false };
         // Pin the EIP-7928 premise so a spec change can't silently turn these into non-BAL tests.
         using (Assert.EnterMultipleScope())
@@ -3124,6 +3183,120 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    /// <summary>
+    /// Regression test: without validation the blob base fee is zero unless <c>blobBaseFee</c> overrides it; with
+    /// validation it is the EIP-4844 fee, here the minimum since <c>excessBlobGas</c> is zero.
+    /// </summary>
+    [TestCase(false, null, 0, TestName = "validation=false reads a zero blob base fee")]
+    [TestCase(false, 2, 2, TestName = "validation=false reads the blobBaseFee override")]
+    [TestCase(true, null, 1, TestName = "validation=true reads the EIP-4844 blob base fee")]
+    public async Task eth_simulateV1_blob_base_fee_follows_validation_mode(bool validation, int? blobBaseFee, int expected)
+    {
+        Address blobBaseFeeProbe = new("0xc200000000000000000000000000000000000000");
+        // BLOBBASEFEE PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
+        byte[] probeBytecode = Bytes.FromHexString("0x4a5f5260205ff3");
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    BlockOverrides = new BlockOverride { BlobBaseFee = (UInt256?)blobBaseFee },
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 1.Ether } },
+                        { blobBaseFeeProbe, new AccountOverride { Code = probeBytecode } }
+                    },
+                    Calls =
+                    [
+                        new EIP1559TransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = blobBaseFeeProbe,
+                            MaxFeePerGas = 1_000_000_000,
+                            MaxPriorityFeePerGas = 0,
+                            GasPrice = null
+                        }
+                    ]
+                }
+            ],
+            Validation = validation
+        };
+
+        SimulateCallResult call = SimulateSingleBlock(chain, payload).Single();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Error, Is.Null);
+            Assert.That(new UInt256(call.ReturnData, isBigEndian: true), Is.EqualTo((UInt256)expected));
+        }
+    }
+
+    /// <summary>
+    /// Regression test: without validation the blob base fee is zero, so a blob call with a zero
+    /// <c>maxFeePerBlobGas</c> is accepted and pays no blob fee.
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_charges_no_blob_fee_without_validation()
+    {
+        UInt256 initialBalance = 1.Ether;
+        Address balanceProbe = new("0xc200000000000000000000000000000000000000");
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        byte[] validHash = new byte[32];
+        validHash[0] = 0x01;
+        // PUSH20 <AddressA> BALANCE PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
+        byte[] probeBytecode = Bytes.Concat(Bytes.FromHexString("0x73"), TestItem.AddressA.Bytes, Bytes.FromHexString("0x315f5260205ff3"));
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = initialBalance } },
+                        { TestItem.AddressB, new AccountOverride { Balance = initialBalance } },
+                        { balanceProbe, new AccountOverride { Code = probeBytecode } }
+                    },
+                    Calls =
+                    [
+                        new BlobTransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = TestItem.AddressC,
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            MaxFeePerBlobGas = 0,
+                            BlobVersionedHashes = [validHash],
+                            GasPrice = null
+                        },
+                        new EIP1559TransactionForRpc
+                        {
+                            From = TestItem.AddressB,
+                            To = balanceProbe,
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            GasPrice = null
+                        }
+                    ]
+                }
+            ],
+            Validation = false
+        };
+
+        SimulateCallResult[] calls = SimulateSingleBlock(chain, payload);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(new UInt256(calls[1].ReturnData, isBigEndian: true), Is.EqualTo(initialBalance));
+        }
+    }
+
     private static readonly Address Return42Contract = new("0xc300000000000000000000000000000000000000");
     // PUSH1 0x2a PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
     private static readonly byte[] Return42Code = Bytes.FromHexString("0x602a5f5260205ff3");
@@ -3318,6 +3491,47 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             Assert.That(calls.Select(static c => c.Error), Is.All.Null);
             Assert.That(calls.Select(static c => c.ReturnData), overrideCode ? Is.All.EqualTo(new UInt256(42).ToBigEndian()) : Is.All.Empty);
+        }
+    }
+
+    [Test]
+    public async Task eth_simulateV1_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
+    {
+        Address precompile = new(BalPrecompileOverrideCases.Origin);
+        LegacyTransactionForRpc Call() => new() { From = TestItem.AddressB, To = precompile, Gas = 200_000, GasPrice = UInt256.Zero };
+        using TestRpcBlockchain chain = await BuildAmsterdamBalChain(setCodeFrom: true);
+        BalPrecompileOverrideCases.AssertSetCodeFromOnBalPath(chain.SpecProvider, chain.BlockTree.Head!.Header);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { precompile, new AccountOverride { Code = BalPrecompileOverrideCases.AdoptingCode } },
+                        { new Address(BalPrecompileOverrideCases.SetCodeSource), new AccountOverride { Code = Bytes.FromHexString(BalPrecompileOverrideCases.Return42) } }
+                    },
+                    Calls = [Call(), Call()]
+                }
+            ],
+            Validation = false
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.Error);
+        IReadOnlyList<SimulateBlockResult<SimulateCallResult>> blocks = result.Data!;
+        Assert.That(blocks, Has.Count.EqualTo(1));
+        SimulateCallResult[] calls = [.. blocks[0].Calls];
+        Assert.That(calls, Has.Length.EqualTo(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.Select(static c => c.Status), Is.All.EqualTo((ulong)ResultType.Success));
+            Assert.That(calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(calls.Select(static c => c.ReturnData), Is.EqualTo(new[] { new UInt256(7).ToBigEndian(), new UInt256(42).ToBigEndian() }));
         }
     }
 

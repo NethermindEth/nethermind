@@ -46,6 +46,19 @@ internal static unsafe class ZiskArithmetic
             Accelerators.Arith256Mod(a, (ulong*)one, (ulong*)zero, modulus, result);
     }
 
+    /// <summary>Computes <c>power ^ exponent mod 2^256</c> into <paramref name="result"/>, which aliases neither operand.</summary>
+    /// <param name="power">The base, above one.</param>
+    /// <param name="exponent">The exponent, not zero.</param>
+    /// <param name="result">The word to receive the power.</param>
+    public static void Exp(ulong* power, ulong* exponent, ulong* result) => WordPower.Exp<Arith256Product>(power, exponent, result);
+
+    /// <summary>The <c>arith256</c> precompile as the product of <see cref="WordPower"/>.</summary>
+    private readonly struct Arith256Product : IWordProduct
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void MultiplyAdd(Accelerators.Arith256Parameters* block) => Accelerators.Arith256(block);
+    }
+
     /// <summary>Computes <c>(a + b) mod 2^256</c> into <paramref name="result"/>, which may alias either operand.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Add(ulong* a, ulong* b, ulong* result) => U256Add(a, b, result);
