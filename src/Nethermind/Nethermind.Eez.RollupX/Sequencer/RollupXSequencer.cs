@@ -70,6 +70,7 @@ internal sealed class RollupXSequencer(
             if (_pending is null && _logger.IsInfo) _logger.Info($"The slots anchored at L1 block {slot.Parent.Number} are spent; the next L1 block arms the next one.");
             _slotOpen = null;
             _postedThisSlot = false;
+            ReplaceTimedOut(slot, heads, l1);
             try
             {
                 await Position(slot, heads, l1, token);
@@ -266,6 +267,28 @@ internal sealed class RollupXSequencer(
         ulong ready = nowMs + timing.SubmissionSlackMs;
         ulong offset = (ready > tipMs ? ready - tipMs : 0) / timing.L1BlockTimeMs + 1;
         return offset > RollupXSlot.MaxReplacements + 1 ? null : new BundleTarget(l1.Number + 1, (tipMs + offset * timing.L1BlockTimeMs) / 1000);
+    }
+
+    /// <summary>
+    /// Releases the batch posted to the L1 slot this replacement slot follows once that slot passed with no new L1 block:
+    /// the replacement settles the same blocks again to the next slot on the same parent, while the original is still
+    /// followed and the cursor confirms it if it lands after all.
+    /// </summary>
+    /// <remarks>rX:crates/eez-composer/src/composer.rs:2457, rX:crates/eez-l1/src/submitter.rs:768.</remarks>
+    internal void ReplaceTimedOut(RollupXSlot slot, FollowerHeads heads, EezL1Block l1)
+    {
+        if (slot.Replacements == 0 || !_settling.IsCompleted || settlement.Outstanding(heads.Safe.Number) is not { } attempt) return;
+
+        ulong l1Seconds = timing.L1BlockTimeMs / 1000;
+        if (attempt.Target.Block != slot.Parent.Number + 1 || attempt.Target.Timestamp + l1Seconds != slot.Timestamp) return;
+
+        ulong now = NowMs;
+        ulong opens = attempt.Target.Timestamp * 1000 + (ulong)timing.ProofWindowOpen.TotalMilliseconds;
+        if (now < opens || now + PostProofReserveMs >= timing.DeadlineMs(slot.Timestamp)) return;
+        if (l1.Hash != slot.Parent.Hash || slot.Timestamp < l1.Timestamp + 2 * l1Seconds || heads.Safe.Number >= attempt.SyncHeight) return;
+
+        if (settlement.Release(attempt) && _logger.IsInfo)
+            _logger.Info($"Batch {attempt.Transaction} to L1 block {attempt.Target.Block} at {attempt.Target.Timestamp} saw no L1 block; L2 blocks above {heads.Safe.Number} are posted again to {slot.Timestamp}.");
     }
 
     /// <summary>Whether this slot may post, decided once per slot since starting a slot recovers a failed batch.</summary>

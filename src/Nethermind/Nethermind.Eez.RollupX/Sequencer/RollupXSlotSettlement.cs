@@ -19,6 +19,12 @@ internal interface IRollupXSlotSettlement
     /// <inheritdoc cref="SequencerSettlement.BeginSlot"/>
     bool BeginSlot(FollowerHeads heads, ulong l1Followed);
 
+    /// <inheritdoc cref="SequencerSettlement.Outstanding"/>
+    PostedBatch? Outstanding(ulong cursor);
+
+    /// <inheritdoc cref="SequencerSettlement.Release"/>
+    bool Release(PostedBatch batch);
+
     /// <summary>Proves and posts the blob batch settling the blocks after <paramref name="cursor"/> up to <paramref name="sync"/>, posted after <paramref name="parent"/>.</summary>
     Task Settle(BlockHeader cursor, BlockHeader sync, EezL1Block parent, BundleTarget target, CancellationToken token);
 }
@@ -39,6 +45,10 @@ internal sealed class RollupXSlotSettlement(
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXSlotSettlement>();
 
     public bool BeginSlot(FollowerHeads heads, ulong l1Followed) => settlement.BeginSlot(heads, l1Followed);
+
+    public PostedBatch? Outstanding(ulong cursor) => settlement.Outstanding(cursor);
+
+    public bool Release(PostedBatch batch) => settlement.Release(batch);
 
     public async Task Settle(BlockHeader cursor, BlockHeader sync, EezL1Block parent, BundleTarget target, CancellationToken token)
     {

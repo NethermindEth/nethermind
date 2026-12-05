@@ -5,11 +5,12 @@ using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Eez.Posting;
 
 namespace Nethermind.Eez.Sequencer;
 
-/// <summary>A batch the sequencer posted and the Sync block it settles.</summary>
-public sealed record PostedBatch(ulong SyncHeight, Hash256 Transaction, BlockHeader Parent);
+/// <summary>A batch the sequencer posted, the Sync block it settles and the L1 slot it was posted to.</summary>
+public sealed record PostedBatch(ulong SyncHeight, Hash256 Transaction, BlockHeader Parent, BundleTarget Target);
 
 /// <summary>
 /// The batches posted but not yet settled on L1 as the follower sees it. What L1 settles is decided by the follower's
@@ -97,12 +98,41 @@ public sealed class OptimisticLedger
     {
         lock (_lock)
         {
-            foreach (ulong height in _batches.Keys)
+            foreach ((ulong height, Entry entry) in _batches)
             {
-                if (height > cursor) return true;
+                if (height > cursor && !entry.Released) return true;
             }
 
             return false;
+        }
+    }
+
+    /// <returns>The lowest batch above <paramref name="cursor"/> whose outcome is still awaited and that still holds the next one back, or <see langword="null"/>.</returns>
+    public PostedBatch? Outstanding(ulong cursor)
+    {
+        lock (_lock)
+        {
+            foreach ((ulong height, Entry entry) in _batches)
+            {
+                if (height > cursor && entry.Verdict == Verdict.Pending && !entry.Released) return entry.Batch;
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Lets a replacement be posted while the pending batch at <paramref name="syncHeight"/> is still followed: it no
+    /// longer holds the next batch back nor is recovered when it fails. If it lands, the cursor passing it confirms it.
+    /// </summary>
+    /// <returns>Whether a pending batch was released.</returns>
+    public bool Release(ulong syncHeight)
+    {
+        lock (_lock)
+        {
+            if (!_batches.TryGetValue(syncHeight, out Entry? entry) || entry.Verdict != Verdict.Pending || entry.Released) return false;
+            entry.Released = true;
+            return true;
         }
     }
 
@@ -113,7 +143,7 @@ public sealed class OptimisticLedger
         {
             foreach ((ulong height, Entry entry) in _batches)
             {
-                if (height > cursor && entry.Verdict == Verdict.Failed)
+                if (height > cursor && entry.Verdict == Verdict.Failed && !entry.Released)
                 {
                     _batches.Remove(height);
                     return (entry.Batch, entry.SlotSkipped);
@@ -156,6 +186,8 @@ public sealed class OptimisticLedger
         public Verdict Verdict { get; set; }
 
         public bool SlotSkipped { get; set; }
+
+        public bool Released { get; set; }
 
         public ulong SettledIn { get; set; }
     }

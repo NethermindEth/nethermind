@@ -248,6 +248,43 @@ public class RollupXSequencerTests
     public void PolicyTarget_MissedSlotAllowanceSpent_IsUnavailable() =>
         Assert.That(RollupXSequencer.PolicyTarget(L1(8, Genesis + 5), Genesis * 1000 + 29_300, Chiado), Is.Null, "rX:crates/eez-l1/src/submitter.rs:449");
 
+    [TestCase(5UL, true, TestName = "Advance_ReplacementSlotAfterAMissedL1Slot_ReleasesTheTimedOutBatchAndPostsAgain")]
+    [TestCase(10UL, false, TestName = "Advance_ReplacementSlotForAnotherTarget_KeepsTheBatch")]
+    public async Task Advance_ReplacementSlot_ReleasesOnlyTheBatchItReplaces(ulong targetOffset, bool released)
+    {
+        Fixture fixture = new(Genesis + 2);
+        EezL1Block l1 = L1(7, Genesis);
+        await fixture.Advance(l1);
+        PostedBatch attempt = new(5, Keccak.Compute("postBatch"), fixture.Heads.Head, new BundleTarget(8, Genesis + targetOffset));
+        fixture.Settlement.Outstanding(0).Returns(attempt);
+        fixture.Settlement.Release(attempt).Returns(true);
+
+        fixture.At(Genesis + 7.2);
+        await fixture.Advance(l1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            fixture.Settlement.Received(released ? 1 : 0).Release(attempt);
+            Assert.That(fixture.Settled[^1], Is.EqualTo((0UL, 10UL, l1.Hash, new BundleTarget(8, Genesis + 10))),
+                "the replacement slot settles the same blocks to the next slot on the same parent (rX:crates/eez-composer/src/composer.rs:2457)");
+        }
+    }
+
+    [TestCase(7.0, true, TestName = "Advance_ReplacementAtTheProofWindow_Releases")]
+    [TestCase(9.15, false, TestName = "Advance_ReplacementPastItsSubmissionCutoff_KeepsTheBatch")]
+    public void ReplaceTimedOut_WindowBounds(double nowSeconds, bool released)
+    {
+        Fixture fixture = new(Genesis + nowSeconds);
+        EezL1Block l1 = L1(7, Genesis);
+        PostedBatch attempt = new(5, Keccak.Compute("postBatch"), fixture.Heads.Head, new BundleTarget(8, Genesis + 5));
+        fixture.Settlement.Outstanding(0).Returns(attempt);
+        RollupXSlot slot = RollupXSlot.For(l1, Chiado, Genesis).Replacement(Chiado)!.Value;
+
+        fixture.ReplaceTimedOut(slot, l1);
+
+        fixture.Settlement.Received(released ? 1 : 0).Release(attempt);
+    }
+
     [Test]
     public async Task Advance_AtTheSpeculativeDepth_ProducesNothingAhead()
     {
@@ -306,7 +343,7 @@ public class RollupXSequencerTests
             _clock = new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)(nowSeconds * 1000)).UtcDateTime);
             BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithTimestamp(Genesis).TestObject;
             Heads = new FollowerHeads(Substitute.For<IEezL2Engine>(), Substitute.For<IBlockTree>(), genesis);
-            IRollupXSlotSettlement settlement = Substitute.For<IRollupXSlotSettlement>();
+            IRollupXSlotSettlement settlement = Settlement;
             settlement.BeginSlot(Arg.Any<FollowerHeads>(), Arg.Any<ulong>()).Returns(mayPost);
             settlement.Settle(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
                 .Returns(call =>
@@ -322,6 +359,12 @@ public class RollupXSequencerTests
         public FollowerHeads Heads { get; }
 
         public IRollupXSettlementPolicy Policy { get; } = Substitute.For<IRollupXSettlementPolicy>();
+
+        public IRollupXSlotSettlement Settlement { get; } = Substitute.For<IRollupXSlotSettlement>();
+
+        public void At(double nowSeconds) => _clock.Set(DateTimeOffset.FromUnixTimeMilliseconds((long)(nowSeconds * 1000)).UtcDateTime);
+
+        public void ReplaceTimedOut(RollupXSlot slot, EezL1Block l1) => _sequencer.ReplaceTimedOut(slot, Heads, l1);
 
         public List<(ulong Number, bool Empty)> Produced { get; } = [];
 

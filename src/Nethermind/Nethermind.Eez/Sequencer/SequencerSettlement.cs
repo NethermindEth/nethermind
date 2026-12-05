@@ -57,6 +57,12 @@ public sealed class SequencerSettlement(
         return true;
     }
 
+    /// <inheritdoc cref="OptimisticLedger.Outstanding"/>
+    public PostedBatch? Outstanding(ulong cursor) => ledger.Outstanding(cursor);
+
+    /// <inheritdoc cref="OptimisticLedger.Release"/>
+    public bool Release(PostedBatch batch) => ledger.Release(batch.SyncHeight);
+
     /// <summary>
     /// Proves <paramref name="request"/> with the quorum, posts it with the blobs it carries, if any, and follows it to L1
     /// in the background.
@@ -67,7 +73,7 @@ public sealed class SequencerSettlement(
         Attestation[] attestations = await quorum.Attest(request, registration, target, token);
         PostBatch attested = AttestationQuorum.Attested(request.Batch, request.RollupId, attestations);
         SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(attested), request.Blobs?.Sidecar, token);
-        ledger.Begin(new PostedBatch(last.Number, signed.Hash, last));
+        ledger.Begin(new PostedBatch(last.Number, signed.Hash, last, target));
         _ = Follow(signed, last.Number, last.Hash!, target, token);
     }
 
