@@ -3,7 +3,7 @@ name: Publish Nevm preview packages
 # Packs Nevm and the Nethermind.* packages it depends on as $(VersionPrefix)-preview.<yyyyMMdd>.<short sha>, runs a
 # consumer built from those packages only on Linux, macOS and Windows, and pushes them to nuget.org only when the
 # push input is set and the NuGet trusted-publishing user is configured. Stable versions ship with the client
-# release, from publish-packages.yml.
+# release, from publish-packages.yml, once the PUBLISH_NEVM repository variable is set to 'true'.
 
 on:
   workflow_dispatch:
