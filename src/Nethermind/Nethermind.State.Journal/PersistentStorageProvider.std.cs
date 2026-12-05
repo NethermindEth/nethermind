@@ -86,7 +86,9 @@ internal sealed partial class PersistentStorageProvider
     {
         if (!_originalsIndexed)
         {
-            (_pendingOriginalValues ??= RentPendingOriginals()).Add(new KeyValuePair<StorageCell, UInt256>(cell, value));
+            // Written into the added element rather than passed to Add: the by-value pair is copied as one 64-byte
+            // load across the narrower stores that built it, which cannot be forwarded and stalls every capture.
+            (_pendingOriginalValues ??= RentPendingOriginals()).AddUninitialized(1)[0] = new KeyValuePair<StorageCell, UInt256>(cell, value);
             RememberCapturedOriginal(in cell, in value);
             return;
         }
