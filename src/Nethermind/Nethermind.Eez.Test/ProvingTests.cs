@@ -142,6 +142,31 @@ public class ProvingTests
             "a proof that can no longer land in its slot is not attempted");
     }
 
+    [TestCase(0, 0, false, TestName = "RetriesAndSigns")]
+    [TestCase(0, 5_000, true, TestName = "NoTimeLeftForTheBackoff")]
+    [TestCase(5_000, 0, true, TestName = "DeadlinePassedDuringTheBackoff")]
+    public async Task Prove_RetryableFailure_RetriesOnlyWhileTheBudgetLasts(int msAfterBackoff, int msAfterFailure, bool fails)
+    {
+        DateTime start = DateTimeOffset.FromUnixTimeSeconds(1_000).UtcDateTime;
+        SteppedClock clock = new(start, start, start.AddMilliseconds(msAfterFailure), start.AddMilliseconds(msAfterBackoff));
+        IAttester attester = Substitute.For<IAttester>();
+        byte[] signature = [1, 2, 3];
+        attester.Prove(Arg.Any<ProveRequest>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<byte[]>(new ProveException(ProveFailureKind.Retryable, "first")), Task.FromResult(signature));
+        Task<byte[]> proof = new ProveRetry(Timing, clock).Prove(attester, SyntheticRequest(), BundleTarget.NextBlock, CancellationToken.None);
+        if (fails)
+        {
+            ProveException failure = (await Assert.ThrowsAsync<ProveException>(() => proof))!;
+            Assert.That(failure.Message, Is.EqualTo("first"), "the last attester failure is reported once the budget is spent");
+            await attester.Received(1).Prove(Arg.Any<ProveRequest>(), Arg.Any<CancellationToken>());
+        }
+        else
+        {
+            Assert.That(await proof, Is.SameAs(signature), "a retryable failure inside the budget is retried");
+            await attester.Received(2).Prove(Arg.Any<ProveRequest>(), Arg.Any<CancellationToken>());
+        }
+    }
+
     [TestCase(1, 80, 120, TestName = "FirstRetry")]
     [TestCase(2, 160, 240, TestName = "SecondRetry")]
     [TestCase(5, 800, 1_200, TestName = "Capped")]
@@ -343,6 +368,14 @@ public class ProvingTests
         Keys = key.Length == 0 ? new ArrayPoolList<byte[]>(0) : new ArrayPoolList<byte[]>(1) { key },
         Headers = header.Length == 0 ? new ArrayPoolList<byte[]>(0) : new ArrayPoolList<byte[]>(1) { header },
     };
+
+    /// <summary>Returns the given times one read at a time, then stays at the last one.</summary>
+    private sealed class SteppedClock(params DateTime[] times) : ITimestamper
+    {
+        private int _read;
+
+        public DateTime UtcNow => times[Math.Min(_read++, times.Length - 1)];
+    }
 
     private sealed class ConsensusReadTrapSpec(IReleaseSpec spec) : ReleaseSpecDecorator(spec)
     {
