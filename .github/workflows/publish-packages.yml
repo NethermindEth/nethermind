@@ -209,5 +209,17 @@ jobs:
           test -n "$(find "$package_output" -maxdepth 1 -name 'Nethermind.ReferenceAssemblies.*.nupkg' -print -quit)"
           test -n "$(find "$package_output" -maxdepth 1 -name 'Nethermind.Kademlia.*.nupkg' -print -quit)"
           test -n "$(find "$package_output" -maxdepth 1 -name 'Nethermind.Kademlia.*.snupkg' -print -quit)"
+          # Nevm and the Nethermind.* packages it depends on: every project that imports Nevm.Packaging.props
+          nevm_version=$(dotnet msbuild Nevm/Nevm.csproj -getProperty:Version)
+          nevm_projects=$(grep -l 'Nevm.Packaging.props' -- */*.csproj)
+          for project in $nevm_projects; do
+            dotnet pack "$project" -c release -p:SaveDiskSpace=true --output "$package_output"
+          done
+          for project in $nevm_projects; do
+            id=$(basename "$project" .csproj)
+            test -n "$(find "$package_output" -maxdepth 1 -name "$id.$nevm_version.nupkg" -print -quit)"
+            test -n "$(find "$package_output" -maxdepth 1 -name "$id.$nevm_version.snupkg" -print -quit)"
+          done
+          test -n "$(find "$package_output" -maxdepth 1 -name "Nevm.$nevm_version.nupkg" -print -quit)"
           dotnet nuget push "$package_output/*.nupkg" --skip-duplicate \
             -k "$NUGET_API_KEY" -s https://api.nuget.org/v3/index.json
