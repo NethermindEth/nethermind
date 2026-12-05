@@ -18,7 +18,10 @@ public sealed class NativeLibraryUnavailableException : Exception
         : base(message, innerException) => Libraries = libraries;
 
     /// <summary>The libraries that cannot be loaded, such as <c>secp256k1</c>, <c>GMP</c>, <c>MCL</c>, <c>blst</c> or <c>secp256r1</c>.</summary>
-    /// <remarks>Empty when a precompile failed during a call because of a library outside that list, such as c-kzg or one that
-    /// an extra precompile loads; <see cref="Exception.InnerException"/> holds the loader's error.</remarks>
+    /// <remarks>
+    /// <see cref="Exception.InnerException"/> holds the loader's error, or, when <see cref="NevmEngine.Create"/> finds several
+    /// libraries missing, an <see cref="AggregateException"/> with each library's error in the order of this list. Empty when a
+    /// precompile failed during a call because of a library outside that list, such as c-kzg or one that an extra precompile loads.
+    /// </remarks>
     public IReadOnlyList<string> Libraries { get; }
 }

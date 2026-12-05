@@ -54,6 +54,7 @@ public class NevmValidationTests
             TxErrorMessages.TxGasLimitCapExceeded(TxBuilder.DefaultGasLimit + 1, TxBuilder.DefaultGasLimit));
         yield return Case("blob transaction creating a contract", Blob(to: null, version: 1), TxErrorMessages.TxMissingTo);
         yield return Case("blob versioned hash of another version", Blob(Recipient, version: 2), TxErrorMessages.InvalidBlobVersionedHashVersion);
+        yield return Case("unsigned legacy, with a wrong chain id", With(Transfer().Build(), chainId: 5), TxErrorMessages.InvalidTxChainId(1, 5));
         yield return Case("unsigned, with a wrong chain id", With(Transfer().WithFees(1, 1).Build(), chainId: 5), TxErrorMessages.InvalidTxChainId(1, 5));
         yield return Case("signed, with a wrong chain id", With(Transfer().WithFees(1, 1).Build(), WellFormedSignature, chainId: 5),
             TxErrorMessages.InvalidTxChainId(1, 5));
@@ -84,7 +85,8 @@ public class NevmValidationTests
     {
         static TestCaseData Case(string name, Transaction tx) => new TestCaseData(tx).SetArgDisplayNames(name);
 
-        yield return Case("unsigned legacy", Transfer().Build());
+        yield return Case("unsigned legacy, without a chain id", Transfer().Build());
+        yield return Case("unsigned legacy, with the engine's chain id", With(Transfer().Build(), chainId: 1));
         yield return Case("unsigned, without a chain id", Transfer().WithFees(1, 1).Build());
         yield return Case("unsigned, with the engine's chain id", With(Transfer().WithFees(1, 1).Build(), chainId: 1));
         yield return Case("signed, with the engine's chain id", With(Transfer().WithFees(1, 1).Build(), WellFormedSignature, chainId: 1));

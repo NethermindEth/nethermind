@@ -55,7 +55,7 @@ Before running it, `Transact` also rejects a transaction that a Nethermind node 
 - `ExtraPrecompiles`, a map from address to `IPrecompile` added to the fork's precompiles. An address must have its first 16 bytes zero, as every Ethereum precompile does, and one at an existing address replaces it.
 - `ValidateTransactions`, true by default; see above.
 
-`NevmEngine.Create` loads the native libraries that the fork's precompiles need, other than c-kzg, whose trusted setup loads in the background, and throws `NativeLibraryUnavailableException` naming each one that cannot be loaded. A library that fails to load during a call throws the same exception from `Call` or `Transact` instead of ending the process.
+`NevmEngine.Create` loads the native libraries that the fork's precompiles need, other than c-kzg, whose trusted setup loads in the background, and throws `NativeLibraryUnavailableException` naming each one that cannot be loaded. A precompile that `ExtraPrecompiles` replaces is not checked. A library that fails to load during a call throws the same exception from `Call` or `Transact` instead of ending the process.
 
 `NevmBlock` is the block environment: number, timestamp, gas limit, base fee, `PREVRANDAO`, coinbase, blob base fee and slot number. Assign `engine.Block` again whenever it changes; each transaction runs alone in that block.
 

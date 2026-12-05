@@ -3,11 +3,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -62,6 +64,7 @@ public sealed class NevmEngine
         {
             precompiles = new ExtraPrecompileProvider(extra);
             _spec = new ExtraPrecompilesSpec(options.Spec, extra.Keys);
+            probes = WithoutReplaced(probes, extra);
         }
         else
         {
@@ -75,7 +78,8 @@ public sealed class NevmEngine
             throw new NativeLibraryUnavailableException(
                 $"Native libraries that the precompiles of {_spec.Name} need cannot be loaded on {RuntimeInformation.RuntimeIdentifier}: " +
                 $"{string.Join("; ", missing.ConvertAll(static failure => $"{failure.Probe.Library}, for {failure.Probe.UsedBy}: {failure.Error.Message}"))}",
-                missing.ConvertAll(static failure => failure.Probe.Library), missing[0].Error);
+                missing.ConvertAll(static failure => failure.Probe.Library),
+                missing.Count == 1 ? missing[0].Error : new AggregateException(missing.ConvertAll(static failure => failure.Error)));
         }
 
         _chainId = options.ChainId;
@@ -119,6 +123,22 @@ public sealed class NevmEngine
     {
         List<(NativeLibraryProbe Probe, Exception Error)> missing = [];
         return NativeLibraryProbe.TryLoadAll(probes, spec, (probe, failure) => missing.Add((probe, failure))) ? null : missing;
+    }
+
+    /// <summary>Drops from each probe the addresses that <paramref name="extra"/> replaces, and the probes left with none.</summary>
+    /// <remarks>A probe's addresses stand for its library's precompiles: replacing only those leaves a failure to load the library for
+    /// the others to the call that needs it.</remarks>
+    private static List<NativeLibraryProbe> WithoutReplaced(IEnumerable<NativeLibraryProbe> probes, IReadOnlyDictionary<Address, IPrecompile> extra)
+    {
+        List<NativeLibraryProbe> kept = [];
+        foreach (NativeLibraryProbe probe in probes)
+        {
+            ImmutableArray<Address> addresses = probe.Addresses.RemoveAll(extra.ContainsKey);
+            if (!addresses.IsEmpty)
+                kept.Add(addresses.Length == probe.Addresses.Length ? probe : probe with { Addresses = addresses });
+        }
+
+        return kept;
     }
 
     /// <summary>Throws instead of ending the process when a precompile's native library cannot be loaded during a call.</summary>
@@ -211,6 +231,10 @@ public sealed class NevmEngine
     {
         if (tx.Signature is not null)
             return validator.IsWellFormed(tx, _spec, _block.GasLimit).Error;
+
+        // The placeholder's V carries no chain id, so a chain id that is set is checked here, for every transaction type.
+        if (tx.ChainId is { } chainId && chainId != _chainId)
+            return TxErrorMessages.InvalidTxChainId(_chainId, chainId);
 
         // A copy with a placeholder signature of valid form, so that every other rule runs as for a signed transaction.
         // The intrinsic gas is not memoized on the copy, which the processor never sees.
