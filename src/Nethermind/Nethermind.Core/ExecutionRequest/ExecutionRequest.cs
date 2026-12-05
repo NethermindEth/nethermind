@@ -13,8 +13,8 @@ public enum ExecutionRequestType : byte
     ConsolidationRequest = 2,
     BuilderDepositRequest = 3, // EIP-8282
     BuilderExitRequest = 4, // EIP-8282
-    PqValidatorRegistrationRequest = 6, // EIP-8483
-    PqBuilderRegistrationRequest = 7 // EIP-8483
+    PqValidatorRegistrationRequest = 5, // EIP-8483
+    PqBuilderRegistrationRequest = 6 // EIP-8483
 }
 
 public class ExecutionRequest

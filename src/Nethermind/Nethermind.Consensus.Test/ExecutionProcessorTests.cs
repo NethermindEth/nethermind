@@ -278,8 +278,8 @@ public class ExecutionProcessorTests
         [
             .. otherRequests,
             [(byte)ExecutionRequestType.BuilderExitRequest, .. BuilderExits],
-            [(byte)ExecutionRequestType.PqValidatorRegistrationRequest, .. PqValidatorRegistrations],
-            [(byte)ExecutionRequestType.PqBuilderRegistrationRequest, .. PqBuilderRegistrations],
+            [0x05, .. PqValidatorRegistrations],
+            [0x06, .. PqBuilderRegistrations],
         ];
 
         using (Assert.EnterMultipleScope())

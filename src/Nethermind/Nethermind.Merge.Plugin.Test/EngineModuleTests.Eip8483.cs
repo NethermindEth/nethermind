@@ -4,7 +4,6 @@
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Core;
-using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -44,8 +43,8 @@ public partial class EngineModuleTests
 
         byte[][] expected =
         [
-            [(byte)ExecutionRequestType.PqValidatorRegistrationRequest, .. TestItem.AddressA.Bytes, .. PqValidatorBlsPubkey, .. validatorPqData],
-            [(byte)ExecutionRequestType.PqBuilderRegistrationRequest, .. TestItem.AddressB.Bytes, .. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey],
+            [0x05, .. TestItem.AddressA.Bytes, .. PqValidatorBlsPubkey, .. validatorPqData],
+            [0x06, .. TestItem.AddressB.Bytes, .. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey],
         ];
         using (Assert.EnterMultipleScope())
         {
