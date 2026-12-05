@@ -69,7 +69,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> AsTableEntry(
-        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType> handler) =>
+        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType> handler) =>
         (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(nint)handler;
 
     /// <summary>Whether dispatch may read past the end of the code instead of checking the program counter.</summary>
@@ -138,8 +138,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 };
 
                 byte opcode = Unsafe.Add(ref stack.Code, programCounter);
-                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
-                    ref stack, HandlerGas<TTracingInst>(ref gas), ref state, programCounter, 0);
+                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
+                    ref stack, HandlerGas<TTracingInst>(ref gas), ref state, programCounter, 0, stack.Head);
                 OpCodeCount += (int)state.OpCodeCount;
                 programCounter = state.FinalProgramCounter;
                 // The padding STOP is not an opcode of the code, so running off the end counts as under checked dispatch.
@@ -167,8 +167,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             while (true)
             {
                 byte opcode = Unsafe.Add(ref stack.Code, pc);
-                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
-                    ref stack, HandlerGas<TTracingInst>(ref gas), ref cancelableState, pc, opCodeCount);
+                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
+                    ref stack, HandlerGas<TTracingInst>(ref gas), ref cancelableState, pc, opCodeCount, stack.Head);
 
                 // A poll unwind is the only successful return with a spent budget and a successor.
                 if (exceptionType != EvmExceptionType.None ||
@@ -295,26 +295,48 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (!TOpcode.TryConsumeGas(ref gas))
                 return new OpcodeResult(pc, EvmExceptionType.OutOfGas);
 
-            if (!CheckedStackFits<TOpcode>(in stack))
+            if (!CheckedStackFits<TOpcode>(stack.Head))
                 return new OpcodeResult(pc, CheckedStackFailure<TOpcode>(in stack));
 
             ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref gas, ref state, ref pc);
             return new OpcodeResult(pc, EvmExceptionType.None);
         }
 
-        /// <summary>Whether the stack holds a checked opcode's inputs and has room for its growth.</summary>
+        /// <summary>Whether a stack at <paramref name="head"/> holds a checked opcode's inputs and has room for its growth.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool CheckedStackFits<TOpcode>(in EvmStack stack)
+        private static bool CheckedStackFits<TOpcode>(nint head)
             where TOpcode : struct, IOpcodeBody
         {
             // The head has to lie in [inputs, limit - growth), so one unsigned compare covers both bounds
             // and only the exit works out which one failed.
             if (TOpcode.StackInputs != 0 && TOpcode.StackGrowth > 0)
-                return (nuint)(stack.Head - TOpcode.StackInputs) < (nuint)(EvmStack.MaxStackSize - TOpcode.StackGrowth - TOpcode.StackInputs);
+                return (nuint)(head - TOpcode.StackInputs) < (nuint)(EvmStack.MaxStackSize - TOpcode.StackGrowth - TOpcode.StackInputs);
 
-            return (TOpcode.StackInputs == 0 || stack.EnsureDepth(TOpcode.StackInputs)) &&
-                (TOpcode.StackGrowth <= 0 || stack.Head < EvmStack.MaxStackSize - TOpcode.StackGrowth);
+            return (TOpcode.StackInputs == 0 || head >= TOpcode.StackInputs) &&
+                (TOpcode.StackGrowth <= 0 || head < EvmStack.MaxStackSize - TOpcode.StackGrowth);
         }
+
+        /// <summary>
+        /// Whether a handler holds the stack head in its <c>head</c> argument for the whole opcode, leaving
+        /// <see cref="EvmStack.Head"/> stale until the chain leaves.
+        /// </summary>
+        /// <remarks>
+        /// The chain hands the head from handler to handler in the sixth argument register, which the other five
+        /// leave free on System V x64. A handler that keeps it there moves the head without a load or a store, and its
+        /// successor finds it already in a register. Every other handler stores the argument to the stack on entry and
+        /// passes the stack's head on, so its body runs against an exact stack. A path that keeps the head runs on a
+        /// copy of the stack: no call takes the copy, so it lives in registers and only the fields the path reads are
+        /// loaded.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool KeepsHeadInArgument<TOpcode, TTracingInst>()
+            where TOpcode : struct, IOpcodeBody
+            where TTracingInst : struct, IFlag =>
+            CarriesExecutionGas<TTracingInst>() &&
+            (TOpcode.HasUntracedFastPath ||
+             TOpcode.HasCheckedBody ||
+             typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) ||
+             typeof(TOpcode) == typeof(JumpOpcode<OffFlag>));
 
         /// <summary>Which bound a stack that <see cref="CheckedStackFits{TOpcode}"/> rejected failed.</summary>
         /// <remarks>Inlined like everything else in a handler: one out-of-line call anywhere costs a frame on every path.</remarks>
@@ -350,14 +372,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong gas,
             ref DispatchState state,
             nint pc,
-            nint opCodeCount)
+            nint opCodeCount,
+            nint head)
             where TOpcode : struct, IOpcodeBody
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
             where TContinuable : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
-            nint traceStackHead = DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 ? stack.Head : 0;
+            bool headInArgument = KeepsHeadInArgument<TOpcode, TTracingInst>();
+            if (!headInArgument)
+                stack.Head = head;
+            // The argument, not stack.Head: a handler that keeps the head in its argument has not written it back.
+            nint traceStackHead = DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 ? head : 0;
 
             // Only a traced run reads the opcode out of the bytecode. The read costs two dependent loads.
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
@@ -372,8 +399,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 // Fast probes promise to leave the stack and policy untouched when they return false. Keep the
                 // probe's policy local so a failed probe cannot touch the authoritative full policy.
                 LoadFixedGas(out TGasPolicy fastGas, gas);
-                if (TOpcode.TryExecuteFast(ref stack, ref fastGas, ref state))
+                // A copy whose head is the argument; see KeepsHeadInArgument.
+                EvmStack fastStack = stack;
+                fastStack.Head = head;
+                if (TOpcode.TryExecuteFast(ref fastStack, ref fastGas, ref state))
                 {
+                    head = fastStack.Head;
                     gas = GetExecutionGas(ref fastGas);
                     goto FastPathComplete;
                 }
@@ -388,6 +419,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 IL.Emit.Ldarg(nameof(state));
                 IL.Emit.Ldarg(nameof(pc));
                 IL.Emit.Ldarg(nameof(opCodeCount));
+                IL.Emit.Ldarg(nameof(head));
                 IL.Push(fallback);
                 IL.Emit.Tail();
                 IL.Emit.Calli(new StandAloneMethodSig(
@@ -396,6 +428,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TypeRef.Type<EvmStack>().MakeByRefType(),
                     TypeRef.Type<ulong>(),
                     TypeRef.Type<DispatchState>().MakeByRefType(),
+                    TypeRef.Type<nint>(),
                     TypeRef.Type<nint>(),
                     TypeRef.Type<nint>()));
                 IL.Emit.Ret();
@@ -426,7 +459,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     gas = GetExecutionGas(ref pushGas);
 
                     // A following jump does not exempt PUSH2 from the stack limit.
-                    if (stack.Head >= EvmStack.MaxStackSize - 1)
+                    if (head >= EvmStack.MaxStackSize - 1)
                     {
                         pc += sizeof(ushort);
                         exceptionType = EvmExceptionType.StackOverflow;
@@ -440,7 +473,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (fused is not (Instruction.JUMP or Instruction.JUMPI))
                     {
                         // The prelude checked capacity, so the push needs no depth check.
-                        stack.Push2Bytes<OffFlag, OffFlag>(ref immediate);
+                        EvmStack.WriteTwoByteWord(ref stack.SlotUnchecked(head), ref immediate);
+                        head++;
                         pc += sizeof(ushort);
                     }
                     else
@@ -463,13 +497,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                         if (fused == Instruction.JUMPI)
                         {
-                            if (!stack.EnsureDepth(1))
+                            if (head < 1)
                             {
                                 exceptionType = EvmExceptionType.StackUnderflow;
                                 goto Exit;
                             }
 
-                            if (EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
+                            if (EvmStack.IsSlotZero(ref stack.SlotUnchecked(--head)))
                             {
                                 // Past the immediate and the JUMPI.
                                 pc += sizeof(ushort) + 1;
@@ -530,13 +564,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     }
                     gas = GetExecutionGas(ref jumpGas);
 
-                    if (!stack.EnsureDepth(1))
+                    if (head < 1)
                     {
                         exceptionType = EvmExceptionType.StackUnderflow;
                         goto Exit;
                     }
 
-                    ref ulong destinationParts = ref Unsafe.As<byte, ulong>(ref stack.PopBytesByRefUnchecked());
+                    ref ulong destinationParts = ref Unsafe.As<byte, ulong>(ref stack.SlotUnchecked(--head));
                     int destination = (int)(uint)destinationParts;
                     if (!FitsJumpDestination(ref destinationParts) || !IsJumpDestination(stack.JumpDestinationBitmap, destination))
                     {
@@ -574,12 +608,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (carriesExecutionGas)
                 {
                     LoadFixedGas(out TGasPolicy localGas, gas);
-                    if (!TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(in stack))
+                    if (!TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(head))
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
                         // every checked opcode takes.
-                        nint failure = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&FailCheckedOpcode<TOpcode>;
+                        nint failure = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)&FailCheckedOpcode<TOpcode>;
                         IL.EnsureLocal(in failure);
 
                         IL.Emit.Ldarg(nameof(stack));
@@ -587,6 +621,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         IL.Emit.Ldarg(nameof(state));
                         IL.Emit.Ldarg(nameof(pc));
                         IL.Emit.Ldarg(nameof(opCodeCount));
+                        IL.Emit.Ldarg(nameof(head));
                         IL.Push(failure);
                         IL.Emit.Tail();
                         IL.Emit.Calli(new StandAloneMethodSig(
@@ -596,12 +631,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             TypeRef.Type<ulong>(),
                             TypeRef.Type<DispatchState>().MakeByRefType(),
                             TypeRef.Type<nint>(),
+                            TypeRef.Type<nint>(),
                             TypeRef.Type<nint>()));
                         IL.Emit.Ret();
                         throw IL.Unreachable();
                     }
 
-                    ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
+                    // A copy whose head is the argument; see KeepsHeadInArgument.
+                    EvmStack checkedStack = stack;
+                    checkedStack.Head = head;
+                    ExecuteCheckedBodyAfterChecks<TOpcode>(ref checkedStack, ref localGas, ref state, ref pc);
+                    head = checkedStack.Head;
                     gas = GetExecutionGas(ref localGas);
                     exceptionType = EvmExceptionType.None;
                 }
@@ -636,6 +676,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (carriesExecutionGas)
                     gas = GetExecutionGas(ref state.Gas);
             }
+
+            if (!headInArgument)
+                head = stack.Head;
 
             if (!TContinuable.IsActive)
                 goto Exit;
@@ -672,6 +715,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             IL.Emit.Ldarg(nameof(state));
             IL.Emit.Ldarg(nameof(pc));
             IL.Emit.Ldarg(nameof(opCodeCount));
+            IL.Emit.Ldarg(nameof(head));
             IL.Push(next);
             IL.Emit.Tail();
             IL.Emit.Calli(new StandAloneMethodSig(
@@ -681,11 +725,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 TypeRef.Type<ulong>(),
                 TypeRef.Type<DispatchState>().MakeByRefType(),
                 TypeRef.Type<nint>(),
+                TypeRef.Type<nint>(),
                 TypeRef.Type<nint>()));
             IL.Emit.Ret();
             throw IL.Unreachable();
 
         Exit:
+            if (headInArgument)
+                stack.Head = head;
             if (DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 &&
                 exceptionType == EvmExceptionType.StackUnderflow)
             {
@@ -753,9 +800,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong gas,
             ref DispatchState state,
             nint pc,
-            nint opCodeCount)
+            nint opCodeCount,
+            nint head)
             where TOpcode : struct, IOpcodeBody
         {
+            // A handler that keeps the head in its argument leaves through here, so the stack takes it back first.
+            stack.Head = head;
             LoadFixedGas(out TGasPolicy localGas, gas);
             if (!TOpcode.TryConsumeGas(ref localGas))
             {
@@ -808,11 +858,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong gas,
             ref DispatchState state,
             nint pc,
-            nint opCodeCount)
+            nint opCodeCount,
+            nint head)
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
+            // The untraced path below keeps the head in its argument; the shared bodies read it from the stack.
+            if (!carriesExecutionGas)
+                stack.Head = head;
 
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
             {
@@ -842,13 +896,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas = GetExecutionGas(ref jumpGas);
 
                 // The condition sits directly below the destination, so one depth check covers both.
-                if (!stack.EnsureDepth(2))
+                if (head < 2)
                 {
                     exceptionType = EvmExceptionType.StackUnderflow;
                     goto Exit;
                 }
 
-                ref byte condition = ref stack.Pop2BytesByRefUnchecked();
+                head -= 2;
+                ref byte condition = ref stack.SlotUnchecked(head);
                 if (EvmStack.IsSlotZero(ref condition))
                 {
                     exceptionType = EvmExceptionType.None;
@@ -897,6 +952,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : EvmInstructions.InstructionJumpIfAndSkipJumpDest(ref stack, ref state.Gas, state.Vm, pc);
             pc = result.ProgramCounter;
             exceptionType = result.Exception;
+            head = stack.Head;
 
             if (exceptionType != EvmExceptionType.None)
                 goto Exit;
@@ -929,6 +985,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 IL.Emit.Ldarg(nameof(state));
                 IL.Emit.Ldarg(nameof(pc));
                 IL.Emit.Ldarg(nameof(opCodeCount));
+                IL.Emit.Ldarg(nameof(head));
                 IL.Push(taken);
                 IL.Emit.Tail();
                 IL.Emit.Calli(new StandAloneMethodSig(
@@ -937,6 +994,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TypeRef.Type<EvmStack>().MakeByRefType(),
                     TypeRef.Type<ulong>(),
                     TypeRef.Type<DispatchState>().MakeByRefType(),
+                    TypeRef.Type<nint>(),
                     TypeRef.Type<nint>(),
                     TypeRef.Type<nint>()));
                 IL.Emit.Ret();
@@ -955,6 +1013,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 IL.Emit.Ldarg(nameof(state));
                 IL.Emit.Ldarg(nameof(pc));
                 IL.Emit.Ldarg(nameof(opCodeCount));
+                IL.Emit.Ldarg(nameof(head));
                 IL.Push(notTaken);
                 IL.Emit.Tail();
                 IL.Emit.Calli(new StandAloneMethodSig(
@@ -964,6 +1023,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TypeRef.Type<ulong>(),
                     TypeRef.Type<DispatchState>().MakeByRefType(),
                     TypeRef.Type<nint>(),
+                    TypeRef.Type<nint>(),
                     TypeRef.Type<nint>()));
                 IL.Emit.Ret();
             }
@@ -971,6 +1031,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             throw IL.Unreachable();
 
         Exit:
+            if (carriesExecutionGas)
+                stack.Head = head;
             return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
         }
     }
