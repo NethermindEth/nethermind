@@ -10,7 +10,6 @@ HERE="$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)"
 export EEZ_KEYSTORE_DIRECTORY="${EEZ_KEYSTORE_DIRECTORY:-/data/keystore}"
 export EEZ_KEYSTORE_PASSWORD_FILE="${EEZ_KEYSTORE_PASSWORD_FILE:-/data/password}"
 export EEZ_SKIP_CONSENSUS_LAYER_CALLS=true
-if [ "${EEZ_CI_PROFILE:?}" = rollup0 ]; then export EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS=true; fi
 export EEZ_L2_BLOCK_TIME_SECS="${EEZ_L2_BLOCK_TIME_SECS:-2}"
 mkdir -p "$EEZ_KEYSTORE_DIRECTORY"
 if [ ! -f "$EEZ_KEYSTORE_PASSWORD_FILE" ]; then

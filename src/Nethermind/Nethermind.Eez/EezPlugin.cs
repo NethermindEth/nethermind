@@ -70,7 +70,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             {
                 _rules = EezChainRules.LoadProfile(genesisPath, ExecutionProfile);
                 if (_rules is not null)
-                    _rules = ConfigureRules(_rules, eezConfig.SkipConsensusLayerCalls, eezConfig.Rollup0NativeSystemTransactions);
+                    _rules = eezConfig.SkipConsensusLayerCalls ? _rules.WithoutConsensusLayerCalls() : _rules;
                 _profileLoaded = true;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -89,12 +89,6 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         if (config.Enabled && enabledPlugins.Count(static plugin => plugin is EezPlugin) != 1)
             throw new InvalidConfigurationException("Eez.Enabled requires exactly one installed plugin matching the genesis EEZ profile.",
                 ExitCodes.ConflictingConfigurations);
-    }
-
-    private static EezChainRules ConfigureRules(EezChainRules rules, bool skipConsensusLayerCalls, bool rollup0NativeSystemTransactions)
-    {
-        if (rollup0NativeSystemTransactions) rules = rules.WithRollup0NativeTransactions();
-        return skipConsensusLayerCalls ? rules.WithoutConsensusLayerCalls() : rules;
     }
 
     internal static void EnsureSnapBootstrapConfig(IEezConfig config, EezChainRules rules, ISyncConfig sync, IInitConfig init, IJsonRpcConfig rpc)

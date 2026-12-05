@@ -199,21 +199,6 @@ public partial class EezStatelessExecutorTests
         return executor.Execute([new EezStatelessBlock(input.Rlp.ToByteArray(), witness)], checkpoints)[0];
     }
 
-    private sealed class NativeDecoderScope : IDisposable
-    {
-        internal NativeDecoderScope(EezChainRules rules)
-        {
-            TxDecoder.Instance.RegisterDecoder(EezTxType.CreateDecoder(rules));
-            if (rules.UsesNativeContract) TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
-        }
-
-        public void Dispose()
-        {
-            TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
-            TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
-        }
-    }
-
     private static NativeL1HeaderRules ReadNativeHeaderRules(string capture)
     {
         using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l1-genesis.json")));

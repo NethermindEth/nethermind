@@ -19,7 +19,7 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
     private static readonly Address[] NativeBalanceAccounts = [EezConstants.RollupXEezl2Address, Address.SystemUser];
     private static readonly EezExecutionPolicy Policy = new([EezConstants.RollupXEezl2Address, EezConstants.SystemAddress],
         EezChainRules.RollupXBaseFeeMaxChangeDenominator, CallsConsensusContracts: false,
-        UsesPositionGas: true, FinalizesProtocolBalances: false, CheckDisabledConsensusFields: false);
+        FinalizesProtocolBalances: false, CheckDisabledConsensusFields: false);
 
     public const string ProfileId = "rollupx";
     public override string Id => ProfileId;

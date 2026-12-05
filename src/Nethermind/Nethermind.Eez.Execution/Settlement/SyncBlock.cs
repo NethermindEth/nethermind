@@ -9,6 +9,7 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
@@ -21,20 +22,8 @@ namespace Nethermind.Eez.Execution.Settlement;
 public static class SyncBlock
 {
     /// <param name="outbound">Each outbound entry, as its DA sidecar carries it, and the user transaction that consumes it.</param>
-    public static byte[][] BuildTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
-        ulong chainId, ulong rollupId, ulong startingNonce) =>
-        BuildTransactions(outbound, inbound, chainId, rollupId, startingNonce, EezConstants.Eezl2Address);
-
-    public static byte[][] BuildTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
-        ulong chainId, ulong rollupId, ulong startingNonce, Address eezl2) =>
-        BuildTransactions(outbound, inbound, chainId, rollupId, startingNonce, eezl2, null, null, 0);
-
     internal static byte[][] BuildNativeTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
-        ulong rollupId, ulong firstOrdinal, NativeLiveSource source, TxReceipt[]? receipts = null, ulong gasLimit = 0) =>
-        BuildTransactions(outbound, inbound, source.ChainId, rollupId, firstOrdinal, EezConstants.Eezl2Address, source, receipts, gasLimit);
-
-    private static byte[][] BuildTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
-        ulong chainId, ulong rollupId, ulong first, Address eezl2, NativeLiveSource? source, TxReceipt[]? receipts, ulong gasLimit)
+        ulong rollupId, ulong firstOrdinal, NativeLiveSource source, TxReceipt[]? receipts = null, ulong gasLimit = 0)
     {
         foreach (ExecutionEntry entry in inbound)
         {
@@ -46,7 +35,7 @@ public static class SyncBlock
         }
 
         List<byte[]> transactions = [with(2 * outbound.Count + inbound.Count)];
-        ulong next = first;
+        ulong next = firstOrdinal;
         foreach ((ExecutionEntry entry, byte[] userTransaction) in outbound)
         {
             EnsureLowerable(entry, "outbound");
@@ -76,12 +65,12 @@ public static class SyncBlock
 
         return transactions.ToArray();
 
-        byte[] Encode(in UInt256 value, byte[] data) => source is null
-            ? SyncBlock.Encode(chainId, NextNonce(ref next), value, data, eezl2)
-            : EncodeNative(chainId, source.Entry(next++), value, data, NativeBudget(receipts, gasLimit, transactions.Count));
+        byte[] Encode(in UInt256 value, byte[] data) =>
+            EncodeNative(source.ChainId, source.Entry(next++), value, data, NativeBudget(receipts, gasLimit, transactions.Count));
     }
 
     private static readonly EezNativeSystemTxDecoder NativeDecoder = new(EezConstants.Eezl2Address);
+    private static readonly EezSystemTxDecoder<Transaction> SystemDecoder = new();
 
     private static ulong NativeBudget(TxReceipt[]? receipts, ulong gasLimit, int index)
     {
@@ -108,20 +97,19 @@ public static class SyncBlock
         return EncodeNative(transaction);
     }
 
-    internal static byte[] EncodeNative(Transaction transaction, EezNativeSystemTxDecoder? decoder = null)
+    internal static byte[] EncodeNative(Transaction transaction, EezNativeSystemTxDecoder? decoder = null) =>
+        Encode(transaction, decoder ?? NativeDecoder);
+
+    private static byte[] Encode(Transaction transaction, BaseTxDecoder decoder)
     {
         const RlpBehaviors behavior = RlpBehaviors.SkipTypedWrapping;
-        decoder ??= NativeDecoder;
         byte[] bytes = new byte[decoder.GetLength(transaction, behavior)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
         decoder.Encode(transaction, ref writer, behavior);
         return bytes;
     }
 
-    /// <summary>The unsigned native system transaction every role reconstructs identically.</summary>
-    public static byte[] Encode(ulong chainId, ulong nonce, in UInt256 value, byte[] calldata) =>
-        Encode(chainId, nonce, value, calldata, EezConstants.Eezl2Address);
-
+    /// <summary>The unsigned 0x76 system transaction every role reconstructs identically.</summary>
     /// <param name="eezl2">The EEZL2 manager the transaction calls.</param>
     public static byte[] Encode(ulong chainId, ulong nonce, in UInt256 value, byte[] calldata, Address eezl2)
     {
@@ -134,11 +122,8 @@ public static class SyncBlock
             Value = value,
             Data = calldata,
         };
-        return EezChainRules.Rollup0.TransactionDecoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
+        return Encode(transaction, SystemDecoder);
     }
-
-    private static ulong NextNonce(ref ulong nonce) =>
-        nonce == ulong.MaxValue ? throw new EezSettlementException("The system account nonce overflows.") : nonce++;
 
     private static void EnsureLowerable(ExecutionEntry entry, string direction)
     {

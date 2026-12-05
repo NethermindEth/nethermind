@@ -21,7 +21,6 @@ public sealed class SettlementCheck
     private readonly EezStatelessExecutor _executor;
     private readonly ISpecProvider _specProvider;
     private readonly EezSettlementContext _context;
-    private readonly bool _nativeRollup0;
 
     public SettlementCheck(ISpecProvider specProvider, EezSettlementContext context, ILogManager logManager)
         : this(specProvider, context, logManager, EezChainRules.Rollup0) { }
@@ -30,7 +29,6 @@ public sealed class SettlementCheck
     {
         _specProvider = specProvider;
         _context = context;
-        _nativeRollup0 = rules.UsesRollup0NativeTransactions;
         _executor = new EezStatelessExecutor(specProvider, rules, logManager);
     }
 
@@ -47,11 +45,8 @@ public sealed class SettlementCheck
         }
 
         Block settling = _executor.DecodeBlock(blocks[^1].Rlp);
-        int[] effects = _nativeRollup0 ? SettlingBlock.NativeEffectTransactionsOf(settling) : SettlingBlock.EffectTransactionsOf(settling);
-        EnsureEffectCountCanMatch(postBatchCalldata, effects.Length);
-        int[] checkpoints = _nativeRollup0 || settling.Transactions.Length != 0
-            ? [EezTransactionCheckpoint.PreExecution, .. effects]
-            : [];
+        int[] checkpoints = SettlingBlock.CheckpointsOf(settling);
+        EnsureEffectCountCanMatch(postBatchCalldata, checkpoints.Length - 1);
         EezStatelessBlockResult[] executed = _executor.Execute(blocks, checkpoints);
         for (int i = 0; i < executed.Length; i++)
         {
@@ -68,7 +63,7 @@ public sealed class SettlementCheck
     /// <returns>The public inputs hash the attesters sign.</returns>
     /// <exception cref="EezSettlementException">The batch claims something the executed window does not show.</exception>
     public ValueHash256 Verify(byte[] postBatchCalldata, IReadOnlyList<EezStatelessBlockResult> executed, L1PostingTarget? target = null) =>
-        EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, target, _nativeRollup0);
+        EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, target);
 
     /// <summary>
     /// Refuses a batch that claims fewer or more effects than the settling block can hold before re-executing it,
@@ -104,7 +99,7 @@ public static class EezSettlementVerifier
     /// <see cref="SettlingBlock.CheckpointsOf"/>.
     /// </param>
     public static ValueHash256 Verify(ReadOnlySpan<byte> postBatchCalldata, IReadOnlyList<EezStatelessBlockResult> window, EezSettlementContext context,
-        ISpecProvider specProvider, L1PostingTarget? target = null, bool nativeRollup0 = false)
+        ISpecProvider specProvider, L1PostingTarget? target = null)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(context.RollupId, EezConstants.L1RollupId);
         if (window.Count == 0)
@@ -117,7 +112,7 @@ public static class EezSettlementVerifier
         EezStatelessBlockResult settling = window[^1];
         RollupUpdate[] updates = RollupUpdateChain.Verify(batch, context.RollupId, window[0].Block.Header.ParentHash!.ValueHash256, settling.Hash.ValueHash256);
 
-        SettlingBlock observations = SettlingBlock.Inspect(settling.Block, settling.Receipts, context.RollupId, nativeRollup0);
+        SettlingBlock observations = SettlingBlock.Inspect(settling.Block, settling.Receipts, context.RollupId);
         Block[] blocks = new Block[window.Count];
         for (int i = 0; i < window.Count; i++)
         {
@@ -128,13 +123,10 @@ public static class EezSettlementVerifier
         }
 
         BoundEffect[] effects = EffectBinding.Bind(batch, updates, context.RollupId, settling.Checkpoints, observations.EffectTransactions,
-            observations.SystemTransactions, nativeRollup0);
+            observations.SystemTransactions);
         AuthorizedInbound[] inbound = InboundDelivery.AuthorizeAll(effects, observations.InboundCandidates, context.RollupId);
         AuthorizedOutbound[] outbound = OutboundCall.AuthorizeAll(effects, observations.OutboundEvents, observations.SystemTransactions, context.RollupId);
-        if (nativeRollup0)
-            DaVerification.VerifyNative(batch.CallData, blocks, outbound, inbound, context.ChainId, context.RollupId, target, settling.Receipts);
-        else
-            DaVerification.Verify(batch.CallData, blocks, outbound, inbound, context.ChainId, context.RollupId);
+        DaVerification.Verify(batch.CallData, blocks, outbound, inbound, context.ChainId, context.RollupId, target, settling.Receipts);
         return PostBatchProfile.PublicInputsHash(batch, context.RollupId, context.VerificationKey, target);
     }
 

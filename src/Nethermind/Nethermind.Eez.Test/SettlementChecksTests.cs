@@ -5,7 +5,6 @@ using System;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Int256;
@@ -29,7 +28,7 @@ public class SettlementChecksTests
         ValueHash256 post = new(oracle.GetProperty("window_post_block_hash").GetString()!);
         PostBatchProfile.Validate(batch, RollupId, new Address(oracle.GetProperty("proof_system").GetString()!));
         RollupUpdate[] updates = RollupUpdateChain.Verify(batch, RollupId, pre, post);
-        BoundEffect[] effects = EffectBinding.Bind(batch, updates, RollupId, [], [], []);
+        BoundEffect[] effects = EffectBinding.Bind(batch, updates, RollupId, [new EezTransactionCheckpoint(EezTransactionCheckpoint.PreExecution, Keccak.Zero, new Hash256(post))], [], []);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(EntryShapes.Classify(batch.Entries[0], updates[0], RollupId), Is.EqualTo(EntryShape.Anchor), "the recorded entry is the canonical anchor");
         Assert.That(effects, Is.Empty, "a window without cross-chain calls binds no effects");
@@ -133,7 +132,7 @@ public class SettlementChecksTests
     [Test]
     public void AuthorizeOutbound_SystemAddressAsSource_Throws()
     {
-        ExecutionEntry entry = OutboundEntry(EezConstants.SystemAddress, out RollupUpdate update, out ValueHash256 callHash);
+        ExecutionEntry entry = OutboundEntry(Address.SystemUser, out RollupUpdate update, out ValueHash256 callHash);
         Assert.That(Assert.Throws<EezSettlementException>(() => OutboundCall.Authorize(entry, update, callHash, 0, RollupId))!.Message, Does.Contain("system address"));
     }
 
@@ -174,15 +173,6 @@ public class SettlementChecksTests
         EezTransactionCheckpoint[] passed = fewer ? checkpoints[..2] : [checkpoints[0], checkpoints[1], checkpoints[2] with { TransactionIndex = 2 }];
         Assert.That(Assert.Throws<EezSettlementException>(() => EffectBinding.Bind(batch, updates, RollupId, passed, [1, 3], [true, false, true, true]))!.Failure,
             Is.EqualTo(EezSettlementFailure.InternalInvariant));
-    }
-
-    [Test]
-    public void Bind_NoEffectsButCheckpoints_Throws()
-    {
-        PostBatch batch = RecordedBatch();
-        Assert.That(Assert.Throws<EezSettlementException>(() =>
-            EffectBinding.Bind(batch, [batch.Entries[0].RollupUpdates[0]], RollupId, [new EezTransactionCheckpoint(EezTransactionCheckpoint.PreExecution, Keccak.Zero, Keccak.Zero)], [], []))!.Message,
-            Does.Contain("without transactions"), "a batch without effects claims the whole settling block, so it may hold none");
     }
 
     private static TestCaseData[] OutOfProfileBatches() =>

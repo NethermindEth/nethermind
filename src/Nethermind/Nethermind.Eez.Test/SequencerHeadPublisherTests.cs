@@ -27,7 +27,7 @@ namespace Nethermind.Eez.Test;
 public class SequencerHeadPublisherTests
 {
     private const ulong StartMs = 1_700_000_000_000;
-    private static readonly EezChainRules Rules = EezChainRules.Rollup0.WithRollup0NativeTransactions();
+    private static readonly EezChainRules Rules = EezChainRules.Rollup0;
 
     private IBlockTree _chain = null!;
     private FollowerHeads _heads = null!;
@@ -187,7 +187,7 @@ public class SequencerHeadPublisherTests
         new(Codec(), publish, tree, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, logManager);
 
     private static SequencerHeadCodec Codec() =>
-        new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder, Rules.SystemTransactionType);
+        new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder);
 
     private BlockHeader Block(ulong number) => _chain.FindHeader(number, BlockTreeLookupOptions.None)!;
 

@@ -455,7 +455,7 @@ public class EezFollowerTests
 
     private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null, IEezFollowerRules? rules = null)
     {
-        rules ??= Rollup0FollowerRules.Legacy;
+        rules ??= Rollup0FollowerRules.Instance;
         ResumePointFinder resumePoints = new(_l1, _chain, Registry, RollupId, _config.RegistryDeployBlock, _config.L1LogScanBlocks, rules);
         return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config, LimboLogs.Instance, history, recovery);
     }
@@ -478,8 +478,8 @@ public class EezFollowerTests
 
     private static SequencerHeadCodec HeadCodec()
     {
-        EezChainRules rules = EezChainRules.Rollup0.WithRollup0NativeTransactions();
-        return new(L1ChainId, Registry, RollupId, TestItem.PrivateKeyB.Address, rules.TransactionDecoder, rules.SystemTransactionType);
+        EezChainRules rules = EezChainRules.Rollup0;
+        return new(L1ChainId, Registry, RollupId, TestItem.PrivateKeyB.Address, rules.TransactionDecoder);
     }
 
     private Task<SettledHead> Settled(CallInfo call, ulong l2Block)

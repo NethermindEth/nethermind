@@ -16,7 +16,7 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
 {
     internal static readonly Rollup0ExecutionProfile Instance = new();
     private static readonly EezExecutionPolicy Policy = new([], null, CallsConsensusContracts: true,
-        UsesPositionGas: false, FinalizesProtocolBalances: false, CheckDisabledConsensusFields: true);
+        FinalizesProtocolBalances: false, CheckDisabledConsensusFields: true);
 
     public const string ProfileId = "rollup0";
     public override string Id => ProfileId;
@@ -24,7 +24,7 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
     private Rollup0ExecutionProfile() { }
 
     internal EezChainRules Create(Address? feeCollector = null) =>
-        new(this, Policy, EezConstants.Eezl2Address, feeCollector: feeCollector);
+        new(this, Policy, EezConstants.Eezl2Address, feeCollector: feeCollector, systemTransactionType: EezConstants.NativeSystemTxType);
 
     protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)
     {
@@ -37,13 +37,7 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
         return Create(address);
     }
 
-    internal EezChainRules EnableNativeTransactions(EezChainRules rules) =>
-        new(this, Policy with { CallsConsensusContracts = rules.CallsBeaconRootsContract }, EezConstants.Eezl2Address,
-            feeCollector: rules.FeeCollector, systemTransactionType: EezConstants.NativeSystemTxType);
-
     protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
         ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
-        rules.UsesRollup0NativeTransactions
-            ? (tx, header, uncles) => new Rollup0NativeBlockValidator(tx, header, uncles, specs, logs, rules)
-            : (tx, header, uncles) => new EezBlockValidator(tx, header, uncles, specs, logs, rules);
+        (tx, header, uncles) => new Rollup0NativeBlockValidator(tx, header, uncles, specs, logs, rules);
 }

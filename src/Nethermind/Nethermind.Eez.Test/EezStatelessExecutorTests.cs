@@ -182,7 +182,7 @@ public partial class EezStatelessExecutorTests
 
         protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) =>
             CreateRules(EezConstants.Eezl2Address, null, EezConstants.SystemTxType, [], null, callsConsensusContracts: true,
-                usesPositionGas: false, finalizesProtocolBalances: false, checkDisabledConsensusFields: false);
+                finalizesProtocolBalances: false, checkDisabledConsensusFields: false);
 
         protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
             ISpecProvider specs, EezChainRules rules, ILogManager logs) =>

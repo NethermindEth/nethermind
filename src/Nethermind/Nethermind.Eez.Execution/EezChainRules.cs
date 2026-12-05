@@ -111,7 +111,6 @@ public sealed class EezChainRules
     internal uint NativeHistoryOffset { get; }
     internal bool UsesNativeContract => UsesNativeSystemTransactions && IsRollupX;
     internal bool UsesNativeSystemTransactions => SystemTransactionType == EezConstants.NativeSystemTxType;
-    internal bool UsesRollup0NativeTransactions => UsesNativeSystemTransactions && !IsRollupX;
     internal Address SystemAddress { get; }
     internal bool RejectsConsensusLayerFields { get; }
 
@@ -135,21 +134,16 @@ public sealed class EezChainRules
         new(Profile, _policy with { CallsConsensusContracts = false }, Eezl2Address, Schedule, FeeCollector,
             SystemTransactionType, NativeHistoryOffset);
 
-    internal EezChainRules WithRollup0NativeTransactions() =>
-        Profile is Rollup0ExecutionProfile rollup0
-            ? rollup0.EnableNativeTransactions(this)
-            : throw new InvalidDataException("The Rollup0 native transaction profile requires a Rollup0 genesis.");
-
     /// <summary>
     /// The gas a RollupX system transaction executes with, given the gas the block has used before it: what is left,
-    /// up to the cap. <c>null</c> under rollup0, whose system transactions keep their fixed budget.
+    /// up to the cap.
     /// </summary>
-    public ulong? SystemTransactionGas(BlockHeader header) =>
-        _policy.UsesPositionGas ? Math.Min(header.GasLimit - Math.Min(header.GasUsed, header.GasLimit), RollupXSystemTxGasCap) : null;
+    public ulong SystemTransactionGas(BlockHeader header) =>
+        Math.Min(header.GasLimit - Math.Min(header.GasUsed, header.GasLimit), RollupXSystemTxGasCap);
 
     /// <summary>Whether <paramref name="gasLimit"/> is one a system transaction of this chain can carry.</summary>
     public bool IsSystemTransactionGas(ulong gasLimit) =>
-        _policy.UsesPositionGas || UsesNativeSystemTransactions ? gasLimit <= RollupXSystemTxGasCap : gasLimit == EezConstants.SystemTxGasLimit;
+        gasLimit <= RollupXSystemTxGasCap;
 
     internal bool HasNativePositionGas(Transaction tx, BlockHeader header) =>
         header.GasUsed <= header.GasLimit && tx.GasLimit == Math.Min(header.GasLimit - header.GasUsed,

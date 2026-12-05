@@ -38,8 +38,6 @@ public sealed class EezTransactionProcessor(
 {
     private BlockHeader? _groupHeader;
     private NativeExecutionGroup _group;
-    private IReleaseSpec? _feeSpecSource;
-    private IReleaseSpec? _withoutFeeCollector;
 
     /// <remarks>
     /// Legacy envelopes carry no gas and receive the position's budget here. Native envelopes encode
@@ -47,10 +45,9 @@ public sealed class EezTransactionProcessor(
     /// </remarks>
     protected override TransactionResult Execute(Transaction tx, ITxTracer tracer, ExecutionOptions opts)
     {
-        if (tx.Type == EezConstants.SystemTxType && !rules.UsesNativeSystemTransactions &&
-            rules.SystemTransactionGas(VirtualMachine.BlockExecutionContext.Header) is { } gas)
+        if (tx.Type == EezConstants.SystemTxType && !rules.UsesNativeSystemTransactions)
         {
-            tx.GasLimit = gas;
+            tx.GasLimit = rules.SystemTransactionGas(VirtualMachine.BlockExecutionContext.Header);
         }
 
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
@@ -132,16 +129,6 @@ public sealed class EezTransactionProcessor(
         {
             ValidateNativeFeeCredit(tx, header, spec, in substate, spentGas, in premiumPerGas, in effectiveGasPrice, in blobBaseFee, statusCode, nativeCollector);
         }
-        if (!rules.UsesNativeSystemTransactions && statusCode == StatusCode.Success && spec.FeeCollector is { } collector &&
-            !spec.IsEip8037Enabled && substate.DestroyListContains(collector))
-        {
-            if (!ReferenceEquals(_feeSpecSource, spec))
-            {
-                _feeSpecSource = spec;
-                _withoutFeeCollector = new WithoutFeeCollector(spec);
-            }
-            spec = _withoutFeeCollector!;
-        }
         base.PayFees(tx, header, spec, tracer, in substate, spentGas, in premiumPerGas, in effectiveGasPrice, in blobBaseFee, statusCode);
         if (rules.UsesNativeContract)
         {
@@ -180,11 +167,6 @@ public sealed class EezTransactionProcessor(
         }
 
         base.PayValue(tx, spec, opts);
-    }
-
-    private sealed class WithoutFeeCollector(IReleaseSpec spec) : ReleaseSpecDecorator(spec)
-    {
-        public override Address? FeeCollector => null;
     }
 
     private sealed class EezSystemTransactionProcessor(

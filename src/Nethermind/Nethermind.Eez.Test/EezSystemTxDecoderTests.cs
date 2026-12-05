@@ -25,8 +25,8 @@ namespace Nethermind.Eez.Test;
 
 public partial class EezSystemTxDecoderTests
 {
-    /// <summary>Canonical encoding of chain id 1, nonce 0, target EEZL2, value 0, input <c>0x01020304</c>.</summary>
-    private static readonly byte[] CanonicalVector = Bytes.FromHexString("0x76dd0180944200000000000000000000000000000000000007808401020304");
+    /// <summary>Canonical encoding of chain id 1, nonce 0, target RollupX EEZL2, value 0, input <c>0x01020304</c>.</summary>
+    private static readonly byte[] CanonicalVector = Bytes.FromHexString("0x76dd0180944b2760f84b83d6b3829e30a7573b0172b6d6402c808401020304");
 
     private const int CanonicalTargetByte = 10;
 
@@ -46,7 +46,8 @@ public partial class EezSystemTxDecoderTests
         Transaction tx = Decode(CanonicalVector);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(tx.IsEezSystemTransaction(), Is.True, "the reserved type byte selects the system transaction codec");
-        Assert.That(tx.HasSystemTransactionFields(EezChainRules.Rollup0), Is.True, "decoding supplies the fixed sender, target, budget and price");
+        Assert.That(tx.HasSystemTransactionFields(EezChainRules.RollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(10200, 1, TestItem.KeccakA, 0, TestItem.KeccakB), 0))),
+            Is.True, "decoding supplies the fixed sender, target, budget and price");
         Assert.That(tx.Signature, Is.Null, "a system transaction is unsigned");
         Assert.That((tx.ChainId, tx.Nonce, tx.Value, tx.Data.ToArray()), Is.EqualTo((1UL, 0UL, UInt256.Zero, new byte[] { 1, 2, 3, 4 })),
             "the body fields are chain id, nonce, target, value and input in that order");
@@ -69,7 +70,7 @@ public partial class EezSystemTxDecoderTests
         yield return Invalid("CanonicalBytesWithTrailingByte", "", "bytes after the body make the encoding non-canonical", [[.. CanonicalVector, 0x00]]);
         yield return Invalid("CanonicalBytesWithFlippedTarget", "must target", "the reserved sender may only call the EEZL2 predeploy", [wrongTarget]);
         yield return Invalid("ContractCreation", "", "the wire format has no contract creation", [SystemBody(Rlp.Encode(Array.Empty<byte>()))]);
-        yield return Invalid("WithSignatureFields", "trailing fields", "the wire format has no signature", [SystemBody(Rlp.Encode(EezConstants.Eezl2Address.Bytes),
+        yield return Invalid("WithSignatureFields", "trailing fields", "the wire format has no signature", [SystemBody(Rlp.Encode(EezConstants.RollupXEezl2Address.Bytes),
             Rlp.Encode(1UL), Rlp.Encode(TestItem.KeccakA.BytesToArray()), Rlp.Encode(TestItem.KeccakB.BytesToArray()))]);
 
         static TestCaseData Invalid(string name, string message, string because, byte[][] encodings) =>

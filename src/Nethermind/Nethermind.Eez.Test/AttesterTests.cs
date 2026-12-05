@@ -37,16 +37,6 @@ public class AttesterTests
 {
     private const string EffectWindow = "captured-devnet-window-468";
 
-    internal static RecordedWindow LiveWindow(string fixture)
-    {
-        RecordedWindow window = Window(fixture);
-        JsonElement context = StatelessFixtures.ReadJson(fixture, "live-context-vector.json");
-        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(window.Calldata.Span);
-        window.Calldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { BlockNumber = ulong.MaxValue }));
-        window.L1ParentHash = ByteString.CopyFrom(Bytes.FromHexString(context.GetProperty("l1_parent_hash").GetString()!));
-        return window;
-    }
-
     [TestCase(EezSettlementFailure.InvalidPostBatch, StatusCode.InvalidArgument, "invalid PostBatch calldata")]
     [TestCase(EezSettlementFailure.InvalidDaPayload, StatusCode.InvalidArgument, "invalid batch callData")]
     [TestCase(EezSettlementFailure.InternalInvariant, StatusCode.Internal, "validation backend returned invalid output")]
@@ -201,7 +191,7 @@ public class AttesterTests
         Address address = selection switch
         {
             "matching" => rules.SystemAddress,
-            "other" => native ? EezConstants.SystemAddress : Address.SystemUser,
+            "other" => EezConstants.SystemAddress,
             _ => Address.Zero,
         };
         if (selection != "default") args = [.. args, "--l2-system-address=" + address];

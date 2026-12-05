@@ -342,7 +342,7 @@ public partial class EezL2SystemCallsTests
                         state.GetBalance(TestItem.AddressC)),
                     Is.EqualTo((true, StatusCode.Success, 1.Ether - gas * 2.GWei, 6UL, (UInt256)30 + gas * 1.GWei)));
                 Assert.That((state.AccountExists(collector), state.GetBalance(collector), state.GetNonce(collector), state.GetCode(collector).Length, stored),
-                    Is.EqualTo((native, native ? gas * 1.GWei : UInt256.Zero, 0UL, 0, UInt256.Zero)));
+                    Is.EqualTo((true, gas * 1.GWei, 0UL, 0, UInt256.Zero)));
             }
         });
     }

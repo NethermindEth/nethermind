@@ -8,6 +8,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
@@ -22,27 +23,31 @@ public sealed class SyncSettlementFixture
 {
     public const ulong ChainId = 6290;
     public const ulong RollupId = 1;
-    public const ulong StartingNonce = 5;
+    public const ulong GasLimit = 30_000_000;
 
     public static readonly Address L1Target = new("0x00000000000000000000000000000000000000dd");
     public static readonly Address L1Sender = new("0x00000000000000000000000000000000000000aa");
     public static readonly Address L2Contract = new("0x00000000000000000000000000000000000000bb");
     public static readonly Address Beneficiary = new("0x1111111111111111111111111111111111111111");
+    public static readonly Hash256 L1Parent = Keccak.Compute("L1 parent");
+    public static readonly L1PostingTarget Target = new(123, L1Parent);
+    internal static readonly NativeLiveSource Source = new(ChainId, L1Parent.ValueHash256);
 
     public SyncSettlementFixture()
     {
+        using NativeDecoderScope decoders = new(EezChainRules.Rollup0);
         OutboundCall = new CrossChainCall(0, false, 0, L2Contract, RollupId, L1Target, 3, [4, 5]);
         OutboundDaEntry = new ExecutionEntry([], default, [OutboundCall], [], default, RollupId, true, [0xee]);
         InboundAction = new DaAction(0, RollupId, L1Sender, L2Contract, 7, 0, [1, 2, 3], true, [0xab]);
         Transaction user = Build.A.Transaction.WithNonce(0).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         UserTransaction = Encode(user);
-        SyncTransactions = SyncBlock.BuildTransactions([(OutboundDaEntry, UserTransaction)], [InboundAction.ToEntry(RollupId)], ChainId, RollupId, StartingNonce);
+        SyncTransactions = SyncBlock.BuildNativeTransactions([(OutboundDaEntry, UserTransaction)], [InboundAction.ToEntry(RollupId)], RollupId, 0, Source);
         Transaction[] settlingTransactions = Array.ConvertAll(SyncTransactions, Decode);
         settlingTransactions[1].SenderAddress = user.SenderAddress;
         Transaction preceding = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         PrecedingTransaction = Encode(preceding);
         PrecedingBlock = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithExtraData([]).WithTransactions(preceding).TestObject;
-        Settling = Build.A.Block.WithNumber(2).WithParent(PrecedingBlock).WithBeneficiary(Beneficiary).WithExtraData([9])
+        Settling = Build.A.Block.WithNumber(2).WithParent(PrecedingBlock).WithGasLimit(GasLimit).WithBeneficiary(Beneficiary).WithExtraData([9])
             .WithTransactions(settlingTransactions).TestObject;
         Observation = InboundDelivery.Inspect(settlingTransactions[2].Value, settlingTransactions[2].Data.Span, true, RollupId);
     }

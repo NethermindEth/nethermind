@@ -47,7 +47,7 @@ public class EezSpecProviderTests
         {
             long before = GC.GetAllocatedBytesForCurrentThread();
             ulong total = 0;
-            for (int i = 0; i < 1_000; i++) total += rules.SystemTransactionGas(header).GetValueOrDefault();
+            for (int i = 0; i < 1_000; i++) total += rules.SystemTransactionGas(header);
             allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
             Assert.That(total, Is.EqualTo(10_000_000_000UL));
         }

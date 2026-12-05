@@ -35,7 +35,7 @@ public partial class SequencerHeadTests
     private static readonly SequencerHeadClaim Claim = new(1, 7, BlockHash, ParentHash, 1700000000000, 1);
     private static readonly byte[] Envelope = LoadEnvelope();
     private static readonly byte[] Compressed = Snappy.CompressToArray(Envelope);
-    private static readonly EezChainRules Rules = EezChainRules.Rollup0.WithRollup0NativeTransactions();
+    private static readonly EezChainRules Rules = EezChainRules.Rollup0;
     private readonly SequencerHeadCodec _codec = Codec(1337, Registry, 1, Signer);
 
     [Test]
@@ -412,7 +412,7 @@ public partial class SequencerHeadTests
     }
 
     private static SequencerHeadCodec Codec(ulong chainId, Address registry, ulong rollupId, Address signer) =>
-        new(chainId, registry, rollupId, signer, Rules.TransactionDecoder, Rules.SystemTransactionType);
+        new(chainId, registry, rollupId, signer, Rules.TransactionDecoder);
 
     private static byte[] InvalidMessageId(byte[] data)
     {

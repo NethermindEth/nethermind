@@ -85,7 +85,7 @@ public static class OutboundCall
         ValueHash256 callHash = CrossChainCallHash.Compute(false, call.SourceAddress, rollupId, call.TargetAddress, EezConstants.L1RollupId,
             call.Value, eventCallGas, call.Data);
         Require(callHash == eventCallHash, "the entry executes a different call than the one emitted");
-        Require(call.SourceAddress != EezConstants.SystemAddress, "the system address cannot make outbound calls");
+        Require(call.SourceAddress != Address.SystemUser, "the system address cannot make outbound calls");
         Require(update.EtherDelta == EtherDelta.Debit(call.Value), "the rollup must be debited the call's value");
         ValueHash256 pending = RollingHash.CallBegin(RollingHash.SeedL1(update, entry.ProxyEntryHash), callHash);
         return (entry with { RollupUpdates = [], RollingHash = default }, pending);

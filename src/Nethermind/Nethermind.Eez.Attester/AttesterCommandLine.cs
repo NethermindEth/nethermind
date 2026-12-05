@@ -36,8 +36,6 @@ internal static class AttesterCommandLine
     public static readonly Option<string?> RequestTimeout = Flag("--request-timeout-secs", "EEZ_PROOF_SIGNER_REQUEST_TIMEOUT_SECS", "Seconds one request may take", "600");
 
     public static readonly Option<string?> SkipConsensusLayerCalls = Flag("--skip-consensus-layer-calls", "EEZ_SKIP_CONSENSUS_LAYER_CALLS", "Omit L2 beacon-root updates and consensus requests", "false");
-    public static readonly Option<string?> Rollup0NativeSystemTransactions = Flag("--rollup0-native-system-transactions", "EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS",
-        "Use source-identified 0x45 system transactions on Rollup0", "false");
 
     public static readonly Option<string?> TlsDirectory = Flag("--tls-dir", "EEZ_PROOF_SIGNER_TLS_DIR", "Mutual TLS identity, client CA and allowed composer fingerprints");
     public static readonly Option<string?> L1ChainConfig = Flag("--l1-chain-config", "EEZ_L1_CHAIN_CONFIG", "RollupX: trusted L1 genesis");
@@ -47,7 +45,7 @@ internal static class AttesterCommandLine
     /// <exception cref="FormatException">A setting is missing or invalid.</exception>
     public static AttesterOptions Parse(ParseResult result, EezChainRules? rules = null)
     {
-        Address expectedSystemAddress = rules?.SystemAddress ?? EezConstants.SystemAddress;
+        Address expectedSystemAddress = (rules ?? EezChainRules.Rollup0).SystemAddress;
         if (result.GetValue(SystemAddress) is { } configured && new Address(configured) != expectedSystemAddress)
             throw new FormatException("native system transactions require the reserved EEZ system address");
 
@@ -84,7 +82,7 @@ internal static class AttesterCommandLine
     {
         foreach (Option option in (Option[])[ListenAddress, ChainConfig, RollupId, VerificationKey, AttesterAddress, SystemAddress, ProofSystem, KeyStoreDirectory,
                      PasswordFile, BlockTime, GasLimit, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, TlsDirectory, L1ChainConfig, RegistryAddress, ManagerAddress,
-                     SkipConsensusLayerCalls, Rollup0NativeSystemTransactions])
+                     SkipConsensusLayerCalls])
         {
             command.Options.Add(option);
         }

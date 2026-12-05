@@ -241,7 +241,6 @@ public class RollupXExecutionTests
     {
         Transaction tx = SystemTransactions.Create(_specProvider.ChainId);
         tx.To = target;
-        tx.GasLimit = target == EezConstants.RollupXEezl2Address ? EezChainRules.RollupXSystemTxGasCap : EezConstants.SystemTxGasLimit;
         tx.Hash = tx.CalculateHash();
         return tx;
     }

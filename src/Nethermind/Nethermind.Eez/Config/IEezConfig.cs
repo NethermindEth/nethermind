@@ -14,9 +14,6 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "Whether the EEZ L2 omits beacon-root updates, consensus requests and block rewards, and rejects mining fields and ommers. Select the same execution rules on every node and prover.", DefaultValue = "false")]
     bool SkipConsensusLayerCalls { get; set; }
 
-    [ConfigItem(Description = "Use source-identified 0x45 system transactions on a Rollup0 chain. Set the same profile on every follower and prover.", DefaultValue = "false")]
-    bool Rollup0NativeSystemTransactions { get; set; }
-
     [ConfigItem(Description = "Whether to follow the rollup from L1: derive every L2 block from the batches L1 settled. Requires `Eez.Enabled`. " +
         "The follower must be the only driver of the node's engine API: a consensus client that moves the forkchoice shuts the node down.", DefaultValue = "false")]
     bool FollowerEnabled { get; set; }
@@ -24,7 +21,7 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "Whether to bootstrap a native EEZ follower from a finalized L1-authorized static SNAP pivot. First run with synchronization enabled and processing and RPC disabled. After the verified download exits, restart with synchronization disabled and processing enabled on the same database and pivot.", DefaultValue = "false")]
     bool SnapBootstrapEnabled { get; set; }
 
-    [ConfigItem(Description = "Whether the node joins the EEZ peer overlay of a Rollup0 chain with `Eez.Rollup0NativeSystemTransactions`. A follower " +
+    [ConfigItem(Description = "Whether the node joins the EEZ peer overlay of a Rollup0 chain. A follower " +
         "receives the sequencer's signed unsafe heads there instead of over sequencer RPC; a sequencer signs its heads with " +
         "`Eez.SequencerHeadKeyFile` and publishes them there.", DefaultValue = "false")]
     bool PeerSyncEnabled { get; set; }
@@ -92,8 +89,8 @@ public interface IEezConfig : IConfig
     ulong L1LogScanBlocks { get; set; }
 
     [ConfigItem(Description = "Whether to sequence the rollup: produce its blocks on the L1 slot schedule and post the batches that settle them. " +
-        "Requires `Eez.FollowerEnabled`, which confirms what L1 settled, and excludes `Eez.SequencerRpcUrl`. On Rollup0 it requires " +
-        "`Eez.Rollup0NativeSystemTransactions`; with `Eez.PeerSyncEnabled` it also publishes its signed heads on the EEZ peer overlay.", DefaultValue = "false")]
+        "Requires `Eez.FollowerEnabled`, which confirms what L1 settled, and excludes `Eez.SequencerRpcUrl`. With " +
+        "`Eez.PeerSyncEnabled` it also publishes its signed heads on the EEZ peer overlay.", DefaultValue = "false")]
     bool SequencerEnabled { get; set; }
 
     [ConfigItem(Description = "The L1 block time in milliseconds; an L1 slot holds this over the L2 block time L2 blocks.", DefaultValue = "12000")]

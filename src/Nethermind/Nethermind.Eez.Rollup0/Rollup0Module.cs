@@ -5,12 +5,10 @@ using System;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain;
-using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
-using Nethermind.Core.Exceptions;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
@@ -27,40 +25,23 @@ namespace Nethermind.Eez;
 
 internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : EezRollupModule
 {
-    public override void ValidateRoles()
-    {
-        if (config.SequencerEnabled && !rules.UsesRollup0NativeTransactions)
-            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)} produces the 0x45 blocks of " +
-                $"{nameof(IEezConfig)}.{nameof(IEezConfig.Rollup0NativeSystemTransactions)}.", ExitCodes.ConflictingConfigurations);
-        if (config.PeerSyncEnabled && !rules.UsesRollup0NativeTransactions)
-            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.PeerSyncEnabled)} carries the 0x45 blocks of " +
-                $"{nameof(IEezConfig)}.{nameof(IEezConfig.Rollup0NativeSystemTransactions)}.", ExitCodes.ConflictingConfigurations);
-    }
+    public override void ValidateRoles() { }
 
-    public override void RegisterTransactionTypes(INethermindApi api)
-    {
-        ulong chainId = api.SpecProvider!.ChainId;
-        if (rules.UsesRollup0NativeTransactions)
-            RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
-        else
-            RegisterTransactionType<EezSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId));
-    }
+    public override void RegisterTransactionTypes(INethermindApi api) =>
+        RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(api.SpecProvider!.ChainId, rules));
 
     protected override void Load(ContainerBuilder builder)
     {
-        if (rules.UsesRollup0NativeTransactions)
-            builder.AddSingleton<IBlockValidator, Rollup0NativeBlockValidator>();
+        builder.AddSingleton<IBlockValidator, Rollup0NativeBlockValidator>();
         if (!config.FollowerEnabled) return;
 
         builder
-            .AddSingleton<IEezFollowerRules>(rules.UsesRollup0NativeTransactions ? Rollup0FollowerRules.Native : Rollup0FollowerRules.Legacy)
+            .AddSingleton<IEezFollowerRules>(Rollup0FollowerRules.Instance)
             .AddSingleton<IDerivedHeaderRules, Rollup0HeaderRules>()
             .AddSingleton<IBatchDerivation, Rollup0BatchDerivation>()
             .AddSingleton<IL1BatchScanner, IEezL1Api, IEezL1TraceApi, ILogManager>((l1, trace, logs) =>
-                new L1BatchScanner(l1, trace, new Address(config.RegistryAddress!), config.RollupId, logs));
-
-        if (rules.UsesRollup0NativeTransactions)
-            builder.AddSingleton<IDerivedBlockExecutor>(static ctx => new DerivedBlockExecutor(
+                new L1BatchScanner(l1, trace, new Address(config.RegistryAddress!), config.RollupId, logs))
+            .AddSingleton<IDerivedBlockExecutor>(static ctx => new DerivedBlockExecutor(
                 ctx.Resolve<ILifetimeScope>(), ctx.Resolve<IWorldStateManager>(), ctx.Resolve<DerivedBlockBuilder>(),
                 static scope => scope.AddScoped<NativeDerivedSuffix>()
                     .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, NativeDerivedTransactionsExecutor>()));

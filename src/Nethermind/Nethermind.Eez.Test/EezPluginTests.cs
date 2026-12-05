@@ -79,22 +79,15 @@ public class EezPluginTests
         Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config), Throws.Nothing);
     }
 
-    [TestCaseSource(nameof(RefusedRoles))]
-    public void ValidateRoles_UnsupportedRoles_RefusesToStart(EezConfig config, EezChainRules rules, string field) =>
-        Assert.That(() => EezTestProfiles.ValidateRoles(config, rules), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field),
-            "the sequencer builds the 0x45 blocks upstream Rollup0 runs, and the overlay serves Rollup0 peer rules only");
-
-    private static TestCaseData[] RefusedRoles() =>
-    [
-        new(PeerSyncConfig(), RollupX, nameof(IEezConfig.PeerSyncEnabled)) { TestName = "ValidateRoles_RollupXPeerSync_RefusesRollup0PeerRules" },
-        new(PeerSyncConfig(), EezChainRules.Rollup0, "0x45") { TestName = "ValidateRoles_Rollup0PeerSyncWithout0x45_RefusesToStart" },
-        new(new EezConfig { FollowerEnabled = true, SequencerEnabled = true }, EezChainRules.Rollup0, nameof(IEezConfig.Rollup0NativeSystemTransactions))
-            { TestName = "ValidateRoles_Rollup0SequencerWithout0x45_RefusesToStart" },
-    ];
+    [Test]
+    public void ValidateRoles_RollupXPeerSync_RefusesRollup0PeerRules() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), RollupX),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(nameof(IEezConfig.PeerSyncEnabled)),
+            "the overlay serves Rollup0 peer rules only");
 
     [Test]
     public void ValidateRoles_Rollup0PeerSyncWith0x45_Starts() =>
-        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
+        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), EezChainRules.Rollup0), Throws.Nothing);
 
     [Test]
     public void EnsurePeerSyncConfig_InvalidCombination_RefusesToStart(
@@ -132,7 +125,7 @@ public class EezPluginTests
         EezConfig config = new() { FollowerEnabled = follower, SequencerEnabled = sequencer };
         Assert.That(() => EezTestProfiles.ValidateRoles(config, RollupX), Throws.TypeOf<InvalidConfigurationException>(),
             "the rollup0 derivation would follow a RollupX chain to the wrong blocks");
-        Assert.That(() => EezTestProfiles.ValidateRoles(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
+        Assert.That(() => EezTestProfiles.ValidateRoles(config, EezChainRules.Rollup0), Throws.Nothing);
     }
 
     [Test]

@@ -33,14 +33,13 @@ using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 
 namespace Nethermind.Eez.Test;
 
-[TestFixture(StatelessFixtures.Window84, 79, 84, false)]
-[TestFixture("captured-devnet-window-468", 463, 468, true)]
-public class StreamingEndpointTests(string fixture, int from, int to, bool live)
+[TestFixture(StatelessFixtures.Window84, 79, 84)]
+public class StreamingEndpointTests(string fixture, int from, int to)
 {
     private EndpointServer _server = null!;
 
     [SetUp]
-    public async Task SetUp() => _server = await EndpointServer.Start(fixture, live: live);
+    public async Task SetUp() => _server = await EndpointServer.Start(fixture);
 
     [TearDown]
     public async Task TearDown()
@@ -54,7 +53,7 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         if (!tls)
         {
             await _server.DisposeAsync();
-            _server = await EndpointServer.Start(fixture, live: live, tls: false);
+            _server = await EndpointServer.Start(fixture, tls: false);
         }
         using GrpcChannel channel = _server.Channel(_server.Tls.ClientA);
         using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = OpenStream(channel, wire, Options());
@@ -66,11 +65,6 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
             current = call.ResponseStream.Current;
             Assert.That(current.Validated?.Hash, Is.EqualTo(block.Hash), "production DI resolves the actual block executor");
         }
-        Nethermind.Eez.Prove.V2.L1PostingContext? posting = live ? new()
-        {
-            ParentHash = _server.Window.L1ParentHash,
-            TargetTimestamp = StatelessFixtures.ReadJson(fixture, "live-context-vector.json").GetProperty("target_timestamp").GetUInt64(),
-        } : null;
         await call.RequestStream.WriteAsync(new ClientFrame
         {
             SessionId = current.SessionId,
@@ -81,14 +75,14 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
                 FromBlock = (ulong)from,
                 ToBlock = (ulong)to,
                 TerminalHash = _server.Window.Blocks[^1].Hash,
-                Settlement = new SettlementInput { AbiCalldata = _server.Window.Calldata, PostingContext = posting },
+                Settlement = new SettlementInput { AbiCalldata = _server.Window.Calldata },
             }
         });
         await call.RequestStream.CompleteAsync();
         Assert.That(await call.ResponseStream.MoveNext(), Is.True, "accepted Finalize drains through a client half-close");
         Proof proof = call.ResponseStream.Current.Proof;
         Assert.That(proof, Is.Not.Null, "production endpoint must execute and sign, not return a placeholder");
-        JsonElement oracle = StatelessFixtures.ReadJson(fixture, live ? "live-context-vector.json" : "oracle.json");
+        JsonElement oracle = StatelessFixtures.ReadJson(fixture, "oracle.json");
         using (Assert.EnterMultipleScope())
         {
             Assert.That(proof.PublicInputsHash.ToByteArray().ToHexString(true), Is.EqualTo(oracle.GetProperty("public_inputs_hash").GetString()), "independent public-input oracle");
@@ -224,20 +218,20 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         internal BackendAdmission Admission { get; private set; } = null!;
         internal Uri Address { get; private set; } = null!;
 
-        private EndpointServer(string fixture, WindowLimits? limits, bool live, bool tls)
+        private EndpointServer(string fixture, WindowLimits? limits, bool tls)
         {
             _limits = limits ?? new WindowLimits(8, 16 * 1024 * 1024, 100_000);
             _tls = tls;
-            Window = live ? AttesterTests.LiveWindow(fixture) : AttesterTests.Window(fixture);
+            Window = AttesterTests.Window(fixture);
             SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(Window.Calldata.Span);
             Window.Calldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = [[]] }));
             BlockHeader parent = Rlp.Decode<BlockHeader>(Window.Blocks[0].Witness.Headers.Single().ToByteArray())!;
             Anchor = new Begin { RollupId = 1, AnchorNumber = parent.Number, AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes), AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes) };
         }
 
-        internal static async Task<EndpointServer> Start(string fixture, WindowLimits? limits = null, bool live = false, bool tls = true)
+        internal static async Task<EndpointServer> Start(string fixture, WindowLimits? limits = null, bool tls = true)
         {
-            EndpointServer server = new(fixture, limits, live, tls);
+            EndpointServer server = new(fixture, limits, tls);
             try { await server.Start(fixture); return server; }
             catch { await server.DisposeAsync(); throw; }
         }

@@ -183,9 +183,12 @@ public class EezSettlementVerifierTests
 
     private static EezSettlementContext Context() => SettlementFixtures.Context(Window84, BlockTimeSeconds);
 
-    private static EezStatelessBlockResult[] Execute() =>
-        new EezStatelessExecutor(Spec.Value, EezChainRules.Rollup0, LimboLogs.Instance).Execute(
-            Enumerable.Range(79, 6).Select(static n => StatelessFixtures.ReadBlock(Window84, $"block-{n}.rlp.hex", $"witness-{n}.json")).ToArray(), []);
+    private static EezStatelessBlockResult[] Execute()
+    {
+        EezStatelessExecutor executor = new(Spec.Value, EezChainRules.Rollup0, LimboLogs.Instance);
+        EezStatelessBlock[] blocks = Enumerable.Range(79, 6).Select(static n => StatelessFixtures.ReadBlock(Window84, $"block-{n}.rlp.hex", $"witness-{n}.json")).ToArray();
+        return executor.Execute(blocks, SettlingBlock.CheckpointsOf(executor.DecodeBlock(blocks[^1].Rlp)));
+    }
 
     private static JsonElement Oracle() => StatelessFixtures.ReadJson(Window84, "oracle.json");
 

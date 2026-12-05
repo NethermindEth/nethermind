@@ -263,7 +263,7 @@ public class EezModuleTests
             .AddSingleton(Substitute.For<IEngineRpcModule>())
             .AddSingleton(keyStore)
             .AddSingleton(Resolver())
-            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()))
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
             .Build();
     }
 

@@ -30,12 +30,8 @@ public sealed record DerivedBlock(Address Beneficiary, byte[] ExtraData, byte[][
 /// </summary>
 public static class BatchDerivation
 {
-    /// <param name="systemNonce">The system account's nonce at the parent of the batch's first block.</param>
-    public static DerivedBlock[] Derive(DaPayload payload, ProducingSlice slice, ulong systemNonce, ulong chainId, ulong rollupId) =>
-        Derive(payload, slice, systemNonce, chainId, rollupId, false, null);
-
-    internal static DerivedBlock[] Derive(DaPayload payload, ProducingSlice slice, ulong systemNonce, ulong chainId, ulong rollupId,
-        bool native, Hash256? l1Parent)
+    /// <param name="l1Parent">The parent of the L1 block that settled the batch, the source of the native transactions.</param>
+    public static DerivedBlock[] Derive(DaPayload payload, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent)
     {
         if (payload.RollupId != rollupId)
         {
@@ -52,19 +48,18 @@ public static class BatchDerivation
         int next = 0;
         for (int i = 0; i < blocks.Length - 1; i++)
         {
-            blocks[i] = new DerivedBlock(span.Beneficiaries[i], span.ExtraData[i].ToArray(), Published(span, next, span.TransactionCounts[i], native));
+            blocks[i] = new DerivedBlock(span.Beneficiaries[i], span.ExtraData[i].ToArray(), Published(span, next, span.TransactionCounts[i]));
             next += span.TransactionCounts[i];
         }
 
-        byte[][] syncUsers = Published(span, next, span.TransactionCounts[^1], native);
+        byte[][] syncUsers = Published(span, next, span.TransactionCounts[^1]);
         blocks[^1] = new DerivedBlock(span.Beneficiaries[^1], span.ExtraData[^1].ToArray(),
-            SyncTransactions(payload.Actions, syncUsers, slice, systemNonce, chainId, rollupId, native, l1Parent))
-        { NativeEffectsStart = native ? 0 : -1 };
+            SyncTransactions(payload.Actions, syncUsers, slice, chainId, rollupId, l1Parent))
+        { NativeEffectsStart = 0 };
         return blocks;
     }
 
-    private static byte[][] SyncTransactions(DaAction[] actions, byte[][] users, ProducingSlice slice, ulong systemNonce, ulong chainId, ulong rollupId,
-        bool native, Hash256? l1Parent)
+    private static byte[][] SyncTransactions(DaAction[] actions, byte[][] users, ProducingSlice slice, ulong chainId, ulong rollupId, Hash256? l1Parent)
     {
         List<ExecutionEntry> outbound = [with(actions.Length)];
         List<ExecutionEntry> inbound = [with(actions.Length)];
@@ -87,27 +82,17 @@ public static class BatchDerivation
         int inboundSkip = Math.Min(slice.Skip - outboundSkip, inbound.Count);
         int inboundTake = Math.Min(Math.Max(slice.Take - outboundTake, 0), inbound.Count - inboundSkip);
 
-        // The skipped effects already ran in this block on L1, so their system transactions used the nonces first.
-        ulong skipped = (ulong)(outboundSkip + inboundSkip);
-        if (!native && systemNonce > ulong.MaxValue - skipped)
-        {
-            throw new EezSettlementException("The system account nonce overflows.");
-        }
-
         (ExecutionEntry, byte[])[] paired = new (ExecutionEntry, byte[])[outboundTake];
         for (int k = 0; k < outboundTake; k++) paired[k] = (outbound[outboundSkip + k], users[outboundSkip + k]);
 
         List<ExecutionEntry> deliveries = inbound.GetRange(inboundSkip, inboundTake);
-        byte[][] effects;
-        if (native && (outboundTake != 0 || inboundTake != 0))
+        byte[][] effects = [];
+        if (outboundTake != 0 || inboundTake != 0)
         {
             if (l1Parent is null || l1Parent == Hash256.Zero)
                 throw new EezSettlementException("Native Rollup0 effects require the settling L1 block's parent.");
-            effects = SyncBlock.BuildNativeTransactions(paired, deliveries, rollupId, skipped, new NativeLiveSource(chainId, l1Parent.ValueHash256));
-        }
-        else
-        {
-            effects = SyncBlock.BuildTransactions(paired, deliveries, chainId, rollupId, native ? 0 : systemNonce + skipped);
+            effects = SyncBlock.BuildNativeTransactions(paired, deliveries, rollupId, (ulong)(outboundSkip + inboundSkip),
+                new NativeLiveSource(chainId, l1Parent.ValueHash256));
         }
         int trailing = users.Length - outbound.Count;
         byte[][] transactions = new byte[effects.Length + trailing][];
@@ -116,13 +101,13 @@ public static class BatchDerivation
         return transactions;
     }
 
-    private static byte[][] Published(DaSpan span, int first, int count, bool native)
+    private static byte[][] Published(DaSpan span, int first, int count)
     {
         byte[][] transactions = new byte[count][];
         for (int i = 0; i < count; i++)
         {
             ReadOnlySpan<byte> transaction = span.Transactions[first + i].Span;
-            if (native && transaction is [(byte)EezConstants.NativeSystemTxType or (byte)EezConstants.SystemTxType or NativeHistoryEnvelope.Type, ..])
+            if (transaction is [(byte)EezConstants.NativeSystemTxType or (byte)EezConstants.SystemTxType or NativeHistoryEnvelope.Type, ..])
                 throw new EezSettlementException("Rollup0 DA cannot publish a system transaction as a user transaction.");
             transactions[i] = transaction.ToArray();
         }

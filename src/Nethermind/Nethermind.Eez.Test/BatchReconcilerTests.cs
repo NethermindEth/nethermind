@@ -181,8 +181,15 @@ public class BatchReconcilerTests
     /// 2. block 1 is rewritten with the existing transaction followed by ours.
     /// </summary>
     [Test]
-    public async Task Reconcile_ResumedBatch_AppendsToTheExistingSyncBlock()
+    public async Task Reconcile_ResumedBatch_AppendsToTheExistingSyncBlock([Values] bool nativeEffects)
     {
+        if (!nativeEffects)
+        {
+            _reconciler = new BatchReconciler(_chain, Substitute.For<IStateReader>(), new FakeExecutor(), _engine,
+                new WithoutNativeEffects(new Rollup0BatchDerivation(DerivedChain.Context)), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context),
+                DerivedChain.Context, LimboLogs.Instance);
+        }
+
         DaBlock competing = Published(TestItem.PrivateKeyA);
         BlockHeader[] local = await Derive(_genesis, [competing]);
         DaBlock ours = Published(TestItem.PrivateKeyB);
@@ -297,6 +304,18 @@ public class BatchReconcilerTests
         L1Batch batch = new(76, Keccak.Compute("L1 block"), Keccak.Compute("batch"), 1, true, entryState, [finalState],
             DaPayloadCodec.Encode(RollupId, published, []));
         return new ScannedBatch(batch, new L1Settlement(start, 1, finalState, entryState));
+    }
+
+    private sealed class WithoutNativeEffects(IBatchDerivation inner) : IBatchDerivation
+    {
+        public DecodedBatch Decode(ReadOnlyMemory<byte> daStream) => new Decoded(inner.Decode(daStream));
+
+        private sealed class Decoded(DecodedBatch inner) : DecodedBatch
+        {
+            public override ulong BlockCount => inner.BlockCount;
+            public override DerivedBlock[] Derive(ProducingSlice applied, in DerivationInputs inputs) =>
+                Array.ConvertAll(inner.Derive(applied, in inputs), static block => block with { NativeEffectsStart = -1 });
+        }
     }
 
     private sealed class NativeResumeDerivation(byte[] suffix) : IBatchDerivation

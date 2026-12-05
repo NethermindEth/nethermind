@@ -6,6 +6,7 @@ using System.Text.Json;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -19,6 +20,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
@@ -63,16 +65,16 @@ public class EezTransactionProcessorTests
         DeployEezl2(eezl2Code, systemBalanceWei);
         UInt256 value = withValue ? Deposit : UInt256.Zero;
         CallOutputTracer tracer = new();
-        TransactionResult result = _processor.Execute(SystemTransaction(nonce: 0, value), tracer);
+        TransactionResult result = _processor.Execute(SystemTransaction(value), tracer);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(result.TransactionExecuted, Is.True,
             "precondition: a zero-price system transaction passes validation despite a positive base fee, and a failed call is still included");
         Assert.That(tracer.StatusCode, Is.EqualTo(success ? StatusCode.Success : StatusCode.Failure), "precondition: the EEZL2 call succeeds or fails");
         Assert.That(_state.GetBalance(EezConstants.Eezl2Address), Is.EqualTo(success ? value : UInt256.Zero),
             "the minted value is transferred to EEZL2, and a failed call moves no value");
-        Assert.That(_state.GetBalance(EezConstants.SystemAddress), Is.EqualTo((UInt256)systemBalanceWei),
+        Assert.That(_state.GetBalance(Address.SystemUser), Is.EqualTo((UInt256)systemBalanceWei),
             "the mint only funds the call and leaves existing system ether untouched; a failed call discards the mint");
-        Assert.That(_state.GetNonce(EezConstants.SystemAddress), Is.EqualTo(1UL), "the system nonce advances, even when the call fails");
+        Assert.That(_state.GetNonce(Address.SystemUser), Is.EqualTo(0UL), "a native system transaction never advances the system nonce");
         Assert.That(_state.GetBalance(TestItem.AddressC), Is.EqualTo(UInt256.Zero), "a system transaction pays no fee to the beneficiary");
         Assert.That(_block.Header.GasUsed, Is.EqualTo(expectedGasUsed), "the call is metered, and a failed call's gas still counts against the block");
     }
@@ -83,14 +85,14 @@ public class EezTransactionProcessorTests
         new(StopCode, 5UL, true, true, GasCostOf.Transaction) { TestName = "SystemAccountHoldingOutboundEther" },
         new(StopCode, 0UL, false, true, GasCostOf.Transaction) { TestName = "WithoutValueCallsEezl2WithoutMinting" },
         new(RevertCode, 5UL, true, false, GasCostOf.Transaction + 2 * GasCostOf.Base) { TestName = "RevertedCall" },
-        new(InvalidCode, 5UL, true, false, EezConstants.SystemTxGasLimit) { TestName = "HaltedCall" },
+        new(InvalidCode, 5UL, true, false, EezChainRules.RollupXSystemTxGasCap) { TestName = "HaltedCall" },
     ];
 
     [TestCaseSource(nameof(NonProtocolFields))]
     public void Execute_SystemTransactionWithNonProtocolField_IsMalformed(Action<Transaction> mutate)
     {
         DeployEezl2(StopCode, 0);
-        Transaction tx = SystemTransaction(nonce: 0, Deposit);
+        Transaction tx = SystemTransaction(Deposit);
         mutate(tx);
         TransactionResult result = _processor.Execute(tx, new CallOutputTracer());
         using IDisposable scope = Assert.EnterMultipleScope();
@@ -103,22 +105,13 @@ public class EezTransactionProcessorTests
     public void Execute_SystemTransactionWhoseMintOverflowsTheSystemBalance_IsMalformed()
     {
         DeployEezl2(StopCode, 0);
-        _state.CreateAccount(EezConstants.SystemAddress, UInt256.MaxValue);
+        _state.CreateAccount(Address.SystemUser, UInt256.MaxValue);
         _state.Commit(_specProvider.GetSpec(_block.Header));
-        TransactionResult result = _processor.Execute(SystemTransaction(nonce: 0, UInt256.One), new CallOutputTracer());
+        TransactionResult result = _processor.Execute(SystemTransaction(UInt256.One), new CallOutputTracer());
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction),
             "a mint that overflows the balance invalidates the transaction instead of wrapping");
-        Assert.That(_state.GetBalance(EezConstants.SystemAddress), Is.EqualTo(UInt256.MaxValue), "the balance is left untouched");
-    }
-
-    [Test]
-    public void Execute_SystemTransactionWithFutureNonce_IsRejected()
-    {
-        DeployEezl2(StopCode, 0);
-        TransactionResult result = _processor.Execute(SystemTransaction(nonce: 1, Deposit), new CallOutputTracer());
-        Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.TransactionNonceTooHigh),
-            "system transactions keep Ethereum's nonce check");
+        Assert.That(_state.GetBalance(Address.SystemUser), Is.EqualTo(UInt256.MaxValue), "the balance is left untouched");
     }
 
     [Test]
@@ -171,26 +164,25 @@ public class EezTransactionProcessorTests
     {
         ConfigureFeeCollector(TestItem.AddressD, Osaka.Instance);
         DeployEezl2(StopCode, 0);
-        TransactionResult result = _processor.Execute(SystemTransaction(0, UInt256.Zero), new CallOutputTracer());
+        TransactionResult result = _processor.Execute(SystemTransaction(UInt256.Zero), new CallOutputTracer());
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(result.TransactionExecuted, Is.True, "precondition: the native call executes despite a positive block base fee");
         Assert.That(_state.GetBalance(TestItem.AddressD), Is.EqualTo(UInt256.Zero), "native transactions credit no base fee");
     }
 
-    [TestCase(false, false, TestName = "BeforeEip6780CollectorIsDeleted")]
+    [TestCase(false, false, TestName = "BeforeEip6780CreditRecreatesTheCollector")]
     [TestCase(true, false, TestName = "Eip6780ExistingCollectorReceivesCredit")]
-    [TestCase(false, true, TestName = "StatelessRulesBeforeEip6780CollectorIsDeleted")]
+    [TestCase(false, true, TestName = "StatelessRulesBeforeEip6780CreditRecreatesTheCollector")]
     [TestCase(true, true, TestName = "StatelessRulesEip6780CollectorReceivesCredit")]
-    public void Execute_CollectorSelfDestruct_PreservesForkAccountLifecycle(bool eip6780, bool staticRules)
+    public void Execute_CollectorSelfDestruct_CollectorReceivesTheCredit(bool eip6780, bool staticRules)
     {
         ConfigureFeeCollector(EezConstants.Eezl2Address, eip6780 ? Osaka.Instance : London.Instance, staticRules);
         DeployEezl2([(byte)Instruction.PUSH20, .. TestItem.AddressD.Bytes, (byte)Instruction.SELFDESTRUCT], 0);
         TransactionResult result = _processor.Execute(OrdinaryTransaction(3), new CallOutputTracer());
         Assert.That(result.TransactionExecuted, Is.True, "precondition: the collector contract executes SELFDESTRUCT");
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(_state.AccountExists(EezConstants.Eezl2Address), Is.EqualTo(eip6780), "fee credits do not undo deletion");
-        Assert.That(_state.GetBalance(EezConstants.Eezl2Address),
-            Is.EqualTo(eip6780 ? BaseFee * _block.Header.GasUsed : UInt256.Zero), "only a surviving account receives the credit");
+        Assert.That(_state.AccountExists(EezConstants.Eezl2Address), Is.True, "the fee credit leaves the collector in the state");
+        Assert.That(_state.GetBalance(EezConstants.Eezl2Address), Is.EqualTo(BaseFee * _block.Header.GasUsed), "the collector receives the credit");
     }
 
     [Test]
@@ -244,6 +236,8 @@ public class EezTransactionProcessorTests
         Mutation(static tx => tx.SenderAddress = TestItem.AddressA, "OtherSender"),
         Mutation(static tx => tx.To = TestItem.AddressB, "OtherTarget"),
         Mutation(static tx => tx.GasLimit = GasCostOf.Transaction, "OtherGasLimit"),
+        Mutation(static tx => tx.Nonce = 1, "NonZeroNonce"),
+        Mutation(static tx => tx.ExtensionData = null, "WithoutSourceHash"),
         Mutation(static tx => tx.GasPrice = BaseFee, "NonZeroGasPrice"),
         Mutation(static tx => tx.DecodedMaxFeePerGas = BaseFee, "NonZeroMaxFee"),
         Mutation(static tx => tx.AccessList = AccessList.Empty, "AccessList"),
@@ -258,15 +252,15 @@ public class EezTransactionProcessorTests
         IReleaseSpec spec = _specProvider.GetSpec(_block.Header);
         _state.CreateAccount(EezConstants.Eezl2Address, 0);
         _state.InsertCode(EezConstants.Eezl2Address, code, spec);
-        if (systemBalanceWei > 0) _state.CreateAccount(EezConstants.SystemAddress, systemBalanceWei);
+        if (systemBalanceWei > 0) _state.CreateAccount(Address.SystemUser, systemBalanceWei);
         _state.Commit(spec);
         _state.CommitTree(0);
     }
 
-    private Transaction SystemTransaction(ulong nonce, UInt256 value)
+    private Transaction SystemTransaction(UInt256 value)
     {
-        Transaction tx = SystemTransactions.Create(_specProvider.ChainId, nonce, value);
-        tx.Hash = tx.CalculateHash();
+        Transaction tx = SystemTransactions.Native(_specProvider.ChainId, value);
+        tx.Hash = Keccak.Compute(EezChainRules.Rollup0.TransactionDecoder.Encode(tx, RlpBehaviors.SkipTypedWrapping));
         return tx;
     }
 }

@@ -81,8 +81,6 @@ impl Candidate {
             "true".into(),
             "--Eez.SkipConsensusLayerCalls".into(),
             (!native).to_string(),
-            "--Eez.Rollup0NativeSystemTransactions".into(),
-            (!native).to_string(),
             "--Eez.FollowerEnabled".into(),
             "true".into(),
             "--Eez.L1RpcUrl".into(),

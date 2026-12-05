@@ -31,9 +31,8 @@ using StreamBlock = Nethermind.Eez.Prove.V2.Block;
 
 namespace Nethermind.Eez.Test;
 
-[TestFixture(StatelessFixtures.Window84, 79, 84, false)]
-[TestFixture("captured-devnet-window-468", 463, 468, true)]
-public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, bool live)
+[TestFixture(StatelessFixtures.Window84, 79, 84)]
+public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to)
 {
     private readonly string _fixture = fixture;
     private RecordedWindow _window = null!;
@@ -45,7 +44,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
     [SetUp]
     public void SetUp()
     {
-        _window = live ? AttesterTests.LiveWindow(_fixture) : AttesterTests.Window(_fixture);
+        _window = AttesterTests.Window(_fixture);
         SettlementBatch recorded = EezCalldata.DecodePostAndVerifyBatch(_window.Calldata.Span);
         _window.Calldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(recorded with { Proofs = [[]] }));
         BlockHeader parent = Rlp.Decode<BlockHeader>(_window.Blocks[0].Witness.Headers.Single().ToByteArray())!;
@@ -165,15 +164,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         Finalize finalization = Finalization();
         finalization.Settlement.PostingContext = null;
         using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, finalization);
-        if (live)
-        {
-            RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => _finalizer.Finalize(operation, CancellationToken.None)))!;
-            Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.FailedPrecondition), "a historical window with system transactions needs live L1 context");
-        }
-        else
-        {
-            Assert.That(Hex((await _finalizer.Finalize(operation, CancellationToken.None)).PublicInputsHash), Is.EqualTo(ExpectedHash()));
-        }
+        Assert.That(Hex((await _finalizer.Finalize(operation, CancellationToken.None)).PublicInputsHash), Is.EqualTo(ExpectedHash()));
     }
 
     [Test]
@@ -309,7 +300,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         return finalization;
     }
 
-    private JsonElement Oracle() => StatelessFixtures.ReadJson(_fixture, live ? "live-context-vector.json" : "oracle.json");
+    private JsonElement Oracle() => StatelessFixtures.ReadJson(_fixture, "oracle.json");
 
     private string ExpectedHash() => Oracle().GetProperty("public_inputs_hash").GetString()!;
 
@@ -329,9 +320,6 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         Settlement = new SettlementInput
         {
             AbiCalldata = _window.Calldata,
-            PostingContext = live
-                ? new L1PostingContext { ParentHash = _window.L1ParentHash, TargetTimestamp = Oracle().GetProperty("target_timestamp").GetUInt64() }
-                : null,
         },
     };
 

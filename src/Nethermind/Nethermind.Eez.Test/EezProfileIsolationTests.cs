@@ -69,7 +69,7 @@ public class EezProfileIsolationTests
     [Test]
     public void Native_profiles_keep_different_codecs_for_the_same_transaction_type()
     {
-        EezChainRules rollup0 = EezChainRules.Rollup0.WithRollup0NativeTransactions();
+        EezChainRules rollup0 = EezChainRules.Rollup0;
         EezChainRules rollupX = EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0), TestItem.AddressA);
         Transaction[] txs = [NativeTransaction(rollup0), NativeTransaction(rollupX)];
         EezChainRules[] rules = [rollup0, rollupX];
@@ -118,7 +118,7 @@ public class EezProfileIsolationTests
         public override string Id => "custom";
         protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) =>
             CreateRules(EezConstants.Eezl2Address, null, EezConstants.SystemTxType, [], null, callsConsensusContracts: true,
-                usesPositionGas: false, finalizesProtocolBalances: false, checkDisabledConsensusFields: false);
+                finalizesProtocolBalances: false, checkDisabledConsensusFields: false);
         protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
             ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
             (tx, header, uncles) => new EezBlockValidator(tx, header, uncles, specs, logs, rules);

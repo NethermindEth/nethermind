@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Int256;
 
@@ -15,10 +16,22 @@ internal static class SystemTransactions
         Type = EezConstants.SystemTxType,
         ChainId = chainId,
         Nonce = nonce,
-        To = EezConstants.Eezl2Address,
+        To = EezConstants.RollupXEezl2Address,
         Value = value,
         Data = data ?? Array.Empty<byte>(),
         SenderAddress = EezConstants.SystemAddress,
-        GasLimit = EezConstants.SystemTxGasLimit,
+        GasLimit = EezChainRules.RollupXSystemTxGasCap,
+    };
+
+    public static Transaction Native(ulong chainId, UInt256 value = default, byte[]? data = null, ulong gasLimit = 0, Hash256? source = null) => new()
+    {
+        Type = EezConstants.NativeSystemTxType,
+        ChainId = chainId,
+        To = EezConstants.Eezl2Address,
+        Value = value,
+        Data = data ?? Array.Empty<byte>(),
+        SenderAddress = Address.SystemUser,
+        GasLimit = gasLimit == 0 ? EezChainRules.RollupXSystemTxGasCap : gasLimit,
+        ExtensionData = source ?? Keccak.Compute("native source"),
     };
 }

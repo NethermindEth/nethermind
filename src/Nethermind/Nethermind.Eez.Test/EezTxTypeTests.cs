@@ -48,15 +48,15 @@ public partial class EezTxTypeTests
         Assert.That(_txValidator.IsWellFormed(tx, Osaka.Instance).AsBool(), Is.False, because);
     }
 
-    [TestCase(49_475, true, TestName = "IsWellFormed_CalldataFloorWithinBudget_IsAccepted")]
-    [TestCase(49_476, false, TestName = "IsWellFormed_CalldataFloorBeyondBudget_IsRejected")]
+    [TestCase(418_905, true, TestName = "IsWellFormed_CalldataFloorWithinBudget_IsAccepted")]
+    [TestCase(418_906, false, TestName = "IsWellFormed_CalldataFloorBeyondBudget_IsRejected")]
     public void IsWellFormed_SystemTransactionCalldata_IsBoundByTheEip7623FloorOfItsBudget(int nonZeroBytes, bool expectedValid)
     {
         byte[] data = new byte[nonZeroBytes];
         Array.Fill(data, (byte)0xff);
         Transaction tx = SystemTransactions.Create(ChainId, data: data);
         Assert.That(_txValidator.IsWellFormed(tx, Osaka.Instance).AsBool(), Is.EqualTo(expectedValid),
-            "the EIP-7623 calldata floor, not only the standard intrinsic cost, must fit the fixed 2M budget");
+            "the EIP-7623 calldata floor, not only the standard intrinsic cost, must fit the system transaction gas cap");
     }
 
     private static Transaction SystemTransaction() => SystemTransactions.Create(ChainId);
@@ -64,7 +64,7 @@ public partial class EezTxTypeTests
     [Test]
     public void CreateDecoder_ChoosesExactProfileType([Values] bool native)
     {
-        EezChainRules rules = native ? NativeTxRules() : EezChainRules.Rollup0;
+        EezChainRules rules = native ? NativeTxRules() : LegacyTxRules();
         Assert.That((EezTxType.CreateDecoder(rules).Type, EezTxType.CreateDecoder().Type),
             Is.EqualTo((native ? EezConstants.NativeSystemTxType : EezConstants.SystemTxType, EezConstants.SystemTxType)));
     }
@@ -115,7 +115,7 @@ public partial class EezTxTypeTests
     [Test]
     public void CreateTxValidator_UsesOnlySelectedWireProfile([Values] bool native)
     {
-        ITxValidator validator = EezStatelessExecutor.CreateTxValidator(ChainId, native ? NativeTxRules() : EezChainRules.Rollup0);
+        ITxValidator validator = EezStatelessExecutor.CreateTxValidator(ChainId, native ? NativeTxRules() : LegacyTxRules());
         Assert.That((validator.IsWellFormed(NativeEnvelope(), Osaka.Instance).AsBool(), validator.IsWellFormed(SystemTransaction(), Osaka.Instance).AsBool()),
             Is.EqualTo((native, !native)));
     }
@@ -127,8 +127,11 @@ public partial class EezTxTypeTests
         return validator;
     }
 
-    private static EezChainRules NativeTxRules() => EezChainRules.NativeRollupX(
-        new RollupXSchedule(2, 6, new RollupXL1Reference(1, 99, TestItem.KeccakA, 108, TestItem.KeccakB), 120), TestItem.AddressD);
+    private static readonly RollupXSchedule Schedule = new(2, 6, new RollupXL1Reference(1, 99, TestItem.KeccakA, 108, TestItem.KeccakB), 120);
+
+    private static EezChainRules NativeTxRules() => EezChainRules.NativeRollupX(Schedule, TestItem.AddressD);
+
+    private static EezChainRules LegacyTxRules() => EezChainRules.RollupX(Schedule);
 
     private static Transaction NativeEnvelope() => new()
     {

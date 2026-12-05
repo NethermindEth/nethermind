@@ -34,7 +34,7 @@ public partial class EezSystemTransactionForRpcTests
             ("hash", tx.Hash!.ToString(), "the hash is the keccak of the wire bytes"),
             ("chainId", "0x1", "the chain id is a body field"),
             ("nonce", "0x3", "the nonce is a body field"),
-            ("gas", "0x1e8480", "the implicit 2M budget is shown as the gas limit"),
+            ("gas", "0x1000000", "the RollupX system gas cap is shown as the gas limit"),
             ("gasPrice", "0x0", "system transactions pay no gas price"),
             ("from", EezConstants.SystemAddress.ToString(), "the fixed sender is exposed as from"),
             ("v", "0x0", "the missing signature is shown as a zero v"),

@@ -12,8 +12,8 @@ namespace Nethermind.Eez.Execution;
 /// <summary>
 /// Codec for <c>0x76 || rlp([chainId, nonce, to, value, input])</c>. The body carries no signature, sender, gas or
 /// fee fields; decoding supplies their protocol values so every node derives the same transaction and hash. The
-/// target names the execution manager, and with it the gas: rollup0's fixed budget, or RollupX's cap, which
-/// execution narrows to what the block has left. Whether the target belongs to the chain is checked at execution.
+/// target must be RollupX's execution manager, and the gas is RollupX's cap, which execution narrows to what the
+/// block has left.
 /// </summary>
 public sealed class EezSystemTxDecoder<T>(Func<T>? transactionFactory = null)
     : BaseTxDecoder(EezConstants.SystemTxType, transactionFactory is null ? (static () => new T()) : transactionFactory) where T : Transaction, new()
@@ -55,20 +55,11 @@ public sealed class EezSystemTxDecoder<T>(Func<T>? transactionFactory = null)
             transaction.ChainId = decoderContext.DecodeULong<TCanonicalChecks>();
             transaction.Nonce = decoderContext.DecodeULong<TCanonicalChecks>();
             decoderContext.DecodeAddressStructRefNonNull(out AddressStructRef to);
-            if (to == EezConstants.Eezl2Address)
-            {
-                transaction.To = EezConstants.Eezl2Address;
-                transaction.GasLimit = EezConstants.SystemTxGasLimit;
-            }
-            else if (to == EezConstants.RollupXEezl2Address)
-            {
-                transaction.To = EezConstants.RollupXEezl2Address;
-                transaction.GasLimit = EezChainRules.RollupXSystemTxGasCap;
-            }
-            else
-            {
-                throw new RlpReaderException($"EEZ system transaction must target {EezConstants.Eezl2Address} or {EezConstants.RollupXEezl2Address}.");
-            }
+            if (to != EezConstants.RollupXEezl2Address)
+                throw new RlpReaderException($"EEZ system transaction must target {EezConstants.RollupXEezl2Address}.");
+
+            transaction.To = EezConstants.RollupXEezl2Address;
+            transaction.GasLimit = EezChainRules.RollupXSystemTxGasCap;
 
             transaction.Value = decoderContext.DecodeUInt256<TCanonicalChecks>();
             transaction.Data = decoderContext.DecodeByteArrayMemory<TCanonicalChecks>(source, DataRlpLimit);

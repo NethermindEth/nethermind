@@ -83,7 +83,7 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
         _tree = tree;
         _logger = logManager.GetClassLogger<EezPeerNetwork>();
         Codec = new SequencerHeadCodec(specProvider.ChainId, new Address(config.RegistryAddress!), config.RollupId,
-            new Address(config.SequencerP2PSigner!), rules.TransactionDecoder, rules.SystemTransactionType);
+            new Address(config.SequencerP2PSigner!), rules.TransactionDecoder);
         _validator = new SequencerGossipValidator(Codec, Tracker, clock);
         _validator.HeadAccepted += OnHead;
         _services = new ServiceCollection()

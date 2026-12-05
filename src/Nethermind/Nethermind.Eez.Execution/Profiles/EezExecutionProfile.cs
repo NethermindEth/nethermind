@@ -48,9 +48,9 @@ public abstract class EezExecutionProfile
 
     /// <summary>Binds common execution policy values to this profile.</summary>
     protected EezChainRules CreateRules(Address eezl2Address, Address? feeCollector, TxType systemTransactionType,
-        Address[] protocolBalanceAccounts, ulong? baseFeeMaxChangeDenominator, bool callsConsensusContracts, bool usesPositionGas,
+        Address[] protocolBalanceAccounts, ulong? baseFeeMaxChangeDenominator, bool callsConsensusContracts,
         bool finalizesProtocolBalances, bool checkDisabledConsensusFields) =>
-        new(this, new(protocolBalanceAccounts, baseFeeMaxChangeDenominator, callsConsensusContracts, usesPositionGas,
+        new(this, new(protocolBalanceAccounts, baseFeeMaxChangeDenominator, callsConsensusContracts,
             finalizesProtocolBalances, checkDisabledConsensusFields), eezl2Address, feeCollector: feeCollector,
             systemTransactionType: systemTransactionType);
 
@@ -64,4 +64,4 @@ public abstract class EezExecutionProfile
 }
 
 internal readonly record struct EezExecutionPolicy(Address[] ProtocolBalanceAccounts, ulong? BaseFeeMaxChangeDenominator,
-    bool CallsConsensusContracts, bool UsesPositionGas, bool FinalizesProtocolBalances, bool CheckDisabledConsensusFields);
+    bool CallsConsensusContracts, bool FinalizesProtocolBalances, bool CheckDisabledConsensusFields);

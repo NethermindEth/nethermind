@@ -12,6 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
+using Nethermind.Eez.Execution;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -48,15 +49,12 @@ internal sealed class SequencerHeadCodec
     private readonly Address _sequencer;
     private readonly byte[] _topic;
     private readonly TxDecoder _transactions;
-    private readonly TxType _systemTransactionType;
 
-    internal SequencerHeadCodec(ulong chainId, Address registry, ulong rollupId, Address sequencer, TxDecoder transactions,
-        TxType systemTransactionType)
+    internal SequencerHeadCodec(ulong chainId, Address registry, ulong rollupId, Address sequencer, TxDecoder transactions)
     {
         _rollupId = rollupId;
         _sequencer = sequencer;
         _transactions = transactions;
-        _systemTransactionType = systemTransactionType;
         Topic = FormattableString.Invariant($"/eez/{chainId}/{rollupId}/heads/0");
         _topic = Encoding.ASCII.GetBytes(Topic);
 
@@ -220,7 +218,7 @@ internal sealed class SequencerHeadCodec
         outer.CheckEnd();
         foreach (Transaction transaction in block.Transactions)
         {
-            if (transaction.Type > TxType.SetCode && transaction.Type != _systemTransactionType) return false;
+            if (transaction.Type > TxType.SetCode && transaction.Type != EezConstants.NativeSystemTxType) return false;
         }
         RlpReader transactionList = new(transactions);
         RlpReader transactionReader = transactionList.EnterSequence(out int transactionLength);

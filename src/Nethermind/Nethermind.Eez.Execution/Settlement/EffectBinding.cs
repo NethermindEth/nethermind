@@ -10,21 +10,19 @@ namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
 /// Binds a batch's entries to the settling block: one leading anchor, then one inbound or outbound entry per effect
-/// transaction, each claiming the block that ends with that transaction. With effects the anchor claims the settling
-/// block's empty prefix, so every claim names a block at the settling height and a short settlement replaces a sibling
-/// rather than retreating. Without effects the anchor is the batch's only entry and the settling block holds no
-/// transactions.
+/// transaction, each claiming the block that ends with that transaction. The anchor claims the settling block's empty
+/// prefix, so every claim names a block at the settling height and a short settlement replaces a sibling rather than
+/// retreating. Without effects the anchor is the batch's only entry.
 /// </summary>
 public static class EffectBinding
 {
     /// <param name="updates">The state updates <see cref="RollupUpdateChain.Verify"/> returned for the batch.</param>
     /// <param name="checkpoints">
-    /// The settling block's checkpoints: its empty prefix when it has transactions, then one per effect transaction.
+    /// The settling block's checkpoints: its empty prefix, then one per effect transaction.
     /// </param>
     /// <param name="effectTransactions">The settling block's effect transactions, ascending.</param>
     public static BoundEffect[] Bind(PostBatch batch, RollupUpdate[] updates, ulong rollupId,
-        ReadOnlySpan<EezTransactionCheckpoint> checkpoints, ReadOnlySpan<int> effectTransactions, ReadOnlySpan<bool> systemTransactions,
-        bool nativeRollup0 = false)
+        ReadOnlySpan<EezTransactionCheckpoint> checkpoints, ReadOnlySpan<int> effectTransactions, ReadOnlySpan<bool> systemTransactions)
     {
         ExecutionEntry[] entries = batch.Entries;
         EntryShape leading = EntryShapes.Classify(entries[0], updates[0], rollupId);
@@ -51,11 +49,6 @@ public static class EffectBinding
         if (!updates[0].EtherDelta.IsZero)
         {
             throw new EezSettlementException($"The anchor moves {updates[0].EtherDelta} ether.");
-        }
-
-        if (claimed == 0 && !nativeRollup0)
-        {
-            return checkpoints.Length == 0 ? [] : throw new EezSettlementException("A batch without effects must settle a block without transactions.");
         }
 
         if (checkpoints.Length != claimed + 1) throw CheckpointCount(claimed + 1, checkpoints.Length);

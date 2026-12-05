@@ -11,7 +11,6 @@ public class EezConfig : IEezConfig
 {
     public bool Enabled { get; set; }
     public bool SkipConsensusLayerCalls { get; set; }
-    public bool Rollup0NativeSystemTransactions { get; set; }
     public bool FollowerEnabled { get; set; }
     public bool SnapBootstrapEnabled { get; set; }
     public bool PeerSyncEnabled { get; set; }
