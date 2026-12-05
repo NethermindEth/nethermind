@@ -409,6 +409,18 @@ public class NevmEngineTests
         Assert.That(result.Output, Is.EqualTo(expectHash ? Keccak.Compute(number.ToString()).BytesToArray() : new byte[32]));
     }
 
+    [Test]
+    public void Slotnum_returns_the_block_slot_number()
+    {
+        // SLOTNUM; PUSH0; MSTORE; PUSH1 32; PUSH0; RETURN
+        NevmEngine engine = Engine(DbWith(Hex("4b5f5260205ff3")), Amsterdam.Instance);
+        engine.Block = new NevmBlock { SlotNumber = 0x1234 };
+
+        ExecutionResult result = engine.Call(CallTo(Contract).Build());
+
+        Assert.That(new UInt256(result.Output, isBigEndian: true), Is.EqualTo((UInt256)0x1234));
+    }
+
     // With call data: SSTORE(0, 42); without: return SLOAD(0).
     // CALLDATASIZE; ISZERO; PUSH1 11; JUMPI; PUSH1 42; PUSH1 0; SSTORE; STOP;
     // JUMPDEST; PUSH1 0; SLOAD; PUSH1 0; MSTORE; PUSH1 32; PUSH1 0; RETURN

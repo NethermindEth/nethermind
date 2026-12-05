@@ -30,4 +30,7 @@ public sealed record NevmBlock
 
     /// <summary>The EIP-4844 base fee per blob gas in wei, returned by <c>BLOBBASEFEE</c> and charged to blob transactions; defaults to 1.</summary>
     public UInt256 BlobBaseFee { get; init; } = UInt256.One;
+
+    /// <summary>The beacon chain slot returned by <c>SLOTNUM</c> under EIP-7843; defaults to zero.</summary>
+    public ulong SlotNumber { get; init; }
 }

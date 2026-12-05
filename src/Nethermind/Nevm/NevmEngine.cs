@@ -111,6 +111,7 @@ public sealed class NevmEngine
                 MixHash = value.PrevRandao,
                 IsPostMerge = true,
                 StateRoot = Keccak.EmptyTreeHash,
+                SlotNumber = value.SlotNumber,
             };
             _context = BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(_header, _spec, value.PrevRandao.ValueHash256, value.BlobBaseFee);
             _blobBaseFee.BlobBaseFee = value.BlobBaseFee;
@@ -127,7 +128,12 @@ public sealed class NevmEngine
     public ExecutionResult Call(Transaction tx, ITxTracer? tracer = null) => Execute(tx, tracer, commit: false);
 
     /// <summary>Runs <paramref name="tx"/> and writes its state changes, including fees, to the state source.</summary>
-    /// <remarks>The transaction is validated as in a block: nonce, balance, fee caps and gas limits.</remarks>
+    /// <remarks>
+    /// The transaction is validated as the client's transaction processor does in a block: nonce, balance, fee caps
+    /// against the base fees and gas limit against the block's. The stateless checks a node runs before execution
+    /// are not repeated: signature and chain id, a priority fee above the fee cap, blob versioned hashes and count,
+    /// and the EIP-7825 transaction gas limit cap.
+    /// </remarks>
     /// <param name="tx">The transaction; its <see cref="Transaction.SenderAddress"/> must be set, and its signature is not checked.</param>
     /// <param name="tracer">An optional tracer that observes the execution.</param>
     public ExecutionResult Transact(Transaction tx, ITxTracer? tracer = null) => Execute(tx, tracer, commit: true);
