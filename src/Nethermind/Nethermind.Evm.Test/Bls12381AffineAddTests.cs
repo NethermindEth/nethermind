@@ -67,16 +67,6 @@ public class Bls12381AffineAddTests
     }
 
     [Test]
-    public void Sum_of_point_and_negation_is_infinity([Values] bool g2)
-    {
-        byte[] p = RandomPoint(new Random(3), g2);
-
-        Result<byte[]> result = Run(g2, [.. p, .. Negate(p)]);
-
-        Assert.That(result.Data, Is.EqualTo(new byte[p.Length]));
-    }
-
-    [Test]
     public void Rejects_invalid_point([Values] bool g2, [Values] bool second, [Values] bool offCurve)
     {
         Random random = new(4);

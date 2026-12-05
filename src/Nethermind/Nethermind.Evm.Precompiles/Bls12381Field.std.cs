@@ -233,7 +233,7 @@ internal struct Bls12381Fp : IBls12381Field<Bls12381Fp>
                 return false;
             }
 
-            eta = PrimeFieldInverse.Prime.DivSteps(eta, f[0], g[0], out PrimeFieldInverse.Transition t);
+            eta = PrimeFieldInverse.DivSteps(eta, f[0], g[0], out PrimeFieldInverse.Transition t);
             UpdateFg(ref f, ref g, t);
             UpdateDe(ref d, ref e, t);
         }
@@ -251,6 +251,7 @@ internal struct Bls12381Fp : IBls12381Field<Bls12381Fp>
     }
 
     /// <summary>Sets (f, g) to t·(f, g) / 2^62, which is exact.</summary>
+    /// <remarks>A seven-limb copy of <c>PrimeFieldInverse.Prime.UpdateFg</c>; keep the two in step.</remarks>
     private static void UpdateFg(ref Signed62 f, ref Signed62 g, in PrimeFieldInverse.Transition t)
     {
         Int128 cf = Math.BigMul(t.U, f[0]) + Math.BigMul(t.V, g[0]);
@@ -276,8 +277,11 @@ internal struct Bls12381Fp : IBls12381Field<Bls12381Fp>
     /// Sets (d, e) to t·(d, e) / 2^62 modulo p, adding the multiple of p that makes the division exact and keeps
     /// both in (-2p, p).
     /// </summary>
+    /// <remarks>A seven-limb copy of <c>PrimeFieldInverse.Prime.UpdateDe</c>; keep the two in step.</remarks>
     private static void UpdateDe(ref Signed62 d, ref Signed62 e, in PrimeFieldInverse.Transition t)
     {
+        // Adding p to a negative d or e first is what proves the (-2p, p) bound for every transition; without it
+        // the bound widens by p per batch.
         long sd = d[SignedLimbs - 1] >> 63;
         long se = e[SignedLimbs - 1] >> 63;
         long md = (t.U & sd) + (t.V & se);
