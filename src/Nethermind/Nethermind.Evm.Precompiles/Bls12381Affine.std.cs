@@ -186,7 +186,7 @@ internal static unsafe class Bls12381Affine
             if (batches == maxBatches)
                 return false;
 
-            eta = PrimeFieldInverse.Prime.DivSteps(eta, f[0], g[0], out PrimeFieldInverse.Transition t);
+            eta = PrimeFieldInverse.DivSteps(eta, f[0], g[0], out PrimeFieldInverse.Transition t);
             UpdateDe(d, e, t);
             UpdateFg(length, f, g, t);
 
