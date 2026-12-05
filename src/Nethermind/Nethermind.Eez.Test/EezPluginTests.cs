@@ -137,6 +137,17 @@ public class EezPluginTests
     public void EnsureRolesSupported_RollupXFollower_Starts() =>
         Assert.That(() => EezTestProfiles.ValidateRoles(NativeFollowerConfig(), RollupX), Throws.Nothing, "a configured native follower starts");
 
+    [TestCase(null, 10200UL, "requires a valid L1BeaconUrl", TestName = "EnsureRolesSupported_RollupXFollowerWithoutBeacon_RefusesToStart")]
+    [TestCase("http://beacon.test/", 1UL, "L1ChainId must be 10200", TestName = "EnsureRolesSupported_RollupXFollowerOnOtherL1_RefusesToStart")]
+    public void EnsureRolesSupported_RollupXFollowerSource_RefusesToStart(string? beacon, ulong l1ChainId, string message)
+    {
+        EezConfig config = NativeFollowerConfig();
+        config.L1BeaconUrl = beacon;
+        config.L1ChainId = l1ChainId;
+        Assert.That(() => EezTestProfiles.ValidateRoles(config, RollupX), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(message),
+            "a native follower reads its batches from blobs on the L1 the genesis is pinned to");
+    }
+
     private static EezConfig NativeFollowerConfig(bool peerSync = false, bool sequencer = false) => new()
     {
         FollowerEnabled = true,

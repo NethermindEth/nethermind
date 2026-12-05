@@ -93,15 +93,18 @@ public class NativeReplayTests
     }
 
     [Test]
-    public async Task Poll_CapturedNativeBatches_DerivesEveryDevnetBlockHash()
+    [CancelAfter(120_000)]
+    public async Task Poll_CapturedNativeBatches_DerivesEveryDevnetBlockHash(CancellationToken cancellationToken)
     {
         IBlockTree chain = _container.Resolve<IBlockTree>();
         Hash256[] expected = _replay.L2Hashes;
         Assert.That(chain.Genesis!.Hash, Is.EqualTo(expected[0]), "precondition: the genesis is the devnet's");
 
         EezFollower follower = _container.Resolve<EezFollower>();
-        await follower.Boot(CancellationToken.None);
-        while (await follower.Poll(CancellationToken.None) == FollowerProgress.Behind) { }
+        await follower.Boot(cancellationToken);
+        int polls = 0;
+        while (await follower.Poll(cancellationToken) == FollowerProgress.Behind)
+            Assert.That(++polls, Is.LessThan(expected.Length), "every poll behind the L1 head settles at least one L2 block");
 
         Hash256?[] derived = [.. Enumerable.Range(0, expected.Length).Select(n => chain.FindHeader((ulong)n, BlockTreeLookupOptions.RequireCanonical)?.Hash)];
         int firstMismatch = Array.FindIndex(derived, n => n is null);

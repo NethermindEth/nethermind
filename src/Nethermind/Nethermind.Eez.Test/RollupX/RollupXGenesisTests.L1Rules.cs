@@ -288,11 +288,11 @@ public partial class RollupXGenesisTests
         Assert.Throws<InvalidDataException>(() => NativeL1Rules.LoadEthereum(L1Bytes(document)));
     }
 
-    [TestCase("cancun", 30UL)]
-    [TestCase("prague", 30UL)]
-    [TestCase("osaka", 6UL)]
-    [TestCase("bpo1", 6UL)]
-    public void NativeNetwork_HistoricalBlobLimit_UsesConfiguredMaximaAndPerTransactionCaps(string selected, ulong expected)
+    [TestCase("cancun", 100UL, 30UL)]
+    [TestCase("prague", 200UL, 30UL)]
+    [TestCase("osaka", 300UL, 6UL)]
+    [TestCase("bpo1", 400UL, 6UL)]
+    public void NativeNetwork_HistoricalBlobLimit_UsesConfiguredMaximaAndPerTransactionCaps(string selected, ulong activation, ulong expected)
     {
         JsonObject document = L1Document();
         document["timestamp"] = "0x0";
@@ -310,6 +310,8 @@ public partial class RollupXGenesisTests
             Assert.That(rules.MaximumHistoricalBlobCount, Is.EqualTo(expected));
             Assert.That(rules.PostingBlobLimit(null, 1), Is.EqualTo(expected), "historical admission is independent of pre-Cancun anchor time");
             Assert.That(rules.PostingBlobLimit(99, 1), Is.Zero, "actual posting requires active blob rules");
+            Assert.That(rules.PostingBlobLimit(activation, 1), Is.EqualTo(expected),
+                "actual posting from Osaka caps the block maximum at the per-transaction blob limit");
         }
     }
 
