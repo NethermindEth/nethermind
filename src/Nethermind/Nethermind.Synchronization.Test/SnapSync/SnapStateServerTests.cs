@@ -494,6 +494,34 @@ public class SnapStateServerTests
     }
 
     [Test]
+    public void TestGetTrieNodes_MalformedCompactPaths_ReturnEmptyWithoutThrowing()
+    {
+        using ISnapServerContext context = CreateContext();
+        FillAccountWithDefaultStorage(context);
+
+        byte[] overlongPath = new byte[128];
+        byte[] leafTerminatorPath = [0x20];
+        byte[] accountPath = TestItem.Tree.AccountAddress0.BytesToArray();
+
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [leafTerminatorPath] },
+            new PathGroup { Group = [overlongPath] },
+            new PathGroup { Group = [accountPath, leafTerminatorPath, overlongPath] }
+        ]);
+
+        using IByteArrayList result = context.Server.GetTrieNodes(pathSet, context.RootHash, default)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(4));
+            for (int i = 0; i < result.Count; i++)
+            {
+                Assert.That(result[i].Length, Is.Zero);
+            }
+        }
+    }
+
+    [Test]
     public void TestNoState([Values] bool withLastNStateTracker)
     {
         ILastNStateRootTracker? lastNStateTracker = null;

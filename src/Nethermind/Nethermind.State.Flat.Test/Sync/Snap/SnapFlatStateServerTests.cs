@@ -124,6 +124,26 @@ public class SnapFlatStateServerTests
     }
 
     [Test]
+    public void GetTrieNodes_MalformedCompactPaths_ReturnEmptyWithoutThrowing()
+    {
+        byte[] leafTerminatorPath = [0x20];
+        byte[] overlongPath = new byte[128];
+        using RlpPathGroupList pathSet = PathGroup.EncodeToRlpPathGroupList([
+            new PathGroup { Group = [leafTerminatorPath] },
+            new PathGroup { Group = [overlongPath] }
+        ]);
+
+        using IByteArrayList result = _server.GetTrieNodes(pathSet, _rootHash, CancellationToken.None)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result[0].Length, Is.Zero);
+            Assert.That(result[1].Length, Is.Zero);
+        }
+    }
+
+    [Test]
     public void GetStorageRanges_ReturnsEmpty_WhenIndexedStateIsConcurrentlyRemoved()
     {
         _flatDbManager.GatherReadOnlySnapshotBundle(_stateId, Arg.Any<ReaderFlags>())

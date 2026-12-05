@@ -995,6 +995,10 @@ namespace Nethermind.Trie
                     }
 
                     int nib = remainingKey[0];
+                    if ((uint)nib >= 16 || (TracksPath && path.Length >= 64))
+                    {
+                        return default;
+                    }
                     if (TracksPath) path.AppendMut(nib);
                     TrieNode? child = node.GetChildWithChildPath(TrieStore, ref path, nib);
 
