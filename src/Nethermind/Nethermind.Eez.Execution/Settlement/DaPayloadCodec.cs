@@ -66,7 +66,11 @@ public static class DaPayloadCodec
     {
         reader.Expect(NativeStream.Initiate);
         ulong sourceRollupId = reader.UInt64("initiate chain id");
-        reader.Bytes("tx data", padded: true);
+        if (!reader.Bytes("tx data", padded: true).IsEmpty)
+        {
+            throw Invalid("the initiating tx data is not empty");
+        }
+
         reader.Expect(NativeStream.Call);
         ulong targetRollupId = reader.UInt64("to chain");
         Address sourceAddress = new(reader.Take("from address", Address.Size).ToArray());

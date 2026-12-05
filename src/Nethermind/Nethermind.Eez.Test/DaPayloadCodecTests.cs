@@ -16,7 +16,6 @@ namespace Nethermind.Eez.Test;
 public class DaPayloadCodecTests
 {
     private const ulong RollupId = 1;
-    private static readonly string[] OpenDivergences = ["non-empty-initiating-tx-data"];
     private const string PayloadVectors = UpstreamVectors.Rollup0 + "crates/eez-payload-codec/tests/fixtures";
     private static readonly Address Beneficiary = new("0x1111111111111111111111111111111111111111");
 
@@ -72,7 +71,7 @@ public class DaPayloadCodecTests
             Assert.That(decoded.Actions.Select(Describe), Is.EqualTo(actions.Select(Describe)), name);
             Assert.That(DaPayloadCodec.Encode(decoded.RollupId, Blocks(decoded.Span), actions), Is.EqualTo(container), name + ": the codec writes the upstream bytes");
         }
-        AssertRejected(vectors, static container => container, OpenDivergences);
+        AssertRejected(vectors, static container => container);
     }
 
     [Test]
@@ -189,7 +188,8 @@ public class DaPayloadCodecTests
             new(Stream([0x00, 0xff, 0xff, 0xff, 0xff, 0x07]), "remaining bytes can encode") { TestName = "ImplausibleBlockCount" },
             new(Stream([0x00, 0xff, 0xff, 0xff, 0xff, 0x0f]), "out of range") { TestName = "VarintBeyondInt" },
             new(Stream([0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0x07, 0x01, .. new byte[20], 0x01, 0x00]), "transaction count") { TestName = "ImplausibleTransactionCount" },
-            new(Set(valid, valid.Length - 4 - 1 - 4 - 1 - 8 - 32 - 20 - 20 - 8 - 1, 0x05), "expected message type 4") { TestName = "NoCallMessage" },
+            new(Set(valid, valid.Length - 1 - 2 - 1 - 5 - 8 - 32 - 20 - 20 - 8 - 1, 0x05), "expected message type 4") { TestName = "NoCallMessage" },
+            new(Set(valid, valid.Length - 1 - 2 - 1 - 5 - 8 - 32 - 20 - 20 - 8 - 1 - 1, 0x01), "initiating tx data is not empty") { TestName = "NonEmptyInitiatingTxData" },
             new(Stream([0x00, 0x01, 0x00, 0x01, .. new byte[20], 0x01, 0x00], [0x05]), "expected message type 3") { TestName = "UnknownActionMessage" },
             new(Set(valid, valid.Length - 1, 0x09), "expected message type 10") { TestName = "UnfinishedAction" },
             new(valid[..^1], "truncated") { TestName = "TruncatedAction" },
@@ -209,10 +209,9 @@ public class DaPayloadCodecTests
     private static byte[] Stream(byte[] span, byte[]? tail = null, byte[]? lengthPrefix = null) =>
         [DaPayloadCodec.StreamVersion, 0x02, .. BitConverter.GetBytes(RollupId), .. lengthPrefix ?? [(byte)span.Length], .. span, .. tail ?? []];
 
-    private static void AssertRejected(JsonElement vectors, Func<byte[], byte[]> container, string[]? divergences = null)
+    private static void AssertRejected(JsonElement vectors, Func<byte[], byte[]> container)
     {
-        JsonElement[] invalid = vectors.GetProperty("invalid").EnumerateArray()
-            .Where(v => divergences?.Contains(v.GetProperty("name").GetString()) != true).ToArray();
+        JsonElement[] invalid = vectors.GetProperty("invalid").EnumerateArray().ToArray();
         Assert.That(invalid, Is.Not.Empty, "the upstream file keeps its rejection vectors");
         using IDisposable scope = Assert.EnterMultipleScope();
         foreach (JsonElement vector in invalid)
