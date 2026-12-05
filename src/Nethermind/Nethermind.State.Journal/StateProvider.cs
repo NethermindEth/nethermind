@@ -793,6 +793,10 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     {
         Debug.Assert(TStateTracing.IsActive == (trace is not null));
 
+        // Walking newest first meets an account's head before its older changes, which commit with the head. Without
+        // state tracing, a short log marks each head's older changes as it meets the head, sparing a lookup per change.
+        bool markSuperseded = !TStateTracing.IsActive && changes.Length <= 64;
+        ulong superseded = 0;
         for (int i = changes.Length - 1; i >= 0; i--)
         {
             ref readonly Change change = ref changes[i];
@@ -803,8 +807,19 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
                 continue;
             }
 
-            // Walking newest first meets an account's head before its older changes, which commit with the head.
-            int head = TStateTracing.IsActive ? -1 : _intraTxCache[change.Address];
+            int head;
+            if (markSuperseded)
+            {
+                if ((superseded & (1UL << i)) != 0) continue;
+                for (int older = change.PrevIdx; older != -1; older = changes[older].PrevIdx) superseded |= 1UL << older;
+                head = i;
+                Debug.Assert(_intraTxCache[change.Address] == i);
+            }
+            else
+            {
+                head = TStateTracing.IsActive ? -1 : _intraTxCache[change.Address];
+            }
+
             Debug.Assert(head <= i || changes[head].Address == change.Address);
             bool alreadyCommitted = TStateTracing.IsActive
                 ? _committedThisRound.Contains(change.Address)
@@ -1091,7 +1106,8 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
         {
             return _cachedAccount;
         }
-        if (_intraTxCache.TryGetValue(address, out int head))
+        // Empty after every commit and reset, where a lookup would still hash the address.
+        if (_intraTxCache.Count != 0 && _intraTxCache.TryGetValue(address, out int head))
         {
             _cachedAddress = address;
             _cachedEpoch = _epoch;
