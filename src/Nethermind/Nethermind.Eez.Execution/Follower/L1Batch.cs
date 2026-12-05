@@ -18,6 +18,12 @@ public sealed record L1Batch(ulong BlockNumber, Hash256 BlockHash, Hash256 Trans
 {
     public ulong AnchorSelector { get; init; } = ulong.MaxValue;
 
+    /// <summary>
+    /// The block log index the logs of the call that posted the batch start at: its first scanned log. Zero for a direct
+    /// post, which owns its whole transaction.
+    /// </summary>
+    public ulong CallLogIndex { get; init; }
+
     /// <param name="daStream">The stream the batch publishes: its calldata under rollup0, its unpacked blobs under RollupX.</param>
     public static L1Batch Of(PostBatch batch, ReadOnlyMemory<byte> daStream, ulong rollupId, ulong blockNumber, Hash256 blockHash, Hash256 transactionHash,
         ulong transactionIndex)

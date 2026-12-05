@@ -38,7 +38,8 @@ public interface IL1BatchScanner
 }
 
 /// <summary>A committed <c>postAndVerifyBatch</c> call to the registry, with the blobs of the transaction it ran in.</summary>
-public readonly record struct L1PostCall(byte[] Input, Hash256[] BlobHashes);
+/// <param name="Logs">How many scanned registry logs its committed frames emitted.</param>
+public readonly record struct L1PostCall(byte[] Input, Hash256[] BlobHashes, int Logs);
 
 /// <summary>
 /// Finds batches by the registry's <c>BatchPosted</c> logs and settlements by our rollup's <c>L2ExecutionPerformed</c>
@@ -50,6 +51,12 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
 {
     public static readonly Hash256 BatchPostedTopic = Keccak.Compute("BatchPosted(bytes32,uint64[])");
     public static readonly Hash256 L2ExecutionPerformedTopic = Keccak.Compute("L2ExecutionPerformed(uint64,bytes32,uint256)");
+    public static readonly Hash256 ExecutionConsumedTopic = Keccak.Compute("ExecutionConsumed(bytes32,uint64,uint256)");
+    public static readonly Hash256 EntryExecutedTopic = Keccak.Compute("EntryExecuted(uint256,bytes32)");
+    public static readonly Hash256 L2TxSkippedTopic = Keccak.Compute("L2TxSkipped(uint256,bytes)");
+
+    /// <summary>The registry logs the upstream scan reads, which a traced transaction's calls must account for.</summary>
+    public static readonly Hash256[] ScannedTopics = [BatchPostedTopic, ExecutionConsumedTopic, L2ExecutionPerformedTopic, EntryExecutedTopic, L2TxSkippedTopic];
 
     private readonly ILogger _logger = logManager.GetClassLogger<L1BatchScanner>();
 
@@ -138,12 +145,13 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
             Hash256[] blobHashes = transaction.BlobVersionedHashes ?? [];
             if (IsPost(transaction.To, transaction.Input, registry))
             {
-                transactions.Add(new PostingTransaction(first, end, blobHashes, [new L1PostCall(transaction.Input, blobHashes)], end - first));
+                EnsureCallCount(1, end - first, 0, 0, logs[first]);
+                transactions.Add(new PostingTransaction(first, end, blobHashes, [new L1PostCall(transaction.Input, blobHashes, 0)], [0]));
             }
             else
             {
                 traced.Add(transactions.Count);
-                transactions.Add(new PostingTransaction(first, end, blobHashes, null, 0));
+                transactions.Add(new PostingTransaction(first, end, blobHashes, null, null));
             }
         }
 
@@ -151,25 +159,22 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         {
             if (_logger.IsInfo) _logger.Info($"tracing a block whose contract post lists our rollup: L1 block {block.Number} ({block.Hash}), {traced.Count} transactions.");
             EezL1CallFrame[] frames = await Trace(block, traced, transactions, token);
+            List<EezL1Log> scanned = await ScannedLogs(block, token);
             for (int i = 0; i < traced.Count; i++)
             {
-                PostingTransaction transaction = transactions[traced[i]];
-                EezL1Log log = logs[transaction.First];
-                L1PostCall[] calls = CallsInTransaction(frames[i], registry, transaction.BlobHashes, out int committed)
-                    ?? throw new EezFollowerException($"L1 block {log.BlockNumber} transaction {log.TransactionHash}: the trace nests a committed post.");
-                transactions[traced[i]] = transaction with { Calls = calls, Committed = committed };
+                transactions[traced[i]] = Label(transactions[traced[i]], frames[i], scanned, logs[transactions[traced[i]].First]);
             }
         }
 
         List<L1Batch> batches = [with(logs.Length)];
         foreach (PostingTransaction transaction in transactions)
         {
-            EnsureCallCount(transaction, logs[transaction.First]);
             for (int i = transaction.First; i < transaction.End; i++)
             {
                 if (Array.IndexOf(posted[i], rollupId) >= 0)
                 {
-                    batches.Add(Batch(transaction.Calls![i - transaction.First], posted[i], logs[i]));
+                    int call = i - transaction.First;
+                    batches.Add(Batch(transaction.Calls![call], posted[i], logs[i]) with { CallLogIndex = transaction.CallStarts![call] });
                 }
             }
         }
@@ -186,47 +191,55 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
 
     /// <summary>
     /// The committed <c>postAndVerifyBatch</c> calls to <paramref name="registry"/> in a traced transaction, in execution
-    /// order, each with the blobs of the transaction, since <c>BLOBHASH</c> reads them in every frame. Only a <c>CALL</c>
-    /// posts, and nothing under a failed frame commits.
+    /// order, each with the blobs of the transaction, since <c>BLOBHASH</c> reads them in every frame, and with the scanned
+    /// logs of its committed subtree. Only a <c>CALL</c> posts, and nothing under a failed frame commits.
     /// </summary>
-    /// <param name="committed">How many <c>BatchPosted</c> logs the committed frames emitted.</param>
+    /// <param name="committed">How many scanned registry logs the committed frames emitted.</param>
     /// <returns><see langword="null"/> when a committed post runs inside another, which the registry reverts.</returns>
     public static L1PostCall[]? CallsInTransaction(in EezL1CallFrame root, Address registry, Hash256[] blobHashes, out int committed)
     {
         List<L1PostCall> calls = [];
         committed = 0;
-        return Walk(root, registry, blobHashes, inside: false, calls, ref committed) ? [.. calls] : null;
+        return Walk(root, registry, blobHashes, inside: -1, calls, ref committed) ? [.. calls] : null;
     }
 
-    private static bool Walk(in EezL1CallFrame frame, Address registry, Hash256[] blobHashes, bool inside, List<L1PostCall> calls, ref int committed)
+    private static bool Walk(in EezL1CallFrame frame, Address registry, Hash256[] blobHashes, int inside, List<L1PostCall> calls, ref int committed)
     {
         if (frame.Error is not null || frame.RevertReason is not null)
         {
             return true;
         }
 
-        bool post = frame.Type == "CALL" && IsPost(frame.To, frame.Input ?? [], registry);
-        if (post && inside)
+        if (frame.Type == "CALL" && IsPost(frame.To, frame.Input ?? [], registry))
         {
-            return false;
+            if (inside >= 0)
+            {
+                return false;
+            }
+
+            inside = calls.Count;
+            calls.Add(new L1PostCall(frame.Input!, blobHashes, 0));
         }
 
-        if (post)
-        {
-            calls.Add(new L1PostCall(frame.Input!, blobHashes));
-        }
-
+        int scanned = 0;
         foreach (EezL1FrameLog log in frame.Logs ?? [])
         {
-            if (log.Address == registry && log.Topics is [{ } topic, ..] && topic == BatchPostedTopic)
+            if (log.Address == registry && log.Topics is [{ } topic, ..] && Array.IndexOf(ScannedTopics, topic) >= 0)
             {
-                committed++;
+                scanned++;
             }
+        }
+
+        committed += scanned;
+        if (inside >= 0)
+        {
+            Span<L1PostCall> span = CollectionsMarshal.AsSpan(calls);
+            span[inside] = span[inside] with { Logs = span[inside].Logs + scanned };
         }
 
         foreach (EezL1CallFrame call in frame.Calls ?? [])
         {
-            if (!Walk(call, registry, blobHashes, inside || post, calls, ref committed))
+            if (!Walk(call, registry, blobHashes, inside, calls, ref committed))
             {
                 return false;
             }
@@ -297,24 +310,88 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         return new L1SourceIncompleteException(block.Number, $"Trace of L1 block {block.Number} ({block.Hash}): {detail}");
     }
 
-    /// <summary>
-    /// The k-th committed call of a transaction made its k-th <c>BatchPosted</c>, so the trace and the logs must agree on
-    /// how many posts the transaction committed.
-    /// </summary>
-    /// <exception cref="EezFollowerException">They disagree, or a <c>BatchPosted</c> has no <c>CALL</c> of its own.</exception>
-    private static void EnsureCallCount(in PostingTransaction transaction, in EezL1Log log)
+    /// <summary>The scanned registry logs of <paramref name="block"/>, in log order.</summary>
+    /// <exception cref="L1SourceIncompleteException">The logs come from two forks of the block.</exception>
+    private async Task<List<EezL1Log>> ScannedLogs(L1SettlingBlock block, CancellationToken token)
     {
-        int made = transaction.Calls!.Length;
-        int posted = transaction.End - transaction.First;
-        string counts = $"{made} calls, {transaction.Committed} BatchPosted traced; {posted} BatchPosted logged";
-        if (transaction.Committed != posted || made > posted)
+        List<EezL1Log> scanned = [.. block.BatchLogs];
+        foreach (Hash256 topic in ScannedTopics)
         {
-            throw new EezFollowerException($"Transaction {log.TransactionHash} in L1 block {log.BlockNumber}: {counts}.");
+            if (topic == BatchPostedTopic)
+            {
+                continue;
+            }
+
+            foreach (EezL1Log log in await l1.GetAllLogs(registry, topic, null, block.Number, block.Number, token))
+            {
+                EnsureOnFork(log, block.Hash);
+                scanned.Add(log);
+            }
+        }
+
+        scanned.Sort(Compare);
+        return scanned;
+    }
+
+    /// <summary>
+    /// Reads the committed calls of a traced transaction and where each starts: the k-th call made the k-th
+    /// <c>BatchPosted</c>, and its scanned logs are contiguous and end with it.
+    /// </summary>
+    /// <exception cref="EezFollowerException">The trace and the logs disagree on the transaction's posts or logs.</exception>
+    private PostingTransaction Label(in PostingTransaction transaction, in EezL1CallFrame frame, List<EezL1Log> scanned, in EezL1Log head)
+    {
+        L1PostCall[] calls = CallsInTransaction(frame, registry, transaction.BlobHashes, out int committed)
+            ?? throw new EezFollowerException($"L1 block {head.BlockNumber} transaction {head.TransactionHash}: the trace nests a committed post.");
+        ReadOnlySpan<EezL1Log> logs = CollectionsMarshal.AsSpan(scanned);
+        int first = 0;
+        while (logs[first].TransactionIndex != head.TransactionIndex)
+        {
+            first++;
+        }
+
+        int end = first;
+        while (end < logs.Length && logs[end].TransactionIndex == head.TransactionIndex)
+        {
+            end++;
+        }
+
+        logs = logs[first..end];
+        EnsureCallCount(calls.Length, transaction.End - transaction.First, committed, logs.Length, head);
+        ulong[] starts = new ulong[calls.Length];
+        int floor = 0;
+        for (int last = 0, k = 0; last < logs.Length; last++)
+        {
+            if (logs[last].Topics[0] != BatchPostedTopic)
+            {
+                continue;
+            }
+
+            int start = last + 1 - calls[k].Logs;
+            if (start < floor || start > last)
+            {
+                throw new EezFollowerException($"Transaction {head.TransactionHash} in L1 block {head.BlockNumber}: call {k} claims {calls[k].Logs} logs.");
+            }
+
+            starts[k++] = logs[start].LogIndex;
+            floor = last + 1;
+        }
+
+        return transaction with { Calls = calls, CallStarts = starts };
+    }
+
+    /// <summary>The trace and the logs must agree on a transaction's scanned logs, and every committed call posted.</summary>
+    /// <exception cref="EezFollowerException">They disagree, or a <c>BatchPosted</c> has no <c>CALL</c> of its own.</exception>
+    private static void EnsureCallCount(int made, int posted, int committed, int scanned, in EezL1Log head)
+    {
+        string counts = $"{made} calls, {committed} logs traced; {posted} BatchPosted, {scanned} logs";
+        if (committed != scanned || made > posted)
+        {
+            throw new EezFollowerException($"Transaction {head.TransactionHash} in L1 block {head.BlockNumber}: {counts}.");
         }
 
         if (made < posted)
         {
-            throw new EezFollowerException($"Unsupported batch post in transaction {log.TransactionHash} of L1 block {log.BlockNumber}, posted without a CALL of its own " +
+            throw new EezFollowerException($"Unsupported batch post in transaction {head.TransactionHash} of L1 block {head.BlockNumber}, posted without a CALL of its own " +
                 $"(by DELEGATECALL or upgradeToAndCall): {counts}.");
         }
     }
@@ -339,8 +416,8 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
 
     /// <summary>A transaction whose <c>BatchPosted</c> logs, <paramref name="First"/> to <paramref name="End"/> of its block, list our rollup.</summary>
     /// <param name="Calls">Its committed posts, in execution order; <see langword="null"/> until the block is traced.</param>
-    /// <param name="Committed">How many <c>BatchPosted</c> logs its committed calls emitted.</param>
-    private readonly record struct PostingTransaction(int First, int End, Hash256[] BlobHashes, L1PostCall[]? Calls, int Committed);
+    /// <param name="CallStarts">The block log index each call's logs start at; 0 for a direct post, which owns its whole transaction.</param>
+    private readonly record struct PostingTransaction(int First, int End, Hash256[] BlobHashes, L1PostCall[]? Calls, ulong[]? CallStarts);
 
     /// <summary>The rollups a <c>BatchPosted</c> log lists.</summary>
     /// <exception cref="EezFollowerException">The log data does not decode.</exception>

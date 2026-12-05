@@ -22,7 +22,7 @@ internal static class RollupXSettlementAttribution
         IReadOnlyList<L1Batch> batches, IReadOnlyList<ClaimedChain> claims, IReadOnlyList<SettledRoot> roots)
     {
         L1Settlement[] settlements = AttributeWindows(batches, claims, roots);
-        ulong[] windowEnds = new ulong[batches.Count];
+        (ulong Transaction, ulong Log)[] windowEnds = new (ulong Transaction, ulong Log)[batches.Count];
         for (int i = 0; i < batches.Count; i++) windowEnds[i] = SettlementAttribution.WindowEnd(batches, batches[i]);
         foreach (SettledRoot root in roots)
         {
@@ -30,8 +30,7 @@ internal static class RollupXSettlementAttribution
             for (int i = 0; i < batches.Count; i++)
             {
                 L1Batch batch = batches[i];
-                if (!settlements[i].IsEmpty && root.BlockHash == batch.BlockHash &&
-                    root.TransactionIndex >= batch.TransactionIndex && root.TransactionIndex < windowEnds[i])
+                if (!settlements[i].IsEmpty && SettlementAttribution.InWindow(batch, windowEnds[i], root))
                 {
                     covered = true;
                     break;
@@ -51,11 +50,11 @@ internal static class RollupXSettlementAttribution
         for (int i = 0; i < batches.Count; i++)
         {
             L1Batch batch = batches[i];
-            ulong end = SettlementAttribution.WindowEnd(batches, batch);
+            (ulong Transaction, ulong Log) end = SettlementAttribution.WindowEnd(batches, batch);
             List<ValueHash256> observed = [];
             foreach (SettledRoot root in roots)
             {
-                if (root.TransactionIndex >= batch.TransactionIndex && root.TransactionIndex < end && root.BlockHash == batch.BlockHash)
+                if (SettlementAttribution.InWindow(batch, end, root))
                     observed.Add(root.Root);
             }
             settlements[i] = CarrierAttribution.Attribute(claims[i], observed);

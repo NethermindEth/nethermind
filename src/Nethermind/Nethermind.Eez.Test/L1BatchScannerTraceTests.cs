@@ -43,6 +43,7 @@ public class L1BatchScannerTraceTests
     {
         _l1 = Substitute.For<IEezL1Api>();
         _trace = Substitute.For<IEezL1TraceApi>();
+        _l1.GetLogs(Registry, Arg.Any<Hash256>(), Arg.Any<Hash256?>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<EezL1Log>());
         _trace.GetBlockByHash(BlockHash, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = BlockNumber, Hash = BlockHash });
         _batch = StatelessFixtures.ReadPostBatch("captured-devnet-window-468");
         _forged = EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostAndVerifyBatch(_batch) with { Entries = [] });
@@ -54,9 +55,9 @@ public class L1BatchScannerTraceTests
     {
         ValueHash256[] claimed = ClaimedChain(_batch);
         Transaction(TransactionIndex, Post, [0xde, 0xad], toRegistry ? Registry : Wrapper);
-        Logs(BatchPosted(TransactionIndex, Post));
+        Logs(BatchPosted(TransactionIndex, Post, (ulong)claimed.Length));
         Roots(claimed.Select(static (root, i) => Settled(TransactionIndex, Post, (ulong)i, root)).ToArray());
-        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_batch)])));
+        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_batch, claimed.Length)])));
 
         ScannedBatch[] scanned = await ScanOnly();
 
@@ -72,9 +73,9 @@ public class L1BatchScannerTraceTests
     public async Task Scan_ForgedOuterCalldata_IsIgnoredForTheInnerCall()
     {
         Transaction(TransactionIndex, Post, _forged, Wrapper);
-        Logs(BatchPosted(TransactionIndex, Post));
+        Logs(BatchPosted(TransactionIndex, Post, 1));
         Roots(Settled(TransactionIndex, Post, 0, ClaimedChain(_batch)[0]));
-        Traces(Traced(Post, Call(Wrapper, _forged, [PostFrame(_batch)])));
+        Traces(Traced(Post, Call(Wrapper, _forged, [PostFrame(_batch, 1)])));
 
         ScannedBatch[] scanned = await ScanOnly();
 
@@ -86,10 +87,10 @@ public class L1BatchScannerTraceTests
     public async Task Scan_RevertedInnerPost_IsExcluded()
     {
         Transaction(TransactionIndex, Post, [0xde, 0xad], Wrapper);
-        Logs(BatchPosted(TransactionIndex, Post));
+        Logs(BatchPosted(TransactionIndex, Post, 1));
         Roots(Settled(TransactionIndex, Post, 0, ClaimedChain(_batch)[0]));
-        EezL1CallFrame reverted = Call(Wrapper, [], [PostFrame(_forged)]) with { Error = "execution reverted" };
-        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [reverted, PostFrame(_forged) with { RevertReason = "stale anchor" }, PostFrame(_batch)])));
+        EezL1CallFrame reverted = Call(Wrapper, [], [PostFrame(_forged, 1)]) with { Error = "execution reverted" };
+        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [reverted, PostFrame(_forged, 1) with { RevertReason = "stale anchor" }, PostFrame(_batch, 1)])));
 
         ScannedBatch[] scanned = await ScanOnly();
 
@@ -103,9 +104,9 @@ public class L1BatchScannerTraceTests
         Transaction(TransactionIndex, Post, [0xde, 0xad], Wrapper);
         Transaction(TransactionIndex + 1, foreign, [0xde, 0xad], Wrapper);
         Transaction(TransactionIndex + 2, SecondPost, [0xbe, 0xef], Wrapper);
-        Logs(BatchPosted(TransactionIndex, Post), BatchPosted(TransactionIndex + 1, foreign, 0, 2), BatchPosted(TransactionIndex + 2, SecondPost));
+        Logs(BatchPosted(TransactionIndex, Post, 1), BatchPosted(TransactionIndex + 1, foreign, 2, 2), BatchPosted(TransactionIndex + 2, SecondPost, 3));
         Roots(Settled(TransactionIndex, Post, 0, ClaimedChain(_batch)[0]));
-        Traces(Traced(SecondPost, Call(Wrapper, [0xbe, 0xef], [PostFrame(_batch)])), Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_forged)])));
+        Traces(Traced(SecondPost, Call(Wrapper, [0xbe, 0xef], [PostFrame(_batch)])), Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_forged, 1)])));
 
         ScannedBatch[] scanned = await ScanOnly();
 
@@ -175,8 +176,10 @@ public class L1BatchScannerTraceTests
             .SetName("Scan_MoreCommittedPostsThanBatchPostedLogs_Halts");
         yield return new TestCaseData((object)new[] { PostFrame([0xe4, 0xa4, 0x80, 0xe4]) with { Error = "execution reverted" } })
             .SetName("Scan_BatchPostedLogWithoutACommittedPost_Halts");
-        yield return new TestCaseData((object)new[] { new EezL1CallFrame { Type = "DELEGATECALL", To = Registry, Input = [0xe4, 0xa4, 0x80, 0xe4], Logs = PostFrame([]).Logs } })
+        yield return new TestCaseData((object)new[] { new EezL1CallFrame { Type = "DELEGATECALL", To = Registry, Input = [0xe4, 0xa4, 0x80, 0xe4], Logs = PostFrame([], 1).Logs } })
             .SetName("Scan_BatchPostedByDelegateCall_Halts");
+        yield return new TestCaseData((object)new[] { PostFrame(StatelessFixtures.ReadPostBatch("captured-devnet-window-468")) })
+            .SetName("Scan_TracedLogCountOffFromGetLogs_Halts");
         yield return new TestCaseData((object)new[] { PostFrame([0xe4, 0xa4, 0x80, 0xe4]) with { Calls = [PostFrame([0xe4, 0xa4, 0x80, 0xe4]) with { Logs = [] }] } })
             .SetName("Scan_NestedCommittedPost_Halts");
     }
@@ -188,6 +191,58 @@ public class L1BatchScannerTraceTests
         Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], calls)));
 
         await Assert.ThrowsAsync<EezFollowerException>(ScanOnly, "the k-th committed CALL makes the k-th BatchPosted of its transaction");
+    }
+
+    [Test]
+    public async Task Scan_EntryLogTheTraceDoesNotCommit_Halts()
+    {
+        ContractPost();
+        EezL1Log executed = Settled(TransactionIndex, Post, 2, Keccak.Compute("rolling hash")) with { Topics = [L1BatchScanner.EntryExecutedTopic, Keccak.Zero] };
+        _l1.GetLogs(Registry, L1BatchScanner.EntryExecutedTopic, null, BlockNumber, BlockNumber, Arg.Any<CancellationToken>()).Returns(new[] { executed });
+        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_batch, 1)])));
+
+        await Assert.ThrowsAsync<EezFollowerException>(ScanOnly, "the trace and eth_getLogs must agree on every scanned log of the transaction");
+    }
+
+    [Test]
+    public async Task Scan_CallClaimingLogsAfterItsPost_Halts()
+    {
+        Transaction(TransactionIndex, Post, [0xde, 0xad], Wrapper);
+        Logs(BatchPosted(TransactionIndex, Post, 0));
+        Roots(Settled(TransactionIndex, Post, 1, Keccak.Compute("root")));
+        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_batch, 1)])));
+
+        await Assert.ThrowsAsync<EezFollowerException>(ScanOnly, "a call's logs end at its own BatchPosted");
+    }
+
+    /// <summary>
+    /// One contract transaction posts two batches for us, each applying its own steps before its <c>BatchPosted</c>:
+    /// each batch is credited only with the roots its own call emitted.
+    /// </summary>
+    [Test]
+    public async Task Scan_TwoContractPostsInOneTransaction_SettleTheirOwnRoots()
+    {
+        PostBatch recorded = EezCalldata.DecodePostAndVerifyBatch(_batch);
+        byte[] first = EezCalldata.EncodePostAndVerifyBatch(recorded with { Entries = recorded.Entries[..2] });
+        byte[] second = EezCalldata.EncodePostAndVerifyBatch(recorded with { Entries = recorded.Entries[2..] });
+        ValueHash256[] firstChain = ClaimedChain(first);
+        ValueHash256[] secondChain = ClaimedChain(second);
+        Transaction(TransactionIndex, Post, [0xde, 0xad], Wrapper);
+        ulong second0 = (ulong)firstChain.Length + 1;
+        Logs(BatchPosted(TransactionIndex, Post, (ulong)firstChain.Length), BatchPosted(TransactionIndex, Post, second0 + (ulong)secondChain.Length));
+        Roots([.. firstChain.Select(static (root, i) => Settled(TransactionIndex, Post, (ulong)i, root)),
+            .. secondChain.Select((root, i) => Settled(TransactionIndex, Post, second0 + (ulong)i, root))]);
+        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(first, firstChain.Length), PostFrame(second, secondChain.Length)])));
+
+        ScannedBatch[] scanned = await ScanOnly();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstChain, Is.Not.Empty.And.Not.EquivalentTo(secondChain), "precondition: each batch claims steps of its own");
+            Assert.That(scanned.Select(static s => s.Settlement.FinalState), Is.EqualTo(new[] { firstChain[^1], secondChain[^1] }),
+                "each batch settles the steps its own call ran");
+            Assert.That(scanned.Select(static s => s.Settlement.Length), Is.EqualTo(new[] { firstChain.Length, secondChain.Length }), "no batch takes the other's roots");
+        }
     }
 
     [Test]
@@ -209,7 +264,7 @@ public class L1BatchScannerTraceTests
     private void ContractPost()
     {
         Transaction(TransactionIndex, Post, [0xde, 0xad], Wrapper);
-        Logs(BatchPosted(TransactionIndex, Post));
+        Logs(BatchPosted(TransactionIndex, Post, 1));
         Roots(Settled(TransactionIndex, Post, 0, Keccak.Compute("root")));
     }
 
@@ -237,12 +292,17 @@ public class L1BatchScannerTraceTests
 
     private static EezL1CallFrame Call(Address to, byte[] input, EezL1CallFrame[] calls) => new() { Type = "CALL", To = to, Input = input, Calls = calls };
 
-    private static EezL1CallFrame PostFrame(byte[] input) => new()
+    /// <summary>A committed post that applies <paramref name="roots"/> steps, then emits its <c>BatchPosted</c>.</summary>
+    private static EezL1CallFrame PostFrame(byte[] input, int roots = 0) => new()
     {
         Type = "CALL",
         To = Registry,
         Input = input,
-        Logs = [new EezL1FrameLog { Address = Registry, Topics = [L1BatchScanner.BatchPostedTopic, Keccak.Zero] }],
+        Logs =
+        [
+            .. Enumerable.Repeat(new EezL1FrameLog { Address = Registry, Topics = [L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId)] }, roots),
+            new EezL1FrameLog { Address = Registry, Topics = [L1BatchScanner.BatchPostedTopic, Keccak.Zero] },
+        ],
     };
 
     private static ValueHash256[] ClaimedChain(byte[] calldata) =>
