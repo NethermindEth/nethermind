@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Core.Collections;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Tracing;
@@ -17,10 +18,43 @@ public partial struct EvmPooledMemory
     // here up are LOH-sized).
     private const int MaxNewAllocLength = 1 << 16;
     private const int MaxSharedArrayLength = 1 << 20;
-    // Buffers above this limit are allocated directly and are never returned to a pool.
+    // Buffers above this limit (up to MaxHugePooledArrayLength) live in the huge-buffer slots below.
     private const int MaxLargePooledArrayLength = 1 << 22;
+    // Buffers above this limit are allocated directly and are never returned to a pool. A 16 MiB buffer holds the memory
+    // of a transaction of over 500M gas; without a pool, each frame that grew past 4 MiB allocated its buffer fresh,
+    // which the GC zeroes and the kernel faults in page by page, and freed it to the large object heap.
+    private const int MaxHugePooledArrayLength = 1 << 24;
     private static readonly System.Buffers.ArrayPool<byte> _largeArrayPool =
         System.Buffers.ArrayPool<byte>.Create(maxArrayLength: MaxLargePooledArrayLength, maxArraysPerBucket: 16);
+    // Two slots per size, 8 MiB (0, 1) and 16 MiB (2, 3), shared by all threads: at most 48 MiB retained process-wide.
+    // Slots are taken and filled with interlocked exchanges, so a rent can find out without allocating that none is free.
+    private const int HugeSlotsPerSize = 2;
+    private static readonly byte[]?[] _hugeSlots = new byte[2 * HugeSlotsPerSize][];
+
+    private static int HugeSlotBase(int length) => length > MaxHugePooledArrayLength / 2 ? HugeSlotsPerSize : 0;
+
+    /// <summary>Takes a free huge buffer of exactly <paramref name="length"/> (8 or 16 MiB), or returns null without allocating.</summary>
+    private static byte[]? TryTakeHuge(int length)
+    {
+        int start = HugeSlotBase(length);
+        for (int i = start; i < start + HugeSlotsPerSize; i++)
+        {
+            if (Volatile.Read(ref _hugeSlots[i]) is not null && Interlocked.Exchange(ref _hugeSlots[i], null) is { } array)
+                return array;
+        }
+
+        return null;
+    }
+
+    private static void PutHuge(byte[] array)
+    {
+        int start = HugeSlotBase(array.Length);
+        for (int i = start; i < start + HugeSlotsPerSize; i++)
+        {
+            if (Interlocked.CompareExchange(ref _hugeSlots[i], array, null) is null)
+                return;
+        }
+    }
 
     private static readonly TraceMemory EmptyTraceMemory = new(0, default);
 
@@ -52,11 +86,50 @@ public partial struct EvmPooledMemory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
 
+    /// <summary>
+    /// The power-of-two size (8 or 16 MiB) of the memory the last frame on this thread that outgrew the thread cache
+    /// actually used, or 0 when that frame used 4 MiB or less; cleared when a rent takes it.
+    /// </summary>
+    [ThreadStatic] private static int _hugeFrameSizeHint;
+
+    static partial void OnFrameReleased(ulong size)
+    {
+        // Frames that fit the thread cache leave the hint alone, so the small nested frames of a transaction do not
+        // erase what its large top frame used; any larger frame replaces it, so the hint decays as soon as such a
+        // frame ends below 4 MiB.
+        if (size <= MaxThreadCachedArrayLength) return;
+        _hugeFrameSizeHint = size > MaxLargePooledArrayLength && size <= MaxHugePooledArrayLength
+            ? ArrayPoolUtilities.GetPowerOfTwoCapacity((int)size)
+            : 0;
+    }
+
     private static byte[] RentLarge(int minLength, out ulong initializedSize)
     {
+        // Memory that outgrows the thread cache tends to keep growing, and each doubling on the way copies all of it.
+        // When the last such frame on this thread used more than 4 MiB, a frame that outgrows the cache takes a free
+        // pooled buffer of that size at once, so a run of similar transactions grows each frame's memory once rather
+        // than through every power of two up to it. The hint never allocates: with no free buffer, growth is as usual.
+        int hint = _hugeFrameSizeHint;
+        if (hint >= minLength && minLength > MaxThreadCachedArrayLength)
+        {
+            _hugeFrameSizeHint = 0;
+            if (TryTakeHuge(hint) is { } hinted)
+            {
+                initializedSize = 0;
+                return hinted;
+            }
+        }
+
         if (minLength > MaxLargePooledArrayLength)
         {
-            byte[] fresh = new byte[ArrayPoolUtilities.GetPowerOfTwoCapacity(minLength)];
+            int length = ArrayPoolUtilities.GetPowerOfTwoCapacity(minLength);
+            if (length <= MaxHugePooledArrayLength && TryTakeHuge(length) is { } pooled)
+            {
+                initializedSize = 0;
+                return pooled;
+            }
+
+            byte[] fresh = new byte[length];
             initializedSize = (ulong)fresh.Length;
             return fresh;
         }
@@ -69,12 +142,15 @@ public partial struct EvmPooledMemory
 
     private static void ReturnLarge(byte[] array)
     {
-        if (array.Length > MaxLargePooledArrayLength)
+        if (array.Length > MaxHugePooledArrayLength)
         {
             return;
         }
 
-        if (array.Length > MaxSharedArrayLength)
+        // Arrays above MaxLargePooledArrayLength come only from RentLarge, which sizes them to a power of two.
+        if (array.Length > MaxLargePooledArrayLength)
+            PutHuge(array);
+        else if (array.Length > MaxSharedArrayLength)
             _largeArrayPool.Return(array);
         else
             SafeArrayPool<byte>.Shared.Return(array);

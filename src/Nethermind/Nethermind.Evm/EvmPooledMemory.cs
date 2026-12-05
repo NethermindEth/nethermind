@@ -38,6 +38,9 @@ public partial struct EvmPooledMemory
     /// </remarks>
     internal static partial bool IsSwizzled { get; }
 
+    /// <summary>Called when a frame's memory, which grew to <paramref name="size"/> bytes, has returned its buffer.</summary>
+    static partial void OnFrameReleased(ulong size);
+
     internal EvmPooledMemory(EvmFrameMemory inlineMemoryManager, bool isFresh = false)
     {
         _initializedSize = isFresh ? (ulong)InlineCapacity : 0;
@@ -876,6 +879,7 @@ public partial struct EvmPooledMemory
         {
             _memory = null;
             Return(memory);
+            OnFrameReleased(Size);
         }
 
         _inlineMemoryManager?.SetBackingArray(null);
