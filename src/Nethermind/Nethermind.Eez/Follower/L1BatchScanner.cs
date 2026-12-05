@@ -311,7 +311,8 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     }
 
     /// <summary>The scanned registry logs of <paramref name="block"/>, in log order.</summary>
-    /// <exception cref="L1SourceIncompleteException">The logs come from two forks of the block.</exception>
+    /// <remarks>The logs are read by block number, so the block is read again after them to know they are of its fork.</remarks>
+    /// <exception cref="L1SourceIncompleteException">The logs come from two forks of the block, or L1 reorganized it during the reads.</exception>
     private async Task<List<EezL1Log>> ScannedLogs(L1SettlingBlock block, CancellationToken token)
     {
         List<EezL1Log> scanned = [.. block.BatchLogs];
@@ -327,6 +328,11 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
                 EnsureOnFork(log, block.Hash);
                 scanned.Add(log);
             }
+        }
+
+        if (await l1.GetBlockByNumber(block.Number, token) is not { } canonical || canonical.Hash != block.Hash)
+        {
+            throw new L1SourceIncompleteException(block.Number, $"L1 reorganized block {block.Number} while its logs were read.");
         }
 
         scanned.Sort(Compare);

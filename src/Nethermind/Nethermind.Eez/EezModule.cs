@@ -33,7 +33,7 @@ namespace Nethermind.Eez;
 public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule profile) : Module
 {
     internal const string L1RpcClientKey = "Eez.L1";
-    private const string L1TraceRpcClientKey = "Eez.L1Trace";
+    internal const string L1TraceRpcClientKey = "Eez.L1Trace";
     internal const string SequencerRpcClientKey = "Eez.Sequencer";
 
     protected override void Load(ContainerBuilder builder)

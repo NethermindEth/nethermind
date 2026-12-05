@@ -45,6 +45,7 @@ public class L1BatchScannerTraceTests
         _trace = Substitute.For<IEezL1TraceApi>();
         _l1.GetLogs(Registry, Arg.Any<Hash256>(), Arg.Any<Hash256?>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<EezL1Log>());
         _trace.GetBlockByHash(BlockHash, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = BlockNumber, Hash = BlockHash });
+        _l1.GetBlockByNumber(BlockNumber, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = BlockNumber, Hash = BlockHash });
         _batch = StatelessFixtures.ReadPostBatch("captured-devnet-window-468");
         _forged = EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostAndVerifyBatch(_batch) with { Entries = [] });
     }
@@ -158,6 +159,7 @@ public class L1BatchScannerTraceTests
             .SetName("Scan_TraceThatIsNotACallTracerFrame_Retries");
         yield return new TestCaseData(new EezL1Block(), new RpcAnswer<EezL1TransactionTrace[]>([new EezL1TransactionTrace { TxHash = SecondPost, Error = "execution timeout" }], null, null))
             .SetName("Scan_TraceWithoutOurPost_Retries");
+        yield return new TestCaseData(new EezL1Block(), new RpcAnswer<EezL1TransactionTrace[]>(null, null, null)).SetName("Scan_TraceWithoutResult_Retries");
     }
 
     [TestCaseSource(nameof(RetriedTraceFailures))]
@@ -202,6 +204,21 @@ public class L1BatchScannerTraceTests
         Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_batch, 1)])));
 
         await Assert.ThrowsAsync<EezFollowerException>(ScanOnly, "the trace and eth_getLogs must agree on every scanned log of the transaction");
+    }
+
+    /// <summary>
+    /// L1 reorganizes the traced block between the reads: the other scanned logs come from the new block, which has none,
+    /// so the trace commits more logs than were read. The scan retries instead of halting.
+    /// </summary>
+    [Test]
+    public async Task Scan_BlockReorganizedWhileItsLogsAreRead_Retries()
+    {
+        ContractPost();
+        _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, null, BlockNumber, BlockNumber, Arg.Any<CancellationToken>()).Returns(Array.Empty<EezL1Log>());
+        _l1.GetBlockByNumber(BlockNumber, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = BlockNumber, Hash = Keccak.Compute("L1 block 76, another fork") });
+        Traces(Traced(Post, Call(Wrapper, [0xde, 0xad], [PostFrame(_batch, 1)])));
+
+        await Assert.ThrowsAsync<L1SourceIncompleteException>(ScanOnly, "upstream reads every scanned log in one get_logs, so a reorg between reads is retried");
     }
 
     [Test]
@@ -249,7 +266,15 @@ public class L1BatchScannerTraceTests
     public void CallsInTransaction_CopiesTheOuterBlobHashesToEachCall()
     {
         Hash256[] blobs = [Keccak.Compute("blob 0"), Keccak.Compute("blob 1")];
-        EezL1CallFrame root = Call(Wrapper, [0xde, 0xad], [PostFrame(_forged), Call(Wrapper, [], [PostFrame(_batch)])]);
+        EezL1FrameLog[] unscanned =
+        [
+            new() { Address = Wrapper, Topics = [L1BatchScanner.BatchPostedTopic] },
+            new() { Address = Registry, Topics = [] },
+            new() { Address = Registry },
+            new() { Address = Registry, Topics = [Keccak.Compute("CrossChainCallExecuted(bytes32,address,address,bytes)")] },
+        ];
+        EezL1CallFrame root = Call(Wrapper, [0xde, 0xad],
+            [PostFrame(_forged), new EezL1CallFrame { Type = "CALL", To = Registry, Logs = unscanned }, Call(Wrapper, [], [PostFrame(_batch)])]);
 
         L1PostCall[]? calls = L1BatchScanner.CallsInTransaction(root, Registry, blobs, out int committed);
 
@@ -257,7 +282,7 @@ public class L1BatchScannerTraceTests
         {
             Assert.That(calls!.Select(static c => c.Input), Is.EqualTo(new[] { _forged, _batch }), "every committed post, in execution order");
             Assert.That(calls!.Select(static c => c.BlobHashes), Is.All.EqualTo(blobs), "BLOBHASH reads the outer transaction's blobs in every frame");
-            Assert.That(committed, Is.EqualTo(2), "each post emitted its BatchPosted");
+            Assert.That(committed, Is.EqualTo(2), "only the posts' BatchPosted logs are scanned: not another contract's, a topicless or an unscanned registry log");
         }
     }
 
