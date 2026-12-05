@@ -82,7 +82,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
             {
                 if (await kademliaMessageSender.PingForRefresh(toRefresh, cancellation))
                 {
-                    OnIncomingMessageFrom(toRefresh);
+                    OnRefreshPingSucceeded(toRefresh, token);
                 }
                 else
                 {
@@ -131,32 +131,43 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     /// <returns>The routing-table verdict for <paramref name="node"/>.</returns>
     public BucketAddResult OnIncomingMessageFrom(TNode node)
     {
-        TKadKey nodeHash = nodeHashProvider.GetHash(node);
-        BucketAddResult addResult;
         lock (_stateGate)
         {
-            addResult = routingTable.TryAddOrRefresh(nodeHash, node, out TNode? toRefresh);
-            if (addResult == BucketAddResult.Full && toRefresh is not null)
-            {
-                if (SameAsSelf(toRefresh))
-                {
-                    // Move the current node entry to the front of its bucket.
-                    routingTable.TryAddOrRefresh(_currentNodeIdAsHash, toRefresh, out TNode? _);
-                }
-                else
-                {
-                    TryRefresh(toRefresh);
-                }
-            }
+            return OnIncomingMessageFromUnderGate(node);
+        }
+    }
 
-            if (addResult != BucketAddResult.Rejected)
+    /// <summary>
+    /// Records liveness for <paramref name="node"/>; evicts nothing itself. Must be called under
+    /// <see cref="_stateGate"/> so the table add with its liveness recording stays atomic with the
+    /// refresh task's remove decision.
+    /// </summary>
+    /// <param name="node">The node a message was received from.</param>
+    /// <returns>The routing-table verdict for <paramref name="node"/>.</returns>
+    private BucketAddResult OnIncomingMessageFromUnderGate(TNode node)
+    {
+        TKadKey nodeHash = nodeHashProvider.GetHash(node);
+        BucketAddResult addResult = routingTable.TryAddOrRefresh(nodeHash, node, out TNode? toRefresh);
+        if (addResult == BucketAddResult.Full && toRefresh is not null)
+        {
+            if (SameAsSelf(toRefresh))
             {
-                // A rejected endpoint leaves the retained entry untouched, so it proves nothing about
-                // that entry's liveness. Keep any pending refresh and the failure count so the retained
-                // endpoint can still be evicted.
-                _isRefreshing.TryRemove(nodeHash, out _);
-                _peerFailures.Delete(nodeHash);
+                // Move the current node entry to the front of its bucket.
+                routingTable.TryAddOrRefresh(_currentNodeIdAsHash, toRefresh, out TNode? _);
             }
+            else
+            {
+                TryRefresh(toRefresh);
+            }
+        }
+
+        if (addResult != BucketAddResult.Rejected)
+        {
+            // A rejected endpoint leaves the retained entry untouched, so it proves nothing about
+            // that entry's liveness. Keep any pending refresh and the failure count so the retained
+            // endpoint can still be evicted.
+            _isRefreshing.TryRemove(nodeHash, out _);
+            _peerFailures.Delete(nodeHash);
         }
 
         return addResult;
@@ -172,6 +183,25 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         lock (_stateGate)
         {
             RecordFailureUnderGate(hash);
+        }
+    }
+
+    /// <summary>
+    /// Records a successful refresh ping only when this task still owns the refresh marker: the pong's
+    /// liveness was already recorded when the pong arrived, so a superseded success must not replay it
+    /// and disarm a newer registration's marker.
+    /// </summary>
+    /// <param name="node">The node the ping was sent to.</param>
+    /// <param name="token">The registration token this refresh task owns.</param>
+    private void OnRefreshPingSucceeded(TNode node, long token)
+    {
+        TKadKey nodeHash = nodeHashProvider.GetHash(node);
+        lock (_stateGate)
+        {
+            if (_isRefreshing.TryGetValue(nodeHash, out long current) && current == token)
+            {
+                OnIncomingMessageFromUnderGate(node);
+            }
         }
     }
 
