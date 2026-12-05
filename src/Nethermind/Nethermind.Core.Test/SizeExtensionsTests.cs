@@ -45,6 +45,7 @@ public class SizeExtensionsTests
     [TestCase(1610612736L, "1.5GiB")]
     [TestCase(-1025L, "-1KiB")]
     [TestCase(-1536L, "-1.5KiB")]
+    [TestCase(long.MinValue, "-8388608TiB")]
     public void SizeToString_binary(long testCase, string expected) =>
         Assert.That(testCase.SizeToString(), Is.EqualTo(expected));
 
@@ -54,6 +55,7 @@ public class SizeExtensionsTests
     [TestCase(1001L, "1KB")]
     [TestCase(1500L, "1.5KB")]
     [TestCase(1000000L, "1MB")]
+    [TestCase(long.MinValue, "-9223372TB")]
     public void SizeToString_si(long testCase, string expected) =>
         Assert.That(testCase.SizeToString(useSi: true), Is.EqualTo(expected));
 

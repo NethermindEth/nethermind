@@ -26,7 +26,7 @@ public static class SizeExtensions
             }
 
             // Integer/decimal only (no Math.Log/Pow): this assembly links into the zkEVM guest, which has no FPU.
-            long bytes = Math.Abs(@this);
+            decimal bytes = Math.Abs((decimal)@this);
             long unit = useSi ? 1000L : 1024L;
             int place = 0;
             long divisor = 1;
@@ -36,7 +36,7 @@ public static class SizeExtensions
                 place++;
             }
 
-            decimal num = Math.Sign(@this) * Math.Round((decimal)bytes / divisor, precision);
+            decimal num = Math.Sign(@this) * Math.Round(bytes / divisor, precision);
             // decimal keeps its rounded scale, so 1025 would render "1.0KiB"; '#' drops the trailing zeros.
             // Invariant culture keeps '.' regardless of machine locale.
             return string.Concat(num.ToString(precision > 0 ? "0." + new string('#', precision) : "0",
