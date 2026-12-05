@@ -80,9 +80,13 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
             try
             {
-                if (await kademliaMessageSender.Ping(toRefresh, cancellation))
+                if (await kademliaMessageSender.PingForRefresh(toRefresh, cancellation))
                 {
                     OnIncomingMessageFrom(toRefresh);
+                }
+                else
+                {
+                    OnRefreshPingFailed(toRefresh, token);
                 }
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

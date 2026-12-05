@@ -1253,6 +1253,18 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task PingForRefresh_timeout_should_not_record_failure(CancellationToken token)
+        {
+            await UseExpiringRequestTimeouts();
+
+            bool result = await _adapter.PingForRefresh(_receiver, token);
+
+            Assert.That(result, Is.False);
+            _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task FindNeighbours_should_not_send_find_node_when_bond_ping_times_out(CancellationToken token)
         {
             await UseExpiringRequestTimeouts();

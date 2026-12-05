@@ -179,7 +179,8 @@ public class KademliaAdapter(
         NodeSession session,
         DiscoveryMsg msg,
         TimeSpan timeout,
-        CancellationToken token
+        CancellationToken token,
+        bool chargeTimeoutFailure = true
     )
     {
         using CancellationTokenSource timeoutCts = new(timeout);
@@ -204,7 +205,7 @@ public class KademliaAdapter(
             }
 
             DiscoveryResponse<T> response = await messageHandler.TaskCompletionSource.Task;
-            if (!response.HasResponse && !token.IsCancellationRequested)
+            if (!response.HasResponse && !token.IsCancellationRequested && chargeTimeoutFailure)
             {
                 nodeHealthTracker.Value.OnRequestFailed(receiver);
             }
@@ -253,11 +254,24 @@ public class KademliaAdapter(
         return result;
     }
 
-    private async Task<bool> PingCore(Node receiver, CancellationToken token)
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The refresh tracker accounts for this probe's timeout against its own registration, so the
+    /// generic by-hash timeout charge is suppressed: a superseded probe timing out after the identity
+    /// was revalidated must not charge the revalidated entry.
+    /// </remarks>
+    public async Task<bool> PingForRefresh(Node receiver, CancellationToken token)
+    {
+        bool result = await PingCore(receiver, token, chargeTimeoutFailure: false);
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    private async Task<bool> PingCore(Node receiver, CancellationToken token, bool chargeTimeoutFailure = true)
     {
         if (token.IsCancellationRequested) return false;
         NodeSession session = GetSession(receiver);
-        PongMsg? pong = await TryBond(receiver, session, token);
+        PongMsg? pong = await TryBond(receiver, session, token, chargeTimeoutFailure);
         if (pong is null)
         {
             return false;
@@ -274,7 +288,7 @@ public class KademliaAdapter(
         return true;
     }
 
-    private async Task<PongMsg?> TryBond(Node receiver, NodeSession session, CancellationToken token)
+    private async Task<PongMsg?> TryBond(Node receiver, NodeSession session, CancellationToken token, bool chargeTimeoutFailure = true)
     {
         IPEndPoint endpoint = receiver.DiscoveryAddress;
         AddressFamily family = DiscoveryAddressSupport.GetFamily(endpoint.Address);
@@ -291,7 +305,7 @@ public class KademliaAdapter(
         long pingToken = session.OnPingSent(endpoint);
         try
         {
-            DiscoveryResponse<PongMsg> response = await CallAndWaitForResponse(MsgType.Pong, new PongMsgHandler(msg), receiver, session, msg, _pingTimeout, token);
+            DiscoveryResponse<PongMsg> response = await CallAndWaitForResponse(MsgType.Pong, new PongMsgHandler(msg), receiver, session, msg, _pingTimeout, token, chargeTimeoutFailure);
             if (!response.HasResponse) return null;
 
             session.OnPongReceived(endpoint);
