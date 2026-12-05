@@ -52,6 +52,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     private NativeCallTracerBuffer _buffer;
 
     private EvmExceptionType? _error;
+    private NativeCallTracerCallFrame? _pendingSelfDestruct;
     private ulong _logIndexStart;
     private ulong _logIndex;
     private bool _framesCollapsed = false;
@@ -126,6 +127,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
         // BuildResult already removed the frame it handed to the trace, so everything still here is ours.
         _callStack.DisposeRecursive();
+        _pendingSelfDestruct?.Dispose();
         _logIndexAtEntry?.Dispose();
         _buffer.Release();
     }
@@ -230,19 +232,24 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         base.ReportActionRevert(gas, output);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The SELFDESTRUCT frame is added when the halted frame ends: the opcode can still run out of gas after this call,
+    /// and Geth then reports no frame. Geth also reports the frame after the EIP-7708 transfer log, which so takes the
+    /// frame's <c>position</c>.
+    /// </remarks>
     public override void ReportSelfDestruct(Address address, UInt256 balance, Address refundAddress)
     {
         base.ReportSelfDestruct(address, balance, refundAddress);
         if (!_config.OnlyTopCall && _callStack.Count > 0)
         {
-            NativeCallTracerCallFrame callFrame = new()
+            _pendingSelfDestruct = new()
             {
                 Type = Instruction.SELFDESTRUCT,
                 From = address,
                 To = refundAddress,
                 Value = balance
             };
-            _callStack[^1].Calls.Add(callFrame);
         }
     }
 
@@ -301,9 +308,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         {
             EvmExceptionType errorType = _error.Value;
             MarkFrameFailed(firstCallFrame, errorType);
-            if (errorType == EvmExceptionType.Revert && error is not TransactionSubstate.Revert)
+            if (errorType == EvmExceptionType.Revert)
             {
-                firstCallFrame.RevertReason = ValidateRevertReason(error);
+                // The error text already holds the decoded reason, except "revert", which reads the same for
+                // undecodable data and for a decoded Error("revert"); only then, or with no text, decode the output.
+                if (error is null or TransactionSubstate.Revert)
+                    ProcessRevertReason(firstCallFrame, output);
+                else
+                    firstCallFrame.RevertReason = error;
             }
         }
 
@@ -489,6 +501,13 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
     private void OnExit(ulong gas, ReadOnlyMemory<byte>? output, EvmExceptionType? error = null)
     {
+        if (_pendingSelfDestruct is not null)
+        {
+            if (error is null) _callStack[^1].Calls.Add(_pendingSelfDestruct);
+            else _pendingSelfDestruct.Dispose();
+            _pendingSelfDestruct = null;
+        }
+
         if (_logIndexAtEntry is not null)
         {
             // Logs of a halted frame never reach the receipt, so they do not consume an index.
@@ -535,10 +554,14 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
     /// <remarks>
     /// A CREATE, CREATE2 or TCREATE frame that halted deployed no contract, so its <c>to</c> is dropped —
     /// the execution-apis <c>CallFrame</c> schema requires it to be omitted there.
+    /// A stack overflow uses Geth's text, which is always the same: no opcode grows the stack by more than one item,
+    /// so it overflows only on a full stack of 1024 items against a limit of 1023.
     /// </remarks>
     private static void MarkFrameFailed(NativeCallTracerCallFrame callFrame, EvmExceptionType error)
     {
-        callFrame.Error ??= error.GetEvmExceptionDescription();
+        callFrame.Error ??= error == EvmExceptionType.StackOverflow
+            ? "stack limit reached 1024 (1023)"
+            : error.GetEvmExceptionDescription();
         if (callFrame.Type is Instruction.CREATE or Instruction.CREATE2 or Instruction.TCREATE)
         {
             callFrame.To = null;
@@ -557,7 +580,7 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
 
                 if (revertOutput.Length >= 4)
                 {
-                    ProcessRevertReason(callFrame, revertOutput);
+                    ProcessRevertReason(callFrame, revertOutput.Span);
                 }
             }
         }
@@ -567,19 +590,18 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
         }
     }
 
-    private static void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlyMemory<byte> output)
+    /// <summary>Sets the reason decoded from <c>Error(string)</c> or <c>Panic(uint256)</c> revert data, and none
+    /// for any other data.</summary>
+    private static void ProcessRevertReason(NativeCallTracerCallFrame callFrame, ReadOnlySpan<byte> output)
     {
-        ReadOnlySpan<byte> span = output.Span;
-        string errorMessage;
         try
         {
-            errorMessage = TransactionSubstate.GetErrorMessage(span);
+            callFrame.RevertReason = TransactionSubstate.GetErrorMessage(output);
         }
         catch
         {
-            errorMessage = TransactionSubstate.EncodeErrorMessage(span);
+            callFrame.RevertReason = null;
         }
-        callFrame.RevertReason = ValidateRevertReason(errorMessage);
     }
 
     private static void ClearFailedLogs(NativeCallTracerCallFrame callFrame, bool parentFailed)
@@ -596,7 +618,4 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             ClearFailedLogs(childCallFrame, failed);
         }
     }
-
-    private static string? ValidateRevertReason(string? errorMessage) =>
-        errorMessage?.StartsWith("0x") == false ? errorMessage : null;
 }

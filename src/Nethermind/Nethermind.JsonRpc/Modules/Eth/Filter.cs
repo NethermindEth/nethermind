@@ -43,6 +43,11 @@ public class Filter : IJsonRpcParam
                 filter = doc.RootElement;
             }
 
+            if (filter.ValueKind != JsonValueKind.Object)
+            {
+                throw new SafePublicMessageFormatException("expected a filter object");
+            }
+
             bool hasBlockHash = filter.TryGetProperty("blockHash"u8, out JsonElement blockHashElement);
             bool hasFromBlock = filter.TryGetProperty("fromBlock"u8, out JsonElement fromBlockElement);
             bool hasToBlock = filter.TryGetProperty("toBlock"u8, out JsonElement toBlockElement);
@@ -96,7 +101,7 @@ public class Filter : IJsonRpcParam
     private const int MaxAddressCount = 1000;
     private const int MaxTopicValuesPerSlot = 1000;
     // LOG4 is the widest log, so a 5th slot can never match; the log index also has one db per slot.
-    private const int MaxTopicSlots = 4;
+    internal const int MaxTopicSlots = 4;
 
     private static HashSet<AddressAsKey>? GetAddress(JsonElement token, JsonSerializerOptions options)
     {

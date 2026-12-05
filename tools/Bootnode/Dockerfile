@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 # SPDX-License-Identifier: LGPL-3.0-only
 
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.100-resolute@sha256:65f3c7c6a25a239ab3e6719f2896147e7b68242ff2d8818dd70498bde6ef8bea AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.100-resolute@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS build
 
 ARG BUILD_CONFIG=release
 ARG CI=true
@@ -30,7 +30,7 @@ RUN arch=$([ "$TARGETARCH" = "amd64" ] && echo "x64" || echo "$TARGETARCH") && \
     -p:SaveDiskSpace=true \
     -p:SourceRevisionId=$COMMIT_HASH
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute@sha256:bc0d6653979efba491ab3d6f589d691f96c309c3c3ef81325efa6978e7b7f242
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled@sha256:d65614f569196c51b093c6ca79cd15c05ca048ab3b7308add972d04b225500c8
 
 ARG COMMIT_HASH=unknown
 ARG VERSION=unknown
@@ -57,8 +57,9 @@ VOLUME /nethermind-bootnode/data
 EXPOSE 30303/udp 8546 6060
 
 COPY --from=build /publish .
-COPY tools/Bootnode/docker-entrypoint.sh .
 
-RUN chmod +x docker-entrypoint.sh
+# Run as root: the base's non-root user can neither create the key in a new data volume, whose root is
+# root-owned, nor read the root-owned 0600 key of volumes written by earlier images
+USER root
 
-ENTRYPOINT ["./docker-entrypoint.sh"]
+ENTRYPOINT ["./Nethermind.Bootnode"]

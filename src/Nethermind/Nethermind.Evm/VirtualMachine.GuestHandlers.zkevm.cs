@@ -127,6 +127,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.CALLDATALOAD] = AsTableEntry(&RawCalliHelper.ExecuteCallDataLoadOfWholeWord);
         lookup[(int)Instruction.CALLDATASIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CallDataSizeValue>);
         lookup[(int)Instruction.GAS] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.GasValue>);
+        lookup[(int)Instruction.MSIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.MemorySizeValue>);
+        lookup[(int)Instruction.CODESIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CodeSizeValue>);
         lookup[(int)Instruction.JUMPDEST] = AsTableEntry(&RawCalliHelper.ExecuteJumpDest);
         if (spec.ReturnDataOpcodesEnabled)
         {
@@ -139,7 +141,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.BLOCKHASH] = AsTableEntry(&RawCalliHelper.ExecuteBlockHash);
         if (spec.SelfBalanceOpcodeEnabled)
             lookup[(int)Instruction.SELFBALANCE] = AsTableEntry(&RawCalliHelper.ExecuteSelfBalance);
-        lookup[(int)Instruction.COINBASE] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.CoinbaseWord>);
+        lookup[(int)Instruction.COINBASE] = AsTableEntry(&RawCalliHelper.ExecutePushAddressWord<RawCalliHelper.CoinbaseWord>);
         lookup[(int)Instruction.TIMESTAMP] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.TimestampWord>);
         lookup[(int)Instruction.NUMBER] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.NumberWord>);
         lookup[(int)Instruction.PREVRANDAO] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.PrevRandaoWord>);
@@ -152,8 +154,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.BLOBBASEFEE] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.BlobBaseFeeWord>);
         if (spec.IsEip7843Enabled)
             lookup[(int)Instruction.SLOTNUM] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.SlotNumWord>);
-        lookup[(int)Instruction.ADDRESS] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.AddressWord>);
-        lookup[(int)Instruction.CALLER] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.CallerWord>);
+        lookup[(int)Instruction.ADDRESS] = AsTableEntry(&RawCalliHelper.ExecutePushAddressWord<RawCalliHelper.AddressWord>);
+        lookup[(int)Instruction.CALLER] = AsTableEntry(&RawCalliHelper.ExecutePushAddressWord<RawCalliHelper.CallerWord>);
         lookup[(int)Instruction.ORIGIN] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.OriginWord>);
         lookup[(int)Instruction.CALLVALUE] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.CallValueWord>);
         lookup[(int)Instruction.GASPRICE] = AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.GasPriceWord>);
@@ -233,7 +235,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.SSTORE] = AsTableEntry(&RawCalliHelper.ExecuteSStore<TEip8038>);
     }
 
-    /// <summary>Sets the guest's CALL, STATICCALL and DELEGATECALL handlers for the fork rules the shared table picks.</summary>
+    /// <summary>Sets the guest's CALL, CALLCODE, STATICCALL and DELEGATECALL handlers for the fork rules the shared table picks.</summary>
     /// <typeparam name="TAmsterdam">EIP-2780, EIP-7708 and EIP-8037, which activate with EIP-8038 in the guest's fork range.</typeparam>
     private static void SetCallHandlers<TAmsterdam, Eip8038>(
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup)
@@ -241,6 +243,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8038 : struct, IEip8038Flag
     {
         lookup[(int)Instruction.CALL] = AsTableEntry(&RawCalliHelper.ExecuteCall<EvmInstructions.OpCall, TAmsterdam, TAmsterdam,
+            EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, TAmsterdam, Eip8038, OffFlag, OffFlag>>);
+        lookup[(int)Instruction.CALLCODE] = AsTableEntry(&RawCalliHelper.ExecuteCall<EvmInstructions.OpCallCode, TAmsterdam, TAmsterdam,
             EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, TAmsterdam, Eip8038, OffFlag, OffFlag>>);
         lookup[(int)Instruction.STATICCALL] = AsTableEntry(&RawCalliHelper.ExecuteCall<EvmInstructions.OpStaticCall, TAmsterdam, TAmsterdam,
             EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, TAmsterdam, Eip8038, OffFlag, OffFlag>>);
@@ -570,7 +574,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// or a branch it cannot take in line, the comparison runs alone and the opcodes after it run as they would. A
         /// taken branch into the code that the bitmap does not hold yet runs the opcodes before the JUMPI and goes to
         /// <see cref="ExecuteJumpToUnanalyzedDestination{TConditional}"/>.
-        /// A short stack or gas runs the shared handler of the comparison instead, which faults on it.
+        /// A short stack runs the shared handler of the comparison instead, which faults on it. A short gas takes the
+        /// unfused path and leaves the gas negative, and the next test halts the frame (see <see cref="ChargeUntested"/>).
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -741,7 +746,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // Unfused: the result replaces the deepest input, in limb layout.
-                if (TryCharge(ref gas, VeryLowGasCost.GasCost))
+                if (ChargeUntested(ref gas, VeryLowGasCost.GasCost))
                 {
                     nint result = -TCondition.Inputs * LimbsPerWord;
                     Unsafe.Add(ref end, result) = condition;
@@ -1914,15 +1919,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>Exchanges the words <paramref name="first"/> and <paramref name="second"/> below <paramref name="end"/>, the slot above the top word.</summary>
+        /// <remarks>
+        /// Each word is addressed once, and its limbs off that address: the JIT does not take a variable depth out of the
+        /// limb offsets, so addressing every limb off <paramref name="end"/> computes the depth again for each one.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SwapWords(ref ulong end, nint first, nint second)
         {
-            nint top = -first * LimbsPerWord;
-            nint bottom = -second * LimbsPerWord;
-            SwapLimbs(ref end, top, bottom);
-            SwapLimbs(ref end, top + 1, bottom + 1);
-            SwapLimbs(ref end, top + 2, bottom + 2);
-            SwapLimbs(ref end, top + 3, bottom + 3);
+            ref ulong top = ref Unsafe.Subtract(ref end, first * LimbsPerWord);
+            ref ulong bottom = ref Unsafe.Subtract(ref end, second * LimbsPerWord);
+            SwapLimbs(ref top, ref bottom, 0);
+            SwapLimbs(ref top, ref bottom, 1);
+            SwapLimbs(ref top, ref bottom, 2);
+            SwapLimbs(ref top, ref bottom, 3);
         }
 
         /// <summary>Exchanges the limbs at <paramref name="top"/> and <paramref name="bottom"/> limbs from <paramref name="end"/>.</summary>
@@ -1933,6 +1942,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong limb = Unsafe.Add(ref end, bottom);
             Unsafe.Add(ref end, bottom) = Unsafe.Add(ref end, top);
             Unsafe.Add(ref end, top) = limb;
+        }
+
+        /// <summary>Exchanges the limbs <paramref name="limb"/> of the words at <paramref name="top"/> and <paramref name="bottom"/>.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SwapLimbs(ref ulong top, ref ulong bottom, nint limb)
+        {
+            ulong value = Unsafe.Add(ref bottom, limb);
+            Unsafe.Add(ref bottom, limb) = Unsafe.Add(ref top, limb);
+            Unsafe.Add(ref top, limb) = value;
         }
 
         /// <summary>PUSH1 with its immediate and the opcode after it read from one address.</summary>
@@ -1993,7 +2011,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>An opcode that pushes a value below 2^64 it reads without a call, as <typeparamref name="TValue"/> reads it.</summary>
-        /// <remarks>A short gas or a full stack runs the shared handler of the opcode instead.</remarks>
+        /// <remarks>
+        /// A full stack runs the shared handler of the opcode instead, and so does a short gas for GAS. For the other
+        /// opcodes a short gas takes the fast path and leaves the gas negative, and the next test halts the frame (see
+        /// <see cref="ChargeUntested"/>).
+        /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecutePushValue<TValue>(
@@ -2007,7 +2029,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TValue : struct, IStackValue
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, BaseGasCost.GasCost))
+            // GAS reads the gas, so it tests its charge; the others leave a shortfall to the next test.
+            if (head < EvmStack.MaxStackSize - 1 && (typeof(TValue) == typeof(GasValue) ? TryCharge(ref gas, BaseGasCost.GasCost) : ChargeUntested(ref gas, BaseGasCost.GasCost)))
             {
                 SetWord(ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)), TValue.Read(ref stack, ref state, gas));
                 head++;
@@ -2020,6 +2043,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             nint shared = TValue.SharedHandler;
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
+
+        /// <summary>Widens a non-negative native-width value to 64 bits.</summary>
+        /// <remarks>
+        /// A 64-bit target keeps the register as it is. A 32-bit target goes through <see cref="uint"/>, so the upper
+        /// half is a constant zero; a signed widening there would spend an instruction sign-extending it.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong ZeroExtendNative(nint value) =>
+            IntPtr.Size == sizeof(ulong) ? (ulong)value : (uint)value;
 
         /// <summary>A value of base cost that <see cref="ExecutePushValue{TValue}"/> pushes.</summary>
         internal interface IStackValue
@@ -2051,7 +2083,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Entry(&ExecuteOpcode<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.InputDataLength;
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => ZeroExtendNative(stack.InputDataLength);
         }
 
         /// <summary>GAS: the gas left once its own charge is paid.</summary>
@@ -2062,6 +2094,26 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => gas;
+        }
+
+        /// <summary>CODESIZE: the length of the running frame's code.</summary>
+        internal readonly struct CodeSizeValue : IStackValue
+        {
+            public static nint SharedHandler =>
+                Entry(&ExecuteOpcode<CodeSizeOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.CodeLength;
+        }
+
+        /// <summary>MSIZE: the size of the running frame's memory.</summary>
+        internal readonly struct MemorySizeValue : IStackValue
+        {
+            public static nint SharedHandler =>
+                Entry(&ExecuteOpcode<EnvUInt64Opcode<EvmInstructions.OpMSize<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => AlignedMemory(ref state).Size;
         }
 
         /// <summary>RETURNDATASIZE: the length of the last call's return data.</summary>
@@ -2128,7 +2180,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
             }
 
-            nint shared = Entry(&ExecuteOpcode<MCopyOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<MCopyOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
 
         Dispatch:
@@ -2238,7 +2290,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>SELFBALANCE: the balance of the executing account, read off the state with no shell around the call.</summary>
-        /// <remarks>A short gas or a full stack runs the shared handler instead, which faults on it.</remarks>
+        /// <remarks>
+        /// A full stack runs the shared handler instead, which faults on it. A short gas takes the fast path and leaves
+        /// the gas negative, and the next test halts the frame (see <see cref="ChargeUntested"/>). Its balance read then
+        /// touches only the executing account, which the frame has accessed already.
+        /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecuteSelfBalance(
@@ -2251,7 +2307,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, SelfBalanceGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, SelfBalanceGasCost.GasCost))
             {
                 VirtualMachine<TGasPolicy> vm = state.Vm;
                 ref readonly UInt256 balance = ref vm.WorldState.GetBalance(vm.VmState.Env.ExecutingAccount);
@@ -2274,8 +2330,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>An opcode that pushes a word of the block's, the transaction's or the frame's context, as <typeparamref name="TWord"/> writes it.</summary>
         /// <remarks>
         /// The context does not change while a frame runs, so the word comes straight off <see cref="DispatchState.Vm"/>
-        /// with no call. A short gas, a full stack, or a word the block does not have runs the shared handler of the
-        /// opcode instead. It does not record BlockContextReads, which only the host's mempool footprints read.
+        /// with no call. A full stack or a word the block does not have runs the shared handler of the opcode instead.
+        /// A short gas takes the fast path and leaves the gas negative, and the next test halts the frame (see
+        /// <see cref="ChargeUntested"/>). It does not record BlockContextReads, which only the host's mempool footprints read.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2290,7 +2347,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TWord : struct, IContextWord
         {
-            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && TryCharge(ref gas, BaseGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && ChargeUntested(ref gas, BaseGasCost.GasCost))
             {
                 TWord.Write(state.Vm, ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)));
                 head++;
@@ -2302,6 +2359,45 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             nint shared = TWord.SharedHandler;
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
+        }
+
+        /// <summary>An opcode that pushes an address of the context, from the limbs last pushed for it.</summary>
+        /// <remarks>
+        /// The limbs are kept for the address instance they were read from. Any other instance, a short gas or a full
+        /// stack runs <see cref="ExecutePushContextWord{TWord}"/>, which reads the limbs again and keeps them when it
+        /// pushes the word, and hands a short gas or a full stack on to the shared handler.
+        /// </remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecutePushAddressWord<TWord>(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+            where TWord : struct, IAddressWord
+        {
+            VirtualMachine<TGasPolicy> vm = state.Vm;
+            ref AddressWordCache cache = ref TWord.Cache(vm);
+            if (TWord.IsAvailable(vm) && ReferenceEquals(cache.Key, TWord.Address(vm)) && head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, BaseGasCost.GasCost))
+            {
+                ref ulong slot = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0));
+                slot = cache.U0;
+                Unsafe.Add(ref slot, 1) = cache.U1;
+                Unsafe.Add(ref slot, 2) = cache.U2;
+                Unsafe.Add(ref slot, 3) = 0;
+                head++;
+                sp = ref Moved(ref sp, 1);
+                ip = ref Unsafe.Add(ref ip, 1);
+                nint next = NextHandler(handlers, ref ip);
+                return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+            }
+
+            nint reading = Entry(&ExecutePushContextWord<TWord>);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, reading);
         }
 
         /// <summary>A word of the block's, the transaction's or the frame's context, of base cost, that <see cref="ExecutePushContextWord{TWord}"/> pushes.</summary>
@@ -2317,29 +2413,54 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             static abstract void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot);
         }
 
+        /// <summary>An address of the context that <see cref="ExecutePushAddressWord{TWord}"/> pushes from the limbs kept for it.</summary>
+        internal interface IAddressWord : IContextWord
+        {
+            /// <summary>The address the opcode pushes.</summary>
+            static abstract Address Address(VirtualMachine<TGasPolicy> vm);
+
+            /// <summary>The limbs last pushed for the address.</summary>
+            static abstract ref AddressWordCache Cache(VirtualMachine<TGasPolicy> vm);
+        }
+
         /// <summary>COINBASE: the block's beneficiary.</summary>
-        internal readonly struct CoinbaseWord : IContextWord
+        internal readonly struct CoinbaseWord : IAddressWord
         {
             public static nint SharedHandler =>
                 Entry(&ExecuteOpcode<BlkAddressOpcode<EvmInstructions.OpCoinbase<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) => SetAddressWord(ref slot, vm.BlockExecutionContext.Coinbase);
+            public static Address Address(VirtualMachine<TGasPolicy> vm) => vm.BlockExecutionContext.Coinbase;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ref AddressWordCache Cache(VirtualMachine<TGasPolicy> vm) => ref vm.CoinbaseWordCache;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) => KeepAddressWord<CoinbaseWord>(vm, ref slot);
         }
 
-        /// <summary>Writes <paramref name="address"/> into <paramref name="slot"/>, in limb layout.</summary>
+        /// <summary>Writes the address <typeparamref name="TWord"/> pushes into <paramref name="slot"/>, in limb layout, and keeps its limbs.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void SetAddressWord(ref ulong slot, Address address)
+        private static void KeepAddressWord<TWord>(VirtualMachine<TGasPolicy> vm, ref ulong slot) where TWord : struct, IAddressWord
         {
+            Address address = TWord.Address(vm);
             ref byte bytes = ref MemoryMarshal.GetReference(address.Bytes);
-            slot = ZkEvmBitOperations.ReadUInt64BigEndian(ref Unsafe.Add(ref bytes, Address.Size - sizeof(ulong)));
-            Unsafe.Add(ref slot, 1) = ZkEvmBitOperations.ReadUInt64BigEndian(ref Unsafe.Add(ref bytes, Address.Size - 2 * sizeof(ulong)));
+            ulong u0 = ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref Unsafe.Add(ref bytes, Address.Size - sizeof(ulong)));
+            ulong u1 = ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref Unsafe.Add(ref bytes, Address.Size - 2 * sizeof(ulong)));
             // The leading four bytes of the address end the third limb. Without a byte reverse they are gathered
             // alone, as the shift does not drop the gather of the four bytes after them.
-            Unsafe.Add(ref slot, 2) = ZkEvmBitOperations.HasByteReverse
-                ? ZkEvmBitOperations.ReadUInt64BigEndian(ref bytes) >> 32
+            ulong u2 = ZkEvmBitOperations.HasByteReverse
+                ? ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref bytes) >> 32
                 : ((uint)bytes << 24) | ((uint)Unsafe.Add(ref bytes, 1) << 16) | ((uint)Unsafe.Add(ref bytes, 2) << 8) | Unsafe.Add(ref bytes, 3);
+            slot = u0;
+            Unsafe.Add(ref slot, 1) = u1;
+            Unsafe.Add(ref slot, 2) = u2;
             Unsafe.Add(ref slot, 3) = 0;
+            ref AddressWordCache cache = ref TWord.Cache(vm);
+            cache.U0 = u0;
+            cache.U1 = u1;
+            cache.U2 = u2;
+            cache.Key = address;
         }
 
         /// <summary>TIMESTAMP: the block's timestamp.</summary>
@@ -2370,7 +2491,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.PrevRandao)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.PrevRandaoLimbs), ref slot);
         }
 
         /// <summary>GASLIMIT: the block's gas limit.</summary>
@@ -2416,7 +2537,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.BlobBaseFee)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.BlobBaseFeeLimbs), ref slot);
         }
 
         /// <summary>SLOTNUM: the block's slot number, zero where the header has none.</summary>
@@ -2431,23 +2552,35 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>ADDRESS: the address of the running frame's account.</summary>
-        internal readonly struct AddressWord : IContextWord
+        internal readonly struct AddressWord : IAddressWord
         {
             public static nint SharedHandler =>
                 Entry(&ExecuteOpcode<EnvAddressOpcode<EvmInstructions.OpAddress<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) => SetAddressWord(ref slot, vm.VmState.Env.ExecutingAccount);
+            public static Address Address(VirtualMachine<TGasPolicy> vm) => vm.VmState.Env.ExecutingAccount;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ref AddressWordCache Cache(VirtualMachine<TGasPolicy> vm) => ref vm.VmState.Env.ExecutingAccountWordCache;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) => KeepAddressWord<AddressWord>(vm, ref slot);
         }
 
         /// <summary>CALLER: the address that called the running frame.</summary>
-        internal readonly struct CallerWord : IContextWord
+        internal readonly struct CallerWord : IAddressWord
         {
             public static nint SharedHandler =>
                 Entry(&ExecuteOpcode<EnvAddressOpcode<EvmInstructions.OpCaller<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) => SetAddressWord(ref slot, vm.VmState.Env.Caller);
+            public static Address Address(VirtualMachine<TGasPolicy> vm) => vm.VmState.Env.Caller;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ref AddressWordCache Cache(VirtualMachine<TGasPolicy> vm) => ref vm.VmState.Env.CallerWordCache;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) => KeepAddressWord<CallerWord>(vm, ref slot);
         }
 
         /// <summary>ORIGIN: the transaction's sender.</summary>
@@ -2508,7 +2641,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 // The leading limb takes the bytes that do not fill a whole one, or a whole one; the rest follow it whole.
                 int leadingBytes = ((TOpCount.Count - 1) & 7) + 1;
                 int limbs = (TOpCount.Count + 7) >> 3;
-                ulong leading = ZkEvmBitOperations.ReadUInt64BigEndian(ref immediates) >> (64 - 8 * leadingBytes);
+                ulong leading = ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref immediates) >> (64 - 8 * leadingBytes);
                 ref byte rest = ref Unsafe.Add(ref immediates, leadingBytes);
                 if (limbs == 1)
                 {
@@ -2538,7 +2671,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The big-endian limb <paramref name="index"/> limbs past <paramref name="bytes"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ulong ReadBigEndianLimb(ref byte bytes, nint index) =>
-            ZkEvmBitOperations.ReadUInt64BigEndian(ref Unsafe.Add(ref bytes, index * sizeof(ulong)));
+            ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref Unsafe.Add(ref bytes, index * sizeof(ulong)));
 
         /// <summary>PUSH2, fused with a JUMP or JUMPI after it whenever <see cref="EvmInstructions.InstructionPush2{TGasPolicy, TTracingInst}"/> would fuse them, with a POP, and with the gas test GAS LT PUSH1 JUMPI.</summary>
         /// <remarks>
@@ -2875,7 +3008,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 IWorldState worldState = vm.WorldState;
                 // The guest's own world state reads the value, the original and the write through one lookup of the slot.
-                IGuestSlotStore? slots = worldState as IGuestSlotStore;
+                IGuestSlotStore? slots = vm.GuestSlots;
                 int slot = 0;
                 UInt256 currentValue, originalValue;
                 if (slots is not null)
@@ -2970,7 +3103,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         }
                     }
 
-                    if (slots is not null) slots.WriteAt(slot, in newValue);
+                    if (slots is not null) slots.WriteAt(slot, in storageCell, in currentValue, in newValue);
                     else worldState.Set(in storageCell, in newValue, in currentValue);
                     if (newValue.IsZero) vm.MetricsCounters.IncrementStorageDeleted();
                 }
@@ -3013,8 +3146,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 VirtualMachine<TGasPolicy> vm = state.Vm;
                 ref UInt256 slot = ref Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 1));
-                StorageCell storageCell = new(vm.VmState.Env.ExecutingAccount, in slot);
-                vm.WorldState.GetTransientState(in storageCell, out slot);
+                IGuestSlotStore? slots = vm.GuestSlots;
+                if (slots is not null)
+                {
+                    slots.ReadTransient(vm.VmState.Env.ExecutingAccount, in slot, out slot);
+                }
+                else
+                {
+                    StorageCell storageCell = new(vm.VmState.Env.ExecutingAccount, in slot);
+                    vm.WorldState.GetTransientState(in storageCell, out slot);
+                }
                 // Reloaded rather than held across the call, where each would take a callee-saved register.
                 handlers = state.OpcodeHandlers;
                 code = ref stack.Code;
@@ -3066,14 +3207,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
-        /// <summary>CALL without value, STATICCALL or DELEGATECALL, with the operands read in their stack slots.</summary>
+        /// <summary>CALL or CALLCODE without value, STATICCALL or DELEGATECALL, with the operands read in their stack slots.</summary>
         /// <remarks>
         /// The shared handler copies its six or seven operands off the stack and keeps them in stack slots across
         /// its calls. The charges, the state reads and their order are those of
         /// <see cref="EvmInstructions.InstructionCall{TGasPolicy, TOpCall, TTracingInst, TEip8037, TEip7708, TSpec}"/>
         /// without a value transfer, which charges no value or new-account cost. Running out of gas leaves the chain
-        /// here, since the target is warm by then and the shared handler would charge it as warm. A CALL with value,
-        /// a short stack and traced actions run the shared handler instead.
+        /// here, since the target is warm by then and the shared handler would charge it as warm. A CALL or CALLCODE
+        /// with value, a short stack and traced actions run the shared handler instead.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3091,10 +3232,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TEip7708 : struct, IFlag
             where TSpec : struct, EvmInstructions.ICallSpec
         {
-            nint inputs = TOpCall.ExecutionType == ExecutionType.CALL ? 7 : 6;
+            bool hasValue = TOpCall.ExecutionType == ExecutionType.CALL || TOpCall.ExecutionType == ExecutionType.CALLCODE;
+            nint inputs = hasValue ? 7 : 6;
             VirtualMachine<TGasPolicy> vm = state.Vm;
             if (head >= inputs && (nint)gas >= 0 && !vm.IsTracingActions && !TSpec.IsEip8279Enabled
-                && (TOpCall.ExecutionType != ExecutionType.CALL || Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 3)).IsZero))
+                && (!hasValue || Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 3)).IsZero))
             {
                 vm.MetricsCounters.IncrementCalls();
                 ref UInt256 gasLimit = ref Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 1));
@@ -3111,14 +3253,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ref EvmPooledMemory memory = ref AlignedMemory(ref state);
                 if (!TGasPolicy.UpdateMemoryCost(ref policy, in dataOffset, in dataLength, ref memory) ||
                     !TGasPolicy.UpdateMemoryCost(ref policy, in outputOffset, in outputLength, ref memory) ||
-                    !TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, vm.IsTracingAccess, codeSource))
+                    !TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, codeSource))
                     goto OutOfGas;
 
                 ICodeInfoRepository codeInfoRepository = vm.CodeInfoRepository;
                 CodeInfo codeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
                 if (delegated is not null)
                 {
-                    if (!TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, vm.IsTracingAccess, delegated))
+                    if (!TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, delegated))
                         goto OutOfGas;
 
                     vm.WorldState.AddAccountRead(delegated);
@@ -3130,7 +3272,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 UInt256 callValue = TOpCall.ExecutionType == ExecutionType.DELEGATECALL ? env.Value : default;
                 Address caller = TOpCall.ExecutionType == ExecutionType.DELEGATECALL ? env.Caller : env.ExecutingAccount;
-                Address target = TOpCall.ExecutionType == ExecutionType.DELEGATECALL ? env.ExecutingAccount : codeSource;
+                Address target = TOpCall.ExecutionType == ExecutionType.DELEGATECALL || TOpCall.ExecutionType == ExecutionType.CALLCODE ? env.ExecutingAccount : codeSource;
                 head -= inputs;
                 // The status takes the slot of the deepest operand, the output length.
                 ref ulong status = ref Unsafe.As<UInt256, ulong>(ref outputLength);
@@ -3151,6 +3293,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (caller != target)
                         vm.WorldState.AddToBalanceAndCreateIfNotEmpty(target, TOpCall.ExecutionType, in callValue, spec);
                     vm.MetricsCounters.IncrementEmptyCalls();
+                    head++;
+                    goto Dispatch;
+                }
+
+                // CALL and CALLCODE reach here without value.
+                if (codeInfo.Precompile is { } precompile &&
+                    (TOpCall.ExecutionType == ExecutionType.DELEGATECALL || TOpCall.ExecutionType == ExecutionType.CALLCODE
+                        ? vm.TryRunPrecompileInCaller<OnFlag>(precompile, target, ref policy, childGas, in dataOffset, in dataLength, in outputOffset, in outputLength, out bool succeeded)
+                        : vm.TryRunPrecompileInCaller<OffFlag>(precompile, target, ref policy, childGas, in dataOffset, in dataLength, in outputOffset, in outputLength, out succeeded)))
+                {
+                    SetWord(ref status, succeeded ? 1UL : 0UL);
                     head++;
                     goto Dispatch;
                 }
@@ -3184,12 +3337,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>
-        /// CALLDATACOPY, CODECOPY or RETURNDATACOPY, as <typeparamref name="TSource"/> sources it, of bytes the source holds in
-        /// full into memory already written, with no call; an empty copy charges its base cost alone.
+        /// CALLDATACOPY, CODECOPY or RETURNDATACOPY, as <typeparamref name="TSource"/> sources it, into memory already written,
+        /// with no call: bytes the source holds in full; an empty copy charges its base cost alone.
         /// </summary>
         /// <remarks>
-        /// With no call on its path, the handler saves no return address and reloads no dispatch register. Every other case
-        /// runs <see cref="ExecuteDataCopy{TSource}"/>, which also zero-fills, expands memory and falls back to the shared handler.
+        /// With no call on its path, the handler saves no return address and reloads no dispatch register. Every copy past a
+        /// zero-extending source runs <see cref="ExecuteDataCopyPastSource{TSource}"/>. Every other case runs
+        /// <see cref="ExecuteDataCopy{TSource}"/>, which also zero-fills, expands memory and falls back to the shared handler.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3206,37 +3360,125 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             if (head > 2)
             {
-                ref ulong destination = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
-                ref ulong offset = ref Unsafe.Subtract(ref destination, LimbsPerWord);
-                ref ulong length = ref Unsafe.Subtract(ref destination, 2 * LimbsPerWord);
-                ulong size = length;
-                ulong from = offset;
-                ulong target = destination;
+                // Every limb is read off the one reference: a reference for each word would hold a register each.
+                ref ulong length = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 3));
                 ulong above = Unsafe.Add(ref length, 1) | Unsafe.Add(ref length, 2) | Unsafe.Add(ref length, 3) |
-                    Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) |
-                    Unsafe.Add(ref destination, 1) | Unsafe.Add(ref destination, 2) | Unsafe.Add(ref destination, 3);
-                ReadOnlySpan<byte> source = TSource.Read(ref stack, ref state);
-                ulong cost = VeryLowGasCost.GasCost + GasCostOf.Memory * ((size + (EvmStack.WordSize - 1)) >> 5);
-                if ((above | ((size | from | target) >> 32)) == 0 && from + size <= (ulong)source.Length && Covers(gas, cost))
+                    Unsafe.Add(ref length, LimbsPerWord + 1) | Unsafe.Add(ref length, LimbsPerWord + 2) | Unsafe.Add(ref length, LimbsPerWord + 3) |
+                    Unsafe.Add(ref length, 2 * LimbsPerWord + 1) | Unsafe.Add(ref length, 2 * LimbsPerWord + 2) | Unsafe.Add(ref length, 2 * LimbsPerWord + 3);
+                ulong size = length;
+                ulong from = Unsafe.Add(ref length, LimbsPerWord);
+                ulong target = Unsafe.Add(ref length, 2 * LimbsPerWord);
+                if ((above | ((size | from | target) >> 32)) == 0)
                 {
-                    ref byte range = ref size == 0 ? ref Unsafe.NullRef<byte>() : ref AlignedMemory(ref state).TryGetWrittenRange(target, size);
-                    if (size == 0 || !Unsafe.IsNullRef(ref range))
+                    // Each value is read where it is used and not held: the source's length for the test, the range, then
+                    // the cost for the charge and the source's bytes for the copy. Held together they take callee-saved
+                    // registers, which every copy then saves and restores.
+                    if (from + size <= (ulong)TSource.Read(ref stack, ref state).Length)
                     {
-                        gas -= (nuint)cost;
-                        if (size != 0)
-                            CopyFromSource<TSource>(ref range, source, from, (uint)size);
+                        ref byte range = ref size == 0 ? ref Unsafe.NullRef<byte>() : ref AlignedMemory(ref state).TryGetWrittenRange(target, size);
+                        if (size == 0 || !Unsafe.IsNullRef(ref range))
+                        {
+                            ulong cost = VeryLowGasCost.GasCost + GasCostOf.Memory * ((size + (EvmStack.WordSize - 1)) >> 5);
+                            if (Covers(gas, cost))
+                            {
+                                gas -= (nuint)cost;
+                                if (size != 0)
+                                    CopyFromSource<TSource>(ref range, TSource.Read(ref stack, ref state), from, (uint)size);
 
-                        head -= 3;
-                        sp = ref Moved(ref sp, -3);
-                        ip = ref Unsafe.Add(ref ip, 1);
-                        nint next = NextHandler(handlers, ref ip);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                                head -= 3;
+                                sp = ref Moved(ref sp, -3);
+                                ip = ref Unsafe.Add(ref ip, 1);
+                                nint next = NextHandler(handlers, ref ip);
+                                return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                            }
+                        }
+                    }
+                    else if (TSource.ZeroExtends && !EvmPooledMemory.IsSwizzled)
+                    {
+                        // Past a zero-extending source: the handler of those copies takes it, with the registers it needs.
+                        nint pastSource = Entry(&ExecuteDataCopyPastSource<TSource>);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, pastSource);
                     }
                 }
             }
 
             nint general = Entry(&ExecuteDataCopy<TSource>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, general);
+        }
+
+        /// <summary>
+        /// CALLDATACOPY or CODECOPY, as <typeparamref name="TSource"/> sources it, of bytes that run past the source into
+        /// memory already written: the bytes the source holds, then zeros.
+        /// </summary>
+        /// <remarks>
+        /// Entered from <see cref="ExecuteDataCopyIntoWritten{TSource}"/> alone, which has checked the stack holds the three
+        /// operands, each below 2^32, and that the copy runs past the source. A copy of a word or more with at most a word of
+        /// zeros clears its last word and copies the bytes the source holds over it. Kept apart from
+        /// <see cref="ExecuteDataCopyIntoWritten{TSource}"/>, where its registers would cost every copy the source holds.
+        /// Every other case runs <see cref="ExecuteDataCopy{TSource}"/>.
+        /// </remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteDataCopyPastSource<TSource>(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+            where TSource : struct, ICopySource
+        {
+            ref ulong destination = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
+            ulong size = Unsafe.Subtract(ref destination, 2 * LimbsPerWord);
+            ulong from = Unsafe.Subtract(ref destination, LimbsPerWord);
+            ulong target = destination;
+            ReadOnlySpan<byte> source = TSource.Read(ref stack, ref state);
+            ulong cost = VeryLowGasCost.GasCost + GasCostOf.Memory * ((size + (EvmStack.WordSize - 1)) >> 5);
+            if (size == 0 && Covers(gas, cost))
+            {
+                gas -= (nuint)cost;
+                goto Dispatch;
+            }
+
+            ref byte range = ref size != 0 && Covers(gas, cost) ? ref AlignedMemory(ref state).TryGetWrittenRange(target, size) : ref Unsafe.NullRef<byte>();
+            if (!Unsafe.IsNullRef(ref range))
+            {
+                gas -= (nuint)cost;
+                uint copied = from < (ulong)source.Length ? (uint)Math.Min(size, (ulong)source.Length - from) : 0;
+                uint zeros = (uint)size - copied;
+                if (size >= EvmStack.WordSize && zeros <= EvmStack.WordSize)
+                {
+                    // A copy of a word or more that ends at most a word past the source, as a moving offset reads the
+                    // end of the input: its last word is cleared and the bytes the source holds go over it.
+                    ClearLastWord(ref range, size);
+                    if (copied != 0)
+                        CopyFromSource<TSource>(ref range, source, from, copied);
+                }
+                else
+                {
+                    if (copied != 0)
+                        CopyFromSource<TSource>(ref range, source, from, copied);
+                    Unsafe.InitBlockUnaligned(ref Unsafe.Add(ref range, copied), 0, zeros);
+                    // Reloaded rather than held across the call, where each would take a callee-saved register.
+                    handlers = state.OpcodeHandlers;
+                    code = ref stack.Code;
+                    sp = ref SlotAt(ref stack.Bottom, head);
+                }
+
+                goto Dispatch;
+            }
+
+            nint general = Entry(&ExecuteDataCopy<TSource>);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, general);
+
+        Dispatch:
+            head -= 3;
+            sp = ref Moved(ref sp, -3);
+            ip = ref Unsafe.Add(ref ip, 1);
+            nint next = NextHandler(handlers, ref ip);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
         /// <summary>
@@ -3331,6 +3573,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
+        /// <summary>Zeroes the last 32 of the <paramref name="size"/> bytes at <paramref name="range"/>.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ClearLastWord(ref byte range, ulong size) =>
+            MemoryMarshal.CreateSpan(ref Unsafe.Add(ref range, (nint)(size - EvmStack.WordSize)), EvmStack.WordSize).Clear();
+
         /// <summary>
         /// Copies <paramref name="length"/> bytes of <paramref name="source"/> from <paramref name="from"/> into memory at
         /// <paramref name="range"/>, in the memory layout.
@@ -3344,7 +3591,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             else if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.Write(ref range, source.Slice((int)from, (int)length));
             else
-                Bytes.Copy(source.Slice((int)from, (int)length), MemoryMarshal.CreateSpan(ref range, (int)length));
+                // Every caller has checked that the source holds the bytes and the range takes them.
+                Bytes.Memmove(Unsafe.AsPointer(ref range), Unsafe.AsPointer(ref Unsafe.Add(ref MemoryMarshal.GetReference(source), (nint)from)), length);
         }
 
         /// <summary>The bytes a copy to memory reads, as <see cref="ExecuteDataCopy{TSource}"/> runs it.</summary>
@@ -3447,7 +3695,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas += (nuint)VeryLowGasCost.GasCost;
             }
 
-            nint shared = Entry(&ExecuteOpcode<MStore8Opcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<MStore8Opcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
@@ -3574,13 +3822,43 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         head--;
                         // The memo keys on the bytes as memory holds them, which in swizzled memory name the input only
                         // from a group boundary.
-                        if ((!EvmPooledMemory.IsSwizzled || (offset & (sizeof(uint) - 1)) == 0) &&
-                            TryReadWordKeccakMemo(ref data, length, ref lengthLimbs))
+                        ulong* entry = (!EvmPooledMemory.IsSwizzled || (offset & (sizeof(uint) - 1)) == 0)
+                            ? WordKeccakMemoEntryFor(ref data, length)
+                            : null;
+                        if (entry is not null)
                         {
+                            if (TryReadWordKeccakMemo(entry, ref data, length, ref lengthLimbs))
+                            {
+                                sp = ref Moved(ref sp, -1);
+                                ip = ref Unsafe.Add(ref ip, 1);
+                                nint memoized = NextHandler(handlers, ref ip);
+                                return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, memoized);
+                            }
+
+                            // The input goes in now, while it is at hand; the length that makes the entry valid goes in with the digest.
+                            ref ulong key = ref Unsafe.As<byte, ulong>(ref data);
+                            entry[12] = 0;
+                            entry[0] = key;
+                            entry[1] = Unsafe.Add(ref key, 1);
+                            entry[2] = Unsafe.Add(ref key, 2);
+                            entry[3] = Unsafe.Add(ref key, 3);
+                            if (length == 64)
+                            {
+                                entry[4] = Unsafe.Add(ref key, 4);
+                                entry[5] = Unsafe.Add(ref key, 5);
+                                entry[6] = Unsafe.Add(ref key, 6);
+                                entry[7] = Unsafe.Add(ref key, 7);
+                            }
+                        }
+
+                        // Tested past the memo, which no empty range hits, and beside the call every other range takes.
+                        if (length == 0)
+                        {
+                            WriteEmptyKeccak(ref lengthLimbs);
                             sp = ref Moved(ref sp, -1);
                             ip = ref Unsafe.Add(ref ip, 1);
-                            nint memoized = NextHandler(handlers, ref ip);
-                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, memoized);
+                            nint emptyInside = NextHandler(handlers, ref ip);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, emptyInside);
                         }
 
                         if (!EvmPooledMemory.IsSwizzled)
@@ -3605,8 +3883,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         Unsafe.Add(ref hash, 1) = limb1;
                         Unsafe.Add(ref hash, 2) = limb2;
                         Unsafe.Add(ref hash, 3) = limb3;
-                        if (!EvmPooledMemory.IsSwizzled || (offset & (sizeof(uint) - 1)) == 0)
-                            WriteWordKeccakMemo(ref state.Memory.GetActiveInitializedRange(offset, length), length, ref hash);
+                        if (entry is not null)
+                        {
+                            entry[8] = limb0;
+                            entry[9] = limb1;
+                            entry[10] = limb2;
+                            entry[11] = limb3;
+                            entry[12] = length;
+                        }
+
                         ip = ref Unsafe.Add(ref ip, 1);
                         nint next = NextHandler(handlers, ref ip);
                         return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
@@ -3614,16 +3899,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // An empty range touches no memory, so its offset may lie past it or past 2^32. Checked only here to keep
-                // the common case unchanged; an empty range inside the memory hashes above.
+                // the common case unchanged; an empty range inside the memory takes the digest above.
                 if ((length | Unsafe.Add(ref lengthLimbs, 1) | Unsafe.Add(ref lengthLimbs, 2) | Unsafe.Add(ref lengthLimbs, 3)) == 0 &&
                     Covers(gas, GasCostOf.Sha3))
                 {
                     gas -= (nuint)GasCostOf.Sha3;
                     head--;
-                    lengthLimbs = EmptyKeccakLimb0;
-                    Unsafe.Add(ref lengthLimbs, 1) = EmptyKeccakLimb1;
-                    Unsafe.Add(ref lengthLimbs, 2) = EmptyKeccakLimb2;
-                    Unsafe.Add(ref lengthLimbs, 3) = EmptyKeccakLimb3;
+                    WriteEmptyKeccak(ref lengthLimbs);
                     sp = ref Moved(ref sp, -1);
                     ip = ref Unsafe.Add(ref ip, 1);
                     nint empty = NextHandler(handlers, ref ip);
@@ -3641,8 +3923,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private const ulong EmptyKeccakLimb2 = 0x927e7db2dcc703c0;
         private const ulong EmptyKeccakLimb3 = 0xc5d2460186f7233c;
 
+        /// <summary>Writes the digest of the empty input to the stack slot at <paramref name="limbs"/>, in limb layout.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void WriteEmptyKeccak(ref ulong limbs)
+        {
+            limbs = EmptyKeccakLimb0;
+            Unsafe.Add(ref limbs, 1) = EmptyKeccakLimb1;
+            Unsafe.Add(ref limbs, 2) = EmptyKeccakLimb2;
+            Unsafe.Add(ref limbs, 3) = EmptyKeccakLimb3;
+        }
+
         /// <summary>The bits of the index of an entry of <see cref="s_wordKeccakMemo"/>.</summary>
-        private const int WordKeccakMemoBits = 12;
+        /// <remarks>
+        /// A loop that hashes more distinct words than the memo holds runs a permutation for each, which in a zkVM guest
+        /// costs far more than the memory a memo entry touches, so there the memo has 2^19 entries (64 MiB, touched only
+        /// as entries are written); where touched memory is charged, a real block pays a little for it. A build for no
+        /// zkVM, as the tests on the host are, keeps 2^12.
+        /// </remarks>
+        private static int WordKeccakMemoBits
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => ZiskFlag.IsActive || Sp1Flag.IsActive || AirbenderFlag.IsActive || OpenVmFlag.IsActive ? 19 : 12;
+        }
 
         /// <summary>The longs of an entry of <see cref="s_wordKeccakMemo"/>: the input, at most 64 bytes, its digest in limb layout, and its length.</summary>
         private const int WordKeccakMemoEntryLongs = 16;
@@ -3658,16 +3960,31 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </remarks>
         private static ulong* s_wordKeccakMemo;
 
-        /// <summary>Copies the memoized digest of the <paramref name="length"/> bytes at <paramref name="data"/> to <paramref name="slot"/> when there is one.</summary>
+        /// <summary>
+        /// The entry of <see cref="s_wordKeccakMemo"/> that holds the digest of the <paramref name="length"/> bytes at
+        /// <paramref name="data"/>, or null for an input the memo does not take.
+        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TryReadWordKeccakMemo(ref byte data, ulong length, ref ulong slot)
+        private static ulong* WordKeccakMemoEntryFor(ref byte data, ulong length)
         {
-            ulong* memo = s_wordKeccakMemo;
-            if (memo is null || (length != 32 && length != 64) || ((nuint)Unsafe.AsPointer(ref data) & (nuint)(sizeof(ulong) - 1)) != 0)
-                return false;
+            if ((length != 32 && length != 64) || ((nuint)Unsafe.AsPointer(ref data) & (nuint)(sizeof(ulong) - 1)) != 0)
+                return null;
 
+            ulong* memo = s_wordKeccakMemo;
+            if (memo is null)
+                memo = AllocateWordKeccakMemo();
+            return WordKeccakMemoEntry(memo, ref Unsafe.As<byte, ulong>(ref data), length);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ulong* AllocateWordKeccakMemo() =>
+            s_wordKeccakMemo = (ulong*)NativeMemory.AllocZeroed((nuint)((1 << WordKeccakMemoBits) * WordKeccakMemoEntryLongs * sizeof(ulong)));
+
+        /// <summary>Copies the digest <paramref name="entry"/> holds for the <paramref name="length"/> bytes at <paramref name="data"/> to <paramref name="slot"/> when it holds one.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryReadWordKeccakMemo(ulong* entry, ref byte data, ulong length, ref ulong slot)
+        {
             ref ulong key = ref Unsafe.As<byte, ulong>(ref data);
-            ulong* entry = WordKeccakMemoEntry(memo, ref key, length);
             if (entry[12] != length) return false;
             ulong difference = (entry[0] ^ key) | (entry[1] ^ Unsafe.Add(ref key, 1)) | (entry[2] ^ Unsafe.Add(ref key, 2)) | (entry[3] ^ Unsafe.Add(ref key, 3));
             if (length == 64)
@@ -3679,23 +3996,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Unsafe.Add(ref slot, 2) = entry[10];
             Unsafe.Add(ref slot, 3) = entry[11];
             return true;
-        }
-
-        /// <summary>Memoizes <paramref name="digest"/>, in limb layout, as the digest of the <paramref name="length"/> bytes at <paramref name="data"/>.</summary>
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void WriteWordKeccakMemo(ref byte data, ulong length, ref ulong digest)
-        {
-            if ((length != 32 && length != 64) || Unsafe.IsNullRef(ref data) || ((nuint)Unsafe.AsPointer(ref data) & (nuint)(sizeof(ulong) - 1)) != 0)
-                return;
-
-            ulong* memo = s_wordKeccakMemo;
-            if (memo is null)
-                s_wordKeccakMemo = memo = (ulong*)NativeMemory.AllocZeroed((nuint)((1 << WordKeccakMemoBits) * WordKeccakMemoEntryLongs * sizeof(ulong)));
-            ref ulong key = ref Unsafe.As<byte, ulong>(ref data);
-            ulong* entry = WordKeccakMemoEntry(memo, ref key, length);
-            for (int i = 0; i < (int)(length >> 3); i++) entry[i] = Unsafe.Add(ref key, i);
-            for (int i = 0; i < 4; i++) entry[8 + i] = Unsafe.Add(ref digest, i);
-            entry[12] = length;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -107,7 +107,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                     return true;
                 case Snap1MessageCode.GetTrieNodes:
                     if (ShouldServeSnap())
-                        HandleInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
+                        HandleLeasingRequestInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
                     return true;
                 case Snap1MessageCode.TrieNodes:
                     HandleCorrelatedResponse(_getTrieNodesRequests, message, size, SelectTrieNodes);
@@ -214,7 +214,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             StorageRangeMessage response = await _nodeStats.RunLatencyRequestSizer(RequestType.SnapRanges, bytesLimit =>
                 SendRequest(new GetStorageRangeMessage()
                 {
-                    StorageRange = range,
+                    StorageRange = range.Copy(),
                     ResponseBytes = bytesLimit
                 }, _getStorageRangeRequests, token));
 

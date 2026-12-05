@@ -12,6 +12,12 @@ using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Tracing;
 
+internal sealed class CallBatchPreparation
+{
+    public bool CanReuse { get; set; }
+    public bool Prepared { get; set; }
+}
+
 /// <summary>Marks completion of a requested transaction without changing the block presented to tracers.</summary>
 public sealed class TransactionTraceBoundary : IBlockTracer
 {
@@ -29,11 +35,14 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     }
 
     private bool _isTarget;
+    private Transaction? _targetTransaction;
     private bool _suppressed;
     internal bool IsComplete { get; private set; }
     internal IBlockTracer Inner => _inner;
+    internal CallBatchPreparation? CallBatch { get; set; }
 
     internal IPrefixStateSeedSource? Seeds => _seeds;
+    internal Block? SeedBlock { get; private init; }
     internal bool IsExecutionRequired { get; set; }
     internal bool HasExecuted { get; set; }
     private bool CompletesBeforeTransactions { get; init; }
@@ -57,9 +66,10 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     /// <param name="index">The target's index in the block. An index that does not hold the target falls back to the
     /// lookup by hash.</param>
     /// <param name="seeds">Where the state before the target may come from instead of replaying the prefix.</param>
+    /// <param name="seedBlock">The original block when the replay replaces its body with a synthetic call.</param>
     /// <returns>The original tracer for a null hash or reward tracing; otherwise a completion boundary.</returns>
-    internal static IBlockTracer WrapAt(IBlockTracer tracer, Hash256? transactionHash, int index, IPrefixStateSeedSource? seeds = null) =>
-        transactionHash is null || tracer.IsTracingRewards ? tracer : new TransactionTraceBoundary(tracer, transactionHash, seeds) { KnownIndex = index };
+    internal static IBlockTracer WrapAt(IBlockTracer tracer, Hash256? transactionHash, int index, IPrefixStateSeedSource? seeds = null, Block? seedBlock = null) =>
+        transactionHash is null || tracer.IsTracingRewards ? tracer : new TransactionTraceBoundary(tracer, transactionHash, seeds) { KnownIndex = index, SeedBlock = seedBlock };
 
     /// <summary>The index of the target for <see cref="WrapAt"/> from the stored receipts of <paramref name="block"/>,
     /// when <paramref name="seeds"/> may skip the prefix of that block that would otherwise be hashed to find it.</summary>
@@ -147,6 +157,8 @@ public sealed class TransactionTraceBoundary : IBlockTracer
         HasExecuted = false;
         _isTarget = false;
         _suppressed = false;
+        _targetTransaction = (uint)KnownIndex < (uint)block.Transactions.Length && block.Transactions[KnownIndex].Hash == _transactionHash
+            ? block.Transactions[KnownIndex] : null;
         _inner.StartNewBlockTrace(block);
     }
 
@@ -155,7 +167,9 @@ public sealed class TransactionTraceBoundary : IBlockTracer
         // Reward placeholders have no transaction and must reach the inner tracer even during a reward-only pass.
         _suppressed = SkipsTransactions && tx is not null;
         if (_suppressed) return NullTxTracer.Instance;
-        _isTarget = _transactionHash is not null && tx?.Hash == _transactionHash;
+        _isTarget = _targetTransaction is not null
+            ? ReferenceEquals(tx, _targetTransaction)
+            : _transactionHash is not null && tx?.Hash == _transactionHash;
         return _inner.StartNewTxTrace(tx);
     }
 

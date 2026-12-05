@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -25,9 +26,16 @@ public static class ScopeBalApplier
     /// <param name="scope">The scope to write into.</param>
     /// <param name="logManager">Reports adopted code whose bytecode cannot be found, and disposal failures swallowed after a failed apply.</param>
     /// <param name="cancellationToken">Checked before each account and before the storage writes.</param>
-    public static void Apply(IWorldStateScopeProvider.IScope scope, ReadOnlyBlockAccessList bal, ILogManager logManager, CancellationToken cancellationToken = default)
+    public static void Apply(IWorldStateScopeProvider.IScope scope, ReadOnlyBlockAccessList bal, ILogManager logManager, CancellationToken cancellationToken = default) =>
+        Apply(scope, bal, logManager, prefetch: true, cancellationToken);
+
+    /// <inheritdoc cref="Apply(IWorldStateScopeProvider.IScope, ReadOnlyBlockAccessList, ILogManager, CancellationToken)"/>
+    /// <param name="prefetch">Whether to batch-prefetch the changed accounts before opening the write batch when <paramref name="scope"/> supports prefetching.</param>
+    public static void Apply(IWorldStateScopeProvider.IScope scope, ReadOnlyBlockAccessList bal, ILogManager logManager, bool prefetch, CancellationToken cancellationToken = default)
     {
         LazyLogger logger = new(logManager);
+        if (prefetch && scope.SupportsPrefetch) PrefetchChangedAccounts(scope, bal, ref logger, cancellationToken);
+
         IWorldStateScopeProvider.ICodeSetter? codeSetter = null;
         // Clones deploying the same code in one block would otherwise all write it: ContainsCode only sees persisted code.
         HashSet<ValueHash256>? writtenCodeHashes = null;
@@ -103,6 +111,57 @@ public static class ScopeBalApplier
         {
             scope.CodeDb.MarkCodePersisted(in codeHash);
         }
+    }
+
+    [SkipLocalsInit]
+    private static void PrefetchChangedAccounts(IWorldStateScopeProvider.IScope scope, ReadOnlyBlockAccessList bal, ref LazyLogger logger, CancellationToken cancellationToken)
+    {
+        ReadOnlySpan<ReadOnlyAccountChanges> changes = bal.AccountChanges.AsSpan();
+        int changedCount = 0;
+        for (int i = 0; i < changes.Length; i++)
+        {
+            if (changes[i].HasStateChanges) changedCount++;
+        }
+
+        if (changedCount == 0 || cancellationToken.IsCancellationRequested) return;
+
+        Address[] rented = ArrayPool<Address>.Shared.Rent(changedCount);
+        int idx = 0;
+        for (int i = 0; i < changes.Length; i++)
+        {
+            ReadOnlyAccountChanges entry = changes[i];
+            if (entry.HasStateChanges) rented[idx++] = entry.Address;
+        }
+
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            InvokePrefetchSafely(scope, rented.AsSpan(0, idx), ref logger, cancellationToken);
+        }
+
+        ArrayPool<Address>.Shared.Return(rented, clearArray: true);
+    }
+
+    private static void InvokePrefetchSafely(IWorldStateScopeProvider.IScope scope, Span<Address> addresses, ref LazyLogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            scope.Prefetch(addresses, default, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Apply checks cancellation before each account.
+        }
+        catch (Exception ex)
+        {
+            LogPrefetchFailure(ref logger, ex);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LogPrefetchFailure(ref LazyLogger logger, Exception ex)
+    {
+        ILogger log = logger.Get();
+        if (log.IsDebug) log.Debug($"BAL account prefetch failed: {ex}");
     }
 
     /// <remarks>

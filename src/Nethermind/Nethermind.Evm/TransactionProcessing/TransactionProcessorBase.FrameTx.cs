@@ -164,7 +164,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         ValueHash256? sigHash = null;
         // EIP-7928: a tx that never takes the P256 branch never accesses the precompile, so no BAL entry.
         IPrecompile? p256Precompile = _codeInfoRepository.GetPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress, spec);
-        if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures, skipVerification: SkipSenderChecks))
+        // An overridable repository can resolve another verifier at that address, whose results stay local to this run.
+        if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures, skipVerification: SkipSenderChecks, cacheP256: !_isCodeOverridable))
         {
             WorldState.Restore(txSnapshot);
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail(signatureError!);
@@ -769,7 +770,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             // As the main path does, so an unused P256 branch records no account access (EIP-7928).
             IPrecompile? p256Precompile = _codeInfoRepository.GetPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress, spec);
-            if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures: false, skipVerification: false))
+            if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures: false, skipVerification: false, cacheP256: !_isCodeOverridable))
             {
                 return TransactionResult.ErrorType.MalformedTransaction.WithDetail(signatureError!);
             }
@@ -829,7 +830,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         // is therefore uniform across contract code, delegated code and the default code. Precompiles are
         // checked explicitly because EIP-2929 pre-warms them without the shared tracker holding them.
         ulong entryExecution = spec.UseHotAndColdStorage
-            ? (accessTracker.IsCold(resolvedTarget) && !spec.IsPrecompile(resolvedTarget)
+            ? (accessTracker.IsCold(resolvedTarget) && !accessTracker.IsPrewarmedPrecompile(resolvedTarget, spec)
                 ? TGasPolicy.GetColdAccountAccessCost(spec)
                 : Eip8038Constants.WarmAccess)
             : 0;
@@ -887,7 +888,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             // resolve_delegated_code_address: the target counts as accessed by now, so a self-designation is warm.
             if (spec.UseHotAndColdStorage)
             {
-                ulong delegationAccess = delegation != resolvedTarget && accessTracker.IsCold(delegation) && !spec.IsPrecompile(delegation)
+                ulong delegationAccess = delegation != resolvedTarget && accessTracker.IsCold(delegation) && !accessTracker.IsPrewarmedPrecompile(delegation, spec)
                     ? TGasPolicy.GetColdAccountAccessCost(spec)
                     : Eip8038Constants.WarmAccess;
                 if (!TGasPolicy.TryConsume(ref frameGas, delegationAccess))

@@ -3,6 +3,7 @@
 
 using CkzgLib;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -15,15 +16,46 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Nethermind.TxPool.Collections;
 
-public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> comparer, ILogManager logManager)
-    : TxDistinctSortedPool(capacity, comparer, logManager)
+public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 {
+    internal const int MaxExtendedCellsCacheCapacity = 256;
+
+    // Mirrors KzgPolynomialCommitments.PeerParallelOptions (internal to avoid exposing mutable ParallelOptions):
+    // half the logical cores so peer/RPC-triggered KZG work does not starve block processing.
+    internal static bool CanParallelizePeerKzg => Core.Cpu.RuntimeInformation.ProcessorCount >= 4;
+    internal static ParallelOptions PeerKzgParallelOptions =>
+        field ??= new() { MaxDegreeOfParallelism = Math.Max(1, Core.Cpu.RuntimeInformation.ProcessorCount / 2) };
+
+    public BlobTxDistinctSortedPool(int capacity, IComparer<MempoolTransaction> comparer, ILogManager logManager)
+        : this(capacity, comparer, logManager, Math.Clamp(capacity, 1, MaxExtendedCellsCacheCapacity))
+    {
+    }
+
+    protected BlobTxDistinctSortedPool(int capacity, IComparer<MempoolTransaction> comparer, ILogManager logManager, int extendedCellsCacheCapacity)
+        : base(capacity, comparer, logManager) =>
+        ExtendedCellsCache = new(Math.Clamp(extendedCellsCacheCapacity, 1, MaxExtendedCellsCacheCapacity), 0, "extended blob cells cache");
+
     protected override string ShortPoolName => "BlobPool";
 
     internal readonly Dictionary<byte[], List<Hash256>> BlobIndex = [with(Bytes.EqualityComparer)];
+
+    // The sorted pool holds light records; the full transactions they stand for are kept here.
+    private readonly Dictionary<ValueHash256, MempoolTransaction> _mempoolTransactions = [];
+
+    /// <summary>Lazily caches extended cells (<c>64..127</c>) keyed by blob versioned hash.</summary>
+    /// <remarks>
+    /// Each entry stores two 64 KiB arrays (cells <c>64..95</c> and <c>96..127</c>) to stay below the 85 KB LOH
+    /// threshold. Capacity is bounded by pool / <see cref="ITxPoolConfig.BlobCacheSize"/> up to
+    /// <see cref="MaxExtendedCellsCacheCapacity"/> entries (at most 32 MiB in the worst case).
+    /// </remarks>
+    internal readonly LruCache<ValueHash256, ExtendedBlobCells> ExtendedCellsCache;
+
+    internal static bool HasExtendedCells(BlobCellMask mask) => (mask.Value >> BlobCellsHelper.RequiredCellsForRecovery) != 0;
 
     /// <summary>
     /// Attempts to flush retained deletes before publishing a spec-change validation marker.
@@ -31,27 +63,13 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
     /// <returns><see langword="false"/> when a retained delete cannot yet be flushed and the marker must remain unpublished.</returns>
     internal virtual bool TryFlushPendingRevalidationDeletes() => true;
 
-    protected override IComparer<Transaction> GetReplacementComparer(IComparer<Transaction> comparer)
+    protected override IComparer<MempoolTransaction> GetReplacementComparer(IComparer<MempoolTransaction> comparer)
         => comparer.GetBlobReplacementComparer();
 
     public bool TryGetBlobAndProofV0(
        byte[] requestedBlobVersionedHash,
        [NotNullWhen(true)] out byte[]? blob,
-       [NotNullWhen(true)] out byte[]? proof) => TryGetBlobAndProof(requestedBlobVersionedHash, out blob, out proof, ProofVersion.V0,
-           static (proofs, index) => proofs.AsSpan(index * Ckzg.BytesPerProof, Ckzg.BytesPerProof).ToArray());
-
-    public bool TryGetBlobAndProofV1(
-       byte[] requestedBlobVersionedHash,
-       [NotNullWhen(true)] out byte[]? blob,
-       out ReadOnlyMemory<byte> proof) => TryGetBlobAndProof(requestedBlobVersionedHash, out blob, out proof, ProofVersion.V1,
-           static (proofs, index) => proofs.AsMemory(Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof * index, Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof));
-
-    private bool TryGetBlobAndProof<TProof>(
-        byte[] requestedBlobVersionedHash,
-        [NotNullWhen(true)] out byte[]? blob,
-        [NotNullWhen(true)] out TProof? proof,
-        ProofVersion requiredVersion,
-        Func<byte[], int, TProof> proofSelector)
+       [NotNullWhen(true)] out byte[]? proof)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
 
@@ -59,19 +77,19 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         {
             foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
             {
-                if (TryGetValueNonLocked(hash, out Transaction? blobTx) && blobTx.BlobVersionedHashes?.Length > 0)
+                if (TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx) && blobTx.BlobVersionedHashes?.Length > 0)
                 {
                     for (int indexOfBlob = 0; indexOfBlob < blobTx.BlobVersionedHashes.Length; indexOfBlob++)
                     {
                         if (Bytes.AreEqual(blobTx.BlobVersionedHashes[indexOfBlob], requestedBlobVersionedHash)
                             && blobTx.NetworkWrapper is ShardBlobNetworkWrapper wrapper)
                         {
-                            if (wrapper.Version != requiredVersion || !wrapper.HasFullBlobs())
+                            if (wrapper.Version != ProofVersion.V0 || !wrapper.HasFullBlobs())
                             {
                                 continue;
                             }
                             blob = wrapper.Blobs[indexOfBlob];
-                            proof = proofSelector(wrapper.Proofs, indexOfBlob)!;
+                            proof = wrapper.Proofs.AsSpan(indexOfBlob * Ckzg.BytesPerProof, Ckzg.BytesPerProof).ToArray();
                             return true;
                         }
                     }
@@ -100,14 +118,14 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
 
             foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
             {
-                if (!TryGetValueNonLocked(hash, out Transaction? blobTx)
-                    || blobTx.BlobVersionedHashes is not { Length: > 0 })
+                if (!TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
+                    || blobTx.Transaction.BlobVersionedHashes is not { Length: > 0 } blobVersionedHashes)
                     continue;
 
                 bool matched = false;
-                for (int indexOfBlob = 0; indexOfBlob < blobTx.BlobVersionedHashes.Length; indexOfBlob++)
+                for (int indexOfBlob = 0; indexOfBlob < blobVersionedHashes.Length; indexOfBlob++)
                 {
-                    if (Bytes.AreEqual(blobTx.BlobVersionedHashes[indexOfBlob], requestedBlobVersionedHash)
+                    if (Bytes.AreEqual(blobVersionedHashes[indexOfBlob], requestedBlobVersionedHash)
                         && blobTx.NetworkWrapper is ShardBlobNetworkWrapper { Version: ProofVersion.V1 } wrapper)
                     {
                         if (!wrapper.HasFullBlobs())
@@ -128,16 +146,36 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         return found;
     }
 
-    protected override bool InsertCore(ValueHash256 key, Transaction value, AddressAsKey groupKey)
+    protected override bool InsertCore(ValueHash256 key, MempoolTransaction value, AddressAsKey groupKey)
     {
         if (base.InsertCore(key, value, groupKey))
         {
-            AddToBlobIndex(value);
+            AddToBlobIndex(value.Transaction);
+            if (value.Transaction is LightTransaction { PendingInsert: { } blobTx } lightTx)
+            {
+                lightTx.PendingInsert = null;
+                _mempoolTransactions[key] = blobTx;
+            }
+
             return true;
         }
 
         return false;
     }
+
+    /// <summary>
+    /// Gets the full pooled blob transaction, sidecar included.
+    /// </summary>
+    /// <returns><c>true</c> when the transaction is present in the blob pool and its body is available.</returns>
+    public virtual bool TryGetMempoolTransaction(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+    {
+        using McsLock.Disposable lockRelease = Lock.Acquire();
+        return TryGetMempoolTransactionNonLocked(hash, out blobTx);
+    }
+
+    /// <remarks>Must be called under the pool lock.</remarks>
+    protected virtual bool TryGetMempoolTransactionNonLocked(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+        => _mempoolTransactions.TryGetValue(hash, out blobTx);
 
     private void AddToBlobIndex(Transaction blobTx)
     {
@@ -155,14 +193,15 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         }
     }
 
-    protected override bool Remove(ValueHash256 hash, out Transaction? tx)
+    protected override bool Remove(ValueHash256 hash, out MempoolTransaction? tx)
     {
         if (base.Remove(hash, out tx))
         {
             if (tx is not null)
             {
-                RemoveFromBlobIndex(tx);
+                RemoveFromBlobIndex(tx.Transaction);
             }
+            _mempoolTransactions.Remove(hash);
             return true;
         }
 
@@ -174,10 +213,10 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
     /// elided while preserving commitments and proofs.
     /// </summary>
     /// <returns><c>true</c> when the transaction is present in the blob pool.</returns>
-    internal virtual bool TryGetValueWithoutBlobs(ValueHash256 hash, [NotNullWhen(true)] out Transaction? blobTx)
+    internal virtual bool TryGetValueWithoutBlobs(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
-        if (TryGetValueNonLocked(hash, out blobTx))
+        if (TryGetMempoolTransactionNonLocked(hash, out blobTx))
         {
             blobTx = BlobTransactionPayload.Elide(blobTx);
             return true;
@@ -216,7 +255,7 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         out int materializationWork)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
-        if (!base.TryGetValueNonLocked(hash, out Transaction? blobTx))
+        if (!base.TryGetValueNonLocked(hash, out MempoolTransaction? blobTx))
         {
             availableMask = default;
             blobCount = 0;
@@ -226,37 +265,29 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
 
         availableMask = GetAvailableCellMask(blobTx);
         blobCount = blobTx.BlobVersionedHashes?.Length ?? 0;
-        int materializedCellsPerBlob = blobTx switch
-        {
-            LightTransaction => availableMask.Count,
-            { NetworkWrapper: ShardBlobNetworkWrapper wrapper } when wrapper.HasFullBlobs() => BlobCellMask.CellCount,
-            _ => 0
-        };
-        materializationWork = checked(blobCount * materializedCellsPerBlob);
+        materializationWork = checked(blobCount * availableMask.Count);
         return true;
     }
 
-    private protected static BlobCellMask GetAvailableCellMask(Transaction blobTx) => blobTx switch
-    {
-        LightTransaction lightTx => lightTx.BlobCellMask,
-        { NetworkWrapper: ShardBlobNetworkWrapper wrapper } => wrapper.GetAvailableCellMask(),
-        _ => default
-    };
+    private protected static BlobCellMask GetAvailableCellMask(MempoolTransaction blobTx) =>
+        (blobTx.Transaction as LightTransaction)?.BlobCellMask ?? default;
 
     public virtual bool TryGetCells(ValueHash256 hash, BlobCellMask requestedMask, out BlobCellMask availableMask, out byte[][]? cells)
     {
         ShardBlobNetworkWrapper? wrapper = null;
+        byte[]?[]? blobVersionedHashes = null;
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
-            if (TryGetValueNonLocked(hash, out Transaction? blobTx)
+            if (TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
                 && blobTx.NetworkWrapper is ShardBlobNetworkWrapper currentWrapper)
             {
                 wrapper = currentWrapper;
+                blobVersionedHashes = blobTx.BlobVersionedHashes;
             }
         }
 
         if (wrapper is not null
-            && BlobCellsHelper.TryGetFlattenedCells(wrapper, requestedMask, out byte[][] flattenedCells))
+            && TryGetFlattenedCellsFromValidatedBlobs(wrapper, blobVersionedHashes, requestedMask, out byte[][] flattenedCells))
         {
             availableMask = wrapper.GetAvailableCellMask() & requestedMask;
             cells = flattenedCells;
@@ -275,48 +306,166 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         out byte[][]? cells,
         out byte[][]? proofs)
     {
-        List<BlobCellsCandidate>? candidates = null;
+        List<BlobCellsCandidate>? candidates;
 
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
-            if (BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
+            candidates = FindBlobCellsCandidatesNonLocked(requestedBlobVersionedHash, requestedMask);
+        }
+
+        return TryBuildBlobCellsAndProofsResponse(
+            candidates,
+            requestedBlobVersionedHash,
+            requestedMask,
+            ExtendedCellsCache,
+            out availableMask,
+            out cells,
+            out proofs);
+    }
+
+    internal virtual int TryGetBlobCellsAndProofsV1(
+        byte[][] requestedBlobVersionedHashes,
+        BlobCellMask requestedMask,
+        BlobCellMask[] availableMasks,
+        byte[][]?[] cells,
+        byte[][]?[] proofs)
+    {
+        int count = requestedBlobVersionedHashes.Length;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        if (count == 1)
+        {
+            return TryGetBlobCellsAndProofsV1(requestedBlobVersionedHashes[0], requestedMask, out availableMasks[0], out cells[0], out proofs[0])
+                ? 1
+                : 0;
+        }
+
+        List<BlobCellsCandidate>?[] allCandidates = new List<BlobCellsCandidate>?[count];
+        int matched = 0;
+        using (McsLock.Disposable lockRelease = Lock.Acquire())
+        {
+            for (int i = 0; i < count; i++)
             {
-                candidates = [with(Math.Min(txHashes.Count, requestedMask.Count + 1))];
-                BlobCellMask capturedMask = BlobCellMask.Empty;
-                foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+                List<BlobCellsCandidate>? candidates = FindBlobCellsCandidatesNonLocked(requestedBlobVersionedHashes[i], requestedMask);
+                if (candidates is { Count: > 0 })
                 {
-                    if (!TryGetValueNonLocked(hash, out Transaction? blobTx)
-                        || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper { Version: ProofVersion.V1 } currentWrapper
-                        || !TryFindBlobIndex(blobTx, requestedBlobVersionedHash, out int blobIndex))
-                    {
-                        continue;
-                    }
-
-                    BlobCellMask candidateMask = currentWrapper.GetAvailableCellMask() & requestedMask;
-                    if (candidates.Count != 0 && candidateMask.Except(capturedMask).IsEmpty)
-                    {
-                        continue;
-                    }
-
-                    candidates.Add(new BlobCellsCandidate(currentWrapper, blobIndex));
-                    capturedMask |= candidateMask;
-                    if (requestedMask.IsEmpty || capturedMask == requestedMask)
-                    {
-                        break;
-                    }
+                    allCandidates[i] = candidates;
+                    matched++;
+                }
+                else
+                {
+                    availableMasks[i] = default;
+                    cells[i] = default;
+                    proofs[i] = default;
                 }
             }
         }
 
-        return TryBuildBlobCellsAndProofsResponse(candidates, requestedMask, out availableMask, out cells, out proofs);
+        if (matched == 0)
+        {
+            return 0;
+        }
+
+        return BuildBlobCellsAndProofsResponses(allCandidates, requestedBlobVersionedHashes, requestedMask, availableMasks, cells, proofs, matched);
     }
 
-    public bool TryMergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells) =>
-        MergeCells(hash, cellMask, cells) == BlobCellMergeResult.Accepted;
-
-    public BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells)
+    protected int BuildBlobCellsAndProofsResponses(
+        List<BlobCellsCandidate>?[] allCandidates,
+        byte[][] requestedBlobVersionedHashes,
+        BlobCellMask requestedMask,
+        BlobCellMask[] availableMasks,
+        byte[][]?[] cells,
+        byte[][]?[] proofs,
+        int candidateEntries)
     {
-        if (!TryGetValueForCellMerge(hash, out Transaction? blobTx)
+        int count = allCandidates.Length;
+        if (candidateEntries <= 1 || !HasExtendedCells(requestedMask) || !CanParallelizePeerKzg)
+        {
+            int found = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (allCandidates[i] is { } candidates
+                    && TryBuildBlobCellsAndProofsResponse(
+                        candidates,
+                        requestedBlobVersionedHashes[i],
+                        requestedMask,
+                        ExtendedCellsCache,
+                        out availableMasks[i],
+                        out cells[i],
+                        out proofs[i]))
+                {
+                    found++;
+                }
+            }
+
+            return found;
+        }
+
+        int parallelFound = 0;
+        ParallelUnbalancedWork.For(0, count, PeerKzgParallelOptions, i =>
+        {
+            if (allCandidates[i] is { } candidates
+                && TryBuildBlobCellsAndProofsResponse(
+                    candidates,
+                    requestedBlobVersionedHashes[i],
+                    requestedMask,
+                    ExtendedCellsCache,
+                    out availableMasks[i],
+                    out cells[i],
+                    out proofs[i]))
+            {
+                Interlocked.Increment(ref parallelFound);
+            }
+        });
+
+        return parallelFound;
+    }
+
+    private List<BlobCellsCandidate>? FindBlobCellsCandidatesNonLocked(byte[] requestedBlobVersionedHash, BlobCellMask requestedMask)
+    {
+        if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
+        {
+            return null;
+        }
+
+        List<BlobCellsCandidate> candidates = [with(Math.Min(txHashes.Count, requestedMask.Count + 1))];
+        BlobCellMask capturedMask = BlobCellMask.Empty;
+        foreach (Hash256 hash in CollectionsMarshal.AsSpan(txHashes))
+        {
+            if (!TryGetMempoolTransactionNonLocked(hash, out MempoolTransaction? blobTx)
+                || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper { Version: ProofVersion.V1 } currentWrapper
+                || !TryFindBlobIndex(blobTx.Transaction, requestedBlobVersionedHash, out int blobIndex))
+            {
+                continue;
+            }
+
+            BlobCellMask candidateMask = currentWrapper.GetAvailableCellMask() & requestedMask;
+            if (candidates.Count != 0 && candidateMask.Except(capturedMask).IsEmpty)
+            {
+                continue;
+            }
+
+            candidates.Add(new BlobCellsCandidate(currentWrapper, blobIndex));
+            capturedMask |= candidateMask;
+            if (requestedMask.IsEmpty || capturedMask == requestedMask)
+            {
+                break;
+            }
+        }
+
+        return candidates;
+    }
+
+    public BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells) =>
+        MergeCells(hash, cellMask, cells, out _);
+
+    internal BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells, out Transaction? recovered)
+    {
+        recovered = null;
+        if (!TryGetValueForCellMerge(hash, out MempoolTransaction? blobTx)
             || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper wrapper
             || wrapper.Version is not ProofVersion.V1)
         {
@@ -407,13 +556,13 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
                     continue;
                 }
 
-                blobTx.NetworkWrapper = mergedWrapper;
-                blobTx.ClearLengthCache();
+                blobTx = blobTx with { NetworkWrapper = mergedWrapper };
                 OnBlobTransactionUpdatedNonLocked(blobTx);
                 timestamp = blobTx.Timestamp;
             }
 
             OnBlobTransactionUpdated(hash, timestamp);
+            if (recoveredWrapper is not null) recovered = blobTx.Transaction;
             return BlobCellMergeResult.Accepted;
         }
     }
@@ -438,16 +587,32 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         return true;
     }
 
-    protected virtual bool TryGetValueForCellMerge(ValueHash256 hash, [NotNullWhen(true)] out Transaction? blobTx)
+    protected virtual bool TryGetValueForCellMerge(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
         return TryGetValueForCellMergeNonLocked(hash, out blobTx);
     }
 
-    protected virtual bool TryGetValueForCellMergeNonLocked(ValueHash256 hash, [NotNullWhen(true)] out Transaction? blobTx)
-        => TryGetValueNonLocked(hash, out blobTx);
+    protected virtual bool TryGetValueForCellMergeNonLocked(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+        => TryGetMempoolTransactionNonLocked(hash, out blobTx);
 
-    protected virtual void OnBlobTransactionUpdatedNonLocked(Transaction blobTx) { }
+    /// <summary>Stores <paramref name="blobTx"/> in place of the pooled transaction it updates.</summary>
+    /// <remarks>Must be called under the pool lock.</remarks>
+    protected virtual void OnBlobTransactionUpdatedNonLocked(MempoolTransaction blobTx)
+    {
+        ValueHash256 hash = blobTx.Hash!.ValueHash256;
+        _mempoolTransactions[hash] = blobTx;
+        UpdateLightMetadataNonLocked(hash, blobTx);
+    }
+
+    /// <summary>Keeps the light record's metadata in sync, so announcements reflect merged cells.</summary>
+    protected void UpdateLightMetadataNonLocked(ValueHash256 hash, MempoolTransaction blobTx)
+    {
+        if (base.TryGetValueNonLocked(hash, out MempoolTransaction? lightTx) && lightTx.Transaction is LightTransaction light)
+        {
+            light.UpdateBlobPoolMetadata(blobTx);
+        }
+    }
 
     protected virtual void OnBlobTransactionUpdated(ValueHash256 hash, in UInt256 timestamp) { }
 
@@ -476,7 +641,7 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
     /// Gets the in-memory (light) pool entry without touching the blob cache or persistent storage.
     /// </summary>
     /// <remarks>Must be called under the pool lock.</remarks>
-    internal void TryGetBlobTxSortingEquivalent(Hash256 hash, out Transaction? lightBlobTx)
+    internal void TryGetBlobTxSortingEquivalent(Hash256 hash, out MempoolTransaction? lightBlobTx)
         => base.TryGetValueNonLocked(hash, out lightBlobTx);
 
     protected static bool TryFindBlobIndex(Transaction blobTx, byte[] requestedBlobVersionedHash, out int blobIndex)
@@ -497,9 +662,11 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         return false;
     }
 
-    protected internal static bool TryBuildBlobCellsAndProofsResponse(
+    internal static bool TryBuildBlobCellsAndProofsResponse(
         List<BlobCellsCandidate>? candidates,
+        byte[]? blobVersionedHash,
         BlobCellMask requestedMask,
+        LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,
         out BlobCellMask availableMask,
         out byte[][]? cells,
         out byte[][]? proofs)
@@ -563,7 +730,13 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
 
             byte[][] selectedProofs = BlobCellsHelper.SelectProofs(candidate.Wrapper, candidate.BlobIndex, selectedMask);
             if (selectedProofs.Length != selectedMask.Count
-                || !TryGetFlattenedCellsForBlob(candidate.Wrapper, candidate.BlobIndex, selectedMask, out byte[][]? selectedCells))
+                || !TryGetFlattenedCellsForBlob(
+                    candidate.Wrapper,
+                    candidate.BlobIndex,
+                    selectedMask,
+                    blobVersionedHash,
+                    extendedCellsCache,
+                    out byte[][]? selectedCells))
             {
                 availableMask = default;
                 cells = default;
@@ -592,10 +765,12 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         return true;
     }
 
-    protected static bool TryGetFlattenedCellsForBlob(
+    private static bool TryGetFlattenedCellsForBlob(
         ShardBlobNetworkWrapper wrapper,
         int blobIndex,
         BlobCellMask requestedMask,
+        byte[]? blobVersionedHash,
+        LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,
         [NotNullWhen(true)] out byte[][]? cells)
     {
         if ((uint)blobIndex >= (uint)wrapper.Commitments.Length)
@@ -622,25 +797,7 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
                 return false;
             }
 
-            using ArrayPoolSpan<byte> allCells = new(Ckzg.BytesPerCell * Ckzg.CellsPerExtBlob);
-            try
-            {
-                KzgPolynomialCommitments.ComputeCells(blob, allCells.Slice(0, allCells.Length));
-            }
-            catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
-            {
-                cells = default;
-                return false;
-            }
-
-            cells = new byte[cellsPerBlob][];
-            int i = 0;
-            foreach (int cellIndex in availableMask.EnumerateSetBits())
-            {
-                cells[i++] = allCells.Slice(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
-            }
-
-            return true;
+            return TryGetCellsForValidatedBlob(blob, blobVersionedHash, availableMask, extendedCellsCache, out cells);
         }
 
         int sourceCellsPerBlob = wrapper.CellMask.Count;
@@ -674,6 +831,247 @@ public class BlobTxDistinctSortedPool(int capacity, IComparer<Transaction> compa
         }
 
         return true;
+    }
+
+    protected bool TryGetFlattenedCellsFromValidatedBlobs(
+        ShardBlobNetworkWrapper wrapper,
+        byte[]?[]? blobVersionedHashes,
+        BlobCellMask requestedMask,
+        out byte[][] cells)
+    {
+        int blobCount = wrapper.Commitments.Length;
+        BlobCellMask availableMask = wrapper.GetAvailableCellMask() & requestedMask;
+        int cellsPerBlob = availableMask.Count;
+
+        if (cellsPerBlob == 0)
+        {
+            cells = [];
+            return false;
+        }
+
+        if (!wrapper.HasFullBlobs())
+        {
+            if (wrapper.Cells is null)
+            {
+                cells = [];
+                return false;
+            }
+
+            cells = BlobCellsHelper.SelectFlattenedCells(wrapper.Cells, wrapper.CellMask, availableMask, blobCount);
+            return true;
+        }
+
+        if (wrapper.Blobs.Length != blobCount)
+        {
+            cells = [];
+            return false;
+        }
+
+        for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+        {
+            if (wrapper.Blobs[blobIndex] is not { Length: Ckzg.BytesPerBlob })
+            {
+                cells = [];
+                return false;
+            }
+        }
+
+        byte[][] result = new byte[blobCount * cellsPerBlob][];
+        if (!HasExtendedCells(availableMask))
+        {
+            for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+            {
+                CopySystematicCells(wrapper.Blobs[blobIndex], availableMask, result, blobIndex * cellsPerBlob);
+            }
+
+            cells = result;
+            return true;
+        }
+
+        using ArrayPoolListRef<int> missedBlobs = new(blobCount);
+        for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+        {
+            byte[]? blobVersionedHash = GetBlobVersionedHash(blobVersionedHashes, blobIndex);
+            if (TryGetCachedExtendedCells(blobVersionedHash, ExtendedCellsCache, out ExtendedBlobCells extendedCells))
+            {
+                CopyCellsFromBlobAndExtended(wrapper.Blobs[blobIndex], extendedCells, availableMask, result, blobIndex * cellsPerBlob);
+            }
+            else
+            {
+                missedBlobs.Add(blobIndex);
+            }
+        }
+
+        if (missedBlobs.Count == 1 || !CanParallelizePeerKzg)
+        {
+            for (int i = 0; i < missedBlobs.Count; i++)
+            {
+                int blobIndex = missedBlobs[i];
+                if (!TryComputeAndCopyCells(wrapper.Blobs[blobIndex], GetBlobVersionedHash(blobVersionedHashes, blobIndex), availableMask, ExtendedCellsCache, result, blobIndex * cellsPerBlob))
+                {
+                    cells = [];
+                    return false;
+                }
+            }
+        }
+        else if (missedBlobs.Count > 1)
+        {
+            int[] misses = missedBlobs.UnsafeGetInternalArray();
+            int missCount = missedBlobs.Count;
+            int failed = 0;
+            ParallelUnbalancedWork.For(0, missCount, PeerKzgParallelOptions, i =>
+            {
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return;
+                }
+
+                int blobIndex = misses[i];
+                if (!TryComputeAndCopyCells(wrapper.Blobs[blobIndex], GetBlobVersionedHash(blobVersionedHashes, blobIndex), availableMask, ExtendedCellsCache, result, blobIndex * cellsPerBlob))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0)
+            {
+                cells = [];
+                return false;
+            }
+        }
+
+        cells = result;
+        return true;
+    }
+
+    private static bool TryGetCellsForValidatedBlob(
+        byte[] blob,
+        byte[]? blobVersionedHash,
+        BlobCellMask availableMask,
+        LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,
+        [NotNullWhen(true)] out byte[][]? cells)
+    {
+        byte[][] result = new byte[availableMask.Count][];
+        if (!HasExtendedCells(availableMask))
+        {
+            CopySystematicCells(blob, availableMask, result, 0);
+            cells = result;
+            return true;
+        }
+
+        if (TryGetCachedExtendedCells(blobVersionedHash, extendedCellsCache, out ExtendedBlobCells extendedCells))
+        {
+            CopyCellsFromBlobAndExtended(blob, extendedCells, availableMask, result, 0);
+            cells = result;
+            return true;
+        }
+
+        if (!TryComputeAndCopyCells(blob, blobVersionedHash, availableMask, extendedCellsCache, result, 0))
+        {
+            cells = default;
+            return false;
+        }
+
+        cells = result;
+        return true;
+    }
+
+    private static byte[]? GetBlobVersionedHash(byte[]?[]? blobVersionedHashes, int blobIndex) =>
+        blobVersionedHashes is not null && (uint)blobIndex < (uint)blobVersionedHashes.Length
+            ? blobVersionedHashes[blobIndex]
+            : null;
+
+    private static bool TryGetCachedExtendedCells(
+        byte[]? blobVersionedHash,
+        LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,
+        out ExtendedBlobCells extendedCells)
+    {
+        if (extendedCellsCache is not null
+            && blobVersionedHash is { Length: Eip4844Constants.BytesPerBlobVersionedHash }
+            && extendedCellsCache.TryGet(new ValueHash256(blobVersionedHash), out extendedCells)
+            && extendedCells.LowHalf is not null)
+        {
+            return true;
+        }
+
+        extendedCells = default;
+        return false;
+    }
+
+    private static bool TryComputeAndCopyCells(
+        byte[] blob,
+        byte[]? blobVersionedHash,
+        BlobCellMask availableMask,
+        LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,
+        byte[][] destination,
+        int destinationOffset)
+    {
+        using ArrayPoolSpan<byte> allCells = new(Ckzg.BytesPerCell * Ckzg.CellsPerExtBlob);
+        try
+        {
+            KzgPolynomialCommitments.ComputeCells(blob, allCells);
+        }
+        catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+        {
+            return false;
+        }
+
+        if (extendedCellsCache is not null && blobVersionedHash is { Length: Eip4844Constants.BytesPerBlobVersionedHash })
+        {
+            extendedCellsCache.Set(new ValueHash256(blobVersionedHash), ExtendedBlobCells.FromAllCells(allCells));
+        }
+
+        int outIndex = destinationOffset;
+        foreach (int cellIndex in availableMask.EnumerateSetBits())
+        {
+            destination[outIndex++] = allCells.Slice(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
+        }
+
+        return true;
+    }
+
+    private static void CopySystematicCells(byte[] blob, BlobCellMask availableMask, byte[][] destination, int destinationOffset)
+    {
+        int outIndex = destinationOffset;
+        foreach (int cellIndex in availableMask.EnumerateSetBits())
+        {
+            destination[outIndex++] = blob.AsSpan(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
+        }
+    }
+
+    private static void CopyCellsFromBlobAndExtended(
+        byte[] blob,
+        in ExtendedBlobCells extendedCells,
+        BlobCellMask availableMask,
+        byte[][] destination,
+        int destinationOffset)
+    {
+        int outIndex = destinationOffset;
+        foreach (int cellIndex in availableMask.EnumerateSetBits())
+        {
+            destination[outIndex++] = cellIndex < BlobCellsHelper.RequiredCellsForRecovery
+                ? blob.AsSpan(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray()
+                : extendedCells.GetCell(cellIndex).ToArray();
+        }
+    }
+
+    internal readonly record struct ExtendedBlobCells(byte[] LowHalf, byte[] HighHalf)
+    {
+        // Two 64 KiB halves stay below the 85 KB LOH threshold to avoid Gen2 churn on cache misses.
+        internal const int HalfCellCount = BlobCellsHelper.RequiredCellsForRecovery / 2;
+        internal const int HalfByteLength = HalfCellCount * Ckzg.BytesPerCell;
+
+        internal static ExtendedBlobCells FromAllCells(ReadOnlySpan<byte> allCells) => new(
+            allCells.Slice(Ckzg.BytesPerBlob, HalfByteLength).ToArray(),
+            allCells.Slice(Ckzg.BytesPerBlob + HalfByteLength, HalfByteLength).ToArray());
+
+        internal ReadOnlySpan<byte> GetCell(int cellIndex)
+        {
+            int extendedIndex = cellIndex - BlobCellsHelper.RequiredCellsForRecovery;
+            return extendedIndex < HalfCellCount
+                ? LowHalf.AsSpan(extendedIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell)
+                : HighHalf.AsSpan((extendedIndex - HalfCellCount) * Ckzg.BytesPerCell, Ckzg.BytesPerCell);
+        }
     }
 
     protected internal readonly record struct BlobCellsCandidate(ShardBlobNetworkWrapper Wrapper, int BlobIndex);

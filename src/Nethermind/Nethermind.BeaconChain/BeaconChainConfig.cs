@@ -6,12 +6,14 @@ namespace Nethermind.BeaconChain;
 public class BeaconChainConfig : IBeaconChainConfig
 {
     public bool Enabled { get; set; }
+    public string? NetworkConfigFile { get; set; }
     public bool EnableFastConfirmation { get; set; } = true;
     public string? CheckpointSyncUrl { get; set; }
     public string? CheckpointStateFile { get; set; }
     public string? WeakSubjectivityCheckpoint { get; set; }
     public int P2PPort { get; set; } = 9060;
     public int Discv5Port { get; set; } = 9060;
+    public int QuicPort { get; set; }
     public ulong CustodyGroupCount
     {
         get => field;

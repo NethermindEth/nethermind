@@ -16,6 +16,29 @@ namespace Nethermind.Core.Test;
 
 public class AddressTests
 {
+    // Each pair differs first in the given byte, so every word of the compare decides some case.
+    [Test]
+    public void CompareTo_orders_as_the_bytes_do([Values(0, 7, 8, 15, 16, 19, -1)] int differingByte, [Values] bool leftIsLess)
+    {
+        byte[] left = new byte[Address.Size];
+        byte[] right = new byte[Address.Size];
+        for (int i = 0; i < Address.Size; i++) left[i] = right[i] = (byte)(0x80 + i);
+        if (differingByte >= 0)
+        {
+            // The bytes after the differing one would give the opposite order.
+            left[differingByte] = leftIsLess ? (byte)0x01 : (byte)0xFE;
+            right[differingByte] = leftIsLess ? (byte)0xFE : (byte)0x01;
+            for (int i = differingByte + 1; i < Address.Size; i++)
+            {
+                left[i] = leftIsLess ? (byte)0xFF : (byte)0x00;
+                right[i] = leftIsLess ? (byte)0x00 : (byte)0xFF;
+            }
+        }
+
+        int expected = Math.Sign(left.AsSpan().SequenceCompareTo(right));
+        Assert.That(Math.Sign(new Address(left).CompareTo(new Address(right))), Is.EqualTo(expected));
+    }
+
     [Test]
     public void AddressAsKeyComparer_span_overloads_match_the_key_overloads()
     {

@@ -103,7 +103,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         !TTracingInst.IsActive && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
-        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec)
+        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
@@ -118,9 +118,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         lookup[(int)Instruction.STOP] = TerminatingOpcodeHandler<StopOpcode, TTracingInst, TCancelable>();
         if (SpecFlags.Eip2929(spec))
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, OnFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TCancelable, OnFlag>(lookup, spec, opcodeHooks);
         else
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, OffFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TCancelable, OffFlag>(lookup, spec, opcodeHooks);
 
         lookup[(int)Instruction.ADD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpAdd, TTracingInst>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.MUL] = OpcodeHandler<Math2Opcode<EvmInstructions.OpMul, TTracingInst>, TTracingInst, TCancelable>();
@@ -221,7 +221,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.POP] = OpcodeHandler<PopOpcode, TTracingInst, TCancelable>();
         lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.JUMP] = OpcodeHandler<JumpOpcode<TTracingInst>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.JUMPI] = JumpIfOpcodeHandler<TTracingInst, TCancelable>();
@@ -242,7 +242,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.TSTORE] = OpcodeHandler<TStoreOpcode<TTracingInst>, TTracingInst, TCancelable>();
         }
         if (spec.MCopyIncluded)
-            lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
         if (spec.IncludePush0Instruction)
             lookup[(int)Instruction.PUSH0] = OpcodeHandler<Push0Opcode<TTracingInst>, TTracingInst, TCancelable>();
 
@@ -328,20 +328,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.EXCHANGE] = OpcodeHandler<ExchangeOpcode<TTracingInst>, TTracingInst, TCancelable>();
         }
 
-        lookup[(int)Instruction.CREATE] = GetCreateHandler<EvmInstructions.OpCreate, TTracingInst, TCancelable>(spec);
-        lookup[(int)Instruction.CALL] = GetCallHandler<EvmInstructions.OpCall, TTracingInst, TCancelable>(spec);
-        lookup[(int)Instruction.CALLCODE] = GetCallHandler<EvmInstructions.OpCallCode, TTracingInst, TCancelable>(spec);
+#if !ZK_EVM
+        if (opcodeHooks)
+            ConfigureCallAndCreateOpcodes<TTracingInst, TCancelable, OnFlag>(lookup, spec);
+        else
+#endif
+            ConfigureCallAndCreateOpcodes<TTracingInst, TCancelable, OffFlag>(lookup, spec);
         lookup[(int)Instruction.RETURN] = TerminatingOpcodeHandler<ReturnOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        if (spec.DelegateCallEnabled)
-            lookup[(int)Instruction.DELEGATECALL] = GetCallHandler<EvmInstructions.OpDelegateCall, TTracingInst, TCancelable>(spec);
-        if (spec.Create2OpcodeEnabled)
-        {
-            lookup[(int)Instruction.CREATE2] = GetCreateHandler<EvmInstructions.OpCreate2, TTracingInst, TCancelable>(spec);
-        }
-        if (SpecFlags.Eip8360(spec))
-            lookup[(int)Instruction.TCREATE] = GetCreateHandler<EvmInstructions.OpTCreate, TTracingInst, TCancelable>(spec);
-        if (spec.StaticCallEnabled)
-            lookup[(int)Instruction.STATICCALL] = GetCallHandler<EvmInstructions.OpStaticCall, TTracingInst, TCancelable>(spec);
         if (spec.RevertOpcodeEnabled)
             lookup[(int)Instruction.REVERT] = TerminatingOpcodeHandler<RevertOpcode<TTracingInst>, TTracingInst, TCancelable>();
         if (spec.IsEip5920Enabled)
@@ -357,6 +350,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
+            if (spec.MCopyIncluded)
+                lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
         }
 
         ConfigureBuildHandlers<TTracingInst, TCancelable>(lookup, spec);
@@ -641,30 +637,71 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ? OpcodeHandler<CreateOpcode<TOpCreate, TTracingInst, OnFlag, EvmInstructions.CreateSpec<Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>()
             : OpcodeHandler<CreateOpcode<TOpCreate, TTracingInst, OffFlag, EvmInstructions.CreateSpec<Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>();
 
-    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
+    /// <summary>Sets the CALL and creation handlers, consulting the machine's opcode hooks when <typeparamref name="TOpcodeHooks"/> is on.</summary>
+    private static void ConfigureCallAndCreateOpcodes<TTracingInst, TCancelable, TOpcodeHooks>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+        where TOpcodeHooks : struct, IFlag
+    {
+        lookup[(int)Instruction.CREATE] = TOpcodeHooks.IsActive
+            ? GetCreateHandler<EvmInstructions.CreateWithOpcodeHooks<EvmInstructions.OpCreate>, TTracingInst, TCancelable>(spec)
+            : GetCreateHandler<EvmInstructions.OpCreate, TTracingInst, TCancelable>(spec);
+        lookup[(int)Instruction.CALL] = TOpcodeHooks.IsActive
+            ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpCall>, TTracingInst, TCancelable>(spec)
+            : GetCallHandler<EvmInstructions.OpCall, TTracingInst, TCancelable>(spec);
+        lookup[(int)Instruction.CALLCODE] = TOpcodeHooks.IsActive
+            ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpCallCode>, TTracingInst, TCancelable>(spec)
+            : GetCallHandler<EvmInstructions.OpCallCode, TTracingInst, TCancelable>(spec);
+        if (spec.DelegateCallEnabled)
+        {
+            lookup[(int)Instruction.DELEGATECALL] = TOpcodeHooks.IsActive
+                ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpDelegateCall>, TTracingInst, TCancelable>(spec)
+                : GetCallHandler<EvmInstructions.OpDelegateCall, TTracingInst, TCancelable>(spec);
+        }
+        if (spec.Create2OpcodeEnabled)
+        {
+            lookup[(int)Instruction.CREATE2] = TOpcodeHooks.IsActive
+                ? GetCreateHandler<EvmInstructions.CreateWithOpcodeHooks<EvmInstructions.OpCreate2>, TTracingInst, TCancelable>(spec)
+                : GetCreateHandler<EvmInstructions.OpCreate2, TTracingInst, TCancelable>(spec);
+        }
+        if (SpecFlags.Eip8360(spec))
+        {
+            lookup[(int)Instruction.TCREATE] = TOpcodeHooks.IsActive
+                ? GetCreateHandler<EvmInstructions.CreateWithOpcodeHooks<EvmInstructions.OpTCreate>, TTracingInst, TCancelable>(spec)
+                : GetCreateHandler<EvmInstructions.OpTCreate, TTracingInst, TCancelable>(spec);
+        }
+        if (spec.StaticCallEnabled)
+        {
+            lookup[(int)Instruction.STATICCALL] = TOpcodeHooks.IsActive
+                ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpStaticCall>, TTracingInst, TCancelable>(spec)
+                : GetCallHandler<EvmInstructions.OpStaticCall, TTracingInst, TCancelable>(spec);
+        }
+    }
+
+    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec, bool opcodeHooks)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
     {
         if (SpecFlags.Eip8038(spec))
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038On>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038On>(lookup, spec, opcodeHooks);
         else
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038Off>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038Off>(lookup, spec, opcodeHooks);
     }
 
-    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
+    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec, bool opcodeHooks)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IEip8038Flag
     {
         if (SpecFlags.Eip8279(spec))
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, OnFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, OnFlag>(lookup, spec, opcodeHooks);
         else
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, OffFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, OffFlag>(lookup, spec, opcodeHooks);
     }
 
-    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, Eip8279>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
+    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, Eip8279>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec, bool opcodeHooks)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
@@ -684,61 +721,71 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ? SStoreOpcodeHandler<TTracingInst, TCancelable, Eip8038, Eip2929, Eip8279, OnFlag>(spec)
             : SStoreOpcodeHandler<TTracingInst, TCancelable, Eip8038, Eip2929, Eip8279, OffFlag>(spec);
         lookup[(int)Instruction.SELFDESTRUCT] =
-            GetSelfDestructHandler<TTracingInst, TCancelable, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec);
+#if !ZK_EVM
+            opcodeHooks
+                ? GetSelfDestructHandler<TTracingInst, TCancelable, OnFlag, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec)
+                :
+#endif
+            GetSelfDestructHandler<TTracingInst, TCancelable, OffFlag, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec);
         if (spec.IsEip8298Enabled)
             lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TTracingInst, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
     }
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag =>
         SpecFlags.Eip150(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag =>
         SpecFlags.Eip158(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
         where Eip158 : struct, IFlag =>
         SpecFlags.Eip6780(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
         where Eip158 : struct, IFlag
         where Eip6780 : struct, IFlag =>
         SpecFlags.Eip8246<Eip8038>(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
@@ -746,13 +793,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip6780 : struct, IFlag
         where Eip8246 : struct, IFlag =>
         SpecFlags.Eip4758(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
@@ -761,13 +809,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8246 : struct, IFlag
         where Eip4758 : struct, IFlag =>
         SpecFlags.Eip8360(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8360>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8360>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
@@ -778,10 +827,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8360 : struct, IFlag =>
         (SpecFlags.Eip8037<Eip8038>(spec), SpecFlags.Eip7708<Eip8038>(spec)) switch
         {
-            (true, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OnFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
-            (true, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OnFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OffFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OffFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
+            (true, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OnFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
+            (true, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OnFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
+            (false, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OffFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
+            (false, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OffFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
         };
 
     private readonly struct BadInstructionOpcode : IOpcodeBody
@@ -1229,6 +1278,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionCallDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
+    /// <summary>Pushes a non-negative native-width value.</summary>
+    /// <remarks>
+    /// A 64-bit target pushes the full limb: narrowing to <see cref="uint"/> costs a sign extension and a zero
+    /// extension on RISC-V. A 32-bit target pushes a <see cref="uint"/>, whose upper limb half is stored from the
+    /// zero register; any 64-bit conversion there spends an instruction building that half.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EvmExceptionType PushNativeUInt<TTracingInst>(ref EvmStack stack, nint value)
+        where TTracingInst : struct, IFlag =>
+        IntPtr.Size == sizeof(ulong)
+            ? stack.PushUInt64<TTracingInst, OffFlag>((ulong)value)
+            : stack.PushUInt32<TTracingInst, OffFlag>((uint)value);
+
     [SkipLocalsInit]
     private readonly struct CodeSizeOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
     {
@@ -1243,7 +1305,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)stack.CodeLength)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, stack.CodeLength)
                 : EvmInstructions.InstructionCodeSize<TGasPolicy, TTracingInst>(ref stack, ref gas);
     }
 
@@ -1304,7 +1366,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)vm.ReturnDataBuffer.Length)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, vm.ReturnDataBuffer.Length)
                 : EvmInstructions.InstructionReturnDataSize<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
@@ -1609,11 +1671,47 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionMStore<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
+    /// <summary>MSTORE8; with <typeparamref name="TFast"/>, untraced dispatch first tries a byte inside the active, initialized memory.</summary>
+    /// <remarks>
+    /// Every other case - short gas or stack, a byte that grows memory or lies past the initialized memory, an offset
+    /// of 2^32 or more - runs the plain handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s
+    /// constant directly, so no other policy gets it.
+    /// </remarks>
     [SkipLocalsInit]
-    private readonly struct MStore8Opcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct MStore8Opcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 2;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (stack.Head < 2 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+                return false;
+
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
+            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+                return false;
+
+            ref byte target = ref state.Vm.VmState.Memory.GetActiveInitializedByte(offset);
+            if (Unsafe.IsNullRef(ref target))
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            byte value = Unsafe.Subtract(ref top, EvmStack.WordSize);
+            (EvmPooledMemory.IsSwizzled ? ref SwizzledMemory.ByteAt(ref target) : ref target) = value;
+            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+            stack.Head -= 2;
+            return true;
+        }
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionMStore8<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -1723,7 +1821,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)(programCounter - 1))
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, programCounter - 1)
                 : EvmInstructions.InstructionProgramCounter<TGasPolicy, TTracingInst>(ref stack, ref gas, vm, programCounter);
     }
 
@@ -1811,10 +1909,55 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct MCopyOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct MCopyOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int? TraceStackInputs => 3;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        private const ulong MaxFastLength = 1024;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyInPlace(ref stack, ref gas, ref state.Vm.VmState.Memory);
+
+        /// <summary>A copy of <see cref="MaxFastLength"/> bytes at most, within memory already active and initialized, so it needs no expansion.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryCopyInPlace(ref EvmStack stack, ref TGasPolicy gas, ref EvmPooledMemory memory)
+        {
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (stack.Head < 3)
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            ref ulong destination = ref Unsafe.As<byte, ulong>(ref top);
+            ref ulong source = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, EvmStack.WordSize));
+            ref ulong length = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, 2 * EvmStack.WordSize));
+            ulong high = Unsafe.Add(ref destination, 1) | Unsafe.Add(ref destination, 2) | Unsafe.Add(ref destination, 3) | (destination >> 32)
+                | Unsafe.Add(ref source, 1) | Unsafe.Add(ref source, 2) | Unsafe.Add(ref source, 3) | (source >> 32)
+                | Unsafe.Add(ref length, 1) | Unsafe.Add(ref length, 2) | Unsafe.Add(ref length, 3);
+            ulong count = length;
+            ulong cost = GasCostOf.VeryLow + GasCostOf.VeryLow * ((count + 31) / 32);
+            if (high != 0 || count - 1 >= MaxFastLength || gasLeft < cost)
+                return false;
+
+            ref byte from = ref memory.GetActiveInitializedRange(source, count);
+            ref byte to = ref memory.GetActiveInitializedRange(destination, count);
+            if (Unsafe.IsNullRef(ref from) || Unsafe.IsNullRef(ref to))
+                return false;
+
+            // Overlapping ranges copy as MCOPY specifies: as if through an intermediate buffer.
+            MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
+            gasLeft -= cost;
+            stack.Head -= 3;
+            return true;
+        }
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionMCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -2048,16 +2191,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct SelfDestructOpcode<TTracingInst, TEip8037, TEip7708, TSpec> : IOpcodeBody
+    private readonly struct SelfDestructOpcode<TTracingInst, TEip8037, TEip7708, TSpec, TOpcodeHooks> : IOpcodeBody
         where TTracingInst : struct, IFlag
         where TEip8037 : struct, IFlag
         where TEip7708 : struct, IFlag
         where TSpec : struct, EvmInstructions.ISelfDestructSpec
+        where TOpcodeHooks : struct, IFlag
     {
         public static ulong? TraceGasCost => EvmInstructions.SelfDestructConstantGas<TSpec>();
         public static int? TraceStackInputs => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            EvmInstructions.InstructionSelfDestruct<TGasPolicy, TTracingInst, TEip8037, TEip7708, TSpec>(ref stack, ref gas, vm);
+            EvmInstructions.InstructionSelfDestruct<TGasPolicy, TTracingInst, TEip8037, TEip7708, TSpec, TOpcodeHooks>(ref stack, ref gas, vm);
     }
 }

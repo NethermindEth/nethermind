@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Memory;
@@ -151,6 +152,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         bool returnImmediately = methodName != GetLogsMethodName;
         Action? returnAction = returnImmediately ? null : CreateReturnAction(method, rpcModule);
         IResultWrapper? resultWrapper = null;
+        long requestId = ExternalRequest.NewId();
         CancellationTokenSource? methodCancellation = null;
         CancellationTokenRegistration abortRegistration = default;
         try
@@ -190,7 +192,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                 return value;
             }
 
-            object? invocationResult = Invoke(method, rpcModule, parameters, parameterCount, context);
+            object? invocationResult = Invoke(method, rpcModule, parameters, parameterCount, context, requestId);
             ReturnParameters(parameters, returnParametersToPool);
 
             switch (invocationResult)
@@ -206,10 +208,9 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                     break;
             }
 
-            // A streamed result executes while the response is written, after this method has returned, on state the
-            // module owns (its overridable world state env). Returning the module now would let the next rental run on
-            // that same env concurrently, so the rental has to last until the response is disposed.
-            if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse && invocationResponse.TryGetStreamableResult(out _))
+            // Streamed traces and lazy buffered call bundles use the module's world state during serialization.
+            if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse &&
+                (invocationResponse.RequiresModuleDuringSerialization || invocationResponse.TryGetStreamableResult(out _)))
             {
                 returnImmediately = false;
                 returnAction = CreateReturnAction(method, rpcModule);
@@ -247,6 +248,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         if (resultWrapper is JsonRpcResponse response)
         {
             response = response.WithResponseContext(in request.IdRef, returnAction);
+            response.RequestId = requestId;
             if (response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IDeferredExecutionResult)
             {
                 response.Streaming = new StreamingContext(this, request, methodName);
@@ -257,11 +259,15 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         return HandleUnsupportedResultWrapper(request, methodName, returnAction);
     }
 
-    /// <summary>Invokes the method with <paramref name="context"/> as <see cref="JsonRpcContext.Current"/> until it returns or yields.</summary>
-    private static object? Invoke(ResolvedMethodInfo method, IRpcModule rpcModule, object?[]? parameters, int parameterCount, JsonRpcContext context)
+    /// <summary>
+    /// Invokes the method with <paramref name="context"/> as <see cref="JsonRpcContext.Current"/>, and as the request
+    /// <paramref name="requestId"/> (<see cref="ExternalRequest"/>), until it returns or yields.
+    /// </summary>
+    private static object? Invoke(ResolvedMethodInfo method, IRpcModule rpcModule, object?[]? parameters, int parameterCount, JsonRpcContext context, long requestId)
     {
         JsonRpcContext? outerContext = JsonRpcContext.Current;
         JsonRpcContext.Current = context;
+        using ExternalRequest.Scope request = ExternalRequest.Enter(requestId);
         try
         {
             return parameterCount switch
@@ -700,7 +706,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             GethTraceDeadlineException =>
                 GetErrorResponse(methodName, ErrorCodes.InvalidInput, ex.Message, in request.IdRef, returnAction),
 
-            TraceDurationFormatException when isStreaming =>
+            TraceDurationFormatException =>
                 GetErrorResponse(methodName, ErrorCodes.InvalidInput, ex.Message, in request.IdRef, returnAction),
 
             JsonException or TargetInvocationException and { InnerException: JsonException } when !isStreaming =>
@@ -1088,7 +1094,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         Action? disposableAction = null,
         bool suppressWarning = false)
     {
-        if (_logger.IsDebug) _logger.Debug($"Sending error response, method: {(string.IsNullOrEmpty(methodName) ? "none" : methodName)}, id: {id}, errorType: {errorCode}");
+        if (_logger.IsDebug) _logger.Debug($"Sending error response, method: {(string.IsNullOrEmpty(methodName) ? "none" : JsonRpcRequest.EncodeLogText(methodName))}, id: {id}, errorType: {errorCode}");
         // Counted here, at the funnel every error response passes through: concurrency-cap
         // rejections reach this point along two distinct paths (module rental before invocation,
         // and the override-environment cap during invocation), and their warnings are suppressed

@@ -408,6 +408,30 @@ public class McpLimitsTests
         }
     }
 
+    /// <summary>Each tool call runs its body as an external request of its own, as a JSON-RPC call runs its method.</summary>
+    [Test]
+    public async Task Each_tool_call_runs_as_an_external_request_of_its_own()
+    {
+        await using McpTestNode node = await McpTestNode.Create(start: false);
+        McpToolExecutor executor = node.Chain.Container.Resolve<McpToolExecutor>();
+        long[] requests = new long[2];
+        for (int i = 0; i < requests.Length; i++)
+        {
+            int call = i;
+            McpAssert.Success(await executor.ExecuteAsync("test", nameof(IEthRpcModule.eth_chainId), (module, _) =>
+            {
+                requests[call] = ExternalRequest.Current;
+                return Task.FromResult(executor.Success(module.eth_chainId().Data));
+            }, CancellationToken.None));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(requests, Has.None.EqualTo(ExternalRequest.None));
+            Assert.That(requests, Is.Unique);
+        }
+    }
+
     [Test]
     public async Task Cancelled_call_waiting_for_an_eth_call_slot_releases_its_tool_slot()
     {
@@ -442,7 +466,7 @@ public class McpLimitsTests
 
         CallToolResult result = await executor.ExecuteAsync("test", nameof(IEthRpcModule.eth_call), async (outerModule, token) =>
         {
-            using ModuleLease<IEthRpcModule> lease = await executor.RentAsync<IEthRpcModule>(nameof(IEthRpcModule.eth_call), token).WaitAsync(WaitLimit);
+            using ModuleLease<IEthRpcModule> lease = await executor.RentAsync<IEthRpcModule>(nameof(IEthRpcModule.eth_call), token).WaitAsync(WaitLimit, token);
             return executor.Success(ReferenceEquals(lease.Module, outerModule));
         }, CancellationToken.None);
 
@@ -462,7 +486,7 @@ public class McpLimitsTests
             Task<ModuleLease<IEthRpcModule>> rental = executor.RentAsync<IEthRpcModule>(nameof(IEthRpcModule.eth_call), token);
             bool waited = !rental.IsCompleted;
             provider.Return(nameof(IEthRpcModule.eth_call), held);
-            using ModuleLease<IEthRpcModule> lease = await rental.WaitAsync(WaitLimit);
+            using ModuleLease<IEthRpcModule> lease = await rental.WaitAsync(WaitLimit, token);
             return executor.Success(waited && lease.Module is not null);
         }, CancellationToken.None);
 
@@ -512,7 +536,7 @@ public class McpLimitsTests
 
         McpAssert.Success(await executor.ExecuteAsync("test", nameof(IEthRpcModule.eth_call), async (_, token) =>
         {
-            nested = await executor.RentAsync<IEthRpcModule>(nameof(IEthRpcModule.eth_call), token).WaitAsync(WaitLimit);
+            nested = await executor.RentAsync<IEthRpcModule>(nameof(IEthRpcModule.eth_call), token).WaitAsync(WaitLimit, token);
             return executor.Success(1);
         }, CancellationToken.None));
 

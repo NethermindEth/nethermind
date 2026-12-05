@@ -4,9 +4,11 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
@@ -27,6 +29,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Init.Modules;
+using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Synchronization;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
@@ -319,6 +322,121 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
         IBlockTracer tracer = tracing ? Substitute.For<IBlockTracer>() : NullBlockTracer.Instance;
         env.Processor.ProcessOne(block, ProcessingOptions.None, tracer, Amsterdam.Instance);
         Assert.That(env.Recording.Calls, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Cancellation_during_apply_throws_before_the_state_root_is_recalculated()
+    {
+        using TestEnvironment env = new(useFlatDb);
+        Block block = env.CreateBlock();
+        env.Beacon.GetFinalizedHash().Returns(block.Hash);
+        using CancellationTokenSource cts = new();
+        IWorldState state = Substitute.For<IWorldState>();
+        state.When(s => s.ApplyBal(Arg.Any<ReadOnlyBlockAccessList>(), Arg.Any<CancellationToken>())).Do(_ => cts.Cancel());
+        FinalizedBlockAccessListProcessor processor = new(env.Recording, env.Policy, state, env.Receipts, env.Recovery, LimboLogs.Instance);
+        Assert.That(() => processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Amsterdam.Instance, cts.Token),
+            Throws.InstanceOf<OperationCanceledException>());
+        using (Assert.EnterMultipleScope())
+        {
+            state.Received(1).ApplyBal(Arg.Any<ReadOnlyBlockAccessList>(), cts.Token);
+            state.DidNotReceive().RecalculateStateRoot();
+            Assert.That(env.Recording.Calls, Is.EqualTo(0));
+        }
+        block.DisposeAccountChanges();
+    }
+
+    [Test]
+    public async Task Reconstruction_starts_writes_only_warmup_before_receipts_and_awaits_it_even_on_early_exit(
+        [Values] bool withTransaction,
+        [Values] bool cancelBeforeCommit)
+    {
+        using TestEnvironment env = new(useFlatDb);
+        TxReceipt[] receipts = [new TxReceipt { StatusCode = 1, GasUsedTotal = 21000, Bloom = Bloom.Empty, Logs = [] }];
+        Block block = env.CreateBlock(withTransaction: withTransaction,
+            receiptsRoot: withTransaction ? ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Amsterdam.Instance, null) : null);
+        env.Beacon.GetFinalizedHash().Returns(block.Hash);
+        env.ReceiptConfig.StoreReceipts = withTransaction;
+        if (withTransaction) env.Receipts.Insert(block, receipts, ensureCanonical: false);
+
+        ConcurrentQueue<string> events = new();
+        TaskCompletionSource warmupCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenSource cts = new();
+
+        IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
+        scope.RootHash.Returns(block.StateRoot!);
+        scope.HintBal(block.BlockAccessList!, WritesOnlyBalReaderSink.Instance).Returns(_ =>
+        {
+            events.Enqueue("hint-started");
+            if (!withTransaction && !cancelBeforeCommit) warmupCompleted.TrySetResult();
+            return warmupCompleted.Task;
+        });
+        scope.When(s => s.ApplyBal(block.BlockAccessList!, Arg.Any<CancellationToken>())).Do(_ =>
+        {
+            Assert.That(warmupCompleted.Task.IsCompleted, Is.True, "warmup must finish before ApplyBal");
+            events.Enqueue("apply");
+        });
+
+        IWorldStateScopeProvider scopeProvider = Substitute.For<IWorldStateScopeProvider>();
+        scopeProvider.TryBeginScope(Arg.Any<BlockHeader?>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>())
+            .Returns(call =>
+            {
+                call[2] = scope;
+                return true;
+            });
+        WorldState state = new(scopeProvider, LimboLogs.Instance);
+        using IDisposable stateScope = state.BeginScope(env.Genesis.Header);
+
+        IReceiptStorage receiptStorage = Substitute.For<IReceiptStorage>();
+        receiptStorage.HasBlock(block.Number, block.Hash!).Returns(true);
+        receiptStorage.Get(block).Returns(_ =>
+        {
+            events.Enqueue("receipts-loaded");
+            if (!cancelBeforeCommit) warmupCompleted.TrySetResult();
+            return receipts;
+        });
+
+        FinalizedBlockAccessListProcessor processor = new(env.Recording, env.Policy, state, receiptStorage, env.Recovery, LimboLogs.Instance);
+        if (cancelBeforeCommit)
+        {
+            processor.TransactionsExecuted += b =>
+            {
+                cts.Cancel();
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(100);
+                    events.Enqueue("warmup-done");
+                    warmupCompleted.TrySetResult();
+                });
+            };
+
+            Assert.That(() => processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Amsterdam.Instance, cts.Token),
+                Throws.InstanceOf<OperationCanceledException>());
+            events.Enqueue("returned");
+            await warmupCompleted.Task;
+
+            string[] expected = withTransaction
+                ? ["hint-started", "receipts-loaded", "warmup-done", "returned"]
+                : ["hint-started", "warmup-done", "returned"];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(events.ToArray(), Is.EqualTo(expected), "warmup must finish before cancelled ProcessOne returns");
+                scope.DidNotReceive().ApplyBal(Arg.Any<ReadOnlyBlockAccessList>(), Arg.Any<CancellationToken>());
+            }
+        }
+        else
+        {
+            processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Amsterdam.Instance, cts.Token);
+            string[] expected = withTransaction
+                ? ["hint-started", "receipts-loaded", "apply"]
+                : ["hint-started", "apply"];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(events.ToArray(), Is.EqualTo(expected));
+                scope.DidNotReceive().StartWriteBatch(Arg.Any<int>());
+            }
+        }
+
+        block.DisposeAccountChanges();
     }
 
     [TestCase(false)]
