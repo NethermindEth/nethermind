@@ -95,16 +95,10 @@ public class EezPluginTests
         Assert.That(config.StaticPeerAddresses(), Is.EqualTo(new[] { first, second }[..count]), "entries are trimmed and empty ones skipped");
     }
 
-    [TestCaseSource(nameof(RefusedRoles))]
-    public void ValidateRoles_UnsupportedRoles_RefusesToStart(EezConfig config, EezChainRules rules, string field) =>
-        Assert.That(() => EezTestProfiles.ValidateRoles(config, rules), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field),
-            "RollupX runs only a follower, and the overlay serves Rollup0 peer rules only");
-
-    private static TestCaseData[] RefusedRoles() =>
-    [
-        new(NativeFollowerConfig(p2p: true), RollupX, nameof(IEezConfig.P2PEnabled)) { TestName = "ValidateRoles_RollupXP2P_RefusesRollup0PeerRules" },
-        new(NativeFollowerConfig(sequencer: true), RollupX, nameof(IEezConfig.SequencerEnabled)) { TestName = "ValidateRoles_RollupXSequencer_RefusesToStart" },
-    ];
+    [Test]
+    public void ValidateRoles_RollupXP2P_RefusesRollup0PeerRules() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(NativeFollowerConfig(p2p: true), RollupX),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(nameof(IEezConfig.P2PEnabled)), "the overlay serves Rollup0 peer rules only");
 
     [Test]
     public void ValidateRoles_Rollup0P2PWith0x45_Starts() =>
@@ -137,7 +131,7 @@ public class EezPluginTests
 
     [TestCaseSource(nameof(IncompleteSequencerConfigs))]
     public void EnsureSequencerConfig_FieldMissingOrInvalid_RefusesToStart(EezConfig config, KeyStoreConfig keyStoreConfig, string field) =>
-        Assert.That(() => EezPlugin.EnsureSequencerConfig(config, keyStoreConfig), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field),
+        Assert.That(() => EezTestProfiles.EnsureSequencerConfig(config, keyStoreConfig, EezChainRules.Rollup0), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field),
             "a sequencer that cannot confirm, prove or post its batches must not start");
 
     [TestCase(true, false, TestName = "Follower")]
@@ -165,20 +159,19 @@ public class EezPluginTests
             "a native follower reads its batches from blobs on the L1 the genesis is pinned to");
     }
 
-    private static EezConfig NativeFollowerConfig(bool p2p = false, bool sequencer = false) => new()
+    private static EezConfig NativeFollowerConfig(bool p2p = false) => new()
     {
         FollowerEnabled = true,
         L1ChainConfigPath = "l1-genesis.json",
         L1BeaconUrl = "http://beacon.test/",
         L1ChainId = 10200,
         P2PEnabled = p2p,
-        SequencerEnabled = sequencer,
         SequencerAddress = p2p ? TestItem.AddressA.ToString() : null,
     };
 
     [Test]
     public void EnsureSequencerConfig_Complete_Starts() =>
-        Assert.That(() => EezPlugin.EnsureSequencerConfig(SequencerConfig(), new KeyStoreConfig()), Throws.Nothing, "every field the sequencer needs is set");
+        Assert.That(() => EezTestProfiles.EnsureSequencerConfig(SequencerConfig(), new KeyStoreConfig(), EezChainRules.Rollup0), Throws.Nothing, "every field the sequencer needs is set");
 
     private static EezConfig SequencerConfig()
     {

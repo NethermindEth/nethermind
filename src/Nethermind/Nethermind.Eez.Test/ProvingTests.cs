@@ -318,13 +318,15 @@ public class ProvingTests
         PostBatch mined = EezCalldata.DecodePostAndVerifyBatch(StatelessFixtures.ReadPostBatch(Window));
         ulong rollupId = oracle.GetProperty("rollup_id").GetUInt64();
         Begin anchor = new() { RollupId = rollupId, AnchorNumber = blocks[0].Number - 1, AnchorHash = ByteString.CopyFrom(blocks[0].ParentHash.Bytes) };
-        return new ProveRequest(rollupId, blocks[0].Number, blocks[^1].Number, mined with { Proofs = [] }, anchor, Array.ConvertAll(blocks, StreamingEvidence.Block));
+        return new ProveRequest(rollupId, blocks[0].Number, blocks[^1].Number, mined with { Proofs = [] }, anchor, Array.ConvertAll(blocks, StreamingEvidence.Block),
+            Rollup0PublicInputs.Instance);
     }
 
     private static QuorumRegistration Registration(JsonElement oracle) => new(1, [new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!)]);
 
     private static ProveRequest SyntheticRequest() =>
-        new(1, 1, 1, AnchorBatch.Build(1, Keccak.Compute("settled").ValueHash256, Keccak.Compute("last").ValueHash256, [new DaBlock(Address.Zero, [], [])], []), new Begin(), []);
+        new(1, 1, 1, AnchorBatch.Build(1, Keccak.Compute("settled").ValueHash256, Keccak.Compute("last").ValueHash256, [new DaBlock(Address.Zero, [], [])], []), new Begin(), [],
+            Rollup0PublicInputs.Instance);
 
     private static QuorumRegistration Keys(int attesters, int threshold) =>
         new(threshold, [.. Enumerable.Range(1, attesters).Select(static i => Keccak.Compute($"key {i}").ValueHash256)]);

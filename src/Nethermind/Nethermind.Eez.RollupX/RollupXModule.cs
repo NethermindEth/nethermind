@@ -37,8 +37,6 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
                 $"{nameof(IEezConfig.L1ChainConfigPath)} is required for a native RollupX follower",
             { SequencerEnabled: true, ComposerEnabled: true } =>
                 $"{nameof(IEezConfig.SequencerEnabled)} excludes {nameof(IEezConfig.ComposerEnabled)}",
-            { SequencerEnabled: true } when RollupXTiming.From(config, schedule).FindViolation() is { } timing =>
-                $"{nameof(IEezConfig.SequencerEnabled)} needs a timing where {timing}",
             { P2PEnabled: true } => $"{nameof(IEezConfig.P2PEnabled)} is not supported on a RollupX chain",
             { FollowerEnabled: true } when !Uri.TryCreate(config.L1BeaconUrl, UriKind.Absolute, out _) =>
                 $"{nameof(IEezConfig.FollowerEnabled)} on a RollupX chain requires a valid {nameof(IEezConfig.L1BeaconUrl)}, its batches being in blobs",
@@ -51,6 +49,15 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
             throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{refused}.", ExitCodes.ConflictingConfigurations);
         }
     }
+
+    /// <summary>RollupX sequences on the genesis grid with its own settlement start, and posts blob bundles through a builder.</summary>
+    /// <remarks>rX:crates/eez-driver/src/timing.rs:204 and rX:crates/eez-l1/src/config.rs:303.</remarks>
+    public override string? FindSequencerViolation() => config switch
+    {
+        _ when RollupXTiming.From(config, rules.Schedule!).FindViolation() is { } timing => $"needs a timing where {timing}",
+        { L1BuilderRpcUrl: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.L1BuilderRpcUrl)}, which pins a bundle to the slot it was proven for",
+        _ => null,
+    };
 
     public override void RegisterTransactionTypes(INethermindApi api)
     {

@@ -196,7 +196,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         };
         ProofVersion version = l1Rules.Specs.GetSpec(new ForkActivation(target.Block, target.Timestamp)).BlobProofVersion;
         (ShardBlobNetworkWrapper sidecar, Hash256[] versionedHashes) = PostBatchPoster.Sidecar(blobs, version);
-        return (new ProveRequest(rollupId, anchor.Number + 1, blocks[^1].Number, batch, begin, evidence, new BlobSettlement(sidecar, versionedHashes, posting)), registration);
+        return (new ProveRequest(rollupId, anchor.Number + 1, blocks[^1].Number, batch, begin, evidence, RollupXPublicInputs.Instance, new BlobSettlement(sidecar, versionedHashes, posting)), registration);
     }
 
     /// <summary>L1 blocks <paramref name="first"/> through <paramref name="last"/>, each checked to follow the one before.</summary>

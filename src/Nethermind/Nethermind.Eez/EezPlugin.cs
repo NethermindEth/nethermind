@@ -12,9 +12,7 @@ using Nethermind.Core;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Profiles;
-using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
-using Nethermind.Eez.Sequencer;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
 using Nethermind.Specs.ChainSpecStyle;
@@ -62,7 +60,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
         EnsureP2PConfig(eezConfig);
-        EnsureSequencerConfig(eezConfig, keyStoreConfig);
+        EnsureSequencerConfig(eezConfig, keyStoreConfig, ProfileModule);
         EnsureComposerConfig(eezConfig, Rules, keyStoreConfig);
     }
 
@@ -189,19 +187,17 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         }
     }
 
-    internal static void EnsureSequencerConfig(IEezConfig config, IKeyStoreConfig keyStoreConfig)
+    internal static void EnsureSequencerConfig(IEezConfig config, IKeyStoreConfig keyStoreConfig, EezRollupModule profile)
     {
         if (!config.SequencerEnabled) return;
 
-        RollupTiming timing = RollupTiming.From(config);
         string? violation = config switch
         {
             { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}, which confirms what L1 settled",
             { SequencerRpcUrl: { Length: > 0 } } => $"excludes {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerRpcUrl)}: the node is the sequencer",
             { SequencerFeeRecipient: { Length: > 0 } recipient } when !Address.TryParse(recipient, out _) =>
                 $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerFeeRecipient)} to be an address",
-            _ => PostingViolation(config, keyStoreConfig)
-                ?? (timing.FindViolation() is { } rule ? $"needs a timing where {rule}" : ProversViolation(config.Provers) ?? DaViolation(config, timing)),
+            _ => PostingViolation(config, keyStoreConfig) ?? ProversViolation(config.Provers) ?? profile.FindSequencerViolation(),
         };
         if (violation is not null)
         {
@@ -243,14 +239,6 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             "where the node's JSON-RPC signing methods would reach it",
         _ => null,
     };
-
-    private static string? DaViolation(IEezConfig config, RollupTiming timing)
-    {
-        Address beneficiary = string.IsNullOrEmpty(config.SequencerFeeRecipient) ? Address.Zero : new Address(config.SequencerFeeRecipient);
-        return PostBatchGas.DaBytesPerBlock(config.MaxPostBatchGas, config.RollupId, beneficiary, config.Provers.Length, timing.K) == 0
-            ? $"needs a {nameof(IEezConfig)}.{nameof(IEezConfig.MaxPostBatchGas)} that leaves room for the transactions of a slot's blocks"
-            : null;
-    }
 
     private static string? ProversViolation(string[] provers)
     {

@@ -27,6 +27,18 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
 {
     public override void ValidateRoles() { }
 
+    /// <summary>Rollup0 composes Sync blocks on its own slot timing and posts calldata batches within the post gas.</summary>
+    public override string? FindSequencerViolation()
+    {
+        RollupTiming timing = RollupTiming.From(config);
+        if (timing.FindViolation() is { } rule) return $"needs a timing where {rule}";
+
+        Address beneficiary = string.IsNullOrEmpty(config.SequencerFeeRecipient) ? Address.Zero : new Address(config.SequencerFeeRecipient);
+        return PostBatchGas.DaBytesPerBlock(config.MaxPostBatchGas, config.RollupId, beneficiary, config.Provers.Length, timing.K) == 0
+            ? $"needs a {nameof(IEezConfig)}.{nameof(IEezConfig.MaxPostBatchGas)} that leaves room for the transactions of a slot's blocks"
+            : null;
+    }
+
     public override void RegisterTransactionTypes(INethermindApi api) =>
         RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(api.SpecProvider!.ChainId, rules));
 

@@ -37,6 +37,10 @@ public abstract class EezRollupModule : Module
     /// <summary>Registers transaction decoder, validator and RPC bindings for the node process.</summary>
     public abstract void RegisterTransactionTypes(INethermindApi api);
 
+    /// <summary>Checks the sequencer settings that only the profile defines, such as its slot timing and its DA budget.</summary>
+    /// <returns>The rule the configuration breaks, or <see langword="null"/> when the profile's sequencer can run.</returns>
+    public virtual string? FindSequencerViolation() => null;
+
     /// <summary>Publishes the profile's transaction decoder to the node's RPC and compatibility registries.</summary>
     protected static void RegisterTransactionType<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(
         INethermindApi api, EezChainRules rules, ITxValidator validator) where T : TransactionForRpc, IFromTransaction<T> =>
