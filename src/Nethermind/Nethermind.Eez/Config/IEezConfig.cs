@@ -123,6 +123,18 @@ public interface IEezConfig : IConfig
         "settlement is due; 0 for off.", DefaultValue = "0")]
     ushort SettlementBlobFullnessBps { get; set; }
 
+    [ConfigItem(Description = "On a RollupX sequencer with cross-chain transactions, the most transactions it holds for its Sync slots.",
+        DefaultValue = "4096")]
+    int CrossChainMaxHeldTransactions { get; set; }
+
+    [ConfigItem(Description = "On a RollupX sequencer with cross-chain transactions, the most transactions it holds for one sender in one direction.",
+        DefaultValue = "16")]
+    int CrossChainMaxHeldPerSender { get; set; }
+
+    [ConfigItem(Description = "On a RollupX sequencer with cross-chain transactions, the most signed transaction bytes it holds.",
+        DefaultValue = "67108864")]
+    long CrossChainMaxHeldBytes { get; set; }
+
     [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the ProveStream endpoint " +
         "(prove.v1 for Rollup0, prove.v2 for RollupX), the address it signs with and the proof system that verifies it. The node dials it over " +
         "HTTP/2 without a client certificate, so a prover behind mutual TLS is reached through a local TLS proxy that holds one. Required " +
