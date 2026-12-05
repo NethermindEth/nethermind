@@ -18,6 +18,9 @@ include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
 # a zkVM next to nothing. Measured flat on OpenVM, which does not set them.
 # JitInlineAdditionalMultiplier adds to the inliner's profitability multiplier, so more
 # low-gain candidates are inlined. It replaces the runtime package's 3 (zisk.bflat.manifest).
+# The last field of each JitZkThunkCallPInvokes entry is the mask of registers the routine writes (420: t0, a0;
+# 3c420: also a4-a7), from ziskasm/zisklib/zkvm/u256_le.zisk of ZisK 1.4. The JIT keeps every other register live
+# across the call, so check the masks again on a ZisK bump.
 OPT_FLAGS += \
 	--codegenopt JitInlineBudget=100 \
 	--codegenopt JitExtDefaultPolicyMaxIL=400 \

@@ -1558,7 +1558,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>MUL as a step of a fused pair, in the ZisK guest only.</summary>
-        /// <remarks>Factors below 2^64 multiply in registers; wider ones take the <c>mul</c> zkvmcall, written over the second word.</remarks>
+        /// <remarks>Every width takes the <c>mul</c> zkvmcall, written over the second word.</remarks>
         internal readonly struct MulStep : IStackStep
         {
             public static int Inputs => 2;
@@ -1580,26 +1580,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static void Multiply(ref ulong factor, ref ulong product)
             {
-                if (ZiskFlag.IsActive)
-                {
-                    // The inline zkvmcall costs about what the test for narrow factors does alone.
-                    ulong* low = (ulong*)Unsafe.AsPointer(ref product);
-                    ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref factor), low, low);
-                    return;
-                }
-
-                if ((Unsafe.Add(ref factor, 1) | Unsafe.Add(ref factor, 2) | Unsafe.Add(ref factor, 3) |
-                     Unsafe.Add(ref product, 1) | Unsafe.Add(ref product, 2) | Unsafe.Add(ref product, 3)) == 0)
-                {
-                    ulong left = factor;
-                    ulong right = product;
-                    product = left * right;
-                    Unsafe.Add(ref product, 1) = (left | right) >> 32 == 0 ? 0 : MultiplyHighWithoutFrame(left, right);
-                    return;
-                }
-
-                ulong* result = (ulong*)Unsafe.AsPointer(ref product);
-                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref factor), result, result);
+                Debug.Assert(ZiskFlag.IsActive);
+                ulong* low = (ulong*)Unsafe.AsPointer(ref product);
+                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref factor), low, low);
             }
         }
 

@@ -4159,18 +4159,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ulong upperHalves = Unsafe.Add(ref top, 2) | Unsafe.Add(ref top, 3) | Unsafe.Add(ref product, 2) | Unsafe.Add(ref product, 3);
                 if ((Unsafe.Add(ref top, 1) | Unsafe.Add(ref product, 1) | upperHalves) != 0)
                 {
-                    // One zkvmcall takes every width, written over the second word.
-                    if (ZiskFlag.IsActive)
-                    {
-                        ulong* factor = (ulong*)Unsafe.AsPointer(ref product);
-                        ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), factor, factor);
-                        head--;
-                        sp = ref Moved(ref sp, -1);
-                        ip = ref Unsafe.Add(ref ip, 1);
-                        nint afterProduct = NextHandler(handlers, ref ip);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, afterProduct);
-                    }
-
                     nint wide = upperHalves == 0
                         ? Entry(&ExecuteMulOfHalfWidthFactors)
                         : Entry(&ExecuteMulOfWideFactors);
@@ -4193,10 +4181,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>The rest of <see cref="ExecuteMul"/> for factors below 2^128, at least one of which is 2^64 or more.</summary>
-        /// <remarks>
-        /// Entered only from there, with the stack checked and the gas charged. The ZisK guest hands the product to its
-        /// 256-bit arithmetic, which takes fewer steps than the four 64-bit products every other guest takes.
-        /// </remarks>
+        /// <remarks>Entered only from there, with the stack checked and the gas charged.</remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ExecuteMulOfHalfWidthFactors(
@@ -4211,35 +4196,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             ref ulong product = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
             ref ulong top = ref Unsafe.Add(ref product, LimbsPerWord);
-            if (ZiskFlag.IsActive)
-            {
-                ulong* right = (ulong*)Unsafe.AsPointer(ref product);
-                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), right, right);
-            }
-            else
-            {
-                // Nothing is truncated, so the top limb takes no carry out.
-                ulong a0 = top, a1 = Unsafe.Add(ref top, 1);
-                ulong b0 = product, b1 = Unsafe.Add(ref product, 1);
-                ulong low01 = a0 * b1;
-                ulong low10 = a1 * b0;
-                ulong r1 = MultiplyHigh(a0, b0) + low01;
-                ulong carry = r1 < low01 ? 1UL : 0UL;
-                r1 += low10;
-                carry += r1 < low10 ? 1UL : 0UL;
-                ulong high10 = MultiplyHigh(a1, b0);
-                ulong low11 = a1 * b1;
-                ulong r2 = MultiplyHigh(a0, b1) + high10;
-                ulong carry2 = r2 < high10 ? 1UL : 0UL;
-                r2 += low11;
-                carry2 += r2 < low11 ? 1UL : 0UL;
-                r2 += carry;
-                carry2 += r2 < carry ? 1UL : 0UL;
-                product = a0 * b0;
-                Unsafe.Add(ref product, 1) = r1;
-                Unsafe.Add(ref product, 2) = r2;
-                Unsafe.Add(ref product, 3) = MultiplyHigh(a1, b1) + carry2;
-            }
+            // Nothing is truncated, so the top limb takes no carry out.
+            ulong a0 = top, a1 = Unsafe.Add(ref top, 1);
+            ulong b0 = product, b1 = Unsafe.Add(ref product, 1);
+            ulong low01 = a0 * b1;
+            ulong low10 = a1 * b0;
+            ulong r1 = MultiplyHigh(a0, b0) + low01;
+            ulong carry = r1 < low01 ? 1UL : 0UL;
+            r1 += low10;
+            carry += r1 < low10 ? 1UL : 0UL;
+            ulong high10 = MultiplyHigh(a1, b0);
+            ulong low11 = a1 * b1;
+            ulong r2 = MultiplyHigh(a0, b1) + high10;
+            ulong carry2 = r2 < high10 ? 1UL : 0UL;
+            r2 += low11;
+            carry2 += r2 < low11 ? 1UL : 0UL;
+            r2 += carry;
+            carry2 += r2 < carry ? 1UL : 0UL;
+            product = a0 * b0;
+            Unsafe.Add(ref product, 1) = r1;
+            Unsafe.Add(ref product, 2) = r2;
+            Unsafe.Add(ref product, 3) = MultiplyHigh(a1, b1) + carry2;
 
             head--;
             sp = ref Moved(ref sp, -1);
@@ -4251,8 +4228,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The rest of <see cref="ExecuteMul"/> for factors at least one of which is 2^128 or more.</summary>
         /// <remarks>
         /// Entered only from there, with the stack checked and the gas charged. Takes the ten 64-bit products that
-        /// reach the low 256 bits of the product, row by row over the second factor's limbs; the ZisK guest takes the
-        /// low 256 bits of the whole product from its 256-bit arithmetic instead.
+        /// reach the low 256 bits of the product, row by row over the second factor's limbs.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -4268,35 +4244,26 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             ref ulong product = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
             ref ulong top = ref Unsafe.Add(ref product, LimbsPerWord);
-            if (ZiskFlag.IsActive)
-            {
-                ulong* right = (ulong*)Unsafe.AsPointer(ref product);
-                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), right, right);
-            }
-            else
-            {
-                ulong a0 = top, a1 = Unsafe.Add(ref top, 1), a2 = Unsafe.Add(ref top, 2), a3 = Unsafe.Add(ref top, 3);
-                ulong b0 = product, b1 = Unsafe.Add(ref product, 1), b2 = Unsafe.Add(ref product, 2), b3 = Unsafe.Add(ref product, 3);
-                ulong r0, r1, r2, r3;
-                r0 = a0 * b0;
-                ulong carry = MultiplyHigh(a0, b0);
-                r1 = MultiplyAdd(a1, b0, carry, out carry);
-                r2 = MultiplyAdd(a2, b0, carry, out carry);
-                r3 = a3 * b0 + carry;
+            ulong a0 = top, a1 = Unsafe.Add(ref top, 1), a2 = Unsafe.Add(ref top, 2), a3 = Unsafe.Add(ref top, 3);
+            ulong b0 = product, b1 = Unsafe.Add(ref product, 1), b2 = Unsafe.Add(ref product, 2), b3 = Unsafe.Add(ref product, 3);
+            ulong r0, r1, r2, r3;
+            r0 = a0 * b0;
+            ulong carry = MultiplyHigh(a0, b0);
+            r1 = MultiplyAdd(a1, b0, carry, out carry);
+            r2 = MultiplyAdd(a2, b0, carry, out carry);
+            r3 = a3 * b0 + carry;
 
-                r1 = MultiplyAccumulate(a0, b1, r1, 0, out carry);
-                r2 = MultiplyAccumulate(a1, b1, r2, carry, out carry);
-                r3 += a2 * b1 + carry;
+            r1 = MultiplyAccumulate(a0, b1, r1, 0, out carry);
+            r2 = MultiplyAccumulate(a1, b1, r2, carry, out carry);
+            r3 += a2 * b1 + carry;
 
-                r2 = MultiplyAccumulate(a0, b2, r2, 0, out carry);
-                r3 += a1 * b2 + carry + a0 * b3;
+            r2 = MultiplyAccumulate(a0, b2, r2, 0, out carry);
+            r3 += a1 * b2 + carry + a0 * b3;
 
-                product = r0;
-                Unsafe.Add(ref product, 1) = r1;
-                Unsafe.Add(ref product, 2) = r2;
-                Unsafe.Add(ref product, 3) = r3;
-            }
-
+            product = r0;
+            Unsafe.Add(ref product, 1) = r1;
+            Unsafe.Add(ref product, 2) = r2;
+            Unsafe.Add(ref product, 3) = r3;
             head--;
             sp = ref Moved(ref sp, -1);
             ip = ref Unsafe.Add(ref ip, 1);

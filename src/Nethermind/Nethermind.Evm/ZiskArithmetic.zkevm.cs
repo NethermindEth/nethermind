@@ -98,6 +98,7 @@ internal static unsafe class ZiskArithmetic
     public static bool TryDivide(ulong* a, ulong* b, ulong* quotient)
     {
         DivisionBlock* block = (DivisionBlock*)Unsafe.AsPointer(ref s_division);
+        Debug.Assert(block->Product.A is not null, $"{nameof(SetUpDivision)} must run before the first division.");
         ulong* words = (ulong*)block;
         DivisionHint(a, b, words);
         block->Product.B = b;
@@ -181,6 +182,7 @@ internal static unsafe class ZiskArithmetic
     }
 
     /// <summary>Presets the product block of <see cref="TryDivide"/>; call once before the first division.</summary>
+    /// <remarks>The paired handler table's build calls it, and every dispatch goes through that table.</remarks>
     public static void SetUpDivision()
     {
         DivisionBlock* block = (DivisionBlock*)Unsafe.AsPointer(ref s_division);
