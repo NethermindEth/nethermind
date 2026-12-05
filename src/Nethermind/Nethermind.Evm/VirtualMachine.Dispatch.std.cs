@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -408,7 +409,100 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (!TTracingInst.IsActive
                 && (typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) || typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)))
             {
-                if (carriesExecutionGas)
+                if (carriesExecutionGas && typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>))
+                {
+                    // EvmInstructions.InstructionPush2Core spelled out with a branch at each outcome, as for JUMPI: run
+                    // as one body, its outcomes merge into a status that the handler then tests again. Each charge runs
+                    // on a local policy holding only the carried gas and goes straight back to the gas argument; a
+                    // failed charge reports the gas it found, which is what FusedPush2HaltGas works out afterwards.
+                    LoadFixedGas(out TGasPolicy pushGas, gas);
+                    if (!TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref pushGas))
+                    {
+                        exceptionType = EvmExceptionType.OutOfGas;
+                        ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                        gas = GetExecutionGas(ref pushGas);
+                        goto Exit;
+                    }
+                    gas = GetExecutionGas(ref pushGas);
+
+                    // A following jump does not exempt PUSH2 from the stack limit.
+                    if (stack.Head >= EvmStack.MaxStackSize - 1)
+                    {
+                        pc += sizeof(ushort);
+                        exceptionType = EvmExceptionType.StackOverflow;
+                        goto Exit;
+                    }
+
+                    // Untraced code is padded, so the immediate and the next opcode are readable even past the end:
+                    // a truncated immediate reads zeros and is followed by STOP.
+                    ref byte immediate = ref Unsafe.Add(ref stack.Code, pc);
+                    Instruction fused = (Instruction)Unsafe.Add(ref immediate, sizeof(ushort));
+                    if (fused is not (Instruction.JUMP or Instruction.JUMPI))
+                    {
+                        // The prelude checked capacity, so the push needs no depth check.
+                        stack.Push2Bytes<OffFlag, OffFlag>(ref immediate);
+                        pc += sizeof(ushort);
+                    }
+                    else
+                    {
+                        // The jump consumes the pushed destination, so it is never pushed.
+                        int destination = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ushort>(ref immediate));
+                        if (DispatchFlags.CountOpcodes)
+                            opCodeCount++;
+                        LoadFixedGas(out TGasPolicy jumpGas, gas);
+                        if (fused == Instruction.JUMP
+                            ? !TGasPolicy.UpdateGas<GasPolicy.JumpGasCost>(ref jumpGas)
+                            : !TGasPolicy.UpdateGas<GasPolicy.JumpIGasCost>(ref jumpGas))
+                        {
+                            exceptionType = EvmExceptionType.OutOfGas;
+                            ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                            gas = GetExecutionGas(ref jumpGas);
+                            goto Exit;
+                        }
+                        gas = GetExecutionGas(ref jumpGas);
+
+                        if (fused == Instruction.JUMPI)
+                        {
+                            if (!stack.EnsureDepth(1))
+                            {
+                                exceptionType = EvmExceptionType.StackUnderflow;
+                                goto Exit;
+                            }
+
+                            if (EvmStack.IsSlotZero(ref stack.PopBytesByRefUnchecked()))
+                            {
+                                // Past the immediate and the JUMPI.
+                                pc += sizeof(ushort) + 1;
+                                goto Push2Complete;
+                            }
+                        }
+
+                        // A two-byte destination always fits.
+                        if (!IsJumpDestination(stack.JumpDestinationBitmap, destination))
+                        {
+                            exceptionType = EvmExceptionType.InvalidJumpDestination;
+                            goto Exit;
+                        }
+
+                        // Steps past the landed-on JUMPDEST, counting and charging it here.
+                        pc = (nint)destination + 1;
+                        if (DispatchFlags.CountOpcodes)
+                            opCodeCount++;
+                        LoadFixedGas(out TGasPolicy jumpDestGas, gas);
+                        if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
+                        {
+                            exceptionType = EvmExceptionType.OutOfGas;
+                            ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                            gas = GetExecutionGas(ref jumpDestGas);
+                            goto Exit;
+                        }
+                        gas = GetExecutionGas(ref jumpDestGas);
+                    }
+
+                Push2Complete:
+                    exceptionType = EvmExceptionType.None;
+                }
+                else if (carriesExecutionGas)
                 {
                     LoadFixedGas(out TGasPolicy localGas, gas);
                     exceptionType = ExecuteUntracedPush2<TOpcode>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount);
@@ -424,11 +518,46 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 if (carriesExecutionGas)
                 {
-                    LoadFixedGas(out TGasPolicy localGas, gas);
-                    exceptionType = EvmInstructions.InstructionJumpCore<TGasPolicy, OffFlag>(
-                        ref stack, ref localGas, null!, ref pc, ref opCodeCount);
-                    if (exceptionType == EvmExceptionType.OutOfGas) ReportFixedGasHalt(ref state.Gas, FusedJumpHaltGas<GasPolicy.JumpGasCost>(gas), exceptionType);
-                    gas = GetExecutionGas(ref localGas);
+                    // EvmInstructions.InstructionJumpCore spelled out with a branch at each outcome, charging as the
+                    // fused PUSH2 jump above does.
+                    LoadFixedGas(out TGasPolicy jumpGas, gas);
+                    if (!TGasPolicy.UpdateGas<GasPolicy.JumpGasCost>(ref jumpGas))
+                    {
+                        exceptionType = EvmExceptionType.OutOfGas;
+                        ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                        gas = GetExecutionGas(ref jumpGas);
+                        goto Exit;
+                    }
+                    gas = GetExecutionGas(ref jumpGas);
+
+                    if (!stack.EnsureDepth(1))
+                    {
+                        exceptionType = EvmExceptionType.StackUnderflow;
+                        goto Exit;
+                    }
+
+                    ref ulong destinationParts = ref Unsafe.As<byte, ulong>(ref stack.PopBytesByRefUnchecked());
+                    int destination = (int)(uint)destinationParts;
+                    if (!FitsJumpDestination(ref destinationParts) || !IsJumpDestination(stack.JumpDestinationBitmap, destination))
+                    {
+                        exceptionType = EvmExceptionType.InvalidJumpDestination;
+                        goto Exit;
+                    }
+
+                    // Steps past the landed-on JUMPDEST, counting and charging it here.
+                    pc = (nint)destination + 1;
+                    if (DispatchFlags.CountOpcodes)
+                        opCodeCount++;
+                    LoadFixedGas(out TGasPolicy jumpDestGas, gas);
+                    if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
+                    {
+                        exceptionType = EvmExceptionType.OutOfGas;
+                        ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                        gas = GetExecutionGas(ref jumpDestGas);
+                        goto Exit;
+                    }
+                    gas = GetExecutionGas(ref jumpDestGas);
+                    exceptionType = EvmExceptionType.None;
                 }
                 else
                 {
@@ -639,6 +768,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 state.Vm.TraceActionErrorDetails($"stack underflow ({stack.Head} <=> {TOpcode.StackInputs})");
             return ExitOpcode(ref state, carriesExecutionGas: true, GetExecutionGas(ref localGas), pc, opCodeCount, stackFailure);
         }
+
+        /// <summary>Whether the word at <paramref name="parts"/> is below 2^32, as a jump destination must be to pass.</summary>
+        /// <remarks>The range test of <c>EvmInstructions.JumpDestination</c>, one vector test where there is one.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool FitsJumpDestination(ref ulong parts) =>
+            Vector256.IsHardwareAccelerated
+                ? (Vector256.LoadUnsafe(ref parts) & Vector256.Create(0xFFFF_FFFF_0000_0000UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue)) == Vector256<ulong>.Zero
+                : (Unsafe.Add(ref parts, 1) | Unsafe.Add(ref parts, 2) | Unsafe.Add(ref parts, 3) | (parts >> 32)) == 0;
+
+        /// <summary>
+        /// <c>EvmStack.IsJumpDestination</c> as one condition: a bitmap whose test of
+        /// <c>JumpDestinationAnalyzer.IsJumpDestination</c> passes.
+        /// </summary>
+        /// <remarks>
+        /// Inlined, the nested tests' early returns leave a bool the handler tests again; as one condition each test
+        /// branches straight to the handler's exit.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsJumpDestination(long[]? bitmap, int destination) =>
+            bitmap is not null
+            && (uint)(destination >> 6) < (uint)bitmap.Length
+            && (bitmap[destination >> 6] & (1L << destination)) != 0;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static EvmExceptionType ExitOpcode(ref DispatchState state, bool carriesExecutionGas, ulong gas, nint pc, nint opCodeCount, EvmExceptionType exceptionType)
