@@ -16,8 +16,8 @@ namespace Nethermind.Eez.Test.RollupX;
 public class RollupXHeaderValidatorTests
 {
     private const ulong GenesisTimestamp = 1_790_868_310;
-    private static readonly EezChainRules Rules = EezChainRules.RollupX(new RollupXSchedule(1, 5,
-        new RollupXL1Reference(10200, 1, TestItem.KeccakA, GenesisTimestamp, TestItem.KeccakB), GenesisTimestamp));
+    private static readonly EezChainRules Rules = EezChainRules.NativeRollupX(new RollupXSchedule(1, 5,
+        new RollupXL1Reference(10200, 1, TestItem.KeccakA, GenesisTimestamp, TestItem.KeccakB), GenesisTimestamp), Address.FromNumber(123));
 
     private IHeaderValidator _inner = null!;
     private RollupXHeaderValidator _validator = null!;

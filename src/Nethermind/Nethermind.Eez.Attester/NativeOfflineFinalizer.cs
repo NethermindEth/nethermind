@@ -81,8 +81,8 @@ internal sealed class NativeOfflineFinalizer
             if (blocks[0].ParentTimestamp != _profile.Genesis.Rules.Schedule!.Timestamp(predecessor.AnchorNumber) ||
                 predecessor.AnchorNumber == 0 && parentHash != _profile.Genesis.GenesisHash) throw Rejected();
             ValidateRange(predecessor.AnchorNumber, selection.ToBlock, eligibility, false, offline);
-            RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _profile.L1.Specs, cancellation,
-                offline, eligibility, batch, _profile.L1, _profile.Genesis.Rules.TransactionDecoder);
+            RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _profile.L1, offline, eligibility,
+                cancellation, batch, _profile.Genesis.Rules.TransactionDecoder);
             using Witness witness = StreamingBlockExecutor.ToL2Witness(terminalInput.Witness);
             EezStatelessBlockResult terminal = ReplayTerminal(terminalInput.Rlp.Span, witness, in terminalBlock, history, cancellation);
             ValidateRange(predecessor.AnchorNumber, terminal.Block.Number, eligibility, input.Stream.Messages.Length != 0, offline);

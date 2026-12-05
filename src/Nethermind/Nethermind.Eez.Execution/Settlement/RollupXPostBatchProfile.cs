@@ -36,14 +36,6 @@ public static class RollupXPostBatchProfile
     /// <summary>The block number a batch carries to read its custom data from the block it lands in.</summary>
     public const ulong CurrentBlock = ulong.MaxValue;
 
-    /// <exception cref="EezSettlementException">The batch is outside the profile.</exception>
-    public static void Validate(PostBatch batch, ulong rollupId, Address proofSystem, int blobCount)
-    {
-        Require(batch.ExpectedRoots.Length == 0, "expected state roots must be empty");
-        Require(batch.BlockNumber == CurrentBlock, "the block number must read the custom data of the block the batch lands in");
-        ValidateShared(batch, rollupId, proofSystem, blobCount);
-    }
-
     internal static void ValidateNative(PostBatch batch, Address proofSystem, int blobCount, NativeOfflineContext context)
     {
         Require(batch.ExpectedRoots is [{ } pin] && pin.RollupId == context.RollupId && pin.Root != default,

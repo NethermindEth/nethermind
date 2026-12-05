@@ -6,7 +6,6 @@ using System.Threading;
 using Google.Protobuf;
 using Grpc.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -19,37 +18,14 @@ namespace Nethermind.Eez.Attester;
 internal sealed record RollupXSettlementInput(PostBatch Batch, NativeStream Stream, OperationsPayload Operations,
     Hash256[] BlobHashes, ulong L1ParentNumber, L1PostingTarget Target)
 {
-    internal static RollupXSettlementInput Decode(SettlementInput input, EezSettlementContext context, ISpecProvider l1Specs,
-        CancellationToken cancellation, NativeOfflineContext? offline = null, ulong rulesTimestamp = 0, PostBatch? decodedBatch = null, NativeL1Rules? nativeRules = null, TxDecoder? transactionDecoder = null)
+    internal static RollupXSettlementInput Decode(SettlementInput input, EezSettlementContext context, NativeL1Rules nativeRules,
+        NativeOfflineContext offline, ulong rulesTimestamp, CancellationToken cancellation, PostBatch? decodedBatch = null, TxDecoder? transactionDecoder = null)
     {
         cancellation.ThrowIfCancellationRequested();
         SettlementInput snapshot = input.Clone();
-        ulong parentNumber;
-        L1PostingTarget target;
-        if (offline is null)
-        {
-            L1PostingContext posting = snapshot.PostingContext ?? throw Invalid();
-            if (posting.ChainId == 0 || posting.ChainId != l1Specs.ChainId || posting.TargetTimestamp == 0 || posting.ParentNumber == ulong.MaxValue ||
-                posting.ParentHash.Length != Hash256.Size || !posting.ParentHash.Span.ContainsAnyExcept((byte)0)) throw Invalid();
-            parentNumber = posting.ParentNumber;
-            target = new(posting.TargetTimestamp, new Hash256(posting.ParentHash.Span));
-        }
-        else
-        {
-            parentNumber = offline.Anchor.Number;
-            target = new(rulesTimestamp, new Hash256(offline.Anchor.Hash));
-        }
-        ulong maximum;
-        if (offline is not null)
-        {
-            if (nativeRules is null || nativeRules.Specs.ChainId != l1Specs.ChainId) throw Invalid();
-            maximum = nativeRules.PostingBlobLimit(offline.Anchor.TargetTimestamp, parentNumber);
-        }
-        else
-        {
-            IReleaseSpec spec = l1Specs.GetSpec(checked(parentNumber + 1), target.Timestamp);
-            maximum = spec.IsEip4844Enabled ? Math.Min(spec.MaxBlobCount, spec.MaxBlobsPerTx) : 0;
-        }
+        ulong parentNumber = offline.Anchor.Number;
+        L1PostingTarget target = new(rulesTimestamp, new Hash256(offline.Anchor.Hash));
+        ulong maximum = nativeRules.PostingBlobLimit(offline.Anchor.TargetTimestamp, parentNumber);
         int count = snapshot.Blobs.Count;
         if (count == 0 || (ulong)count > maximum) throw Invalid();
         try
@@ -58,8 +34,7 @@ internal sealed record RollupXSettlementInput(PostBatch Batch, NativeStream Stre
             if (batch.Proofs is not ([] or [{ Length: 0 }])) throw Invalid();
             try
             {
-                if (offline is null) RollupXPostBatchProfile.Validate(batch, context.RollupId, context.ProofSystem, count);
-                else RollupXPostBatchProfile.ValidateNative(batch, context.ProofSystem, count, offline);
+                RollupXPostBatchProfile.ValidateNative(batch, context.ProofSystem, count, offline);
             }
             catch (EezSettlementException exception) when (exception.Failure == EezSettlementFailure.Rejected)
             {

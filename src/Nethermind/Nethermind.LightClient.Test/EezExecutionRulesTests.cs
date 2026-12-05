@@ -23,11 +23,11 @@ namespace Nethermind.LightClient.Test;
 public class EezExecutionRulesTests
 {
     private const string Bootnode = "enode://81863f47e9bd652585d3f78b4b2ee07b93dad603fd9bc3c293e1244250725998adc88da0cef48f1de89b15ab92b15db8f43dc2b6fb8fbd86a6f217a1dd886701@193.70.55.37:30303";
-    private static readonly string Genesis = Path.Combine(AppContext.BaseDirectory, "TestData", "Eez", "rollupx-eezdev-699069-genesis.json");
+    private static readonly string Genesis = Path.Combine(AppContext.BaseDirectory, "TestData", "Eez", "rollupx-native-replay-genesis.json");
 
     [Test]
     public void Rollupx_genesis_loads_rollupx_rules() =>
-        Assert.That(EezExecutionRules.FromGenesis(Genesis, 10_200).Rules.IsRollupX, Is.True);
+        Assert.That(EezExecutionRules.FromGenesis(Genesis, 7_331).Rules.IsRollupX, Is.True);
 
     [Test]
     public void FromGenesis_WhenSettlementChainDoesNotMatch_RejectsConfiguration() =>
@@ -36,7 +36,7 @@ public class EezExecutionRulesTests
     [Test]
     public async Task Rollup_transport_uses_eez_spec_provider()
     {
-        EezExecutionRules rules = EezExecutionRules.FromGenesis(Genesis, 10_200);
+        EezExecutionRules rules = EezExecutionRules.FromGenesis(Genesis, 7_331);
         ExecutionNetwork network = ExecutionNetwork.Custom("rollupx", Genesis, Keccak.Compute("rollup genesis"), null, Bootnode) with
         {
             ExecutionRules = rules
@@ -47,14 +47,14 @@ public class EezExecutionRulesTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(transport.SpecProvider, Is.TypeOf<EezSpecProvider>());
-            Assert.That(transport.SpecProvider.ChainId, Is.EqualTo(699_069UL));
+            Assert.That(transport.SpecProvider.ChainId, Is.EqualTo(696_990UL));
         }
     }
 
     [Test]
     public void Rollup_calls_use_eez_transaction_processor()
     {
-        EezExecutionRules rules = EezExecutionRules.FromGenesis(Genesis, 10_200);
+        EezExecutionRules rules = EezExecutionRules.FromGenesis(Genesis, 7_331);
         using EvmExecutor rollupCalls = new(null!, Substitute.For<ISpecProvider>(), LimboLogs.Instance,
             executionRules: rules.ForCalls());
         using EvmExecutor ethereumCalls = new(null!, Substitute.For<ISpecProvider>(), LimboLogs.Instance);
@@ -95,10 +95,10 @@ public class EezExecutionRulesTests
     [Test]
     public async Task Rollup_rpc_rejects_block_execution_without_rollup_block_rules([Values] bool simulation)
     {
-        EezExecutionRules rules = EezExecutionRules.FromGenesis(Genesis, 10_200);
+        EezExecutionRules rules = EezExecutionRules.FromGenesis(Genesis, 7_331);
         IExecutionStateSource execution = Substitute.For<IExecutionStateSource>();
         using EvmExecutor calls = new(execution, Substitute.For<ISpecProvider>(), LimboLogs.Instance, executionRules: rules.ForCalls());
-        using RpcBackend rpc = new(execution, () => throw new AssertionException("The RPC must reject before looking up a head."), 699_069, calls);
+        using RpcBackend rpc = new(execution, () => throw new AssertionException("The RPC must reject before looking up a head."), 696_990, calls);
 
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
         {

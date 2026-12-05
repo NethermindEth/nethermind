@@ -154,7 +154,7 @@ public partial class RollupXObservationCallTests
     {
         Deploy([.. ProxyCall(0xfa, 0x11, 0), 0x60, 32, 0x5f, 0xf3]);
         RegisterProxy();
-        RollupXObservationCall calls = new(_specs, new MissingProxyState(_state), _machine, _code, LimboLogs.Instance);
+        RollupXObservationCall calls = new(_specs, new MissingProxyState(_state), _machine, _code, LimboLogs.Instance, Rules);
         RollupXObservationClaim claim = CallbackClaim() with { Callbacks = [], Expected = new(false, []) };
 
         Assert.That(() => calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.TypeOf<WitnessValidationException>());

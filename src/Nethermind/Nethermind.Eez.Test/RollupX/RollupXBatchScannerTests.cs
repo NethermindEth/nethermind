@@ -3,14 +3,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -24,21 +21,21 @@ using NUnit.Framework;
 namespace Nethermind.Eez.Test.RollupX;
 
 /// <summary>
-/// Two recorded eez.dev batches, posted by two transactions of one L1 block: their blobs share the block's slot.
+/// Two recorded native devnet batches, posted by two transactions of one L1 block: their blobs share the block's slot.
 /// </summary>
 public class RollupXBatchScannerTests
 {
     private const ulong RollupId = 1;
     private const ulong BlockNumber = 23_414_000;
-    private static readonly Address Registry = new("0x96d6617629b90bdf275dd1d4888170ad5266fa33");
+    private static readonly Address Registry = NativeReplay.Registry;
     private static readonly Hash256 BlockHash = Keccak.Compute("L1 block with two RollupX batches");
 
-    private JsonDocument _replay = null!;
+    private NativeReplay _replay = null!;
 
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
-        _replay = JsonDocument.Parse(File.ReadAllText(StatelessFixtures.PathOf("rollupx/eezdev-699069", "replay-0-2250.json")));
+        _replay = new NativeReplay();
         await KzgPolynomialCommitments.InitializeAsync();
     }
 
@@ -49,7 +46,7 @@ public class RollupXBatchScannerTests
     public async Task Scan_TwoSettlingBatchesInOneSlot_ReadsAndVerifiesTheSlotOnce()
     {
         RecordedBatch first = Record(0, 0);
-        RecordedBatch second = Record(6, 1);
+        RecordedBatch second = Record(1, 1);
         CountingBlobs blobs = new([.. first.SlotBlobs, .. second.SlotBlobs]);
 
         ScannedBatch[] scanned = await Scan(blobs, first, second);
@@ -70,7 +67,7 @@ public class RollupXBatchScannerTests
     public async Task Scan_SecondBatchBlobMissingFromTheSlot_IsIncompleteWithoutAnotherRead()
     {
         RecordedBatch first = Record(0, 0);
-        RecordedBatch second = Record(6, 1);
+        RecordedBatch second = Record(1, 1);
         CountingBlobs blobs = new(first.SlotBlobs);
 
         Assert.That(async () => await Scan(blobs, first, second), Throws.TypeOf<L1SourceIncompleteException>(),
@@ -87,7 +84,7 @@ public class RollupXBatchScannerTests
     public async Task Scan_SecondPost_FollowsTheUpstreamScan(string input, ulong[] listed, bool halts)
     {
         RecordedBatch first = Record(0, 0);
-        RecordedBatch recorded = Record(6, 1);
+        RecordedBatch recorded = Record(1, 1);
         RecordedBatch second = recorded with
         {
             Transaction = recorded.Transaction with { Input = Input(input, recorded.Transaction.Input) },
@@ -113,7 +110,7 @@ public class RollupXBatchScannerTests
     public async Task Scan_OurUnsettledPostWithDirtyUint64_IsDecoded()
     {
         RecordedBatch first = Record(0, 0);
-        RecordedBatch recorded = Record(6, 1);
+        RecordedBatch recorded = Record(1, 1);
         RecordedBatch second = recorded with { Transaction = recorded.Transaction with { Input = Input(DirtyUint64, recorded.Transaction.Input) }, Roots = [] };
 
         ScannedBatch[] scanned = await Scan(new CountingBlobs([.. first.SlotBlobs, .. second.SlotBlobs]), first, second);
@@ -192,29 +189,16 @@ public class RollupXBatchScannerTests
     /// <summary>A recorded batch, moved to transaction <paramref name="index"/> of the shared block.</summary>
     private RecordedBatch Record(int batch, ulong index)
     {
-        JsonElement record = _replay.RootElement.GetProperty("batches")[batch];
-        JsonElement tx = record.GetProperty("transaction");
-        ulong recordedIndex = Quantity(tx.GetProperty("index"));
-        EezL1Transaction transaction = new()
-        {
-            Hash = new Hash256(tx.GetProperty("hash").GetString()!),
-            Input = Bytes.FromHexString(tx.GetProperty("input").GetString()!),
-            BlobVersionedHashes = [.. tx.GetProperty("blobVersionedHashes").EnumerateArray().Select(static h => new Hash256(h.GetString()!))],
-        };
+        NativeReplay.Batch record = _replay.Batches[batch];
+        EezL1Transaction transaction = record.Transaction;
         List<SettledRoot> roots = [];
-        foreach (JsonElement log in record.GetProperty("logs").EnumerateArray())
+        foreach (EezL1Log log in record.Logs)
         {
-            EezL1Log settled = new()
-            {
-                Topics = [.. log.GetProperty("topics").EnumerateArray().Select(static t => new Hash256(t.GetString()!))],
-                Data = Bytes.FromHexString(log.GetProperty("data").GetString()!),
-            };
-            if (Quantity(log.GetProperty("transactionIndex")) == recordedIndex && settled.Topics[0] == L1BatchScanner.L2ExecutionPerformedTopic
-                && L1BatchScanner.SettledRootOf(settled) is { } root)
-                roots.Add(new SettledRoot(BlockNumber, BlockHash, index, Quantity(log.GetProperty("logIndex")), root));
+            if (log.TransactionIndex == record.Index && log.Topics[0] == L1BatchScanner.L2ExecutionPerformedTopic
+                && L1BatchScanner.SettledRootOf(log) is { } root)
+                roots.Add(new SettledRoot(BlockNumber, BlockHash, index, log.LogIndex, root));
         }
-        byte[][] slotBlobs = [.. record.GetProperty("slotBlobs").EnumerateArray().Select(static b => RollupXSettlementInputTests.PhysicalBlob(b.GetString()!))];
-        byte[][] carried = BlobSelection.Select(BlobSelection.ByVersionedHash(slotBlobs), transaction.BlobVersionedHashes)!;
+        byte[][] carried = BlobSelection.Select(BlobSelection.ByVersionedHash(record.SlotBlobs), transaction.BlobVersionedHashes!)!;
         EezL1Log batchLog = new()
         {
             Address = Registry,
@@ -225,11 +209,8 @@ public class RollupXBatchScannerTests
             TransactionHash = transaction.Hash,
             TransactionIndex = index,
         };
-        return new RecordedBatch(index, transaction, batchLog, [.. roots], slotBlobs, BlobStream.Unpack(carried));
+        return new RecordedBatch(index, transaction, batchLog, [.. roots], record.SlotBlobs, BlobStream.Unpack(carried));
     }
-
-    private static ulong Quantity(JsonElement value) =>
-        value.ValueKind == JsonValueKind.Number ? value.GetUInt64() : Convert.ToUInt64(value.GetString(), 16);
 
     private sealed record RecordedBatch(ulong Index, EezL1Transaction Transaction, EezL1Log BatchLog, SettledRoot[] Roots, byte[][] SlotBlobs, byte[] Stream);
 

@@ -10,6 +10,7 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm;
@@ -24,6 +25,9 @@ namespace Nethermind.Eez.Test.RollupX;
 
 public partial class RollupXObservationCallTests
 {
+    private static readonly EezChainRules Rules = EezChainRules.NativeRollupX(new RollupXSchedule(2, 6,
+        new RollupXL1Reference(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0), Address.FromNumber(123));
+
     private IWorldState _state = null!;
     private IDisposable _scope = null!;
     private ISpecProvider _specs = null!;
@@ -54,7 +58,7 @@ public partial class RollupXObservationCallTests
         _machine.SetBlockExecutionContext(new BlockExecutionContext(_header, Osaka.Instance));
         _code = _processing.Resolve<ICodeInfoRepository>();
         _machine.SetTxExecutionContext(new TxExecutionContext(TestItem.AddressD, _code, null, UInt256.One));
-        _calls = new RollupXObservationCall(_specs, _state, _machine, _code, LimboLogs.Instance);
+        _calls = new RollupXObservationCall(_specs, _state, _machine, _code, LimboLogs.Instance, Rules);
         _callerBalance = UInt256.Zero;
     }
 
@@ -270,7 +274,7 @@ public partial class RollupXObservationCallTests
         Deploy([0x60, 42, 0x5f, 0x55, 0x00]);
         using CancellationTokenSource cancellation = new();
         CancellingState state = new(_state, cancellation);
-        RollupXObservationCall calls = new(_specs, state, _machine, _code, LimboLogs.Instance);
+        RollupXObservationCall calls = new(_specs, state, _machine, _code, LimboLogs.Instance, Rules);
 
         Assert.That(() => calls.ExecuteAtTransactionBoundary(TestItem.AddressA, TestItem.AddressB,
             ReadOnlyMemory<byte>.Empty, UInt256.Zero, ObservationMode.Lookup, cancellation.Token),
@@ -283,7 +287,7 @@ public partial class RollupXObservationCallTests
     public void Execute_StateRestoreThrows_StillRestoresVirtualMachineContext()
     {
         Deploy([0x00]);
-        RollupXObservationCall calls = new(_specs, new FailingRestoreState(_state), _machine, _code, LimboLogs.Instance);
+        RollupXObservationCall calls = new(_specs, new FailingRestoreState(_state), _machine, _code, LimboLogs.Instance, Rules);
 
         Assert.That(() => calls.ExecuteAtTransactionBoundary(TestItem.AddressA, TestItem.AddressB,
             ReadOnlyMemory<byte>.Empty, UInt256.Zero, ObservationMode.Static), Throws.TypeOf<InvalidOperationException>(),

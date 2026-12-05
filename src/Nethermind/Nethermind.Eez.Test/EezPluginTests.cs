@@ -20,7 +20,7 @@ namespace Nethermind.Eez.Test;
 public class EezPluginTests
 {
     private static readonly EezChainRules RollupX =
-        EezChainRules.RollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(10200, 1, TestItem.KeccakA, 0, TestItem.KeccakB), 0));
+        EezChainRules.NativeRollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(10200, 1, TestItem.KeccakA, 0, TestItem.KeccakB), 0), Address.FromNumber(123));
 
     [TestCaseSource(nameof(GenesesWithoutEezl2Code))]
     public void EnsureEezGenesis_WithoutEezl2Code_RefusesToStart(ChainSpec chainSpec) =>
@@ -79,11 +79,16 @@ public class EezPluginTests
         Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config), Throws.Nothing);
     }
 
-    [Test]
-    public void ValidateRoles_RollupXPeerSync_RefusesRollup0PeerRules() =>
-        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), RollupX),
-            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(nameof(IEezConfig.PeerSyncEnabled)),
-            "the overlay serves Rollup0 peer rules only");
+    [TestCaseSource(nameof(RefusedRoles))]
+    public void ValidateRoles_UnsupportedRoles_RefusesToStart(EezConfig config, EezChainRules rules, string field) =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(config, rules), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field),
+            "RollupX runs only a follower, and the overlay serves Rollup0 peer rules only");
+
+    private static TestCaseData[] RefusedRoles() =>
+    [
+        new(NativeFollowerConfig(peerSync: true), RollupX, nameof(IEezConfig.PeerSyncEnabled)) { TestName = "ValidateRoles_RollupXPeerSync_RefusesRollup0PeerRules" },
+        new(NativeFollowerConfig(sequencer: true), RollupX, nameof(IEezConfig.SequencerEnabled)) { TestName = "ValidateRoles_RollupXSequencer_RefusesToStart" },
+    ];
 
     [Test]
     public void ValidateRoles_Rollup0PeerSyncWith0x45_Starts() =>
@@ -129,8 +134,19 @@ public class EezPluginTests
     }
 
     [Test]
-    public void EnsureRolesSupported_RollupXExecutionOnly_Starts() =>
-        Assert.That(() => EezTestProfiles.ValidateRoles(new EezConfig(), RollupX), Throws.Nothing, "a RollupX chain already executes");
+    public void EnsureRolesSupported_RollupXFollower_Starts() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(NativeFollowerConfig(), RollupX), Throws.Nothing, "a configured native follower starts");
+
+    private static EezConfig NativeFollowerConfig(bool peerSync = false, bool sequencer = false) => new()
+    {
+        FollowerEnabled = true,
+        L1ChainConfigPath = "l1-genesis.json",
+        L1BeaconUrl = "http://beacon.test/",
+        L1ChainId = 10200,
+        PeerSyncEnabled = peerSync,
+        SequencerEnabled = sequencer,
+        SequencerP2PSigner = peerSync ? TestItem.AddressA.ToString() : null,
+    };
 
     [Test]
     public void EnsureSequencerConfig_Complete_Starts() =>
@@ -207,7 +223,7 @@ public class EezPluginTests
             case "slot": (config.ProofTimeMs, config.SubmissionSlackMs, config.L1BlockTimeMs) = (4_500, 7_500, 60_000); break;
             case "builder": config.L1BuilderRpcUrl = null; break;
         }
-        Assert.That(() => EezPlugin.EnsureComposerConfig(config, spoil == "chain" ? RollupX : NativeRollupX, new KeyStoreConfig()),
+        Assert.That(() => EezPlugin.EnsureComposerConfig(config, spoil == "chain" ? EezChainRules.Rollup0 : NativeRollupX, new KeyStoreConfig()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field));
     }
 

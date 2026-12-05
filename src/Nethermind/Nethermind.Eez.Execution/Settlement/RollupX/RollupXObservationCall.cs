@@ -21,7 +21,7 @@ namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
 internal sealed class RollupXObservationCall(
     ISpecProvider specs, IWorldState worldState, IVirtualMachine virtualMachine,
-    ICodeInfoRepository code, ILogManager logs, EezChainRules? rules = null)
+    ICodeInfoRepository code, ILogManager logs, EezChainRules rules)
 {
     internal const ulong TargetGasLimit = 30_000_000;
     internal const ulong ProxyGasLimit = 1_000_000;
@@ -206,7 +206,7 @@ internal sealed class RollupXObservationCall(
         bool completed = false;
         try
         {
-            Address system = rules?.SystemAddress ?? EezConstants.SystemAddress;
+            Address system = rules.SystemAddress;
             if (!delivery.Value.IsZero) worldState.AddToBalanceAndCreateIfNotExists(system, delivery.Value, block.Spec, out _);
             ProbeProcessor processor = new(specs, worldState, virtualMachine, code, logs);
             Transaction call = new()
@@ -225,7 +225,7 @@ internal sealed class RollupXObservationCall(
             cancellation.ThrowIfCancellationRequested();
             if (!result.TransactionExecuted || capture.StatusCode != StatusCode.Success || capture.Target is null)
                 throw new EezSettlementException("Observation delivery failed to validate its target execution.");
-            if (rules?.FinalizesProtocolBalances == true)
+            if (rules.FinalizesProtocolBalances)
                 foreach (Address account in rules.ProtocolBalanceAccounts)
                 {
                     UInt256 balance = worldState.GetBalance(account);

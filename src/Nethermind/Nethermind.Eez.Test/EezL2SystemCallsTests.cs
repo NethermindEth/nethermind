@@ -81,7 +81,7 @@ public partial class EezL2SystemCallsTests
     public void Rules_CopyPreservesRollupXSchedule()
     {
         RollupXSchedule schedule = new(2, 6, new RollupXL1Reference(1, 10, TestItem.KeccakA, 100, TestItem.KeccakB), 100);
-        EezChainRules original = EezChainRules.RollupX(schedule);
+        EezChainRules original = EezChainRules.NativeRollupX(schedule, Address.FromNumber(123));
         EezChainRules selected = original.WithoutConsensusLayerCalls();
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(selected.Schedule, Is.SameAs(schedule));

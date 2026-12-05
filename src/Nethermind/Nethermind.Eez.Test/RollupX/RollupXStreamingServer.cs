@@ -50,9 +50,9 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
     private async Task StartCore(string directory, JsonElement scenario)
     {
         string fixture = scenario.GetProperty("fixture").GetString()!;
-        using JsonDocument genesis = RollupXRecordedExecutionTests.ReadFixture(directory, fixture, "l2-genesis.json");
-        using JsonDocument l1Genesis = RollupXRecordedExecutionTests.ReadFixture(directory, fixture, "l1-genesis.json");
-        using JsonDocument identity = RollupXRecordedExecutionTests.ReadFixture(directory, fixture, "identity.json");
+        using JsonDocument genesis = RollupXUpstreamCases.ReadFixture(directory, fixture, "l2-genesis.json");
+        using JsonDocument l1Genesis = RollupXUpstreamCases.ReadFixture(directory, fixture, "l1-genesis.json");
+        using JsonDocument identity = RollupXUpstreamCases.ReadFixture(directory, fixture, "identity.json");
         PrivateKey key = _key;
         Assert.That(key.Address, Is.EqualTo(new Address(scenario.GetProperty("oracle").GetProperty("attester").GetString()!)),
             "precondition: the public fixture key matches the independently published signer");

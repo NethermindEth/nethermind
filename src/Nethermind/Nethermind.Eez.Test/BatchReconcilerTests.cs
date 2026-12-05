@@ -247,23 +247,6 @@ public class BatchReconcilerTests
         finally { TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address)); }
     }
 
-    [Test]
-    public async Task Reconcile_LiveThenSameHeightCatchUp_KeepsTheAcceptedDescendantSeed()
-    {
-        RollupXSchedule schedule = new(1, 1, new RollupXL1Reference(10200, 1, TestItem.KeccakA, 1000, TestItem.KeccakA), 1000);
-        EezChainRules rules = EezChainRules.RollupX(schedule);
-        RollupXHeaderRules headers = new(DerivedChain.SpecProvider, rules);
-        BatchReconciler reconciler = new(_chain, Substitute.For<IStateReader>(), new FakeExecutor(), _engine,
-            new Rollup0BatchDerivation(DerivedChain.Context), headers, DerivedChain.Context, LimboLogs.Instance);
-        BlockHeader endpoint = (await Derive(_genesis, [Published(TestItem.PrivateKeyA)]))[0];
-        ScannedBatch noOp = Batch([Published(TestItem.PrivateKeyA)], endpoint.Hash!, endpoint.Hash!);
-        SettledHead cursor = new(endpoint, TestItem.KeccakA);
-        cursor = await reconciler.Reconcile(noOp, new L1Anchor(2, TestItem.KeccakC, 1001, TestItem.KeccakB), cursor, _heads);
-        Assert.That(cursor.Seed, Is.EqualTo(TestItem.KeccakB), "live acceptance refreshes the seed for descendants");
-        cursor = await reconciler.Reconcile(noOp, new L1Anchor(3, TestItem.KeccakD, 1002, TestItem.KeccakC), cursor, _heads);
-        Assert.That(cursor.Seed, Is.EqualTo(TestItem.KeccakB), "same-height catch-up keeps the accepted seed instead of reading the endpoint's older seed");
-    }
-
     private async Task<BlockHeader[]> Derive(BlockHeader parent, DaBlock[] published)
     {
         List<BlockHeader> headers = [];

@@ -19,6 +19,9 @@ namespace Nethermind.Eez.Test.RollupX;
 
 public partial class RollupXSettlementVerifierTests
 {
+    private static readonly EezChainRules Rules = EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0),
+        TestItem.AddressD);
+
     [Test]
     public void Verify_NestedInbound_BindsBothTablesValueAndEvent([Values] bool reverted)
     {
@@ -102,9 +105,6 @@ public partial class RollupXSettlementVerifierTests
     [TestCase("outbound-range", "Outbound recorded call value", "", TestName = "Verify_FailedOutboundRoot_StillRequiresRecordedValueRange")]
     [TestCase("nested-source", "reserved L2 system source", "", TestName = "Verify_ReservedNestedL2Source_Rejects")]
     [TestCase("outbound-source", "reserved L2 system source", "", TestName = "Verify_ReservedOutboundRootSource_Rejects")]
-    [TestCase("callback-value", "Outbound load must carry zero native value",
-        "the published builder funds positive callbacks, but the signer refuses funded loads; do not silently choose a third behavior",
-        TestName = "Verify_OutboundCallbacks_RequiresZeroLoadValue")]
     public void Verify_BoundaryClaim_AcceptsOnlyTheValidSide(string change, string error, string reason)
     {
         UInt256 limit = UInt256.One << 191;
@@ -112,14 +112,17 @@ public partial class RollupXSettlementVerifierTests
         {
             "inbound-range" => (NestedInbound(false, limit - 1, limit - 1), NestedInbound(false, limit, limit)),
             "outbound-range" => (FailedOutbound(limit), FailedOutbound(limit + 1)),
-            "nested-source" => (NestedInbound(false), NestedInbound(false, childSource: EezConstants.SystemAddress)),
-            "outbound-source" => (FailedOutbound(), FailedOutbound(source: EezConstants.SystemAddress)),
-            _ => (NestedOutbound(0), NestedOutbound(7)),
+            "nested-source" => (NestedInbound(false), NestedInbound(false, childSource: Rules.SystemAddress)),
+            _ => (FailedOutbound(), FailedOutbound(source: Rules.SystemAddress)),
         };
         Assert.That(Verify(valid), Is.Empty, "the valid side, including zero-value callbacks, matches both the published builder and signer");
 
         Assert.That(() => Verify(invalid), Throws.TypeOf<EezSettlementException>().With.Message.Contains(error), reason);
     }
+
+    [Test]
+    public void Verify_OutboundCallbacks_AcceptsFundedLoad() =>
+        Assert.That(Verify(NestedOutbound(7)), Is.Empty, "the native load carries the value that funds its positive callbacks");
 
     private static Fixture NestedInbound(bool reverted, UInt256? rootValue = null, UInt256? childValue = null, Address? childSource = null)
     {
@@ -218,7 +221,7 @@ public partial class RollupXSettlementVerifierTests
     }
 
     private static RollupXObservationClaim[] Verify(Fixture fixture) =>
-        RollupXSettlementVerifier.Verify(fixture.Batch, fixture.Stream, [fixture.Result], 1);
+        RollupXSettlementVerifier.VerifyCore(fixture.Batch, fixture.Stream, [fixture.Result], 1, default, Rules, OperationsPayload.Decode(fixture.Stream.Operations));
 
     private static StreamMessage.Call Call(ulong destination, UInt256 value, byte data) =>
         new(destination, TestItem.AddressA, TestItem.AddressB, value, 0, new byte[] { data });
@@ -241,8 +244,13 @@ public partial class RollupXSettlementVerifierTests
 
     private static Transaction User() => Build.A.Transaction.WithNonce(7).WithChainId(1).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
 
-    private static Transaction System(UInt256 value, byte[] data) => Build.A.Transaction.WithType(EezConstants.SystemTxType)
-        .WithSenderAddress(EezConstants.SystemAddress).WithTo(EezConstants.RollupXEezl2Address).WithValue(value).WithData(data).TestObject;
+    private static Transaction System(UInt256 value, byte[] data)
+    {
+        Transaction transaction = Build.A.Transaction.WithType(EezConstants.NativeSystemTxType).WithChainId(1)
+            .WithSenderAddress(Rules.SystemAddress).WithTo(EezConstants.RollupXEezl2Address).WithValue(value).WithData(data).TestObject;
+        transaction.ExtensionData = TestItem.KeccakA;
+        return transaction;
+    }
 
     private static LogEntry Event(ValueHash256 hash)
     {

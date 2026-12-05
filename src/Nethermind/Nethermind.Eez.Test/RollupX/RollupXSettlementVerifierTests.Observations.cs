@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Execution.Stateless;
@@ -20,7 +19,7 @@ namespace Nethermind.Eez.Test.RollupX;
 public partial class RollupXSettlementVerifierTests
 {
     [Test]
-    public void Verify_RevertedSourceObservations_DerivesCompleteRollbackProgram([Values] bool multiple, [Values] bool native)
+    public void Verify_RevertedSourceObservations_DerivesCompleteRollbackProgram([Values] bool multiple)
     {
         Transaction user = User();
         Block block = Build.A.Block.WithParentHash(TestItem.KeccakA).WithTransactions(user).TestObject;
@@ -40,12 +39,7 @@ public partial class RollupXSettlementVerifierTests
         PostBatch batch = ObservationBatch(block, [.. entries], []);
         NativeStream stream = new(ObservationOperations(block), messages.ToArray());
 
-        if (!native && multiple)
-        {
-            Assert.That(() => VerifyObservation(batch, stream, block, native), Throws.TypeOf<EezSettlementException>());
-            return;
-        }
-        RollupXObservationClaim[] claims = VerifyObservation(batch, stream, block, native);
+        RollupXObservationClaim[] claims = VerifyObservation(batch, stream, block);
         Assert.That(claims, Has.Length.EqualTo(multiple ? 2 : 1));
         for (int i = 0; i < claims.Length; i++)
         {
@@ -55,23 +49,15 @@ public partial class RollupXSettlementVerifierTests
             L2ExecutionEntry entry = new(hash, [encoded], [], RollingHash.SingleL2Call(hash, true, new byte[] { 0x45 }), true, [0x45]);
             using (Assert.EnterMultipleScope())
             {
-                if (native)
-                {
-                    Assert.That(claims[i].Delivery!.Data, Is.EqualTo(EezCalldata.EncodeExecuteIncomingCrossChainCall(new([entry], []))), "the scratch program is independently derived from each exact source action");
-                    Assert.That(claims[i].RollbackSpans, Is.EqualTo(i == 0 ? new[] { claims.Length } : Array.Empty<int>()));
-                }
-                else
-                {
-                    Assert.That(claims[i].Delivery, Is.Null, "legacy witnesses retain direct target observation semantics");
-                    Assert.That(claims[i].RollbackSpans, Is.Empty);
-                }
+                Assert.That(claims[i].Delivery!.Data, Is.EqualTo(EezCalldata.EncodeExecuteIncomingCrossChainCall(new([entry], []))), "the scratch program is independently derived from each exact source action");
+                Assert.That(claims[i].RollbackSpans, Is.EqualTo(i == 0 ? new[] { claims.Length } : Array.Empty<int>()));
                 Assert.That(claims[i].Pin, Is.EqualTo(block.Hash));
             }
         }
     }
 
     [Test]
-    public void Verify_StaticCallback_BindsCompleteEntryAndReturnsReplayClaim([Values] bool corrupt, [Values] bool callbackSuccess, [Values] bool native)
+    public void Verify_StaticCallback_BindsCompleteEntryAndReturnsReplayClaim([Values] bool corrupt, [Values] bool callbackSuccess)
     {
         Block block = Build.A.Block.WithParentHash(TestItem.KeccakA).WithTransactions(User()).TestObject;
         StreamMessage.StaticCall root = new(1, TestItem.AddressC, TestItem.AddressB, 0, new byte[] { 0x11 });
@@ -84,11 +70,11 @@ public partial class RollupXSettlementVerifierTests
         NativeStream stream = new(ObservationOperations(block),
             [new StreamMessage.Initiate(0, ReadOnlyMemory<byte>.Empty), root, child, new StreamMessage.Return(callbackSuccess, new byte[] { 0x45 }), Result(0x78), new StreamMessage.Finish()]);
 
-        if (corrupt || !native && !callbackSuccess)
-            Assert.That(() => VerifyObservation(batch, stream, block, native), Throws.TypeOf<EezSettlementException>());
+        if (corrupt)
+            Assert.That(() => VerifyObservation(batch, stream, block), Throws.TypeOf<EezSettlementException>());
         else
         {
-            RollupXObservationClaim claim = VerifyObservation(batch, stream, block, native)[0];
+            RollupXObservationClaim claim = VerifyObservation(batch, stream, block)[0];
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(claim.Mode, Is.EqualTo(ObservationMode.Static));
@@ -102,7 +88,7 @@ public partial class RollupXSettlementVerifierTests
     }
 
     [Test]
-    public void Verify_RecursiveStaticCallbacks_BindsEverySourceReadAndFailedCallback([Values] bool corruptDescendant, [Values] bool native)
+    public void Verify_RecursiveStaticCallbacks_BindsEverySourceReadAndFailedCallback([Values] bool corruptDescendant)
     {
         Block block = Build.A.Block.WithParentHash(TestItem.KeccakA).WithTransactions(User()).TestObject;
         StreamMessage.StaticCall root = new(1, TestItem.AddressC, TestItem.AddressB, 0, new byte[] { 0x11 });
@@ -121,11 +107,11 @@ public partial class RollupXSettlementVerifierTests
             [new StreamMessage.Initiate(0, ReadOnlyMemory<byte>.Empty), root, child, nested, leaf,
                 Result(0x66), Result(0x55), new StreamMessage.Return(false, new byte[] { 0x45 }), Result(0x78), new StreamMessage.Finish()]);
 
-        if (corruptDescendant || !native)
-            Assert.That(() => VerifyObservation(batch, stream, block, native), Throws.TypeOf<EezSettlementException>());
+        if (corruptDescendant)
+            Assert.That(() => VerifyObservation(batch, stream, block), Throws.TypeOf<EezSettlementException>());
         else
         {
-            RollupXObservationClaim[] claims = VerifyObservation(batch, stream, block, native);
+            RollupXObservationClaim[] claims = VerifyObservation(batch, stream, block);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(claims, Has.Length.EqualTo(2), "every source-chain read must execute independently against the authenticated prefix");
@@ -139,12 +125,8 @@ public partial class RollupXSettlementVerifierTests
         }
     }
 
-    private static RollupXObservationClaim[] VerifyObservation(PostBatch batch, NativeStream stream, Block block, bool native)
-    {
-        EezChainRules? rules = native ? EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0),
-            TestItem.AddressD) : null;
-        return RollupXSettlementVerifier.VerifyCore(batch, stream, [ObservationBlock(block)], 1, default, rules, OperationsPayload.Decode(stream.Operations));
-    }
+    private static RollupXObservationClaim[] VerifyObservation(PostBatch batch, NativeStream stream, Block block) =>
+        RollupXSettlementVerifier.VerifyCore(batch, stream, [ObservationBlock(block)], 1, default, Rules, OperationsPayload.Decode(stream.Operations));
 
     private static PostBatch ObservationBatch(Block block, ExecutionEntry[] entries, StaticExecutionEntry[] statics)
     {

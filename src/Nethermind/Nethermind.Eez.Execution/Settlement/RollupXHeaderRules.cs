@@ -12,9 +12,7 @@ namespace Nethermind.Eez.Execution.Settlement;
 
 /// <summary>
 /// RollupX derives every header field but the beneficiary and extra data the DA carries: block <c>n</c> sits on the
-/// genesis grid, gas is fixed, the beacon root and blob gas are zero, and the prevRandao is the seed L1 settlements
-/// put in effect. A live settlement seeds the blocks after its endpoint with its L1 block's prevRandao; any other keeps
-/// the seed already in effect for the descendants.
+/// genesis grid, gas is fixed, and the beacon root and blob gas are zero.
 /// </summary>
 public sealed class RollupXHeaderRules(ISpecProvider specProvider, EezChainRules rules) : IDerivedHeaderRules
 {
@@ -55,18 +53,8 @@ public sealed class RollupXHeaderRules(ISpecProvider specProvider, EezChainRules
             : null;
     }
 
-    /// <exception cref="EezSettlementException">The endpoint cannot anchor the chain from <paramref name="settling"/>.</exception>
-    public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null)
-    {
-        Hash256 current = endpoint.MixHash ?? throw new EezSettlementException($"Block {endpoint.Number} carries no prevRandao.");
-        if (rules.UsesNativeContract || settling is not { } l1) return current;
-
-        return _schedule.AnchorKind(endpoint.Number, l1.Timestamp) switch
-        {
-            RollupXAnchorKind.Live => l1.MixHash,
-            RollupXAnchorKind.CatchUp => previousSeed ?? current,
-            _ => throw new EezSettlementException(
-                $"Block {endpoint.Number} cannot be settled by L1 block {l1.Number} at {l1.Timestamp}: it is no Sync position, follows the L1 block or the L1 block is off the reference's slots."),
-        };
-    }
+    /// <summary>The native profile reads each block's prevRandao from its parent's L1 history, so the endpoint's stays in effect.</summary>
+    /// <exception cref="EezSettlementException">The endpoint carries no prevRandao.</exception>
+    public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null) =>
+        endpoint.MixHash ?? throw new EezSettlementException($"Block {endpoint.Number} carries no prevRandao.");
 }

@@ -17,9 +17,7 @@ internal static class RollupXSettlementVerifier
 {
     private static readonly UInt256 MaxOutboundValue = UInt256.One << 191;
     private static readonly UInt256 MaxInboundValue = MaxOutboundValue - 1;
-    public static RollupXObservationClaim[] Verify(PostBatch batch, NativeStream stream,
-        IReadOnlyList<EezStatelessBlockResult> window, ulong rollupId, CancellationToken cancellation = default)
-        => VerifyCore(batch, stream, window, rollupId, cancellation, null, OperationsPayload.Decode(stream.Operations, EezChainRules.Rollup0.TransactionDecoder));
+
 
     internal static RollupXObservationClaim[] VerifyNative(PostBatch batch, NativeStream stream,
         IReadOnlyList<EezStatelessBlockResult> window, EezSettlementContext context, EezChainRules rules,
@@ -52,19 +50,19 @@ internal static class RollupXSettlementVerifier
     }
 
     internal static RollupXObservationClaim[] VerifyCore(PostBatch batch, NativeStream stream,
-        IReadOnlyList<EezStatelessBlockResult> window, ulong rollupId, CancellationToken cancellation, EezChainRules? nativeRules, OperationsPayload operations)
+        IReadOnlyList<EezStatelessBlockResult> window, ulong rollupId, CancellationToken cancellation, EezChainRules rules, OperationsPayload operations)
     {
-        RollupXOperationsCheck.Verify(operations, window, cancellation, nativeRules);
-        return VerifyClaims(batch, stream, window[^1], window[0].Block.ParentHash!.ValueHash256, rollupId, cancellation, nativeRules, operations.Version);
+        RollupXOperationsCheck.Verify(operations, window, rules, cancellation);
+        return VerifyClaims(batch, stream, window[^1], window[0].Block.ParentHash!.ValueHash256, rollupId, cancellation, rules, operations.Version);
     }
 
     private static RollupXObservationClaim[] VerifyClaims(PostBatch batch, NativeStream stream,
         EezStatelessBlockResult terminal, ValueHash256 parentHash, ulong rollupId,
-        CancellationToken cancellation, EezChainRules? nativeRules, OperationsVersion version)
+        CancellationToken cancellation, EezChainRules rules, OperationsVersion version)
     {
         RollupUpdate[] updates = RollupUpdateChain.Verify(batch, rollupId, parentHash, terminal.Hash.ValueHash256);
         RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(terminal.Block);
-        Verification verification = new(batch, updates, terminal, plan, rollupId, cancellation, nativeRules, version);
+        Verification verification = new(batch, updates, terminal, plan, rollupId, cancellation, rules.SystemAddress, version);
         bool inbound = false;
         int index = 0;
         while (index < stream.Messages.Length)
@@ -84,9 +82,9 @@ internal static class RollupXSettlementVerifier
     private static EezSettlementException Invalid(string message) => new(message);
 
     private sealed class Verification(PostBatch batch, RollupUpdate[] updates, EezStatelessBlockResult terminal,
-        RollupXCheckpointPlan plan, ulong rollupId, CancellationToken cancellation, EezChainRules? nativeRules, OperationsVersion version)
+        RollupXCheckpointPlan plan, ulong rollupId, CancellationToken cancellation, Address system, OperationsVersion version)
     {
-        private readonly Address _system = nativeRules?.SystemAddress ?? EezConstants.SystemAddress;
+        private readonly Address _system = system;
         private readonly List<RollupXObservationClaim> _observations = [];
         private readonly List<(int Transaction, ValueHash256 Hash)> _outboundEvents = [];
         private readonly NativeL1Tables _l1 = new(updates.AsMemory(1), rollupId, terminal.Checkpoints[0].BlockHash.ValueHash256);
@@ -119,7 +117,6 @@ internal static class RollupXSettlementVerifier
                 throw Invalid("Outbound transaction has no matching settlement entry and load/user pair.");
             Transaction load = terminal.Block.Transactions[_transaction];
             Transaction user = terminal.Block.Transactions[_transaction + 1];
-            if (nativeRules is null && !load.Value.IsZero) throw Invalid("Outbound load must carry zero native value.");
             if (user.IsEezSystemTransaction() || user.SenderAddress == _system ||
                 !TxDecoder.Instance.Encode(user, RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(start.TxData.Span))
                 throw Invalid("Native outbound transaction bytes differ from canonical execution.");
@@ -178,7 +175,6 @@ internal static class RollupXSettlementVerifier
                 _liveRoot = update.NewRoot;
             }
             if (delivery != deliveries.Length) throw Invalid("Native stream has unconsumed inbound deliveries.");
-            if (nativeRules?.UsesNativeContract != true) return;
             foreach (int root in tree.Roots)
             {
                 foreach (int end in tree.Calls[root].RevertEnds)
@@ -221,20 +217,6 @@ internal static class RollupXSettlementVerifier
 
         private void Observe(NativeCallTree tree, NativeCallTree.Node call, ObservationMode mode, List<(int Call, int Claim)> observed)
         {
-            if (nativeRules?.UsesNativeContract != true)
-            {
-                if (call.RevertEnd > call.Index + 1 || call.RevertEnds.Count > 1)
-                    throw Invalid("Legacy observation does not support a multi-action rollback.");
-                if (mode == ObservationMode.Static && (call.RevertEnd != 0 ||
-                    call.Children.Count != 0 && (call.Parent >= 0 || !call.Result.Success)))
-                    throw Invalid("Legacy static observation has an unsupported source frame.");
-                foreach (int child in call.Children)
-                {
-                    NativeCallTree.Node callback = tree.Calls[child];
-                    if (mode != ObservationMode.Static || !callback.Encoded.IsStatic || !callback.Result.Success || callback.Children.Count != 0)
-                        throw Invalid("Legacy observation requires terminal successful static callbacks.");
-                }
-            }
             RollupXObservationCallback[] callbacks = mode == ObservationMode.Static
                 ? new RollupXObservationCallback[call.Children.Count] : [];
             for (int i = 0; i < callbacks.Length; i++)
@@ -245,7 +227,7 @@ internal static class RollupXSettlementVerifier
                     child.Encoded.Data.AsSpan().ToArray(), child.Result.ReturnData.ToArray(), child.Result.Success);
             }
             RollupXObservationDelivery? delivery = null;
-            if (mode == ObservationMode.Lookup && nativeRules?.UsesNativeContract == true)
+            if (mode == ObservationMode.Lookup)
             {
                 L2ExecutionEntry entry = new NativeExecutionTables(tree, rollupId, version: version).Lookup(call.Index);
                 delivery = new(EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([entry], [])),

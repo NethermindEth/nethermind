@@ -26,12 +26,12 @@ namespace Nethermind.Eez.Test.RollupX;
 [NonParallelizable]
 public partial class RollupXStreamingConformanceTests
 {
-    private static string DirectoryPath => RollupXRecordedExecutionTests.UpstreamDirectory;
+    private static string DirectoryPath => RollupXUpstreamCases.Root;
 
     [TestCaseSource(nameof(Cases))]
     public async Task ProveStream_OriginalUpstreamTranscript_ReturnsExpectedFrames(string name)
     {
-        using JsonDocument document = RollupXRecordedExecutionTests.ReadCase(DirectoryPath, name);
+        using JsonDocument document = RollupXUpstreamCases.ReadCase(DirectoryPath, name);
         JsonElement scenario = document.RootElement;
         await using RollupXStreamingServer server = await RollupXStreamingServer.Start(DirectoryPath, scenario);
         using GrpcChannel channel = server.Channel();
@@ -54,7 +54,7 @@ public partial class RollupXStreamingConformanceTests
     [TestCase("anchor", TestName = "Finalize_FalseSettlementAnchor_DoesNotReturnProof")]
     public async Task Finalize_FalseSettlementClaim_DoesNotReturnProof(string change)
     {
-        using JsonDocument document = RollupXRecordedExecutionTests.ReadCase(DirectoryPath, "baseline-lookup.json");
+        using JsonDocument document = RollupXUpstreamCases.ReadCase(DirectoryPath, "baseline-lookup.json");
         await using RollupXStreamingServer server = await RollupXStreamingServer.Start(DirectoryPath, document.RootElement);
         using GrpcChannel channel = server.Channel();
         Address attester = new(document.RootElement.GetProperty("oracle").GetProperty("attester").GetString()!);
@@ -66,7 +66,7 @@ public partial class RollupXStreamingConformanceTests
     [Test]
     public async Task ProveStream_NinthConnection_IsResourceExhaustedWhileCapabilitiesStillServe()
     {
-        using JsonDocument document = RollupXRecordedExecutionTests.ReadCase(DirectoryPath, "baseline-lookup.json");
+        using JsonDocument document = RollupXUpstreamCases.ReadCase(DirectoryPath, "baseline-lookup.json");
         await using RollupXStreamingServer server = await RollupXStreamingServer.Start(DirectoryPath, document.RootElement);
         ClientFrame begin = document.RootElement.GetProperty("events").EnumerateArray()
             .Where(static item => item.GetProperty("direction").GetString() == "client")
@@ -111,7 +111,7 @@ public partial class RollupXStreamingConformanceTests
     [TestCase(true, TestName = "CompareFrame_WrongProofSigner_IsRejected")]
     public void CompareFrame_ChangedIndependentProofOracle_IsRejected(bool wrongSigner)
     {
-        using JsonDocument document = RollupXRecordedExecutionTests.ReadCase(DirectoryPath, "baseline-lookup.json");
+        using JsonDocument document = RollupXUpstreamCases.ReadCase(DirectoryPath, "baseline-lookup.json");
         ServerFrame expected = RecordedProof(document.RootElement);
         Address attester = new(document.RootElement.GetProperty("oracle").GetProperty("attester").GetString()!);
         Dictionary<ByteString, ByteString> sessions = new() { [expected.SessionId] = expected.SessionId };
@@ -139,7 +139,7 @@ public partial class RollupXStreamingConformanceTests
         Assert.That(cases, Has.Length.EqualTo(29).And.Unique, "a changed upstream case inventory needs an explicit coverage review");
         foreach (string name in cases)
         {
-            using JsonDocument document = RollupXRecordedExecutionTests.ReadCase(DirectoryPath, name);
+            using JsonDocument document = RollupXUpstreamCases.ReadCase(DirectoryPath, name);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(document.RootElement.GetProperty("format").GetInt32(), Is.EqualTo(2), "format changes require an explicit replay adapter");

@@ -24,10 +24,10 @@ calldata and proofs from successful mined L1 transactions, and the public inputs
 `window_signed` record matching the exact pre/post block hashes. The chain configuration is copied from
 that devnet's genesis, including `feeCollector`. No expected hash or proof is computed by the code under test.
 
-`rollupx/eezdev-699069` contains independently recorded public testnet data: genesis and the first fourteen
-accepted batches, including L1 headers, logs, posting transactions, blobs and 2,251 L2 hashes (genesis through
-block 2,250). The follower replay compares every derived block with those recorded hashes. The stateless
-checks compare selected empty, deposit and ordinary-transaction blocks with the same independent hashes.
+`rollupx/native-replay` is a native RollupX devnet window captured by the live CI: genesis files, L1 blocks,
+registry logs, four accepted batches with their blobs and the hashes of L2 blocks 0..144. The follower replay
+compares every derived block with those recorded hashes. See its README for the source run and how to capture a
+new window.
 
 Upstream conformance requests and expected outputs are replayed unchanged.
 

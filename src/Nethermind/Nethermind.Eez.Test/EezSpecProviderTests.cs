@@ -39,7 +39,7 @@ public class EezSpecProviderTests
     [Test]
     public void RollupXSystemTransactionGas_DoesNotAllocate()
     {
-        EezChainRules rules = EezChainRules.RollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(1, 1, TestItem.KeccakA, 100, TestItem.KeccakB), 100));
+        EezChainRules rules = EezChainRules.NativeRollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(1, 1, TestItem.KeccakA, 100, TestItem.KeccakB), 100), Address.FromNumber(123));
         BlockHeader header = Build.A.BlockHeader.WithGasLimit(30_000_000).WithGasUsed(20_000_000).TestObject;
         Assert.That(rules.SystemTransactionGas(header), Is.EqualTo(10_000_000UL));
         long allocated = long.MaxValue;

@@ -5,7 +5,6 @@ using System;
 using System.Net.Http;
 using Autofac;
 using Nethermind.Api;
-using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -29,11 +28,11 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
         RollupXSchedule schedule = rules.Schedule!;
         string? refused = config switch
         {
-            { MaxFollowerBatchBlocks: <= 0 } when rules.UsesNativeContract =>
+            { MaxFollowerBatchBlocks: <= 0 } =>
                 $"{nameof(IEezConfig.MaxFollowerBatchBlocks)} must be positive for a native RollupX follower",
-            { FollowerEnabled: false } when rules.UsesNativeContract =>
+            { FollowerEnabled: false } =>
                 $"{nameof(IEezConfig.FollowerEnabled)} is required for native RollupX execution",
-            { FollowerEnabled: true, L1ChainConfigPath: null or "" } when rules.UsesNativeContract =>
+            { FollowerEnabled: true, L1ChainConfigPath: null or "" } =>
                 $"{nameof(IEezConfig.L1ChainConfigPath)} is required for a native RollupX follower",
             { SequencerEnabled: true } => $"{nameof(IEezConfig.SequencerEnabled)} is not supported on a RollupX chain yet",
             { PeerSyncEnabled: true } => $"{nameof(IEezConfig.PeerSyncEnabled)} is not supported on a RollupX chain",
@@ -52,11 +51,6 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
     public override void RegisterTransactionTypes(INethermindApi api)
     {
         ulong chainId = api.SpecProvider!.ChainId;
-        if (!rules.UsesNativeSystemTransactions)
-        {
-            RegisterTransactionType<EezSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId));
-            return;
-        }
         RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
         RegisterTransactionType<EezNativeHistoryTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
     }
@@ -65,29 +59,23 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
     {
         builder.AddDecorator<IHeaderValidator, RollupXHeaderValidator>();
         if (!config.FollowerEnabled) return;
-        if (rules.UsesNativeContract) LoadNativeFollower(builder);
+        LoadNativeFollower(builder);
         LoadRollupXDerivation(builder);
         if (config.ComposerEnabled) LoadRollupXComposer(builder);
     }
 
     /// <summary>RollupX derives from the blobs a beacon node serves, under its genesis-pinned grid and seeds.</summary>
-    private void LoadRollupXDerivation(ContainerBuilder builder)
-    {
+    private void LoadRollupXDerivation(ContainerBuilder builder) =>
         builder
-            .AddSingleton<IEezFollowerRules, IEezL1Api, IBlockTree>((l1, tree) =>
-                new RollupXFollowerRules(l1, tree, new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock,
-                    rules.Schedule!, rules.UsesNativeSystemTransactions))
+            .AddSingleton<IEezFollowerRules, IEezL1Api>(l1 => new RollupXFollowerRules(l1, rules.Schedule!))
             .AddSingleton<IDerivedHeaderRules, RollupXHeaderRules>()
-            .AddSingleton<IBatchDerivation, RollupXBatchDerivation>()
+            .AddSingleton<NativeParentHistory>()
+            .AddSingleton<IBatchDerivation, NativeBatchDerivation>()
+            .AddSingleton<IDerivedBlockExecutor, NativeDerivedBlockExecutor>()
             .AddKeyedSingleton<HttpClient>(L1BeaconClientKey, _ => new HttpClient { BaseAddress = BeaconBase(config.L1BeaconUrl!) })
             .AddSingleton<IL1BlobSource>(static ctx => new BeaconBlobSource(ctx.ResolveKeyed<HttpClient>(L1BeaconClientKey)))
             .AddSingleton<IL1BatchScanner, IEezL1Api, IL1BlobSource, ILogManager>((l1, blobs, logManager) =>
                 new RollupXBatchScanner(l1, blobs, new Address(config.RegistryAddress!), config.RollupId, logManager));
-        if (rules.UsesNativeContract)
-            builder.AddSingleton<NativeParentHistory>()
-                .AddSingleton<IBatchDerivation, NativeBatchDerivation>()
-                .AddSingleton<IDerivedBlockExecutor, NativeDerivedBlockExecutor>();
-    }
 
     /// <summary>The beacon URL as a base that relative API paths extend rather than replace.</summary>
     private static Uri BeaconBase(string url) => new(url.EndsWith('/') ? url : url + "/");

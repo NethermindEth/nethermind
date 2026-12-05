@@ -24,28 +24,27 @@ public partial class RollupXBatchDerivationTests
 {
     private const ulong RollupId = 1;
     private const ulong ChainId = 6290;
-    private const ulong StartingNonce = 7;
     private static readonly EezSettlementContext Context = new(RollupId, ChainId, Address.Zero, default, 2);
-    private static readonly EezChainRules Rules = EezChainRules.RollupX(new RollupXSchedule(2, 6,
-        new RollupXL1Reference(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0));
+    private static readonly EezChainRules Rules = EezChainRules.NativeRollupX(new RollupXSchedule(2, 6,
+        new RollupXL1Reference(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0), Address.FromNumber(123));
     private static readonly StreamMessage.Call Incoming = new(RollupId, TestItem.AddressA, TestItem.AddressB, 3, 0, new byte[] { 0x11, 0x22 });
     private static readonly StreamMessage.Return Success = new(true, new byte[] { 0xab });
     private static readonly ValueHash256 IncomingHash = CallHash(Incoming, 0);
     private static readonly ValueHash256 IncomingOpen = RollingHash.CallBegin(RollingHash.SeedL2(IncomingHash), IncomingHash);
+    private static readonly NativeLiveSource Source = new(ChainId, TestItem.KeccakB.ValueHash256);
 
     [TestCase(2, TestName = "Derive_TwoIdenticalInboundCalls_PreservesBothDeliveries")]
     [TestCase(3, TestName = "Derive_ThreeIdenticalInboundCalls_PreservesAllDeliveries")]
-    public void Derive_RepeatedInboundCalls_PreservesOrderAndNonces(int count)
+    public void Derive_RepeatedInboundCalls_PreservesOrderAndSources(int count)
     {
-        DerivedBlock[] blocks = Derive(Inbound([.. Enumerable.Repeat<StreamMessage[]>([Incoming, Success], count).SelectMany(static pair => pair)]));
+        byte[][] transactions = Derive(Inbound([.. Enumerable.Repeat<StreamMessage[]>([Incoming, Success], count).SelectMany(static pair => pair)]));
 
-        Assert.That(blocks, Has.Length.EqualTo(6), "the full Sync interval must remain present");
-        Assert.That(blocks[^1].Transactions, Has.Length.EqualTo(count), "identical calls are distinct canonical deliveries");
-        for (int i = 0; i < count; i++) AssertDelivery(blocks[^1].Transactions[i], StartingNonce + (ulong)i, Incoming, Success);
+        Assert.That(transactions, Has.Length.EqualTo(count), "identical calls are distinct canonical deliveries");
+        for (int i = 0; i < count; i++) AssertDelivery(transactions[i], (ulong)i, Incoming, Success);
     }
 
     [Test]
-    public void Derive_SeparateInboundTransactions_KeepsResultsAndNoncesInOrder()
+    public void Derive_SeparateInboundTransactions_KeepsResultsAndSourcesInOrder()
     {
         StreamMessage.Call other = Incoming with { To = TestItem.AddressC, Value = 5, Data = new byte[] { 0x33 } };
         StreamMessage.Return otherResult = Success with { ReturnData = new byte[] { 0xcd } };
@@ -54,12 +53,12 @@ public partial class RollupXBatchDerivationTests
             .. Inbound(other, Success),
         ];
 
-        byte[][] transactions = Derive(messages)[^1].Transactions;
+        byte[][] transactions = Derive(messages);
 
         Assert.That(transactions, Has.Length.EqualTo(3), "source transaction boundaries must not drop or repeat a delivery");
-        AssertDelivery(transactions[0], StartingNonce, Incoming, Success);
-        AssertDelivery(transactions[1], StartingNonce + 1, Incoming, otherResult);
-        AssertDelivery(transactions[2], StartingNonce + 2, other, Success);
+        AssertDelivery(transactions[0], 0, Incoming, Success);
+        AssertDelivery(transactions[1], 1, Incoming, otherResult);
+        AssertDelivery(transactions[2], 2, other, Success);
     }
 
     [Test]
@@ -67,11 +66,10 @@ public partial class RollupXBatchDerivationTests
     {
         StreamMessage.Return otherResult = Success with { ReturnData = new byte[] { 0xcd } };
 
-        DerivedBlock[] blocks = Derive(Inbound(Incoming, Success, Incoming, otherResult), new ProducingSlice(1, 1), resumed: true);
+        byte[][] transactions = Derive(Inbound(Incoming, Success, Incoming, otherResult), new ProducingSlice(1, 1));
 
-        Assert.That(blocks, Has.Length.EqualTo(1), "resumption rebuilds only the terminal Sync block");
-        Assert.That(blocks[0].Transactions, Has.Length.EqualTo(1), "a producing slice must not replay its skipped delivery");
-        AssertDelivery(blocks[0].Transactions[0], StartingNonce + 1, Incoming, otherResult);
+        Assert.That(transactions, Has.Length.EqualTo(1), "a producing slice must not replay its skipped delivery");
+        AssertDelivery(transactions[0], 1, Incoming, otherResult);
     }
 
     [Test]
@@ -79,11 +77,11 @@ public partial class RollupXBatchDerivationTests
     {
         StreamMessage.Return lookup = new(false, new byte[] { 0xef });
 
-        byte[][] transactions = Derive(Inbound(Incoming, Success, Incoming, lookup, Incoming, Success))[^1].Transactions;
+        byte[][] transactions = Derive(Inbound(Incoming, Success, Incoming, lookup, Incoming, Success));
 
         Assert.That(transactions, Has.Length.EqualTo(2), "a failed inbound lookup must not become an executing system transaction");
-        AssertDelivery(transactions[0], StartingNonce, Incoming, Success);
-        AssertDelivery(transactions[1], StartingNonce + 1, Incoming, Success);
+        AssertDelivery(transactions[0], 0, Incoming, Success);
+        AssertDelivery(transactions[1], 1, Incoming, Success);
     }
 
     [Test]
@@ -103,7 +101,7 @@ public partial class RollupXBatchDerivationTests
     {
         StreamMessage.Call outgoing = Incoming with { ToChain = 0 };
 
-        byte[][] transactions = Derive(Outbound(outgoing, Success, outgoing, Success))[^1].Transactions;
+        byte[][] transactions = Derive(Outbound(outgoing, Success, outgoing, Success));
         ValueHash256 hash = CallHash(outgoing, RollupId);
         L2ExecutionEntry entry = new(hash, [], [], RollingHash.SeedL2(hash), true, Success.ReturnData.ToArray());
 
@@ -122,13 +120,15 @@ public partial class RollupXBatchDerivationTests
         StreamMessage.Call outgoing = Incoming with { ToChain = 0 };
         StreamMessage[] messages = [.. Outbound(outgoing, Success, outgoing, Success), .. Outbound(outgoing, Success), .. Inbound(Incoming, Success)];
 
-        byte[][] transactions = Derive(messages, new ProducingSlice(1, 2), resumed: true)[^1].Transactions;
+        byte[][] transactions = Derive(messages, new ProducingSlice(1, 2));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(transactions, Has.Length.EqualTo(3), "resumption selects a whole outbound group and one delivery");
-            Assert.That(DecodeTransaction(transactions[0]).Nonce, Is.EqualTo(StartingNonce + 1), "a skipped group consumes one system nonce, regardless of root count");
-            Assert.That(DecodeTransaction(transactions[2]).Nonce, Is.EqualTo(StartingNonce + 2), "inbound nonce follows the selected group load");
+            Assert.That(DecodeTransaction(transactions[0]).GetEezSourceHash()!.ValueHash256, Is.EqualTo(Source.Entry(1)),
+                "a skipped group consumes one source entry, regardless of root count");
+            Assert.That(DecodeTransaction(transactions[2]).GetEezSourceHash()!.ValueHash256, Is.EqualTo(Source.Entry(2)),
+                "the inbound source entry follows the selected group load");
         }
     }
 
@@ -138,7 +138,7 @@ public partial class RollupXBatchDerivationTests
         StreamMessage.Call outgoing = Incoming with { ToChain = 0 };
         StreamMessage[] messages = Outbound(new StreamMessage.Snapshot(), outgoing, Success, new StreamMessage.Revert(), outgoing, Success);
 
-        byte[][] transactions = Derive(messages)[^1].Transactions;
+        byte[][] transactions = Derive(messages);
         ValueHash256 hash = CallHash(outgoing, RollupId);
         L2ExecutionEntry entry = new(hash, [], [], RollingHash.SeedL2(hash), true, Success.ReturnData.ToArray());
 
@@ -168,7 +168,7 @@ public partial class RollupXBatchDerivationTests
         StreamMessage[] messages = Inbound([Incoming, outgoing,
             .. callback ? new StreamMessage[] { returning, Success } : [], nestedResult, Success]);
 
-        Transaction transaction = DecodeTransaction(Derive(messages)[^1].Transactions[0]);
+        Transaction transaction = DecodeTransaction(Derive(messages)[0]);
 
         ValueHash256 outgoingHash = CallHash(outgoing, RollupId);
         ValueHash256 nested = RollingHash.NestedBegin(IncomingOpen, outgoingHash);
@@ -196,7 +196,7 @@ public partial class RollupXBatchDerivationTests
         ValueHash256 readHash = CrossChainCallHash.Compute(true, read.From, RollupId, read.To, 0, 0, 0, read.Data.Span);
         ExpectedCall first = new(Position(readHash, IncomingOpen), [], default, true, Success.ReturnData.ToArray());
 
-        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[^1].Transactions[0]);
+        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[0]);
 
         Assert.That(transaction.Data.ToArray(), Is.EqualTo(IncomingCalldata(version == OperationsVersion.V1 ? [first] : [first, first])),
             "V0 retains both rows; V1 reuses only an equal completed observation without changing the mutable hash");
@@ -241,7 +241,7 @@ public partial class RollupXBatchDerivationTests
         ValueHash256 outgoingHash = CallHash(outgoing, RollupId);
         ExpectedCall row = new(Position(outgoingHash, IncomingOpen), [], RollingHash.NestedBegin(IncomingOpen, outgoingHash), false, failure.ReturnData.ToArray());
 
-        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[^1].Transactions[0]);
+        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[0]);
 
         Assert.That(transaction.Data.ToArray(), Is.EqualTo(IncomingCalldata([row])),
             "both operations versions restore the rolling hash and cursor before an equal mutable retry");
@@ -260,7 +260,7 @@ public partial class RollupXBatchDerivationTests
             return new ExpectedCall(Position(hash, IncomingOpen), [], RollingHash.NestedBegin(IncomingOpen, hash), false, failure.ReturnData.ToArray());
         }).ToArray();
 
-        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[^1].Transactions[0]);
+        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[0]);
 
         Assert.That(transaction.Data.ToArray(), Is.EqualTo(IncomingCalldata(rows)),
             "distinct failed calls retain their row order and a retry reuses its first matching position");
@@ -291,16 +291,9 @@ public partial class RollupXBatchDerivationTests
         StreamMessage[] messages = Inbound(new StreamMessage.StaticCall(RollupId, Incoming.From, Incoming.To, 0, Incoming.Data), Success,
             new StreamMessage.Snapshot(), Incoming, Success, new StreamMessage.Revert());
 
-        Assert.That(Derive(messages)[^1].Transactions, Is.Empty, "read-only lookups and source-reverted roots authorize no L2 delivery");
+        Assert.That(Derive(messages), Is.Empty, "read-only lookups and source-reverted roots authorize no L2 delivery");
     }
 
-    [TestCase(ulong.MaxValue, 0, TestName = "Derive_SystemNonceAtMaximum_Rejects")]
-    [TestCase(ulong.MaxValue, 1, TestName = "Derive_SkippedSystemNonceOverflow_Rejects")]
-    [TestCase(ulong.MaxValue - 1, 0, TestName = "Derive_SystemNonceOverflowsDuringEmission_Rejects")]
-    public void Derive_SystemNonceOverflow_Rejects(ulong nonce, int skip) =>
-        Assert.That(() => Derive(Inbound(Incoming, Success, Incoming, Success), new ProducingSlice(skip, 2), nonce: nonce),
-            Throws.TypeOf<EezSettlementException>().With.Property(nameof(EezSettlementException.Failure)).EqualTo(EezSettlementFailure.InvalidDaPayload),
-            "native nonces must not wrap during skip or transaction emission");
 
     [TestCaseSource(nameof(LiveBatches))]
     public void Derive_RecordedNativeBatch_MatchesCanonicalSystemCalldata(string name)
@@ -308,24 +301,25 @@ public partial class RollupXBatchDerivationTests
         using JsonDocument fixture = LiveBatch(name, out List<byte[]> blobs);
         JsonElement recorded = fixture.RootElement;
         EezSettlementContext context = Context with { ChainId = 696990 };
-        DecodedBatch batch = new RollupXBatchDerivation(context, Rules).Decode(BlobStream.Unpack(blobs));
-        BlockHeader parent = Build.A.BlockHeader.WithNumber(0).WithTimestamp(0).TestObject;
-        DerivationInputs inputs = new(StartingNonce, TestItem.KeccakB, parent,
-            new L1Anchor(1, TestItem.KeccakA, batch.BlockCount * 2, TestItem.KeccakB), false);
+        NativeStream stream = NativeStream.Decode(BlobStream.Unpack(blobs), RollupId);
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations, Rules.TransactionDecoder);
+        NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context, operations.Version);
+        NativeLiveSource source = new(context.ChainId, TestItem.KeccakB.ValueHash256);
 
-        byte[][] transactions = batch.Derive(new ProducingSlice(0, int.MaxValue), inputs)[^1].Transactions;
+        byte[][] transactions = groups.BuildNative(new ProducingSlice(0, groups.GroupCount), source, Rules);
         Transaction[] decoded = transactions.Select(DecodeTransaction).ToArray();
         JsonElement.ArrayEnumerator expected = recorded.GetProperty("SystemTransactions").EnumerateArray();
-        Assert.That(decoded.Count(static tx => tx.Type == EezConstants.SystemTxType), Is.EqualTo(expected.Count()),
+        Assert.That(decoded.Count(static tx => tx.Type == EezConstants.NativeSystemTxType), Is.EqualTo(expected.Count()),
             "canonical reconstruction must preserve every system transaction without adding synthetic deliveries");
-        ulong nonce = StartingNonce;
+        ulong group = 0;
         foreach (JsonElement system in expected)
         {
             Transaction actual = decoded[system.GetProperty("Index").GetInt32()];
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(actual.Type, Is.EqualTo(EezConstants.SystemTxType), "the original L2 transaction position must contain the native envelope");
-                Assert.That(actual.Nonce, Is.EqualTo(nonce++), "native nonces must remain consecutive across grouped outbound and inbound effects");
+                Assert.That(actual.Type, Is.EqualTo(EezConstants.NativeSystemTxType), "the original L2 transaction position must contain the native envelope");
+                Assert.That(actual.GetEezSourceHash()!.ValueHash256, Is.EqualTo(source.Entry(group++)),
+                    "source entries must remain consecutive across grouped outbound and inbound effects");
                 Assert.That(actual.Data.ToArray(), Is.EqualTo(Bytes.FromHexString(system.GetProperty("Input").GetString()!)),
                     "the complete nested/static/rollback ABI must equal independently captured canonical L2 calldata");
             }
@@ -397,7 +391,7 @@ public partial class RollupXBatchDerivationTests
         return EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([entry], []));
     }
 
-    private static Transaction DecodeTransaction(byte[] encoded) => TxDecoder.Instance.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!;
+    private static Transaction DecodeTransaction(byte[] encoded) => Rules.TransactionDecoder.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!;
 
     private static ValueHash256 CallHash(StreamMessage.Call call, ulong source) =>
         CrossChainCallHash.Compute(false, call.From, source, call.To, call.ToChain, call.Value, 0, call.Data.Span);
@@ -417,21 +411,20 @@ public partial class RollupXBatchDerivationTests
         Assert.That(() => Decode(Inbound(calls)), Throws.TypeOf<EezSettlementException>(),
             "accepting sequential flat calls must not admit unsupported semantics");
 
-    private static DecodedBatch Decode(StreamMessage[] messages, OperationsVersion version = OperationsVersion.V0)
+    private static NativeTransactions Decode(StreamMessage[] messages, OperationsVersion version = OperationsVersion.V0)
     {
         byte[] operations = OperationsPayload.Encode([new OperationsRun(6, Address.Zero, ReadOnlyMemory<byte>.Empty, [])], version);
-        return new RollupXBatchDerivation(Context, Rules).Decode(NativeStream.Encode(RollupId, operations, messages));
+        NativeStream stream = NativeStream.Decode(NativeStream.Encode(RollupId, operations, messages), RollupId);
+        return NativeTransactions.Parse(stream.Messages, Context, OperationsPayload.Decode(stream.Operations, Rules.TransactionDecoder).Version);
     }
 
-    private static DerivedBlock[] Derive(StreamMessage[] messages, ProducingSlice? applied = null, bool resumed = false, ulong nonce = StartingNonce,
-        OperationsVersion version = OperationsVersion.V0)
+    private static byte[][] Derive(StreamMessage[] messages, ProducingSlice? applied = null, OperationsVersion version = OperationsVersion.V0)
     {
-        BlockHeader parent = Build.A.BlockHeader.WithNumber(0).WithTimestamp(0).TestObject;
-        DerivationInputs inputs = new(nonce, TestItem.KeccakB, parent, new L1Anchor(1, TestItem.KeccakA, 12, TestItem.KeccakB), resumed);
-        return Decode(messages, version).Derive(applied ?? new ProducingSlice(0, int.MaxValue), inputs);
+        NativeTransactions groups = Decode(messages, version);
+        return groups.BuildNative(applied ?? new ProducingSlice(0, groups.GroupCount), Source, Rules);
     }
 
-    private static void AssertDelivery(byte[] encoded, ulong nonce, StreamMessage.Call call, StreamMessage.Return result)
+    private static void AssertDelivery(byte[] encoded, ulong group, StreamMessage.Call call, StreamMessage.Return result)
     {
         Transaction transaction = DecodeTransaction(encoded);
         ValueHash256 hash = CrossChainCallHash.Compute(false, call.From, 0, call.To, RollupId, call.Value, 0, call.Data.Span);
@@ -440,10 +433,12 @@ public partial class RollupXBatchDerivationTests
         byte[] expected = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([entry], []));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(transaction.Type, Is.EqualTo(EezConstants.SystemTxType), "each inbound effect is an unsigned native transaction");
+            Assert.That(transaction.Type, Is.EqualTo(EezConstants.NativeSystemTxType), "each inbound effect is an unsigned native transaction");
+            Assert.That(transaction.SenderAddress, Is.EqualTo(Rules.SystemAddress), "each inbound effect is sent by the native system address");
             Assert.That(transaction.ChainId, Is.EqualTo(ChainId), "the native transaction must retain its L2 chain identity");
             Assert.That(transaction.To, Is.EqualTo(EezConstants.RollupXEezl2Address), "RollupX deliveries target only the native manager");
-            Assert.That(transaction.Nonce, Is.EqualTo(nonce), "each delivery consumes the next system nonce without resetting at a source boundary");
+            Assert.That(transaction.GetEezSourceHash()!.ValueHash256, Is.EqualTo(Source.Entry(group)),
+                "each delivery consumes the next source entry without resetting at a source boundary");
             Assert.That(transaction.Value, Is.EqualTo(call.Value), "each delivery funds its own committed incoming call");
             Assert.That(transaction.Data.ToArray(), Is.EqualTo(expected), "call identity and output must bind to this delivery in order");
         }

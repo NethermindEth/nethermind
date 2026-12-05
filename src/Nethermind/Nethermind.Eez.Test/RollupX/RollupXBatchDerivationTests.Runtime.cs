@@ -22,7 +22,7 @@ public partial class RollupXBatchDerivationTests
         L2ExecutionEntry[] entries = [new(a, [], [], RollingHash.SeedL2(a), true, Success.ReturnData.ToArray()),
             new(b, [], [], RollingHash.SeedL2(b), true, Success.ReturnData.ToArray())];
 
-        Transaction transaction = DecodeTransaction(Derive(messages)[^1].Transactions[0]);
+        Transaction transaction = DecodeTransaction(Derive(messages)[0]);
 
         Assert.That(transaction.Data.ToArray(), Is.EqualTo(EezCalldata.EncodeLoadExecutionTable(new(entries, []))),
             "a restored runtime cursor searches by call identity instead of overwriting a different source program");
@@ -38,13 +38,13 @@ public partial class RollupXBatchDerivationTests
         ExpectedCall row = new(Position(CallHash(callback, RollupId), IncomingOpen), [], default, true, Success.ReturnData.ToArray());
 
         L2ExecutionEntry lookup = new NativeExecutionTables(tree, RollupId, version: version).Lookup(tree.Roots[0]);
-        DerivedBlock[] canonical = Derive(messages, version: version);
+        byte[][] canonical = Derive(messages, version: version);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(EezCalldata.EncodeExecuteIncomingCrossChainCall(new([lookup], [])),
                 Is.EqualTo(IncomingCalldata([row], result: failure)), "a failed target still needs a complete verified delivery trace");
-            Assert.That(canonical[^1].Transactions, Is.Empty, "lookup execution never becomes a canonical delivery");
+            Assert.That(canonical, Is.Empty, "lookup execution never becomes a canonical delivery");
             Assert.That(NativeValue.Delta(tree, tree.Calls[0]).IsZero, Is.True, "a failed parent rolls back all descendant value transfers");
         }
     }
@@ -61,7 +61,7 @@ public partial class RollupXBatchDerivationTests
         CrossChainCall encoded = new(0, true, 0, callback.From, 0, callback.To, 0, callback.Data.ToArray());
         ExpectedCall row = new(Position(hash, IncomingOpen), [encoded], RollingHash.StaticResult(default, true, Success.ReturnData.Span), true, Success.ReturnData.ToArray());
 
-        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[^1].Transactions[0]);
+        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[0]);
 
         Assert.That(transaction.Data.ToArray(), Is.EqualTo(IncomingCalldata(version == OperationsVersion.V1 ? [row, row] : [row, row, row])),
             "a reused row becomes pending again; a recursive read cannot reuse it until its frame completes");
@@ -84,7 +84,7 @@ public partial class RollupXBatchDerivationTests
         ValueHash256 nested = RollingHash.CallEnd(RollingHash.CallBegin(RollingHash.NestedBegin(IncomingOpen, hash), CallHash(returning, 0)), true, Success.ReturnData.Span);
         ExpectedCall row = new(Position(hash, IncomingOpen), [Encoded(returning, 0)], nested, false, failure.ReturnData.ToArray());
 
-        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[^1].Transactions[0]);
+        Transaction transaction = DecodeTransaction(Derive(messages, version: version)[0]);
 
         Assert.That(transaction.Data.ToArray(), Is.EqualTo(IncomingCalldata([row])),
             "the second invocation must verify the cached callback program without duplicating its incoming calls");

@@ -50,13 +50,13 @@ public partial class RollupXGenesisTests
     [Test]
     public void Compute_RegisteredGenesis_ReproducesIndependentStateRootAndBlockHash()
     {
-        using FileStream stream = File.OpenRead(StatelessFixtures.PathOf("rollupx/eezdev-699069", "genesis.json"));
+        using FileStream stream = File.OpenRead(StatelessFixtures.PathOf(NativeReplay.Fixture, "l2-genesis.json"));
         ChainSpec spec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(stream);
         Hash256 hash = EezGenesisHash.Compute(spec);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(spec.Genesis!.StateRoot, Is.EqualTo(new Hash256("0x8255029550a16e602838f463ca67bfc560ff9841d576905e2412844de258c18e")));
-            Assert.That(hash, Is.EqualTo(new Hash256("0x05227a1af51a988231b625b276c6b29594f0a93090efd93463934cd1bf6e606e")));
+            Assert.That(spec.Genesis!.StateRoot, Is.EqualTo(GenesisStateRoot));
+            Assert.That(hash, Is.EqualTo(GenesisHash));
         }
     }
 
@@ -155,7 +155,7 @@ public partial class RollupXGenesisTests
             case "blob-gas": document["blobGasUsed"] = "0x1"; break;
             case "difficulty": document["difficulty"] = "0x1"; break;
             case "extra-data": document["extraData"] = "0x" + new string('1', 66); break;
-            case "mix": document["mixHash"] = ReferenceRandao.ToString(); break;
+            case "mix": document["mixHash"] = Keccak.OfAnEmptyString.ToString(); break;
             case "fork": document["config"]!["osakaTime"] = 1; break;
             case "base-fee": document["baseFeePerGas"] = "0x1"; break;
             case "chain-zero": document["config"]!["chainId"] = 0; break;

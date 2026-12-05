@@ -25,9 +25,6 @@ internal sealed class RollupXObservationReplay
     private readonly ILogManager _logs;
     private readonly EezStatelessExecutor _executor;
 
-    internal RollupXObservationReplay(ISpecProvider specs, EezChainRules rules, ILogManager logs)
-        : this(specs, rules, logs, new EezStatelessExecutor(specs, rules, logs)) { }
-
     internal RollupXObservationReplay(NativeGenesisSnapshot profile, NativeL1HeaderChain evidence, ILogManager logs)
         : this(profile.Specs, profile.Rules, logs, new EezStatelessExecutor(profile, evidence, logs)) { }
 

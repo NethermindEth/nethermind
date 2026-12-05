@@ -51,38 +51,6 @@ internal sealed class NativeTransactions
         return transactions;
     }
 
-    /// <remarks>The native profile has one L1 host per signed bracket and no separate outbound callback deliveries.</remarks>
-    public byte[][] Build(ProducingSlice applied, ulong systemNonce, EezSettlementContext context, Address eezl2)
-    {
-        if (applied.Skip < 0 || applied.Take < 0) throw NativeCallTree.Invalid("negative producing slice");
-        int outboundSkip = Math.Min(applied.Skip, _outbound.Count);
-        int outboundTake = Math.Min(applied.Take, _outbound.Count - outboundSkip);
-        int inboundSkip = Math.Min(applied.Skip - outboundSkip, _inbound.Count);
-        int inboundTake = Math.Min(Math.Max(applied.Take - outboundTake, 0), _inbound.Count - inboundSkip);
-        ulong skipped = (ulong)(outboundSkip + inboundSkip);
-        if (systemNonce > ulong.MaxValue - skipped) throw NativeCallTree.Invalid("system nonce overflow");
-        ulong nonce = systemNonce + skipped;
-        List<byte[]> transactions = [with(2 * outboundTake + inboundTake)];
-        for (int i = outboundSkip; i < outboundSkip + outboundTake; i++)
-        {
-            (ExecutionTable table, byte[] user) = _outbound[i];
-            transactions.Add(SyncBlock.Encode(context.ChainId, NextNonce(ref nonce), NativeValue.Funding(table.Entries),
-                EezCalldata.EncodeLoadExecutionTable(table), eezl2));
-            transactions.Add(user);
-        }
-        for (int i = inboundSkip; i < inboundSkip + inboundTake; i++)
-        {
-            L2ExecutionEntry[] entries = [_inbound[i]];
-            transactions.Add(SyncBlock.Encode(context.ChainId, NextNonce(ref nonce), NativeValue.Funding(entries),
-                EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall(entries, [])), eezl2));
-        }
-
-        return transactions.ToArray();
-    }
-
-    private static ulong NextNonce(ref ulong nonce) =>
-        nonce == ulong.MaxValue ? throw NativeCallTree.Invalid("system nonce overflow") : nonce++;
-
     private static byte[] UserTransaction(ReadOnlyMemory<byte> encoded, ulong chainId)
     {
         Transaction transaction;

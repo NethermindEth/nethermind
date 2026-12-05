@@ -34,20 +34,6 @@ public static partial class RollupXGenesis
 
     private static readonly string[] UnsupportedForks = ["daoForkBlock"];
 
-    /// <summary>The schedule of a RollupX genesis, or <c>null</c> for a genesis without a <c>rollupX</c> section.</summary>
-    /// <exception cref="InvalidDataException">The section or the genesis breaks a RollupX rule.</exception>
-    public static RollupXSchedule? Read(JsonElement genesis)
-    {
-        if (!genesis.TryGetProperty("config", out JsonElement config) || !config.TryGetProperty(SectionName, out JsonElement section))
-        {
-            return null;
-        }
-
-        ulong timestamp = Quantity(genesis, "timestamp");
-        EnsureOnly(section, "blockIntervalSeconds", "syncIntervalBlocks", "l1Reference");
-        return ReadSchedule(genesis, config, section, timestamp);
-    }
-
     private static RollupXSchedule ReadSchedule(JsonElement genesis, JsonElement config, JsonElement section, ulong genesisTimestamp)
     {
         JsonElement reference = Required(section, "l1Reference");

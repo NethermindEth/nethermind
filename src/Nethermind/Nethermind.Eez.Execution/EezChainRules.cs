@@ -44,8 +44,6 @@ public sealed class EezChainRules
 
     public static EezChainRules Rollup0 { get; } = Rollup0ExecutionProfile.Instance.Create();
 
-    public static EezChainRules RollupX(RollupXSchedule schedule) => RollupXExecutionProfile.Instance.Create(schedule);
-
     internal static EezChainRules NativeRollupX(RollupXSchedule schedule, Address feeCollector, uint historyOffset = 0) =>
         RollupXExecutionProfile.Instance.CreateNative(schedule, feeCollector, historyOffset);
 

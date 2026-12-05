@@ -18,32 +18,37 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Attester;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
-using Nethermind.Specs;
-using Nethermind.Specs.Test;
 using NUnit.Framework;
-using NSubstitute;
 
 namespace Nethermind.Eez.Test.RollupX;
 
 public class RollupXSettlementInputTests
 {
-    private const ulong L1ChainId = 10200;
-    private readonly EezSettlementContext _context = new(1, 699069, RollupXPublicInputsTests.ProofSystem,
-        RollupXPublicInputsTests.VerificationKey(RollupXPublicInputsTests.OperatorSigner), 1);
-    private JsonDocument _replay = null!;
+    private const ulong Disabled = 2_000_000_000;
+    private readonly EezSettlementContext _context = new(NativeReplay.RollupId, NativeReplay.L2ChainId, NativeReplay.ProofSystem,
+        NativeReplay.VerificationKey, 2);
+    private NativeReplay _replay = null!;
+    private NativeL1Rules _rules = null!;
+    private NativeNetworkProfile.Inputs _profile;
     private SettlementInput _input = null!;
+    private NativeOfflineContext _offline = null!;
+    private ulong _timestamp;
 
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
-        _replay = JsonDocument.Parse(File.ReadAllText(StatelessFixtures.PathOf("rollupx/eezdev-699069", "replay-0-2250.json")));
-        Assert.That(_replay.RootElement.GetProperty("batches").GetArrayLength(), Is.EqualTo(14), "precondition: all independently accepted batches are present");
+        _replay = new NativeReplay();
+        _rules = NativeReplay.L1Rules();
+        _profile = _rules.Profile(NativeReplay.L2Genesis());
+        Assert.That(_replay.Batches, Has.Length.EqualTo(4), "precondition: all independently accepted batches are present");
         await KzgPolynomialCommitments.InitializeAsync();
     }
 
@@ -51,22 +56,23 @@ public class RollupXSettlementInputTests
     public void OneTimeTearDown() => _replay.Dispose();
 
     [SetUp]
-    public void SetUp() => _input = Recorded(0, out _, out _);
+    public void SetUp() => _input = Recorded(0, out _, out _, out _offline, out _timestamp);
 
     [Test]
-    public void Decode_RecordedPhysicalBlobs_BindsOriginalHashesAndAcceptedProof([Range(0, 13)] int index)
+    public void Decode_RecordedPhysicalBlobs_BindsOriginalHashesAndAcceptedProof([Range(0, 3)] int index)
     {
-        SettlementInput input = Recorded(index, out Hash256[] expected, out byte[] proof);
-        RollupXSettlementInput decoded = Decode(input);
+        SettlementInput input = Recorded(index, out Hash256[] expected, out byte[] proof, out NativeOfflineContext offline, out ulong timestamp);
+        RollupXSettlementInput decoded = RollupXSettlementInput.Decode(input, _context, _rules, offline, timestamp, CancellationToken.None);
         ValueHash256 hash = RollupXPostBatchProfile.PublicInputsHash(decoded.Batch, _context.RollupId, _context.VerificationKey, decoded.BlobHashes, decoded.Target);
         Address? signer = new EthereumEcdsa(0).RecoverAddress(new Signature(proof.AsSpan(0, 64), proof[64] - 27), in hash);
+        EezL1Block block = _replay.Batches[index].Block;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(decoded.BlobHashes, Is.EqualTo(expected), "each exact physical blob derives the transaction's independently recorded versioned hash");
-            Assert.That(signer, Is.EqualTo(RollupXPublicInputsTests.OperatorSigner), "the independently accepted proof binds this byte array, order and posting domain");
+            Assert.That(signer, Is.EqualTo(NativeReplay.Attester), "the independently accepted proof binds this byte array, order and posting domain");
             Assert.That(decoded.Operations.BlockCount, Is.GreaterThan(0), "the original native stream carries a valid operations payload");
-            Assert.That(decoded.L1ParentNumber, Is.EqualTo(input.PostingContext.ParentNumber), "the selected posting predecessor is preserved as an unauthenticated claim");
-            Assert.That(decoded.Target.Timestamp, Is.EqualTo(input.PostingContext.TargetTimestamp), "the posting timestamp comes from the exact request");
+            Assert.That(decoded.L1ParentNumber, Is.EqualTo(block.Number - 1), "the selected posting predecessor is the offline anchor");
+            Assert.That(decoded.Target, Is.EqualTo(new L1PostingTarget(block.Timestamp, block.ParentHash)), "the posting domain comes from the offline anchor");
         }
     }
 
@@ -108,20 +114,54 @@ public class RollupXSettlementInputTests
         Invalid(input);
     }
 
-    [TestCase(1UL, 2UL, TestName = "Decode_PerBlockBlobCap_Rejects")]
-    [TestCase(2UL, 1UL, TestName = "Decode_PerTransactionBlobCap_Rejects")]
-    [TestCase(0UL, 2UL, TestName = "Decode_ZeroPerBlockBlobCap_Rejects")]
-    [TestCase(2UL, 0UL, TestName = "Decode_ZeroPerTransactionBlobCap_Rejects")]
-    public void Decode_TrustedBlobAllowanceExceeded_IsInvalidArgument(ulong blockCap, ulong transactionCap) =>
-        Invalid(TwoBlobs(), Provider(Spec(blockCap, transactionCap)));
+    [Test]
+    public void Decode_TrustedBlobAllowanceExceeded_IsInvalidArgument() =>
+        Invalid(TwoBlobs(), L1Rules(static config =>
+        {
+            config["blobSchedule"]!["cancun"]!["target"] = 1;
+            config["blobSchedule"]!["cancun"]!["max"] = 1;
+            config["pragueTime"] = Disabled;
+            config["osakaTime"] = Disabled;
+            config["bpo1Time"] = Disabled;
+        }));
+
+    [Test]
+    public void Decode_L1Before4844_IsInvalidArgument() =>
+        Invalid(_input, L1Rules(static config =>
+        {
+            config["cancunTime"] = Disabled;
+            config["pragueTime"] = Disabled;
+            config["osakaTime"] = Disabled;
+            config["bpo1Time"] = Disabled;
+        }));
+
+    [Test]
+    public void Decode_AtTimestampFork_UsesTargetTimestampAllowance()
+    {
+        EezL1Block block = _replay.Batches[0].Block;
+        NativeL1Rules rules = L1Rules(config =>
+        {
+            config["blobSchedule"]!["cancun"]!["target"] = 1;
+            config["blobSchedule"]!["cancun"]!["max"] = 1;
+            config["pragueTime"] = block.Timestamp;
+            config["osakaTime"] = Disabled;
+            config["bpo1Time"] = Disabled;
+        });
+        SettlementInput input = TwoBlobs();
+        Assert.That(rules.PostingBlobLimit(block.Timestamp - 1, block.Number - 1), Is.EqualTo(1),
+            "precondition: the operator profile limits the earlier target to one blob");
+        Invalid(input, rules, Offline(block, block.Timestamp - 1));
+        Assert.That(RollupXSettlementInput.Decode(input, _context, rules, Offline(block, block.Timestamp), _timestamp, CancellationToken.None).BlobHashes.Length,
+            Is.EqualTo(2), "the new trusted fork activates at the exact target timestamp");
+    }
 
     [Test]
     public void Decode_CoreHistoricalAnchorBeforeCancun_UsesConfiguredBlobAllowance()
     {
         JsonObject genesis = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l1-genesis.json")))!.AsObject();
-        genesis["config"]!["cancunTime"] = 2_000_000_000;
-        genesis["config"]!["pragueTime"] = 2_000_000_000;
-        genesis["config"]!["osakaTime"] = 2_000_000_000;
+        genesis["config"]!["cancunTime"] = Disabled;
+        genesis["config"]!["pragueTime"] = Disabled;
+        genesis["config"]!["osakaTime"] = Disabled;
         NativeL1Rules rules = NativeL1Rules.LoadEthereum(JsonSerializer.SerializeToUtf8Bytes(genesis));
         JsonElement vector = StatelessFixtures.ReadJson("rollupx/native-profile-v3", "offline-context.json");
         NativeL1Header endpoint = NativeL1Header.Decode(Bytes.FromHexString(vector.GetProperty("endpointRlp").GetString()!), new(null, null, null, null, null));
@@ -131,14 +171,12 @@ public class RollupXSettlementInputTests
             rules.ConfigHash, TestItem.AddressC);
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, null);
         NativeOfflineContext offline = new(in profile, TestItem.AddressA, TestItem.AddressB, _context.RollupId, in anchor, endpoint);
-        _input.PostingContext = null;
         Rewrite(_input, batch => batch with
         {
             BlockNumber = endpoint.Number,
             ExpectedRoots = [new ExpectedRoot(_context.RollupId, TestItem.KeccakC.ValueHash256)]
         });
-        RollupXSettlementInput decoded = RollupXSettlementInput.Decode(_input, _context, rules.Specs, CancellationToken.None,
-            offline, endpoint.Timestamp, nativeRules: rules);
+        RollupXSettlementInput decoded = RollupXSettlementInput.Decode(_input, _context, rules, offline, endpoint.Timestamp, CancellationToken.None);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(decoded.BlobHashes, Has.Length.EqualTo(1), "historical mode uses configured blob maxima rather than anchor-time activation");
@@ -148,57 +186,17 @@ public class RollupXSettlementInputTests
     }
 
     [Test]
-    public void Decode_L1Before4844_IsInvalidArgument() =>
-        Invalid(_input, Provider(new ReleaseSpec { MaxBlobCount = 2, IsEip4844Enabled = false }));
-
-    [Test]
-    public void Decode_AtTimestampFork_UsesTargetTimestampAllowance()
-    {
-        ISpecProvider provider = new CustomSpecProvider(L1ChainId, L1ChainId,
-            (new ForkActivation(0), Spec(1, 1)), (new ForkActivation(0, 100), Spec(2, 2)));
-        SettlementInput input = TwoBlobs();
-        input.PostingContext.ParentNumber = 1;
-        input.PostingContext.TargetTimestamp = 99;
-        Assert.That(provider.GetSpec(2, 99).MaxBlobsPerTx, Is.EqualTo(1), "precondition: the operator profile limits the earlier target to one blob");
-        Invalid(input, provider);
-        input.PostingContext.TargetTimestamp = 100;
-        Assert.That(RollupXSettlementInput.Decode(input, _context, provider, CancellationToken.None).BlobHashes.Length, Is.EqualTo(2),
-            "the new trusted fork activates at the exact target timestamp");
-    }
-
-    [Test]
-    public void Decode_AtChildHeightFork_UsesParentNumberPlusOne()
-    {
-        ISpecProvider provider = new CustomSpecProvider(L1ChainId, L1ChainId,
-            (new ForkActivation(0), Spec(1, 1)), (new ForkActivation(2), Spec(2, 2)));
-        SettlementInput input = TwoBlobs();
-        input.PostingContext.ParentNumber = 1;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(provider.GetSpec(1, input.PostingContext.TargetTimestamp).MaxBlobsPerTx, Is.EqualTo(1), "precondition: the parent has the earlier allowance");
-            Assert.That(RollupXSettlementInput.Decode(input, _context, provider, CancellationToken.None).BlobHashes.Length, Is.EqualTo(2),
-                "the proposed posting block is the parent's child, not the ABI sentinel or the parent itself");
-        }
-    }
-
-    [Test]
     public void Decode_OriginalWireMutatedAfterwards_RetainsOwnedInputFacts()
     {
         RollupXSettlementInput decoded = Decode(_input);
-        ulong timestamp = _input.PostingContext.TargetTimestamp;
-        ulong number = _input.PostingContext.ParentNumber;
-        Hash256 parent = new(_input.PostingContext.ParentHash.Span);
         byte[] operations = decoded.Stream.Operations.ToArray();
-        _input.PostingContext.TargetTimestamp++;
-        _input.PostingContext.ParentNumber++;
-        _input.PostingContext.ParentHash = ByteString.CopyFrom(TestItem.KeccakA.Bytes);
+        int blobs = decoded.BlobHashes.Length;
         _input.AbiCalldata = ByteString.Empty;
         _input.Blobs.Clear();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((decoded.Target.Timestamp, decoded.L1ParentNumber, decoded.Target.ParentHash), Is.EqualTo((timestamp, number, parent)), "posting fields are owned snapshots");
             Assert.That(decoded.Stream.Operations.ToArray(), Is.EqualTo(operations), "the parsed stream retains its own logical backing buffer");
-            Assert.That(decoded.BlobHashes.Length, Is.EqualTo(1), "later protobuf mutation cannot replace committed input facts");
+            Assert.That(decoded.BlobHashes.Length, Is.EqualTo(blobs), "later protobuf mutation cannot replace committed input facts");
         }
     }
 
@@ -227,7 +225,7 @@ public class RollupXSettlementInputTests
         byte[] operations = OperationsPayload.Encode([new OperationsRun(1, TestItem.AddressA, ReadOnlyMemory<byte>.Empty, [encoded])]);
         SettlementInput input = StreamInput(NativeStream.Encode(_context.RollupId, operations, []));
         Assert.That(input.Blobs.Count, Is.EqualTo(2), "precondition: one operations message spans two physical blobs");
-        RollupXSettlementInput decoded = RollupXSettlementInput.Decode(input, _context, Provider(Spec(2, 2)), CancellationToken.None);
+        RollupXSettlementInput decoded = Decode(input);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(decoded.Stream.Operations.ToArray(), Is.EqualTo(operations), "the stream concatenates physical blobs before decoding messages");
@@ -241,53 +239,46 @@ public class RollupXSettlementInputTests
 
     [Test]
     public void Decode_AlreadyCancelled_DoesNotValidateOrHash() =>
-        Assert.That(() => RollupXSettlementInput.Decode(new SettlementInput(), _context, ChiadoSpecProvider.Instance, new CancellationToken(true)),
+        Assert.That(() => RollupXSettlementInput.Decode(new SettlementInput(), _context, _rules, _offline, _timestamp, new CancellationToken(true)),
             Throws.TypeOf<OperationCanceledException>(), "cancellation wins before malformed-input parsing or native commitment work");
 
-    [Test]
-    public void Decode_CancelledDuringSpecLookup_StopsBeforeInvalidBlobUnpacking()
-    {
-        SetTopByte(_input, 0);
-        using CancellationTokenSource cancellation = new();
-        ISpecProvider provider = Substitute.For<ISpecProvider>();
-        provider.ChainId.Returns(L1ChainId);
-        provider.GetSpec(Arg.Any<ForkActivation>()).Returns(_ => { cancellation.Cancel(); return Spec(2, 2); });
-        Assert.That(() => RollupXSettlementInput.Decode(_input, _context, provider, cancellation.Token),
-            Throws.TypeOf<OperationCanceledException>(), "controlled cancellation after spec lookup wins before malformed physical packing and native work");
-    }
+    private RollupXSettlementInput Decode(SettlementInput input) =>
+        RollupXSettlementInput.Decode(input, _context, _rules, _offline, _timestamp, CancellationToken.None);
 
-    private RollupXSettlementInput Decode(SettlementInput input) => RollupXSettlementInput.Decode(input, _context, ChiadoSpecProvider.Instance, CancellationToken.None);
-
-    private void Invalid(SettlementInput input, ISpecProvider? provider = null)
+    private void Invalid(SettlementInput input, NativeL1Rules? rules = null, NativeOfflineContext? offline = null)
     {
-        RpcException error = Assert.Throws<RpcException>(() => RollupXSettlementInput.Decode(input, _context, provider ?? ChiadoSpecProvider.Instance, CancellationToken.None))!;
+        RpcException error = Assert.Throws<RpcException>(() =>
+            RollupXSettlementInput.Decode(input, _context, rules ?? _rules, offline ?? _offline, _timestamp, CancellationToken.None))!;
         Assert.That(error.StatusCode, Is.EqualTo(StatusCode.InvalidArgument), "malformed input cannot become a proof or an accepted-parent claim");
     }
 
-    private SettlementInput Recorded(int index, out Hash256[] expected, out byte[] proof)
+    private SettlementInput Recorded(int index, out Hash256[] expected, out byte[] proof, out NativeOfflineContext offline, out ulong timestamp)
     {
-        JsonElement record = _replay.RootElement.GetProperty("batches")[index];
-        JsonElement transaction = record.GetProperty("transaction");
-        JsonElement block = record.GetProperty("l1Block");
-        PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(Bytes.FromHexString(transaction.GetProperty("input").GetString()!));
+        NativeReplay.Batch record = _replay.Batches[index];
+        PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(record.Transaction.Input);
         proof = batch.Proofs.Single();
-        expected = [.. transaction.GetProperty("blobVersionedHashes").EnumerateArray().Select(static hash => new Hash256(hash.GetString()!))];
-        byte[][] slot = [.. record.GetProperty("slotBlobs").EnumerateArray().Select(static hex => PhysicalBlob(hex.GetString()!))];
-        byte[][]? selected = BlobSelection.Select(BlobSelection.ByVersionedHash(slot), expected);
-        Assert.That(selected, Is.Not.Null, "precondition: public recorded slot bytes match all independent transaction blob hashes");
-        SettlementInput input = new()
-        {
-            AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = [[]] })),
-            PostingContext = new L1PostingContext
-            {
-                ChainId = L1ChainId,
-                ParentNumber = Convert.ToUInt64(block.GetProperty("number").GetString(), 16) - 1,
-                TargetTimestamp = Convert.ToUInt64(block.GetProperty("timestamp").GetString(), 16),
-                ParentHash = ByteString.CopyFrom(Bytes.FromHexString(block.GetProperty("parentHash").GetString()!))
-            }
-        };
+        expected = record.Transaction.BlobVersionedHashes!;
+        byte[][]? selected = BlobSelection.Select(BlobSelection.ByVersionedHash(record.SlotBlobs), expected);
+        Assert.That(selected, Is.Not.Null, "precondition: recorded slot bytes match all independent transaction blob hashes");
+        SettlementInput input = new() { AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = [[]] })) };
         input.Blobs.AddRange(selected!.Select(static blob => ByteString.CopyFrom(blob)));
+        offline = Offline(record.Block, record.Block.Timestamp);
+        timestamp = record.Block.Timestamp;
         return input;
+    }
+
+    private NativeOfflineContext Offline(EezL1Block block, ulong target)
+    {
+        NativeEvidenceAnchor anchor = new(block.Number - 1, block.ParentHash.ValueHash256, target);
+        return new NativeOfflineContext(in _profile, NativeReplay.Registry, EezConstants.RollupXEezl2Address, NativeReplay.RollupId, in anchor,
+            _replay.L1Header(block.Number - 1, _rules));
+    }
+
+    private static NativeL1Rules L1Rules(Action<JsonNode> configure)
+    {
+        JsonObject genesis = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(NativeReplay.Fixture, "l1-genesis.json")))!.AsObject();
+        configure(genesis["config"]!);
+        return NativeL1Rules.LoadEthereum(JsonSerializer.SerializeToUtf8Bytes(genesis));
     }
 
     private SettlementInput TwoBlobs()
@@ -307,35 +298,13 @@ public class RollupXSettlementInputTests
         return input;
     }
 
-    internal static byte[] PhysicalBlob(string trimmed)
-    {
-        string hex = trimmed[2..];
-        byte[] blob = new byte[BlobStream.BytesPerBlob];
-        Bytes.FromHexString(hex.Length % 2 == 0 ? hex : hex + "0").CopyTo(blob, 0);
-        return blob;
-    }
-
     private static byte[] Operations() => OperationsPayload.Encode([new OperationsRun(1, TestItem.AddressA, ReadOnlyMemory<byte>.Empty, [])]);
 
     private static void Rewrite(SettlementInput input, Func<PostBatch, PostBatch> mutate) =>
         input.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(mutate(EezCalldata.DecodePostAndVerifyBatch(input.AbiCalldata.Span))));
 
-    private static ISpecProvider Provider(IReleaseSpec spec) => new CustomSpecProvider(L1ChainId, L1ChainId, (new ForkActivation(0), spec));
-
-    private static IReleaseSpec Spec(ulong blockCap, ulong transactionCap) =>
-        new BlobLimitsSpec(new ReleaseSpec { IsEip4844Enabled = true, MaxBlobCount = blockCap }, transactionCap);
-
     private static IEnumerable<TestCaseData> InvalidInputs()
     {
-        yield return Case("MissingPostingContext", static input => input.PostingContext = null);
-        yield return Case("ZeroChainId", static input => input.PostingContext.ChainId = 0);
-        yield return Case("WrongChainId", static input => input.PostingContext.ChainId = 1);
-        yield return Case("ZeroTargetTimestamp", static input => input.PostingContext.TargetTimestamp = 0);
-        yield return Case("ParentHeightOverflow", static input => input.PostingContext.ParentNumber = ulong.MaxValue);
-        yield return Case("MissingParentHash", static input => input.PostingContext.ParentHash = ByteString.Empty);
-        yield return Case("ZeroParentHash", static input => input.PostingContext.ParentHash = ByteString.CopyFrom(new byte[32]));
-        yield return Case("ShortParentHash", static input => input.PostingContext.ParentHash = ByteString.CopyFrom(new byte[31]));
-        yield return Case("LongParentHash", static input => input.PostingContext.ParentHash = ByteString.CopyFrom(new byte[33]));
         yield return Case("NoBlobs", static input => input.Blobs.Clear());
         yield return Case("ShortPhysicalBlob", static input => input.Blobs[0] = ByteString.CopyFrom(new byte[BlobStream.BytesPerBlob - 1]));
         yield return Case("LongPhysicalBlob", static input => input.Blobs[0] = ByteString.CopyFrom(new byte[BlobStream.BytesPerBlob + 1]));
@@ -351,7 +320,10 @@ public class RollupXSettlementInputTests
 
     private static IEnumerable<TestCaseData> InvalidClaims()
     {
-        yield return Claim("LegacyBlockNumber", static batch => batch with { BlockNumber = 0 });
+        yield return Claim("HistoricalSelector", static batch => batch with { BlockNumber = 0 });
+        yield return Claim("MissingRootPin", static batch => batch with { ExpectedRoots = [] });
+        yield return Claim("ZeroRootPin", static batch => batch with { ExpectedRoots = [new ExpectedRoot(NativeReplay.RollupId, default)] });
+        yield return Claim("OtherRollupRootPin", static batch => batch with { ExpectedRoots = [new ExpectedRoot(2, TestItem.KeccakA.ValueHash256)] });
         yield return Claim("SenderBound", static batch => batch with { BindMsgSenderInPublicInput = true });
         yield return Claim("WrongVerifier", static batch => batch with { ProofSystems = [TestItem.AddressA] });
         yield return Claim("WrongRollup", static batch => batch with { RollupIdsWithProofSystems = [new RollupProofSystems(2, [0])] });
@@ -400,9 +372,5 @@ public class RollupXSettlementInputTests
         byte[] operations = Operations();
         byte[] paddedInner = [operations[0], (byte)(operations[1] | 0x80), 0, .. operations.AsSpan(2)];
         yield return new TestCaseData(NativeStream.Encode(1, paddedInner, [])).SetName("Decode_NonMinimalInnerVarint_IsInvalidArgument");
-    }
-    private sealed class BlobLimitsSpec(IReleaseSpec spec, ulong transactionCap) : ReleaseSpecDecorator(spec)
-    {
-        public override ulong MaxBlobsPerTx => transactionCap;
     }
 }

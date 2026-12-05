@@ -76,7 +76,7 @@ public class EezSnapBootstrapTests
             .AddSingleton(_source)
             .AddSingleton<ResumePointFinder, IEezL1Api, IBlockTree>((l1, blocks) =>
                 new ResumePointFinder(l1, blocks, Registry, 1, 2, 100,
-                    new RollupXFollowerRules(l1, blocks, Registry, 1, 2, _rules.Schedule!, true)))
+                    new RollupXFollowerRules(l1, _rules.Schedule!)))
             .AddSingleton<EezSnapBootstrap>()
             .Build();
         _blocks = _container.Resolve<IBlockTree>();

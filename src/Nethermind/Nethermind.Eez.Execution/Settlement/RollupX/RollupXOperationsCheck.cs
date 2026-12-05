@@ -15,12 +15,12 @@ namespace Nethermind.Eez.Execution.Settlement.RollupX;
 internal static class RollupXOperationsCheck
 {
     public static void Verify(OperationsPayload operations, IReadOnlyList<EezStatelessBlockResult> window,
-        CancellationToken token = default, EezChainRules? nativeRules = null)
+        EezChainRules rules, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         if (window.Count == 0)
             throw new EezSettlementException("The operations do not cover the selected execution window.");
-        Verify(operations, window[^1], window, default, token, nativeRules);
+        Verify(operations, window[^1], window, default, token, rules);
     }
 
     internal static void Verify(OperationsPayload operations, ReadOnlySpan<ValidatedRollupXBlock> preceding,
@@ -29,7 +29,7 @@ internal static class RollupXOperationsCheck
 
     private static void Verify(OperationsPayload operations, EezStatelessBlockResult terminal,
         IReadOnlyList<EezStatelessBlockResult>? window, ReadOnlySpan<ValidatedRollupXBlock> preceding,
-        CancellationToken token, EezChainRules? nativeRules)
+        CancellationToken token, EezChainRules rules)
     {
         token.ThrowIfCancellationRequested();
         int count = window?.Count ?? preceding.Length + 1;
@@ -45,12 +45,12 @@ internal static class RollupXOperationsCheck
             {
                 token.ThrowIfCancellationRequested();
                 if (index == count - 1)
-                    VerifyBlock(run, terminal.Block, plan.OrdinaryTransactions, token, nativeRules);
+                    VerifyBlock(run, terminal.Block, plan.OrdinaryTransactions, token, rules);
                 else if (window is not null)
                 {
                     EezStatelessBlockResult result = window[index];
-                    VerifyIntermediate(result, nativeRules);
-                    VerifyBlock(run, result.Block, result.Block.Transactions.Length, token, nativeRules);
+                    VerifyIntermediate(result, rules);
+                    VerifyBlock(run, result.Block, result.Block.Transactions.Length, token, rules);
                 }
                 else VerifyBlock(run, in preceding[index], token);
                 index++;
@@ -58,19 +58,18 @@ internal static class RollupXOperationsCheck
         }
     }
 
-    private static void VerifyBlock(OperationsRun run, Block block, int count, CancellationToken token, EezChainRules? nativeRules)
+    private static void VerifyBlock(OperationsRun run, Block block, int count, CancellationToken token, EezChainRules rules)
     {
         if (run.Beneficiary != block.Header.Beneficiary || !run.ExtraData.Span.SequenceEqual(block.Header.ExtraData))
             throw new EezSettlementException($"The operations publish different header inputs for block {block.Number}.");
         if (run.Transactions.Length != count)
             throw new EezSettlementException($"The operations publish {run.Transactions.Length} ordinary transactions for block {block.Number}, expected {count}.");
-        TxDecoder decoder = nativeRules?.TransactionDecoder ?? EezChainRules.Rollup0.TransactionDecoder;
+        TxDecoder decoder = rules.TransactionDecoder;
         for (int i = 0; i < count; i++)
         {
             token.ThrowIfCancellationRequested();
             Transaction transaction = block.Transactions[i];
-            if (!IsHistory(transaction, i, nativeRules) && (transaction.IsEezSystemTransaction() || transaction.SenderAddress ==
-                (nativeRules?.SystemAddress ?? EezConstants.SystemAddress)))
+            if (!IsHistory(transaction, i, rules) && (transaction.IsEezSystemTransaction() || transaction.SenderAddress == rules.SystemAddress))
                 throw new EezSettlementException($"Ordinary transaction {i} of block {block.Number} uses the reserved system identity.");
             if (!decoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(run.Transactions[i].Span))
                 throw new EezSettlementException($"The operations do not publish transaction {i} of block {block.Number}.");
@@ -86,16 +85,16 @@ internal static class RollupXOperationsCheck
             throw new EezSettlementException($"The operations publish different transactions for block {block.Number}.");
     }
 
-    internal static void VerifyIntermediate(EezStatelessBlockResult result, EezChainRules? nativeRules = null) =>
-        VerifyIntermediate(CheckIntermediate(result, nativeRules), result.Block.Number);
+    internal static void VerifyIntermediate(EezStatelessBlockResult result, EezChainRules rules) =>
+        VerifyIntermediate(CheckIntermediate(result, rules), result.Block.Number);
 
-    internal static IntermediateFailure CheckIntermediate(EezStatelessBlockResult result, EezChainRules? nativeRules)
+    internal static IntermediateFailure CheckIntermediate(EezStatelessBlockResult result, EezChainRules rules)
     {
         for (int index = 0; index < result.Block.Transactions.Length; index++)
         {
             Transaction transaction = result.Block.Transactions[index];
-            if (!IsHistory(transaction, index, nativeRules) && (transaction.IsEezSystemTransaction() ||
-                transaction.SenderAddress == (nativeRules?.SystemAddress ?? EezConstants.SystemAddress)))
+            if (!IsHistory(transaction, index, rules) && (transaction.IsEezSystemTransaction() ||
+                transaction.SenderAddress == rules.SystemAddress))
                 return IntermediateFailure.SystemTransaction;
         }
         return OutboundEvent.Contains(result.Receipts, EezConstants.RollupXEezl2Address)
@@ -112,8 +111,8 @@ internal static class RollupXOperationsCheck
     }
 
     internal enum IntermediateFailure : byte { None, SystemTransaction, OutboundEvent }
-    private static bool IsHistory(Transaction transaction, int position, EezChainRules? rules) =>
-        position == 0 && rules?.UsesNativeContract == true && transaction is NativeHistoryTransaction && transaction.HasSystemTransactionFields(rules);
+    private static bool IsHistory(Transaction transaction, int position, EezChainRules rules) =>
+        position == 0 && rules.UsesNativeContract && transaction is NativeHistoryTransaction && transaction.HasSystemTransactionFields(rules);
 }
 
 internal readonly record struct ValidatedRollupXBlock(

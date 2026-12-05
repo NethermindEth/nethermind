@@ -9,12 +9,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Follower;
-using Nethermind.Eez.Follower.RollupX;
-using Nethermind.Eez.Execution;
-using Nethermind.Eez.Execution.Settlement;
-using Nethermind.Eez.Config;
-using Nethermind.Logging;
-using Nethermind.Specs;
 using NSubstitute;
 using NSubstitute.Core;
 using NUnit.Framework;
@@ -89,55 +83,6 @@ public class ResumePointFinderTests
     {
         Settlements();
         Assert.That(await Finder(scanBlocks: 100).Find(100, CancellationToken.None), Is.Null, "with no settlement the follower starts from genesis");
-    }
-
-    [TestCase(false, TestName = "CatchUpAfterLiveKeepsAcceptedSeed")]
-    [TestCase(true, TestName = "ReorganizedLiveDoesNotRefreshSeed")]
-    public async Task Find_CatchUpEndpoint_RecoversCanonicalLiveSeedWithoutRetreating(bool reorganized)
-    {
-        RollupXSchedule schedule = new(1, 2, new RollupXL1Reference(10200, 3, L1Hash(3), 1000, TestItem.KeccakA), 1000);
-        for (ulong number = DeployBlock; number <= 100; number++) L1Block(number, 1000 + number - DeployBlock, TestItem.KeccakB);
-        BlockHeader endpoint = _l2.FindHeader(4)!;
-        endpoint.MixHash = TestItem.KeccakA;
-        EezL1Log live = Settled(7, 0, 0, 4);
-        EezL1Log catchUp = Settled(9, 0, 0, 4);
-        SettlementsIn(call => call.ArgAt<ulong>(3) == 7 && call.ArgAt<ulong>(4) == 7 ? reorganized ? [] : [live] : [catchUp]);
-        RollupXFollowerRules followerRules = new(_l1, _l2, Registry, RollupId, DeployBlock, schedule, false);
-        SettledRecord? record = await new ResumePointFinder(_l1, _l2, Registry, RollupId, DeployBlock, 100, followerRules).Find(100, CancellationToken.None);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(record?.L2End, Is.SameAs(endpoint), "the held catch-up endpoint remains the resume point even when finalized");
-            Assert.That(record?.L1Number, Is.EqualTo(9));
-            Assert.That(record?.DescendantSeed, Is.EqualTo(reorganized ? TestItem.KeccakA : TestItem.KeccakB));
-        }
-        _l2.ForkChoiceUpdated(endpoint.Hash, endpoint.Hash);
-        _l1.GetChainId(Arg.Any<CancellationToken>()).Returns(10200UL);
-        L1Block(3, 1000, TestItem.KeccakA);
-        L1Block(10, 1007, TestItem.KeccakC);
-        _l1.GetLatestBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 10, Hash = L1Hash(10), Timestamp = 1007, MixHash = TestItem.KeccakC });
-        IL1BatchScanner scanner = Substitute.For<IL1BatchScanner>();
-        L1SettlingBlock next = new(10, L1Hash(10), [], []);
-        scanner.FindSettlingBlocks(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns([next]);
-        L1Batch batch = new(10, L1Hash(10), TestItem.KeccakD, 1, true, endpoint.Hash!, [endpoint.Hash!], default);
-        scanner.Scan(Arg.Any<L1SettlingBlock>(), Arg.Any<EezL1Block>(), Arg.Any<CancellationToken>())
-            .Returns([new ScannedBatch(batch, new L1Settlement(0, 1, endpoint.Hash!, endpoint.Hash!))]);
-        IBatchReconciler reconciler = Substitute.For<IBatchReconciler>();
-        Hash256? seenSeed = null;
-        reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            SettledHead cursor = call.ArgAt<SettledHead>(2);
-            seenSeed = cursor.Seed;
-            return Task.FromResult(cursor);
-        });
-        EezChainRules rules = EezChainRules.RollupX(schedule);
-        EezConfig config = new() { L1ChainId = 10200, RegistryDeployBlock = DeployBlock, L1LogScanBlocks = 100 };
-        EezFollower follower = new(_l1, scanner, reconciler, new ResumePointFinder(_l1, _l2, Registry, RollupId, DeployBlock, 100, followerRules),
-            NullUnsafeHeadSource.Instance, new RollupXHeaderRules(MainnetSpecProvider.Instance, rules), followerRules, _l2, new ChainEngine(_l2), config, LimboLogs.Instance);
-        await follower.Boot(CancellationToken.None);
-        await follower.Poll(CancellationToken.None);
-        using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(follower.Heads.Finalized.Hash, Is.EqualTo(endpoint.Hash), "restart preserves the finalized catch-up endpoint");
-        Assert.That(seenSeed, Is.EqualTo(reorganized ? TestItem.KeccakA : TestItem.KeccakB), "the follower forwards the recovered seed into the next reconciliation");
     }
 
     private ResumePointFinder Finder(ulong scanBlocks) => new(_l1, _l2, Registry, RollupId, DeployBlock, scanBlocks);

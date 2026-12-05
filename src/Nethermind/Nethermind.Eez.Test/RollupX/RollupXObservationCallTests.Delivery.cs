@@ -5,7 +5,6 @@ using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm.State;
@@ -76,7 +75,7 @@ public partial class RollupXObservationCallTests
     private static RollupXObservationClaim DeliveryClaim(byte previous)
     {
         byte[] origin = new byte[32];
-        EezConstants.SystemAddress.Bytes.CopyTo(origin.AsSpan(12));
+        Rules.SystemAddress.Bytes.CopyTo(origin.AsSpan(12));
         return new(Keccak.Zero, TestItem.AddressC, 0, TestItem.AddressB, [0xaa], UInt256.Zero,
             ObservationMode.Lookup, new(true, [.. Word(previous), .. origin]))
         { Delivery = new([0xaa], UInt256.Zero) };

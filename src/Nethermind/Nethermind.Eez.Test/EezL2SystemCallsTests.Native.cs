@@ -100,8 +100,8 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
-    public void Execute_NativeOnLegacyProfile_RejectsBeforeSystemCallDispatch([Values] bool rollupX) =>
-        WithProcessor(rollupX ? EezChainRules.RollupX(NativeSchedule()) : EezChainRules.Rollup0, (_, processor, header) =>
+    public void Execute_NativeOnLegacyProfile_RejectsBeforeSystemCallDispatch() =>
+        WithProcessor(EezChainRules.Rollup0, (_, processor, header) =>
             Assert.That((processor.Execute(NativeTransaction(0, EezChainRules.RollupXSystemTxGasCap), new CallOutputTracer()).TransactionExecuted, header.GasUsed),
                 Is.EqualTo((false, 0UL))));
 
