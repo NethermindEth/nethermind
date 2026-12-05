@@ -1791,7 +1791,7 @@ namespace Nethermind.Evm.TransactionProcessing
             }
         }
 
-        // A halt path: inlined into ExecuteEvmCall three times, its locals widened the frame every transaction zeroes.
+        // Halt path, kept out of line so its locals do not widen ExecuteEvmCall's frame.
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal RefundResult CompleteEip8037Halt(
             Transaction tx,
