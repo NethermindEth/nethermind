@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -43,7 +44,7 @@ public class InitializePrecompilesTests
     {
         NativeLibraryProbe probe = GetDefaultProbe(library);
 
-        Result<byte[]> result = probe.Precompile.Run(probe.Input, Osaka.Instance);
+        Result<byte[]> result = probe.Precompile.Run(probe.Input.AsMemory(), Osaka.Instance);
 
         using (Assert.EnterMultipleScope())
         {
@@ -108,7 +109,7 @@ public class InitializePrecompilesTests
             Assert.That(errors, Has.None.Contains("UnusedLibrary"));
             Assert.That(logManager.Errors.Select(static error => error.Exception), Is.All.Null);
             Assert.That(healthy.CallCount, Is.EqualTo(1), "a healthy probe after the failures");
-            Assert.That(healthy.LastInput, Is.EqualTo(HealthyProbeInput));
+            Assert.That(healthy.LastInput, Is.EqualTo(HealthyProbeInput.ToArray()));
             Assert.That(healthy.LastSpec, Is.SameAs(Berlin.Instance), "the final spec, not the genesis spec");
         }
     }
@@ -155,7 +156,7 @@ public class InitializePrecompilesTests
     private static NativeLibraryProbe GetDefaultProbe(string library) =>
         NativeLibraryProbe.DefaultProbes.Single(probe => probe.Library == library);
 
-    private static readonly byte[] HealthyProbeInput = [1, 2, 3];
+    private static readonly ImmutableArray<byte> HealthyProbeInput = [1, 2, 3];
 
     /// <summary>
     /// A step whose final spec is Berlin, so without the KZG setup, and whose genesis spec is Frontier. Three probes throw
