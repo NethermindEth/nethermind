@@ -21,9 +21,17 @@ public class NodeHealthTrackerTests
         int? toRefresh = null,
         int failureThreshold = 5,
         TimeSpan? refreshPingTimeout = null,
-        IKademliaMessageSender<int, int>? sender = null)
+        IKademliaMessageSender<int, int>? sender = null,
+        IEnumerable<int>? rejectedHashes = null)
     {
         RoutingTableStub routing = new() { ToRefresh = toRefresh };
+        if (rejectedHashes is not null)
+        {
+            foreach (int rejected in rejectedHashes)
+            {
+                routing.RejectedHashes.Add(rejected);
+            }
+        }
         sender ??= Substitute.For<IKademliaMessageSender<int, int>>();
         KademliaConfig<int> config = new()
         {
@@ -60,7 +68,7 @@ public class NodeHealthTrackerTests
     public async Task TryRefresh_ShouldRemoveStaleNode_WhenPingTimesOut(CancellationToken token)
     {
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
-        sender.Ping(Stale, Arg.Any<CancellationToken>())
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>())
             .Returns(false);
 
         (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
@@ -77,7 +85,7 @@ public class NodeHealthTrackerTests
     public async Task TryRefresh_ShouldKeepNode_WhenPingSucceeds(CancellationToken token)
     {
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
-        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(true);
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(true);
 
         (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
             toRefresh: Stale,
@@ -89,6 +97,41 @@ public class NodeHealthTrackerTests
         Assert.That(routing.RemoveCalls, Does.Not.Contain(Stale));
     }
 
+    [Test]
+    [CancelAfter(10000)]
+    public async Task OnIncomingMessageFrom_ShouldNotCancelPendingRefresh_WhenAddIsRejected(CancellationToken token)
+    {
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            sender: sender,
+            rejectedHashes: [Stale]);
+
+        tracker.OnIncomingMessageFrom(Remote);
+
+        Assert.That(tracker.OnIncomingMessageFrom(Stale), Is.EqualTo(BucketAddResult.Rejected));
+
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+    }
+
+    [Test]
+    public void OnIncomingMessageFrom_ShouldNotClearFailureCount_WhenAddIsRejected()
+    {
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            failureThreshold: 1,
+            rejectedHashes: [Remote]);
+
+        tracker.OnRequestFailed(Remote);
+        Assert.That(tracker.OnIncomingMessageFrom(Remote), Is.EqualTo(BucketAddResult.Rejected));
+        tracker.OnRequestFailed(Remote);
+
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     [CancelAfter(10000)]
@@ -97,7 +140,7 @@ public class NodeHealthTrackerTests
         TaskCompletionSource pingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource pingCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
-        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
         {
             CancellationToken pingToken = call.Arg<CancellationToken>();
             pingStarted.SetResult();
@@ -147,6 +190,588 @@ public class NodeHealthTrackerTests
         Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
     }
 
+    [Test]
+    public void OnRequestFailed_ShouldEvictOnlyAfterFailuresAccumulate()
+    {
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(failureThreshold: 2);
+
+        tracker.OnRequestFailed(Remote);
+        tracker.OnRequestFailed(Remote);
+
+        Assert.That(routing.RemoveCalls, Is.Empty);
+
+        tracker.OnRequestFailed(Remote);
+
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task TryRefresh_ShouldNotRemoveNode_WhenFreshLivenessOverlapsTheRemoveDecision(CancellationToken token)
+    {
+        TaskCompletionSource pingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource pingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            pingStarted.SetResult();
+            await pingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            sender: sender);
+
+        tracker.OnIncomingMessageFrom(Remote);
+        await pingStarted.Task.WaitAsync(token);
+
+        // A fresh message from the stale node parks mid-add: recorded in the table, verdict not yet returned,
+        // so the liveness disarm has not run either.
+        TaskCompletionSource addParked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource addRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        routing.ParkHash = Stale;
+        routing.Parked = addParked;
+        routing.ParkRelease = addRelease;
+        Task freshAdd = Task.Run(() => tracker.OnIncomingMessageFrom(Stale));
+        await addParked.Task.WaitAsync(token);
+
+        // The earlier refresh ping times out while the fresh add is still in flight.
+        pingRelease.SetResult();
+        bool removedWhileOverlapping = false;
+        for (int i = 0; i < 10; i++)
+        {
+            lock (routing.RemoveCalls)
+            {
+                if (routing.RemoveCalls.Contains(Stale)) removedWhileOverlapping = true;
+            }
+            if (removedWhileOverlapping) break;
+            await Task.Delay(50, token);
+        }
+
+        if (removedWhileOverlapping)
+        {
+            addRelease.SetResult();
+            Assert.Fail("A timed-out refresh removed an entry that a concurrent fresh message had just revalidated.");
+        }
+
+        addRelease.SetResult();
+        await freshAdd.WaitAsync(token);
+        tracker.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.HasAddedNode(Stale), Is.True);
+            Assert.That(routing.RemoveCalls, Does.Not.Contain(Stale));
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task OnRequestFailed_ShouldDisarmPendingRefresh_WhenThresholdEvictsTheNode(CancellationToken token)
+    {
+        TaskCompletionSource pingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource pingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            pingStarted.SetResult();
+            await pingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            failureThreshold: 1,
+            sender: sender);
+
+        tracker.OnIncomingMessageFrom(Remote);
+        await pingStarted.Task.WaitAsync(token);
+
+        tracker.OnRequestFailed(Stale);
+        tracker.OnRequestFailed(Stale);
+
+        pingRelease.SetResult();
+        tracker.Dispose();
+
+        Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldNotEvictOnCompletion_WhenASecondRegistrationReplacedTheFirst(CancellationToken token)
+    {
+        TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int pingCount = 0;
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            if (Interlocked.Increment(ref pingCount) == 1)
+            {
+                firstPingStarted.SetResult();
+                await firstPingRelease.Task;
+            }
+            else
+            {
+                secondPingStarted.SetResult();
+                await secondPingRelease.Task;
+            }
+
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            refreshPingTimeout: TimeSpan.FromSeconds(2),
+            sender: sender);
+        routing.ScriptedVerdicts = new Queue<BucketAddResult>(
+            [BucketAddResult.Full, BucketAddResult.Refreshed, BucketAddResult.Full]);
+
+        // The bucket reports the stale node as its refresh candidate: the first refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await firstPingStarted.Task.WaitAsync(token);
+
+        // Fresh liveness from the stale node disarms the first registration's in-flight marker.
+        tracker.OnIncomingMessageFrom(Stale);
+
+        // The bucket reports the stale node again: a second refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await secondPingStarted.Task.WaitAsync(token);
+
+        // The superseded refresh completes. It must not consume the newer registration's marker and evict the node
+        // that the newer refresh is still validating.
+        firstPingRelease.SetResult();
+        bool evictedBySupersededRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            lock (routing.RemoveCalls)
+            {
+                if (routing.RemoveCalls.Count > 0) evictedBySupersededRefresh = true;
+            }
+
+            if (evictedBySupersededRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (evictedBySupersededRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("A superseded refresh evicted a node that a newer registration was still validating.");
+        }
+
+        // The newer refresh must still be tracked: disposal has to wait for it rather than return early.
+        Task disposeTask = Task.Run(tracker.Dispose, token);
+        bool disposalSkippedTheNewerRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            if (disposeTask.IsCompleted) disposalSkippedTheNewerRefresh = true;
+            if (disposalSkippedTheNewerRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (disposalSkippedTheNewerRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("Disposal did not wait for the newer refresh; the superseded refresh untracked it.");
+        }
+
+        // The active registration's completion evicts exactly once.
+        secondPingRelease.SetResult();
+        await disposeTask.WaitAsync(token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldNotDisarmNewerMarker_WhenSupersededPingSucceedsAfterReplacement(CancellationToken token)
+    {
+        TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int pingCount = 0;
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            if (Interlocked.Increment(ref pingCount) == 1)
+            {
+                firstPingStarted.SetResult();
+                await firstPingRelease.Task;
+                return true;
+            }
+
+            secondPingStarted.SetResult();
+            await secondPingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            refreshPingTimeout: TimeSpan.FromSeconds(2),
+            sender: sender);
+        routing.ScriptedVerdicts = new Queue<BucketAddResult>(
+            [BucketAddResult.Full, BucketAddResult.Refreshed, BucketAddResult.Full]);
+
+        // The bucket reports the stale node as its refresh candidate: the first refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await firstPingStarted.Task.WaitAsync(token);
+
+        // Fresh liveness from the stale node disarms the first registration's in-flight marker.
+        tracker.OnIncomingMessageFrom(Stale);
+
+        // The bucket reports the stale node again: a second refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await secondPingStarted.Task.WaitAsync(token);
+
+        // The superseded refresh's ping succeeds. It must not replay receipt-time liveness and strip
+        // the newer registration's marker: the newer refresh is still validating the node.
+        firstPingRelease.SetResult();
+
+        // The newer registration survived: its own completion evicts exactly once for the stale node.
+        // A superseded success that disarmed the marker by hash would leave this at zero.
+        secondPingRelease.SetResult();
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        tracker.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldNotChargeFailure_WhenSupersededPingThrowsAfterReplacement(CancellationToken token)
+    {
+        TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int pingCount = 0;
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            if (Interlocked.Increment(ref pingCount) == 1)
+            {
+                firstPingStarted.SetResult();
+                await firstPingRelease.Task;
+                throw new InvalidOperationException("Simulated refresh ping failure.");
+            }
+
+            secondPingStarted.SetResult();
+            await secondPingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            failureThreshold: 1,
+            refreshPingTimeout: TimeSpan.FromSeconds(2),
+            sender: sender);
+        routing.ScriptedVerdicts = new Queue<BucketAddResult>(
+            [BucketAddResult.Full, BucketAddResult.Refreshed, BucketAddResult.Full]);
+
+        // The bucket reports the stale node as its refresh candidate: the first refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await firstPingStarted.Task.WaitAsync(token);
+
+        // Fresh liveness from the stale node disarms the first registration's in-flight marker and clears its failures.
+        tracker.OnIncomingMessageFrom(Stale);
+
+        // The bucket reports the stale node again: a second refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await secondPingStarted.Task.WaitAsync(token);
+
+        // One real concurrent request failure, so the superseded ping's stale fault would be the one reaching threshold.
+        tracker.OnRequestFailed(Stale);
+
+        // The superseded refresh's ping throws. It must not charge the failure to the revalidated identity,
+        // strip the newer registration's marker, or evict the node the newer refresh is still validating.
+        firstPingRelease.SetResult();
+        bool evictedBySupersededRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            lock (routing.RemoveCalls)
+            {
+                if (routing.RemoveCalls.Count > 0) evictedBySupersededRefresh = true;
+            }
+
+            if (evictedBySupersededRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (evictedBySupersededRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("A superseded refresh's failed ping charged a failure that evicted a node a newer registration was still validating.");
+        }
+
+        // The newer registration survived: its own completion evicts exactly once.
+        secondPingRelease.SetResult();
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        tracker.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldEvict_WhenOwnedPingThrowsAtThreshold(CancellationToken token)
+    {
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<bool>(new InvalidOperationException("Simulated refresh ping failure.")));
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            failureThreshold: 1,
+            sender: sender);
+
+        // One earlier real failure, so the owned ping's fault is the one that reaches the threshold.
+        tracker.OnRequestFailed(Stale);
+        tracker.OnIncomingMessageFrom(Remote);
+
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        tracker.Dispose();
+
+        Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldNotChargeFailure_WhenSupersededPingTimesOutAfterReplacement(CancellationToken token)
+    {
+        TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        NodeHealthTracker<int, int, int>? tracker = null;
+        int pingCount = 0;
+        AdapterFaithfulSender sender = new(
+            ping: async (node, _) =>
+            {
+                if (Interlocked.Increment(ref pingCount) == 1)
+                {
+                    firstPingStarted.SetResult();
+                    await firstPingRelease.Task;
+                    // The legacy probe charges a timed-out ping by hash, without checking refresh ownership.
+                    tracker!.OnRequestFailed(node);
+                }
+                else
+                {
+                    secondPingStarted.SetResult();
+                    await secondPingRelease.Task;
+                }
+
+                return false;
+            },
+            pingForRefresh: async (_, _) =>
+            {
+                if (Interlocked.Increment(ref pingCount) == 1)
+                {
+                    firstPingStarted.SetResult();
+                    await firstPingRelease.Task;
+                }
+                else
+                {
+                    secondPingStarted.SetResult();
+                    await secondPingRelease.Task;
+                }
+
+                return false;
+            });
+
+        (NodeHealthTracker<int, int, int> created, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            failureThreshold: 1,
+            refreshPingTimeout: TimeSpan.FromSeconds(2),
+            sender: sender);
+        tracker = created;
+        routing.ScriptedVerdicts = new Queue<BucketAddResult>(
+            [BucketAddResult.Full, BucketAddResult.Refreshed, BucketAddResult.Full]);
+
+        // The bucket reports the stale node as its refresh candidate: the first refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await firstPingStarted.Task.WaitAsync(token);
+
+        // Fresh liveness from the stale node disarms the first registration's in-flight marker and clears its failures.
+        tracker.OnIncomingMessageFrom(Stale);
+
+        // The bucket reports the stale node again: a second refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await secondPingStarted.Task.WaitAsync(token);
+
+        // One real concurrent request failure, so the superseded ping's stale fault would be the one reaching threshold.
+        tracker.OnRequestFailed(Stale);
+
+        // The superseded refresh's ping times out. It must not charge the failure to the revalidated identity,
+        // strip the newer registration's marker, or evict the node the newer refresh is still validating.
+        firstPingRelease.SetResult();
+        bool evictedBySupersededRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            lock (routing.RemoveCalls)
+            {
+                if (routing.RemoveCalls.Count > 0) evictedBySupersededRefresh = true;
+            }
+
+            if (evictedBySupersededRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (evictedBySupersededRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("A superseded refresh's timed-out ping charged a failure that evicted a node a newer registration was still validating.");
+        }
+
+        // The newer registration survived: its own completion evicts exactly once.
+        secondPingRelease.SetResult();
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        tracker.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldEvict_WhenOwnedPingTimesOutAtThreshold(CancellationToken token)
+    {
+        TaskCompletionSource pingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AdapterFaithfulSender sender = new(
+            ping: (_, _) => Task.FromResult(false),
+            pingForRefresh: async (_, _) =>
+            {
+                await pingRelease.Task;
+                return false;
+            });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            failureThreshold: 1,
+            sender: sender);
+
+        // One earlier real failure, so the owned ping's timeout is the one that reaches the threshold.
+        tracker.OnRequestFailed(Stale);
+        tracker.OnIncomingMessageFrom(Remote);
+
+        pingRelease.SetResult();
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        tracker.Dispose();
+
+        Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldNotStripNewerMarker_WhenSupersededRefreshIsCancelled(CancellationToken token)
+    {
+        TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstPingCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int pingCount = 0;
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            if (Interlocked.Increment(ref pingCount) == 1)
+            {
+                CancellationToken pingToken = call.Arg<CancellationToken>();
+                firstPingStarted.SetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, pingToken);
+                    return true;
+                }
+                catch (OperationCanceledException)
+                {
+                    firstPingCancelled.SetResult();
+                    throw;
+                }
+            }
+
+            secondPingStarted.SetResult();
+            await secondPingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            refreshPingTimeout: TimeSpan.FromSeconds(2),
+            sender: sender);
+        routing.ScriptedVerdicts = new Queue<BucketAddResult>(
+            [BucketAddResult.Full, BucketAddResult.Refreshed, BucketAddResult.Full]);
+
+        // The first refresh registers; its ping observes the cancellation token.
+        tracker.OnIncomingMessageFrom(Remote);
+        await firstPingStarted.Task.WaitAsync(token);
+
+        // Fresh liveness from the stale node disarms the first registration's marker.
+        tracker.OnIncomingMessageFrom(Stale);
+
+        // The bucket reports the stale node again: a newer refresh registers; its ping ignores the token.
+        tracker.OnIncomingMessageFrom(Remote);
+        await secondPingStarted.Task.WaitAsync(token);
+
+        // Disposal cancels: the superseded refresh unwinds through its cancellation path, which must leave
+        // the newer registration's marker in place.
+        Task disposeTask = Task.Run(tracker.Dispose, token);
+        await firstPingCancelled.Task.WaitAsync(token);
+
+        // The newer refresh must remain tracked and awaited by disposal.
+        bool disposalSkippedTheNewerRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            if (disposeTask.IsCompleted) disposalSkippedTheNewerRefresh = true;
+            if (disposalSkippedTheNewerRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (disposalSkippedTheNewerRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("Disposal did not wait for the newer refresh after the superseded refresh was cancelled.");
+        }
+
+        // The newer registration still owns its marker, so its failed validation must evict exactly once.
+        // A superseded refresh that removed the marker by hash on its cancellation path would leave this at zero.
+        secondPingRelease.SetResult();
+        await disposeTask.WaitAsync(token);
+
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
+    }
+
+    private sealed class AdapterFaithfulSender(
+        Func<int, CancellationToken, Task<bool>> ping,
+        Func<int, CancellationToken, Task<bool>> pingForRefresh) : IKademliaMessageSender<int, int>
+    {
+        public Task<bool> Ping(int receiver, CancellationToken token) => ping(receiver, token);
+
+        public Task<bool> PingForRefresh(int receiver, CancellationToken token) => pingForRefresh(receiver, token);
+
+        public Task<int[]?> FindNeighbours(int receiver, int target, CancellationToken token) =>
+            Task.FromResult<int[]?>(null);
+    }
+
     private static async Task AssertEventuallyAsync(Func<bool> condition, CancellationToken token)
     {
         for (int i = 0; i < 50; i++)
@@ -161,17 +786,48 @@ public class NodeHealthTrackerTests
     {
         public int? ToRefresh { get; init; }
 
+        public HashSet<int> RejectedHashes { get; } = [];
+
         public List<(int Hash, int Node)> AddCalls { get; } = [];
 
         public List<int> RemoveCalls { get; } = [];
 
+        /// <summary>Serves these verdicts in order, before the default first-add logic applies.</summary>
+        public Queue<BucketAddResult>? ScriptedVerdicts { get; set; }
+
+        /// <summary>Parks <see cref="TryAddOrRefresh"/> after the add is recorded but before the verdict returns,
+        /// mimicking a message thread sitting between the table add and the liveness disarm.</summary>
+        public int? ParkHash { get; set; }
+
+        public TaskCompletionSource? Parked { get; set; }
+
+        public TaskCompletionSource? ParkRelease { get; set; }
+
         public BucketAddResult TryAddOrRefresh(in int hash, int item, out int toRefresh)
         {
+            if (RejectedHashes.Contains(hash))
+            {
+                toRefresh = default;
+                return BucketAddResult.Rejected;
+            }
+
             bool isFirstAdd;
             lock (AddCalls)
             {
                 AddCalls.Add((hash, item));
                 isFirstAdd = AddCalls.Count == 1;
+            }
+
+            if (hash == ParkHash)
+            {
+                Parked!.SetResult();
+                ParkRelease!.Task.Wait();
+            }
+
+            if (ScriptedVerdicts is not null && ScriptedVerdicts.TryDequeue(out BucketAddResult scripted))
+            {
+                toRefresh = scripted == BucketAddResult.Full ? ToRefresh.GetValueOrDefault() : default;
+                return scripted;
             }
 
             if (isFirstAdd && ToRefresh is not null)

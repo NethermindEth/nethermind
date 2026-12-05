@@ -5,12 +5,16 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Logging;
 using Nethermind.Kademlia;
 using Nethermind.Network.Discovery.Discv4.Kademlia;
@@ -62,12 +66,13 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             _discoveryDb.Dispose();
         }
 
-        private DiscoveryPersistenceManager CreateManager(INetworkStorage storage) => new(
+        private DiscoveryPersistenceManager CreateManager(INetworkStorage storage, IPAddress? localIp = null) => new(
             storage,
             _nodeStatsManager,
             _discv4Adapter,
             _kademlia,
             _discoveryConfig,
+            new NetworkListenerState(IPAddress.IPv6Any, localIp ?? IPAddress.IPv6Any, LimboLogs.Instance),
             _logManager);
 
         private static Task PingReceived(IKademliaAdapter adapter, NetworkNode node, int times = 1) =>
@@ -260,14 +265,221 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             }
         }
 
-        private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken)
+        [TestCase("9.9.9.9", 30305, false)]
+        [TestCase("192.168.1.1", 30304, true)]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Persist_Enr_Only_When_It_Advertises_The_Admitted_Endpoint(
+            string recordIp,
+            int recordDiscoveryPort,
+            bool expectEnrForm,
+            CancellationToken cancellationToken)
+        {
+            // A cross-version ENR merge can leave a node's shared ENR state advertising an endpoint the table
+            // refused; persistence must restore the endpoint the table admitted, not the one the record advertises.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "192.168.1.1", 30303, 30304);
+            NodeRecord record = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse(recordIp), udpPort: recordDiscoveryPort);
+            node.SetVerifiedEnr(record);
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            NetworkNode persistedNode = persistedNodes[0];
+            if (expectEnrForm)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(persistedNode.IsEnr, Is.True);
+                    Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                    Assert.That(persistedNode.Enr!.ToString(), Is.EqualTo(record.ToString()));
+                }
+            }
+            else
+            {
+                AssertPersistedEnodeForm(persistedNode, "192.168.1.1", 30303, 30304);
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Persist_Admitted_Endpoint_When_Enr_Has_No_Discovery_Endpoint(
+            CancellationToken cancellationToken)
+        {
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "192.168.1.1", 30303, 30304);
+            node.SetVerifiedEnr(TestEnrBuilder.BuildSignedWithoutEndpoint(TestItem.PrivateKeyA));
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            AssertPersistedEnodeForm(persistedNodes[0], "192.168.1.1", 30303, 30304);
+        }
+
+        private static NodeRecord BuildDualStackRecord(IPAddress ipv6, int udp6Port, IPAddress ipv4, int udp4Port) =>
+            TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA,
+                ipv6,
+                tcpPort: 30303,
+                udpPort: udp6Port,
+                useUdp6: true,
+                configureExtras: (NodeRecord record) =>
+                {
+                    record.SetEntry(new IpEntry(ipv4));
+                    record.SetEntry(new UdpEntry(udp4Port));
+                });
+
+        [TestCase("2001:db8::1", 30304, false, TestName = "RestoreSelectsIpv4First_SeatedAtIpv6_PersistsEnodeForm")]
+        [TestCase("192.168.1.1", 30305, true, TestName = "RestoreSelectsIpv4First_SeatedAtIpv4_PersistsEnrForm")]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_MirrorsRestoreFamilyOrder_WhenRecordAdvertisesBothFamilies(
+            string seatedHost,
+            int seatedDiscoveryPort,
+            bool expectEnrForm,
+            CancellationToken cancellationToken)
+        {
+            // A dual-stack listener restores the first extractable family (IPv4 before IPv6), so the
+            // guard must persist the ENR form only when that first choice is the seated endpoint.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, seatedHost, 30303, seatedDiscoveryPort);
+            NodeRecord record = BuildDualStackRecord(
+                IPAddress.Parse("2001:db8::1"), 30304, IPAddress.Parse("192.168.1.1"), 30305);
+            node.SetVerifiedEnr(record);
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, IPAddress.IPv6Any);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            NetworkNode persistedNode = persistedNodes[0];
+            if (expectEnrForm)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(persistedNode.IsEnr, Is.True);
+                    Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                    Assert.That(persistedNode.Enr!.ToString(), Is.EqualTo(record.ToString()));
+                }
+            }
+            else
+            {
+                AssertPersistedEnodeForm(persistedNode, seatedHost, 30303, seatedDiscoveryPort);
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_PersistsEnrForm_WhenOnlyAdvertisedFamilyMatchesSeatedEndpoint(
+            CancellationToken cancellationToken)
+        {
+            // A v6-only record leaves the restore selector nothing to extract for IPv4, so it falls
+            // through to IPv6 and chooses the seated endpoint.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "2001:db8::1", 30303, 30304);
+            NodeRecord record = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("2001:db8::1"), tcpPort: 30303, udpPort: 30304);
+            node.SetVerifiedEnr(record);
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, IPAddress.IPv6Any);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNodes[0].IsEnr, Is.True);
+                Assert.That(persistedNodes[0].NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                Assert.That(persistedNodes[0].Enr!.ToString(), Is.EqualTo(record.ToString()));
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Persist_Enode_Form_When_Node_Has_No_Discovery_Endpoint(
+            CancellationToken cancellationToken)
+        {
+            // A node built from a TCP-only ENR has no seated discovery endpoint, so its TCP endpoint is only a
+            // stand-in; a record advertising that stand-in must not make persistence claim a discovery endpoint
+            // was ever admitted.
+            NodeRecord tcpOnlyRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("192.168.1.1"), tcpPort: 30303, udpPort: null);
+            Node node = new(new NetworkNode(tcpOnlyRecord.ToString()));
+            node.SetVerifiedEnr(TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("192.168.1.1"), udpPort: 30303, enrSequence: 2));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.Enr, Is.Not.Null);
+                Assert.That(node.HasDiscoveryEndpoint, Is.False);
+            }
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            AssertPersistedEnodeForm(persistedNodes[0], "192.168.1.1", 30303, 30303);
+        }
+
+        private static void AssertPersistedEnodeForm(PublicKey expectedId, NetworkNode persistedNode, string host, int port, int discoveryPort)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNode.IsEnr, Is.False);
+                Assert.That(persistedNode.NodeId, Is.EqualTo(expectedId));
+                Assert.That(persistedNode.Host, Is.EqualTo(host));
+                Assert.That(persistedNode.Port, Is.EqualTo(port));
+                Assert.That(persistedNode.DiscoveryPort, Is.EqualTo(discoveryPort));
+            }
+        }
+
+        private static void AssertPersistedEnodeForm(NetworkNode persistedNode, string host, int port, int discoveryPort) =>
+            AssertPersistedEnodeForm(TestItem.PublicKeyA, persistedNode, host, port, discoveryPort);
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Contain_CorruptRecord_Without_Aborting_Batch(
+            CancellationToken cancellationToken)
+        {
+            // Every production writer of node.Enr validates the identity key before storing, so a non-curve
+            // secp256k1 entry is unreachable in production. The endpoint-only guard matches the endpoint without
+            // decompressing the key, but NetworkNode construction still decompress-gates it, so the corrupt row
+            // is skipped with a log while per-node containment lets the batch commit the healthy row instead of
+            // aborting the whole tick.
+            Node corruptNode = new(TestItem.PrivateKeyA.PublicKey, "192.168.1.1", 30303, 30304);
+            NodeRecord corruptRecord = BuildCorruptKeyRecord();
+            corruptNode.SetVerifiedEnr(corruptRecord);
+            Node healthyNode = new(TestItem.PublicKeyB, "192.168.1.2", 30303);
+
+            NetworkNode[] persistedNodes = await RunPersistenceCommit(
+                [corruptNode, healthyNode], cancellationToken);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNodes, Has.Length.EqualTo(1));
+                AssertPersistedEnodeForm(TestItem.PublicKeyB, persistedNodes[0], "192.168.1.2", 30303, 30303);
+            }
+
+            // Key validation stays in the Node-building path used by the restore, and the string round-trip
+            // gates before that: the signature binds the replaced key, so re-parsing rejects the record.
+            Assert.Throws<CryptographicException>(
+                () => Node.TryFromDiscoveryEnr(corruptRecord, AddressFamily.InterNetwork, out _));
+            Assert.Throws<RlpReaderException>(() => _ = new NetworkNode(corruptRecord.ToString()));
+        }
+
+        private static NodeRecord BuildCorruptKeyRecord()
+        {
+            byte[] garbageKey = new byte[CompressedPublicKey.LengthInBytes];
+            garbageKey[0] = 0x05;
+            garbageKey[32] = 0xff;
+            NodeRecord record = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("192.168.1.1"), udpPort: 30304);
+            record.SetEntry(new SecP256k1Entry(new CompressedPublicKey(garbageKey)));
+            new NodeRecordSigner(new EthereumEcdsa(0), TestItem.PrivateKeyA).Sign(record);
+            return record;
+        }
+
+        private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken, IPAddress? localIp = null) =>
+            await RunPersistenceCommit([node], cancellationToken, localIp);
+
+        private async Task<NetworkNode[]> RunPersistenceCommit(Node[] nodes, CancellationToken cancellationToken, IPAddress? localIp = null)
         {
             TaskCompletionSource commitSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
             INetworkStorage storage = new SignallingNetworkStorage(_networkStorage, commitSource);
             using CancellationTokenSource cts = new();
-            DiscoveryPersistenceManager persistenceManager = CreateManager(storage);
+            DiscoveryPersistenceManager persistenceManager = CreateManager(storage, localIp);
 
-            _kademlia.IterateNodes().Returns([node]);
+            _kademlia.IterateNodes().Returns(nodes);
 
             Task persistenceTask = persistenceManager.RunDiscoveryPersistenceCommit(cts.Token);
             await commitSource.Task.WaitAsync(cancellationToken);

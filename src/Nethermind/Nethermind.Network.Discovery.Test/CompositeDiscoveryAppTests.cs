@@ -63,6 +63,7 @@ public class CompositeDiscoveryAppTests
                 LimboLogs.Instance,
                 listenerState,
                 [discoveryApp],
+                CompositeDiscoveryApp.NoBudgetApp,
                 channelFactory);
 
             Assert.That(async () => await app.StartAsync(),
@@ -97,6 +98,7 @@ public class CompositeDiscoveryAppTests
             LimboLogs.Instance,
             listenerState,
             [discoveryApp],
+            CompositeDiscoveryApp.NoBudgetApp,
             channelFactory);
 
         try
@@ -132,6 +134,7 @@ public class CompositeDiscoveryAppTests
             LimboLogs.Instance,
             listenerState,
             [first, second],
+            CompositeDiscoveryApp.NoBudgetApp,
             channelFactory);
         byte[] data = [1, 2, 3];
 
@@ -153,6 +156,46 @@ public class CompositeDiscoveryAppTests
         {
             await app.StopAsync();
         }
+    }
+
+    [Test]
+    public void AddNodeToDiscovery_reports_the_discv4_verdict_when_both_versions_run()
+    {
+        VerdictDiscoveryApp discv4 = new(_ => false);
+        VerdictDiscoveryApp discv5 = new(_ => true);
+        CompositeDiscoveryApp app = new(
+            new NetworkConfig(),
+            new DiscoveryConfig(),
+            LimboLogs.Instance,
+            new NetworkListenerState(IPAddress.Any, IPAddress.IPv6Any, LimboLogs.Instance),
+            [discv4, discv5],
+            budgetAppIndex: 0);
+
+        bool admitted = app.AddNodeToDiscovery(new Node(TestItem.PublicKeyA, TestItem.IPEndPointA));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(admitted, Is.False);
+            Assert.That(discv4.AddNodeToDiscoveryCalls, Is.EqualTo(1));
+            Assert.That(discv5.AddNodeToDiscoveryCalls, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void AddNodeToDiscovery_reports_any_admission_without_discv4()
+    {
+        VerdictDiscoveryApp discv5 = new(_ => true);
+        CompositeDiscoveryApp app = new(
+            new NetworkConfig(),
+            new DiscoveryConfig(),
+            LimboLogs.Instance,
+            new NetworkListenerState(IPAddress.Any, IPAddress.IPv6Any, LimboLogs.Instance),
+            [discv5],
+            CompositeDiscoveryApp.NoBudgetApp);
+
+        bool admitted = app.AddNodeToDiscovery(new Node(TestItem.PublicKeyA, TestItem.IPEndPointA));
+
+        Assert.That(admitted, Is.True);
     }
 
     [TestCase("0.0.0.0", "2001:db8::1", "192.0.2.1", 30304)]
@@ -811,4 +854,29 @@ public class CompositeDiscoveryAppTests
             return Task.CompletedTask;
         }
     }
+}
+
+/// <summary>
+/// A protocol app with a configurable <see cref="IDiscoveryApp.AddNodeToDiscovery"/> verdict that counts its calls.
+/// </summary>
+internal sealed class VerdictDiscoveryApp(Func<Node, bool> admits) : KademliaDiscoveryApp(
+    "verdict discovery",
+    new NetworkConfig { ExternalIp = "127.0.0.1" },
+    new FixedIpResolver(new NetworkConfig { ExternalIp = "127.0.0.1" }),
+    new ProcessExitSource(CancellationToken.None),
+    LimboLogs.Instance.GetClassLogger<VerdictDiscoveryApp>())
+{
+    public int AddNodeToDiscoveryCalls { get; private set; }
+
+    public override bool AddNodeToDiscovery(Node node)
+    {
+        AddNodeToDiscoveryCalls++;
+        return admits(node);
+    }
+
+    internal override void InitializeChannel(IDatagramSocket socket, Action<PooledUdpReceiveResult> forward) { }
+
+    internal override void Receive(PooledUdpReceiveResult datagram) => datagram.Dispose();
+
+    protected override Task RunDiscoveryAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

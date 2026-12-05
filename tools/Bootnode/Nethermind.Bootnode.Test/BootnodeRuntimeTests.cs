@@ -84,9 +84,7 @@ public class BootnodeRuntimeTests
 
         public Task StopAsync() => Task.CompletedTask;
 
-        public void AddNodeToDiscovery(Node node)
-        {
-        }
+        public bool AddNodeToDiscovery(Node node) => false;
 
         public IAsyncEnumerable<Node> DiscoverNodes(CancellationToken cancellationToken) => AsyncEnumerable.Empty<Node>();
 

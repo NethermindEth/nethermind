@@ -32,22 +32,30 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
     private readonly ILogger _logger = loggerFactory.CreateLogger<NodeHealthTracker<TKey, TNode, TKadKey>>();
 
-    private readonly ConcurrentDictionary<TKadKey, bool> _isRefreshing = new();
-    private readonly ConcurrentDictionary<TKadKey, Task> _refreshTasks = new();
+    private readonly ConcurrentDictionary<TKadKey, long> _isRefreshing = new();
+    private readonly ConcurrentDictionary<TKadKey, RefreshRegistration> _refreshTasks = new();
     private readonly PeerFailureCache _peerFailures = new(1024);
     private readonly TKadKey _currentNodeIdAsHash = nodeHashProvider.GetHash(config.CurrentNodeId);
     private readonly TimeSpan _refreshPingTimeout = config.RefreshPingTimeout;
     private readonly TimeSpan _refreshPingDelay = config.RefreshPingDelay;
     private readonly CancellationTokenSource _refreshCancellation = new();
 
+    // Serializes the table add with its liveness recording, and both with the refresh task's remove decision,
+    // so a timed-out refresh cannot evict an entry that a concurrent message just revalidated. The remove decision
+    // also checks registration ownership, so a superseded refresh cannot consume a newer registration's marker.
+    // Tree mutations remain under the routing-table lock; this gate only orders the tracker-side steps around them.
+    private readonly Lock _stateGate = new();
+
     private int _disposed;
+    private long _refreshRegistration;
 
     private bool SameAsSelf(TNode node) => EqualityComparer<TKadKey>.Default.Equals(nodeHashProvider.GetHash(node), _currentNodeIdAsHash);
 
     private void TryRefresh(TNode toRefresh)
     {
         TKadKey nodeHash = nodeHashProvider.GetHash(toRefresh);
-        if (_isRefreshing.TryAdd(nodeHash, true))
+        long token = Interlocked.Increment(ref _refreshRegistration);
+        if (_isRefreshing.TryAdd(nodeHash, token))
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
@@ -55,51 +63,64 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 return;
             }
 
-            _refreshTasks[nodeHash] = RefreshAsync(toRefresh, nodeHash, _refreshCancellation.Token);
+            _refreshTasks[nodeHash] = new RefreshRegistration(token, RefreshAsync(toRefresh, nodeHash, token, _refreshCancellation.Token));
         }
     }
 
-    private async Task RefreshAsync(TNode toRefresh, TKadKey nodeHash, CancellationToken token)
+    private async Task RefreshAsync(TNode toRefresh, TKadKey nodeHash, long token, CancellationToken cancellation)
     {
         try
         {
             // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
-            await Task.Delay(_refreshPingDelay, token);
-            if (!_isRefreshing.ContainsKey(nodeHash))
+            await Task.Delay(_refreshPingDelay, cancellation);
+            if (!_isRefreshing.TryGetValue(nodeHash, out long current) || current != token)
             {
                 return;
             }
 
             try
             {
-                if (await kademliaMessageSender.Ping(toRefresh, token))
+                if (await kademliaMessageSender.PingForRefresh(toRefresh, cancellation))
                 {
-                    OnIncomingMessageFrom(toRefresh);
+                    OnRefreshPingSucceeded(toRefresh, token);
+                }
+                else
+                {
+                    OnRefreshPingFailed(toRefresh, token);
                 }
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
-                _isRefreshing.TryRemove(nodeHash, out _);
+                _isRefreshing.TryRemove(new(nodeHash, token));
                 return;
             }
             catch (Exception e)
             {
-                OnRequestFailed(toRefresh);
+                OnRefreshPingFailed(toRefresh, token);
                 if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
             }
 
-            if (_isRefreshing.TryRemove(nodeHash, out _))
+            lock (_stateGate)
             {
-                routingTable.Remove(nodeHash);
+                // Conditional on the token: the same hash may have been re-armed by a newer registration,
+                // whose marker this task must not consume.
+                if (_isRefreshing.TryRemove(new(nodeHash, token)))
+                {
+                    routingTable.Remove(nodeHash);
+                }
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            _isRefreshing.TryRemove(nodeHash, out _);
+            _isRefreshing.TryRemove(new(nodeHash, token));
         }
         finally
         {
-            _refreshTasks.TryRemove(nodeHash, out _);
+            // Untrack only our own registration; a newer one may have replaced the entry in the meantime.
+            if (_refreshTasks.TryGetValue(nodeHash, out RefreshRegistration? registration) && registration.Token == token)
+            {
+                _refreshTasks.TryRemove(new(nodeHash, registration));
+            }
         }
     }
 
@@ -107,11 +128,26 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     /// Call when an incoming message from a node is received. This is used by other algorithm for health checks.
     /// </summary>
     /// <param name="node"></param>
-    public void OnIncomingMessageFrom(TNode node)
+    /// <returns>The routing-table verdict for <paramref name="node"/>.</returns>
+    public BucketAddResult OnIncomingMessageFrom(TNode node)
     {
-        _isRefreshing.TryRemove(nodeHashProvider.GetHash(node), out _);
+        lock (_stateGate)
+        {
+            return OnIncomingMessageFromUnderGate(node);
+        }
+    }
 
-        BucketAddResult addResult = routingTable.TryAddOrRefresh(nodeHashProvider.GetHash(node), node, out TNode? toRefresh);
+    /// <summary>
+    /// Records liveness for <paramref name="node"/>; evicts nothing itself. Must be called under
+    /// <see cref="_stateGate"/> so the table add with its liveness recording stays atomic with the
+    /// refresh task's remove decision.
+    /// </summary>
+    /// <param name="node">The node a message was received from.</param>
+    /// <returns>The routing-table verdict for <paramref name="node"/>.</returns>
+    private BucketAddResult OnIncomingMessageFromUnderGate(TNode node)
+    {
+        TKadKey nodeHash = nodeHashProvider.GetHash(node);
+        BucketAddResult addResult = routingTable.TryAddOrRefresh(nodeHash, node, out TNode? toRefresh);
         if (addResult == BucketAddResult.Full && toRefresh is not null)
         {
             if (SameAsSelf(toRefresh))
@@ -124,7 +160,17 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 TryRefresh(toRefresh);
             }
         }
-        _peerFailures.Delete(nodeHashProvider.GetHash(node));
+
+        if (addResult != BucketAddResult.Rejected)
+        {
+            // A rejected endpoint leaves the retained entry untouched, so it proves nothing about
+            // that entry's liveness. Keep any pending refresh and the failure count so the retained
+            // endpoint can still be evicted.
+            _isRefreshing.TryRemove(nodeHash, out _);
+            _peerFailures.Delete(nodeHash);
+        }
+
+        return addResult;
     }
 
     /// <summary>
@@ -134,20 +180,65 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     public void OnRequestFailed(TNode node)
     {
         TKadKey hash = nodeHashProvider.GetHash(node);
-        if (!_peerFailures.TryGet(hash, out int currentFailure))
+        lock (_stateGate)
         {
-            _peerFailures.Set(hash, 1);
-            return;
+            RecordFailureUnderGate(hash);
         }
+    }
 
-        if (currentFailure >= config.NodeRequestFailureThreshold)
+    /// <summary>
+    /// Records a successful refresh ping only when this task still owns the refresh marker: the pong's
+    /// liveness was already recorded when the pong arrived, so a superseded success must not replay it
+    /// and disarm a newer registration's marker.
+    /// </summary>
+    /// <param name="node">The node the ping was sent to.</param>
+    /// <param name="token">The registration token this refresh task owns.</param>
+    private void OnRefreshPingSucceeded(TNode node, long token)
+    {
+        TKadKey nodeHash = nodeHashProvider.GetHash(node);
+        lock (_stateGate)
         {
+            if (_isRefreshing.TryGetValue(nodeHash, out long current) && current == token)
+            {
+                OnIncomingMessageFromUnderGate(node);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Charges a failed refresh ping only when this task still owns the refresh marker: a faulting ping
+    /// that has been superseded proves nothing about the current registration's node, so it must neither
+    /// charge a failure nor disturb the newer registration's marker.
+    /// </summary>
+    /// <param name="node">The node the ping was sent to.</param>
+    /// <param name="token">The registration token this refresh task owns.</param>
+    private void OnRefreshPingFailed(TNode node, long token)
+    {
+        TKadKey nodeHash = nodeHashProvider.GetHash(node);
+        lock (_stateGate)
+        {
+            if (_isRefreshing.TryGetValue(nodeHash, out long current) && current == token)
+            {
+                RecordFailureUnderGate(nodeHash);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records one request failure for <paramref name="hash"/>; evicts the entry when the failure threshold
+    /// is reached. Must be called under <see cref="_stateGate"/> so the failure attribution is atomic with
+    /// the liveness disarm and refresh re-registration that run under the same gate.
+    /// </summary>
+    /// <param name="hash">The hash of the node the request to failed.</param>
+    private void RecordFailureUnderGate(TKadKey hash)
+    {
+        if (_peerFailures.RecordFailure(hash, config.NodeRequestFailureThreshold))
+        {
+            // The eviction ends the current entry: disarm any pending refresh so a stale
+            // ping timeout cannot later remove a re-admitted entry.
+            _isRefreshing.TryRemove(hash, out _);
             routingTable.Remove(hash);
-            _peerFailures.Delete(hash);
-            return;
         }
-
-        _peerFailures.Set(hash, currentFailure + 1);
     }
 
     public void Dispose()
@@ -216,14 +307,14 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         _refreshCancellation.Cancel();
         Task[] refreshTasks = new Task[_refreshTasks.Count];
         int refreshTaskCount = 0;
-        foreach ((_, Task refreshTask) in _refreshTasks)
+        foreach ((_, RefreshRegistration registration) in _refreshTasks)
         {
             if (refreshTaskCount == refreshTasks.Length)
             {
                 Array.Resize(ref refreshTasks, refreshTaskCount + 1);
             }
 
-            refreshTasks[refreshTaskCount++] = refreshTask;
+            refreshTasks[refreshTaskCount++] = registration.Task;
         }
 
         if (refreshTaskCount == 0)
@@ -253,47 +344,51 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         return true;
     }
 
+    /// <summary>
+    /// A refresh registration minted by <see cref="TryRefresh"/>; ties the tracked task to the in-flight marker entry,
+    /// so a task's completion cleanup only removes the entries that the task itself owns.
+    /// </summary>
+    private sealed record RefreshRegistration(long Token, Task Task);
+
     private sealed class PeerFailureCache(int capacity)
     {
         private readonly Lock _lock = new();
         private readonly Dictionary<TKadKey, (int FailureCount, LinkedListNode<TKadKey> OrderNode)> _values = [with(capacity)];
         private readonly LinkedList<TKadKey> _order = [];
 
-        public bool TryGet(TKadKey hash, out int failureCount)
-        {
-            lock (_lock)
-            {
-                if (!_values.TryGetValue(hash, out (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry))
-                {
-                    failureCount = 0;
-                    return false;
-                }
-
-                _order.Remove(entry.OrderNode);
-                _order.AddLast(entry.OrderNode);
-                failureCount = entry.FailureCount;
-                return true;
-            }
-        }
-
-        public void Set(TKadKey hash, int failureCount)
+        /// <summary>
+        /// Records one failed request in a single lock acquisition: a miss starts the failure count at one,
+        /// a hit below <paramref name="failureThreshold"/> increments it, and a hit at or above the threshold
+        /// removes the entry instead.
+        /// </summary>
+        /// <returns>Whether the entry was removed for having reached the threshold, so the caller must evict it.</returns>
+        public bool RecordFailure(TKadKey hash, int failureThreshold)
         {
             lock (_lock)
             {
                 ref (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry =
                     ref CollectionsMarshal.GetValueRefOrAddDefault(_values, hash, out bool exists);
-                if (exists)
+                if (!exists)
                 {
-                    LinkedListNode<TKadKey> existingOrderNode = entry.OrderNode;
-                    _order.Remove(existingOrderNode);
-                    _order.AddLast(existingOrderNode);
-                    entry = (failureCount, existingOrderNode);
-                    return;
+                    LinkedListNode<TKadKey> orderNode = _order.AddLast(hash);
+                    entry = (1, orderNode);
+                    Trim();
+                    return false;
                 }
 
-                LinkedListNode<TKadKey> orderNode = _order.AddLast(hash);
-                entry = (failureCount, orderNode);
-                Trim();
+                if (entry.FailureCount >= failureThreshold)
+                {
+                    LinkedListNode<TKadKey> orderNode = entry.OrderNode;
+                    _values.Remove(hash);
+                    _order.Remove(orderNode);
+                    return true;
+                }
+
+                LinkedListNode<TKadKey> existingOrderNode = entry.OrderNode;
+                _order.Remove(existingOrderNode);
+                _order.AddLast(existingOrderNode);
+                entry = (entry.FailureCount + 1, existingOrderNode);
+                return false;
             }
         }
 
