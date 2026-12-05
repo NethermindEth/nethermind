@@ -12,10 +12,8 @@ using Nethermind.Logging;
 
 namespace Nethermind.Eez.Sequencer;
 
-/// <summary>Produces the sequencer's blocks and commits them as the head.</summary>
 public interface ISequencedBlocks
 {
-    /// <summary>A block of pool transactions on <paramref name="parent"/>.</summary>
     /// <exception cref="EezSequencerException">The node cannot produce a block on <paramref name="parent"/>.</exception>
     Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token);
 

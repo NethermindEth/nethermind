@@ -36,12 +36,10 @@ public interface IEezL1Api
     Task<byte[]?> Call(Address to, byte[] data, Hash256 block, CancellationToken token);
 }
 
-/// <summary>The L1 reads that find the batches a contract posted: a block's call trace, from a node that serves the debug namespace.</summary>
 public interface IEezL1TraceApi
 {
     Task<EezL1Block?> GetBlockByHash(Hash256 blockHash, CancellationToken token);
 
-    /// <returns>The <c>callTracer</c> trace of every transaction of the block, with each frame's logs, or the node's error.</returns>
     Task<RpcAnswer<EezL1TransactionTrace[]>> TraceBlockByHash(Hash256 blockHash, CancellationToken token);
 }
 
@@ -89,10 +87,8 @@ public readonly struct EezL1Block
     /// <summary>The block's prevRandao, which seeds the L2 blocks a RollupX batch it settles live goes on to.</summary>
     public Hash256? MixHash { get; init; }
 
-    /// <summary>The hashes of the block's transactions.</summary>
     public Hash256[]? Transactions { get; init; }
 
-    /// <exception cref="L1SourceIncompleteException">The node did not report the block's prevRandao.</exception>
     public L1Anchor ToAnchor() =>
         new(Number, Hash, Timestamp, MixHash ?? throw new L1SourceIncompleteException(Number, $"L1 does not report the prevRandao of block {Number}."));
 }
@@ -119,7 +115,6 @@ public readonly struct EezL1Transaction
     public Hash256[]? BlobVersionedHashes { get; init; }
 }
 
-/// <summary>One transaction of a <c>debug_traceBlockByHash</c> answer: its call tree, or why it failed to trace.</summary>
 public readonly struct EezL1TransactionTrace
 {
     public Hash256? TxHash { get; init; }

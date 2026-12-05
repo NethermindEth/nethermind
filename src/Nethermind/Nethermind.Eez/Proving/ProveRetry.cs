@@ -48,27 +48,16 @@ public sealed class ProveRetry(RollupTiming timing, ITimestamper clock)
             }
 
             TimeSpan backoff = Backoff(attempt, Random.Shared.Next());
-            if (clock.UtcNowOffset + backoff >= deadline)
-            {
-                throw failure;
-            }
+            if (clock.UtcNowOffset + backoff >= deadline) throw failure;
 
             await Task.Delay(backoff, token);
-            if (clock.UtcNowOffset >= deadline)
-            {
-                throw failure;
-            }
+            if (clock.UtcNowOffset >= deadline) throw failure;
         }
     }
 
-    /// <summary>How long the attempts may take in all.</summary>
-    /// <exception cref="ProveException">A pinned batch is already past the last moment its proof could start.</exception>
     internal TimeSpan Budget(BundleTarget target, DateTimeOffset now)
     {
-        if (!target.IsPinned)
-        {
-            return TimeSpan.FromMilliseconds(timing.ProofTimeMs);
-        }
+        if (!target.IsPinned) return TimeSpan.FromMilliseconds(timing.ProofTimeMs);
 
         DateTimeOffset cutoff = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp)
             - TimeSpan.FromMilliseconds(timing.SubmissionSlackMs + (double)timing.ProofTimeMs);
@@ -80,10 +69,7 @@ public sealed class ProveRetry(RollupTiming timing, ITimestamper clock)
     /// <summary>How long to keep collecting proofs past the threshold: <paramref name="grace"/>, cut to what is left before a pinned batch must be submitted.</summary>
     internal TimeSpan Grace(BundleTarget target, TimeSpan grace)
     {
-        if (!target.IsPinned)
-        {
-            return grace;
-        }
+        if (!target.IsPinned) return grace;
 
         TimeSpan left = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(timing.SubmissionSlackMs) - clock.UtcNowOffset;
         return left <= TimeSpan.Zero ? TimeSpan.Zero : left < grace ? left : grace;

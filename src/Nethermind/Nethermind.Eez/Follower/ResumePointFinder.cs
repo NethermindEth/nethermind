@@ -38,29 +38,28 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
 
     private async Task<SettledRecord?> Find(ulong l1Head, bool deriveDescendantSeed, CancellationToken token)
     {
-        ulong to = l1Head;
-        while (to >= deployBlock)
+        foreach ((ulong from, ulong to) in RangesDown(l1Head, deployBlock, scanBlocks))
         {
-            ulong from = to - deployBlock + 1 > scanBlocks ? to - scanBlocks + 1 : deployBlock;
             List<EezL1Log> logs = await l1.GetAllLogs(registry, L1BatchScanner.L2ExecutionPerformedTopic, _rollupTopic, from, to, token);
-            if (await LastHeld(logs, deriveDescendantSeed, token) is { } record)
-            {
-                return record;
-            }
-
-            if (from == deployBlock)
-            {
-                break;
-            }
-
-            to = from - 1;
+            if (await LastHeld(logs, deriveDescendantSeed, token) is { } record) return record;
         }
 
         return null;
     }
 
-    /// <summary>The latest L1 block among <paramref name="logs"/> whose last settled step is a block of the local chain.</summary>
-    private async Task<SettledRecord?> LastHeld(List<EezL1Log> logs, bool deriveDescendantSeed, CancellationToken token)
+    internal static IEnumerable<(ulong From, ulong To)> RangesDown(ulong head, ulong deployBlock, ulong scanBlocks)
+    {
+        for (ulong to = head; to >= deployBlock;)
+        {
+            ulong from = to - deployBlock + 1 > scanBlocks ? to - scanBlocks + 1 : deployBlock;
+            yield return (from, to);
+            if (from == deployBlock) yield break;
+
+            to = from - 1;
+        }
+    }
+
+    internal static Dictionary<ulong, EezL1Log> LastPerBlock(List<EezL1Log> logs)
     {
         Dictionary<ulong, EezL1Log> lastPerBlock = [];
         foreach (EezL1Log log in logs)
@@ -73,6 +72,12 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
             }
         }
 
+        return lastPerBlock;
+    }
+
+    private async Task<SettledRecord?> LastHeld(List<EezL1Log> logs, bool deriveDescendantSeed, CancellationToken token)
+    {
+        Dictionary<ulong, EezL1Log> lastPerBlock = LastPerBlock(logs);
         List<ulong> blocks = [.. lastPerBlock.Keys];
         blocks.Sort();
         for (int i = blocks.Count - 1; i >= 0; i--)

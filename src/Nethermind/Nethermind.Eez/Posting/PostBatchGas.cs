@@ -42,7 +42,6 @@ public static class PostBatchGas
     /// <summary>The zero padding ABI encoding can add after the DA bytes.</summary>
     private const int AbiPadding = 32;
 
-    /// <summary>The larger of the standard and the EIP-7623 floor gas of <paramref name="batch"/> carrying one proof per proof system.</summary>
     public static ulong Needed(PostBatch batch, int proofSystems)
     {
         byte[][] standIns = new byte[proofSystems][];
@@ -80,10 +79,7 @@ public static class PostBatchGas
         Array.Fill(systems, new Address(Enumerable.Repeat((byte)0xff, Address.Size).ToArray()));
         ValueHash256 state = new(Enumerable.Repeat((byte)0xff, Hash256.Size).ToArray());
         ulong baseline = Needed(AnchorBatch.Build(rollupId, state, state, empty, systems), proofSystems);
-        if (baseline >= limit)
-        {
-            return 0;
-        }
+        if (baseline >= limit) return 0;
 
         ulong perBlock = (limit - baseline) / FloorGasPerByte / blocksPerSlot;
         return perBlock <= AbiPadding ? 0 : (int)Math.Min(perBlock - AbiPadding, int.MaxValue);

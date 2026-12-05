@@ -14,7 +14,6 @@ using Nethermind.Merge.Plugin.Data;
 
 namespace Nethermind.Eez.Follower;
 
-/// <summary>The engine calls the follower makes on its own node: insert a block, then move the heads.</summary>
 public interface IEezL2Engine
 {
     /// <exception cref="EezFollowerException">The node finds the block invalid.</exception>
@@ -94,10 +93,7 @@ public sealed class EezL2Engine : IEezL2Engine, IDisposable
 
     private void OnForkChoiceUpdated(object? sender, IBlockTree.ForkChoiceUpdateEventArgs e)
     {
-        if (Volatile.Read(ref _expected) is not { } expected || _foreignForkchoice is not null)
-        {
-            return;
-        }
+        if (Volatile.Read(ref _expected) is not { } expected || _foreignForkchoice is not null) return;
 
         Hash256? head = e.Head?.Hash;
         if (head == expected.Head && _blockTree.SafeHash == expected.Safe && _blockTree.FinalizedHash == expected.Finalized)

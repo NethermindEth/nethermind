@@ -36,10 +36,7 @@ public sealed class SequencerSettlement(
     public bool BeginSlot(FollowerHeads heads, ulong l1Followed)
     {
         ulong cursor = heads.Safe.Number;
-        if (cursor < _lastCursor)
-        {
-            ledger.RollBack(cursor);
-        }
+        if (cursor < _lastCursor) ledger.RollBack(cursor);
 
         _lastCursor = cursor;
         ledger.ConfirmThrough(cursor);
@@ -74,7 +71,6 @@ public sealed class SequencerSettlement(
         _ = Follow(signed, last.Number, last.Hash!, target, token);
     }
 
-    /// <summary>Submits the batch and records what became of it; the cursor has the final word.</summary>
     private async Task Follow(SignedPostBatch signed, ulong height, Hash256 settles, BundleTarget target, CancellationToken token)
     {
         try

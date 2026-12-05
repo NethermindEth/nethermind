@@ -14,14 +14,12 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Follower;
 
-/// <summary>Where the follower takes the unsafe head from, ahead of what L1 settled.</summary>
 public interface IUnsafeHeadSource
 {
     /// <summary>Moves the head to the latest blocks the source offers that build on <see cref="FollowerHeads.Safe"/>.</summary>
     Task Advance(FollowerHeads heads, CancellationToken token);
 }
 
-/// <summary>The unsafe block's relationship to current canonical L1 history.</summary>
 public enum UnsafeBlockPreparationResult
 {
     Ready,
@@ -62,9 +60,6 @@ public sealed class UnsafeHeadFollower(
     ILogManager logManager,
     IUnsafeBlockPreparation? preparation = null) : IUnsafeHeadSource
 {
-    /// <summary>
-    /// The most candidate ancestors inspected before requiring a new source snapshot.
-    /// </summary>
     public const int MaxDepth = 1024;
 
     internal const int MaxBlocksPerAdvance = 32;
@@ -124,10 +119,7 @@ public sealed class UnsafeHeadFollower(
             return;
         }
 
-        if (blocks.Count == 0)
-        {
-            return;
-        }
+        if (blocks.Count == 0) return;
 
         if (Mismatch(blocks) is { } mismatch)
         {
@@ -243,10 +235,7 @@ public sealed class UnsafeHeadFollower(
             }
 
             Block block = blockTree.FindBlock(next) ?? await Fetch(next, token);
-            if (block.Hash != next)
-            {
-                return null;
-            }
+            if (block.Hash != next) return null;
 
             blocks.Add(block);
             next = block.ParentHash!;
@@ -264,17 +253,13 @@ public sealed class UnsafeHeadFollower(
         return Rlp.Decode<Block>(rlp) ?? throw new L1SourceIncompleteException(0, $"The sequencer served no block for {hash}.");
     }
 
-    /// <summary>The first header derivation would not build, from the oldest block up.</summary>
     private string? Mismatch(List<Block> blocks)
     {
         BlockHeader parent = blockTree.FindHeader(blocks[^1].ParentHash!)!;
         for (int i = blocks.Count - 1; i >= 0; i--)
         {
             Block block = blocks[i];
-            if (headerRules.Mismatch(block, parent) is { } field)
-            {
-                return $"block {block.Number} has {field}";
-            }
+            if (headerRules.Mismatch(block, parent) is { } field) return $"block {block.Number} has {field}";
 
             parent = block.Header;
         }

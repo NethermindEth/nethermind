@@ -14,8 +14,6 @@ using Nethermind.Serialization.Json;
 
 namespace Nethermind.Eez.Follower;
 
-/// <summary>Reads L1 over JSON-RPC.</summary>
-/// <remarks>Does not own <paramref name="rpcClient"/>; the plugin manages its lifetime.</remarks>
 public sealed class EezL1Api(IJsonRpcClient rpcClient) : IEezL1Api, IEezL1TraceApi
 {
     public Task<ulong?> GetChainId(CancellationToken token) => rpcClient.Post<ulong?>("eth_chainId").WaitAsync(token);

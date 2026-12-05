@@ -18,8 +18,6 @@ namespace Nethermind.Eez.Proving;
 /// A window to prove over <c>ProveStream</c>: the anchor it executes on, each block's evidence, and the batch that settles
 /// them, without proofs. The spec that composes the window builds the stream; every attester sends it as it is.
 /// </summary>
-/// <param name="Anchor">The block the window executes on.</param>
-/// <param name="Evidence">One entry per block, oldest first.</param>
 /// <param name="Blobs">The blobs the batch carries and the L1 block it is posted in; <see langword="null"/> for a calldata batch.</param>
 public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock, PostBatch Batch, Begin Anchor, IReadOnlyList<BlockWitness> Evidence,
     BlobSettlement? Blobs = null)
@@ -49,7 +47,6 @@ public sealed record BlobSettlement(ShardBlobNetworkWrapper Sidecar, Hash256[] B
     public L1PostingTarget Target => new(Posting.TargetTimestamp, new Hash256(Posting.ParentHash.Span));
 }
 
-/// <summary>One attester the composer asks to sign a window.</summary>
 public interface IAttester
 {
     Address ProofSystem { get; }
@@ -57,13 +54,11 @@ public interface IAttester
     Address Signer { get; }
 
     /// <returns>The attester's signature over the window's public inputs hash, as it came back: 65 bytes are not guaranteed.</returns>
-    /// <exception cref="ProveException">The attester did not sign the window.</exception>
     Task<byte[]> Prove(ProveRequest request, CancellationToken token);
 }
 
 public sealed record ProvedBlock(ulong Number, Hash256 Hash, Hash256 ParentHash, byte[] Rlp, Witness Witness);
 
-/// <summary>A proof of one attester, for the proof system it signs for.</summary>
 public readonly record struct Attestation(Address ProofSystem, byte[] Proof);
 
 public enum ProveFailureKind
@@ -81,7 +76,6 @@ public enum ProveFailureKind
 /// <summary>The effect an attester refuses: an outbound user transaction of the settling block, or an inbound entry of the batch.</summary>
 public readonly record struct RefusedEffect(bool Outbound, uint Index, ValueHash256 Hash);
 
-/// <summary>An attester did not return a valid proof.</summary>
 public sealed class ProveException(ProveFailureKind kind, string message, RefusedEffect? refused = null) : Exception(message)
 {
     public ProveFailureKind Kind { get; } = kind;

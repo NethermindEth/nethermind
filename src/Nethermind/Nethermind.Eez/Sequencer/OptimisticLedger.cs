@@ -8,7 +8,6 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Eez.Sequencer;
 
-/// <summary>A batch the sequencer posted and the Sync block it settles.</summary>
 public sealed record PostedBatch(ulong SyncHeight, Hash256 Transaction, BlockHeader Parent);
 
 /// <summary>
@@ -30,7 +29,6 @@ public sealed class OptimisticLedger
         }
     }
 
-    /// <param name="l1Block">The L1 block the observer saw the batch settle in.</param>
     public void MarkSettled(ulong syncHeight, ulong l1Block)
     {
         lock (_lock)
@@ -56,7 +54,6 @@ public sealed class OptimisticLedger
         }
     }
 
-    /// <summary>Forgets every batch the cursor settled.</summary>
     public void ConfirmThrough(ulong cursor)
     {
         lock (_lock)
@@ -68,10 +65,7 @@ public sealed class OptimisticLedger
                 (confirmed ??= []).Add(height);
             }
 
-            if (confirmed is not null)
-            {
-                foreach (ulong height in confirmed) _batches.Remove(height);
-            }
+            if (confirmed is not null) foreach (ulong height in confirmed) _batches.Remove(height);
         }
     }
 
@@ -109,7 +103,6 @@ public sealed class OptimisticLedger
         }
     }
 
-    /// <returns>The lowest failed batch above <paramref name="cursor"/>, removed, or <see langword="null"/>.</returns>
     public (PostedBatch Batch, bool SlotSkipped)? TakeFailed(ulong cursor)
     {
         lock (_lock)
@@ -138,16 +131,10 @@ public sealed class OptimisticLedger
             List<ulong>? settled = null;
             foreach ((ulong height, Entry entry) in _batches)
             {
-                if (height > cursor && entry.Verdict == Verdict.Settled)
-                {
-                    (settled ??= []).Add(height);
-                }
+                if (height > cursor && entry.Verdict == Verdict.Settled) (settled ??= []).Add(height);
             }
 
-            if (settled is not null)
-            {
-                foreach (ulong height in settled) _batches.Remove(height);
-            }
+            if (settled is not null) foreach (ulong height in settled) _batches.Remove(height);
         }
     }
 

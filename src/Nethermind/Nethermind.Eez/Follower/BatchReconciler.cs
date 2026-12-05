@@ -16,13 +16,9 @@ using Nethermind.State;
 
 namespace Nethermind.Eez.Follower;
 
-/// <summary>Brings the local chain in line with what L1 settled.</summary>
 public interface IBatchReconciler
 {
-    /// <param name="settling">The L1 block that settled <paramref name="scanned"/>.</param>
-    /// <param name="cursor">Where the previous settled batch ended.</param>
     /// <returns>Where L1's commitment now stands: the new cursor.</returns>
-    /// <exception cref="EezFollowerException">The local chain cannot be brought in line with what L1 settled.</exception>
     Task<SettledHead> Reconcile(ScannedBatch scanned, L1Anchor settling, SettledHead cursor, FollowerHeads heads, CancellationToken token = default);
 }
 
@@ -69,10 +65,7 @@ public sealed class BatchReconciler(
         DecodedBatch batch = Decode(scanned.Batch);
         ulong blockCount = batch.BlockCount;
         BlockHeader anchor = FindAnchor(cursor.Endpoint, blockCount, settlement.EntryState);
-        if (anchor.Hash! == settlement.FinalState)
-        {
-            return anchor;
-        }
+        if (anchor.Hash! == settlement.FinalState) return anchor;
 
         if (anchor.Hash! != settlement.EntryState)
         {
@@ -125,15 +118,9 @@ public sealed class BatchReconciler(
         BlockHeader candidate = cursor;
         for (ulong walked = 0; walked <= blockCount; walked++)
         {
-            if (candidate.Hash! == entryState)
-            {
-                return candidate;
-            }
+            if (candidate.Hash! == entryState) return candidate;
 
-            if (candidate.Number == 0)
-            {
-                break;
-            }
+            if (candidate.Number == 0) break;
 
             candidate = Canonical(candidate.Number - 1);
         }
@@ -165,17 +152,13 @@ public sealed class BatchReconciler(
         }
     }
 
-    /// <summary>Keeps the leading local blocks that match the derived ones and replays from the first that does not.</summary>
     private async Task Replay(IDerivedBlockSession session, ulong from, BlockHeader parent, DerivedBlock[] derived, L1Settlement settlement,
         FollowerHeads heads, Dictionary<ulong, Hash256> replayed, CancellationToken token)
     {
         Block? first = blockTree.FindBlock(from, BlockTreeLookupOptions.RequireCanonical);
         bool staleBoundary = first is null || first.ParentHash != parent.Hash;
         Block? last = blockTree.FindBlock(from + (ulong)derived.Length - 1, BlockTreeLookupOptions.RequireCanonical);
-        if (!staleBoundary && last?.Hash == settlement.FinalState)
-        {
-            return;
-        }
+        if (!staleBoundary && last?.Hash == settlement.FinalState) return;
 
         bool replaying = staleBoundary;
         for (int i = 0; i < derived.Length; i++)
@@ -188,10 +171,7 @@ public sealed class BatchReconciler(
                 continue;
             }
 
-            if (!replaying)
-            {
-                await RetreatSafeBelow(number, parent, heads);
-            }
+            if (!replaying) await RetreatSafeBelow(number, parent, heads);
 
             replaying = true;
             parent = await Commit(session, parent, derived[i], heads, replayed, token);
@@ -208,10 +188,7 @@ public sealed class BatchReconciler(
         Block existing = accepted is { } block && block.Number == height && block.ParentHash == parent.Hash
             ? block
             : throw Diverged(height, "the Sync block a resumed batch appends to is missing or reorganized");
-        if (existing.Hash! == settlement.FinalState)
-        {
-            return;
-        }
+        if (existing.Hash! == settlement.FinalState) return;
 
         await RetreatSafeBelow(height, parent, heads);
         if (content.NativeEffectsStart >= 0)
@@ -233,10 +210,7 @@ public sealed class BatchReconciler(
     /// </summary>
     private async Task RetreatSafeBelow(ulong height, BlockHeader parent, FollowerHeads heads)
     {
-        if (heads.Safe.Number < height)
-        {
-            return;
-        }
+        if (heads.Safe.Number < height) return;
 
         if (heads.Finalized.Number >= height)
         {
@@ -279,15 +253,9 @@ public sealed class BatchReconciler(
             BlockHeader header = replayed.TryGetValue(number, out Hash256? hash)
                 ? blockTree.FindHeader(hash, BlockTreeLookupOptions.None, number) ?? Canonical(number)
                 : Canonical(number);
-            if (header.Hash! == finalState)
-            {
-                return header;
-            }
+            if (header.Hash! == finalState) return header;
 
-            if (number == 0)
-            {
-                break;
-            }
+            if (number == 0) break;
         }
 
         throw Diverged(to, $"no block from {anchor} to {to} has the hash {finalState} L1 settled");
@@ -309,10 +277,7 @@ public sealed class BatchReconciler(
         byte[][] encoded = Encode(local);
         for (int i = 0; i < encoded.Length; i++)
         {
-            if (!encoded[i].AsSpan().SequenceEqual(derived.Transactions[i]))
-            {
-                return false;
-            }
+            if (!encoded[i].AsSpan().SequenceEqual(derived.Transactions[i])) return false;
         }
 
         return true;
@@ -334,10 +299,7 @@ public sealed class BatchReconciler(
         int offset = transactions.Length - suffix.Length;
         for (int i = 0; i < suffix.Length; i++)
         {
-            if (!transactions[offset + i].AsSpan().SequenceEqual(suffix[i]))
-            {
-                return false;
-            }
+            if (!transactions[offset + i].AsSpan().SequenceEqual(suffix[i])) return false;
         }
 
         return true;

@@ -20,7 +20,6 @@ using ValueHash256 = Nethermind.Core.Crypto.ValueHash256;
 
 namespace Nethermind.Eez.Proving;
 
-/// <summary>A range to prove over <c>ProveStream</c>: the anchor, each block with its evidence, and the settlement.</summary>
 internal sealed record StreamingProveRequest(Begin Begin, IReadOnlyList<BlockWitness> Blocks, Finalize Finalize);
 
 /// <summary>The gRPC service an attester serves <c>ProveStream</c> on; the frames are the same in both.</summary>
@@ -33,16 +32,13 @@ internal readonly record struct ProveService(string Name, bool Capabilities, boo
     public static ProveService V2 => new("prove.v2.Prover", true, true);
 }
 
-/// <summary>A <c>ProveStream</c> client running the baseline flow: one stream per range, Begin, every Block, Finalize.</summary>
 internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
 {
     internal const string ValidationIdentityHeader = "eez-validation-identity-bin";
     internal const string StatusDetailsTrailer = "grpc-status-details-bin";
 
-    /// <summary>The most characters of a prover's message that reach the log.</summary>
     internal const int MaxMessageLength = 256;
 
-    /// <summary>The most frames written ahead of their answers.</summary>
     internal const int MaxInFlight = 32;
 
     private static readonly Marshaller<ClientFrame> ClientFrames = Marshallers.Create(static (ClientFrame frame) => frame.ToByteArray(), ClientFrame.Parser.ParseFrom);
@@ -53,7 +49,6 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
     public async Task<CapabilitiesResponse> Capabilities(CancellationToken token) =>
         await new Prover.ProverClient(invoker).CapabilitiesAsync(new CapabilitiesRequest(), cancellationToken: token);
 
-    /// <exception cref="ProveException">The prover rejected a frame or closed the stream without a proof.</exception>
     /// <remarks>
     /// After Begin, the blocks and Finalize are written up to <see cref="MaxInFlight"/> ahead of their answers, so a window
     /// costs about one round trip rather than one per block. The answers come in request order, each checked against its frame.
@@ -214,7 +209,6 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
             return call.RequestStream.WriteAsync(frame, token);
         }
 
-        /// <summary>The answer to the oldest frame not answered yet.</summary>
         public async Task<ServerFrame> Read(ServerFrame.KindOneofCase expected, CancellationToken token)
         {
             ulong request = ++_read;
@@ -237,11 +231,6 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
     }
 }
 
-/// <summary>What one <c>prove.v2</c> session may carry, as its attester advertises.</summary>
-/// <param name="Blocks">The most blocks a window holds.</param>
-/// <param name="RequestBytes">The most bytes the frames of a session hold together.</param>
-/// <param name="WitnessItems">The most witness items the blocks of a session hold together.</param>
-/// <param name="MessageBytes">The most bytes one frame holds.</param>
 internal readonly record struct SessionLimits(ulong Blocks, ulong RequestBytes, ulong WitnessItems, ulong MessageBytes)
 {
     public static SessionLimits None => new(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
@@ -250,7 +239,6 @@ internal readonly record struct SessionLimits(ulong Blocks, ulong RequestBytes, 
         && WitnessItems >= required.WitnessItems && MessageBytes >= required.MessageBytes;
 }
 
-/// <summary>Registered streaming provers and the independent limits they accept for a candidate batch.</summary>
 internal sealed class SessionQuorum
 {
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
@@ -361,13 +349,10 @@ internal sealed class SessionQuorum
     }
 }
 
-/// <summary>An attester behind <c>ProveStream</c>, sent each window as its spec built it.</summary>
-/// <remarks>The capabilities are the ones the attester advertises, read once.</remarks>
 internal sealed class StreamingAttester(GrpcChannel channel, ProveService service, Address proofSystem, Address signer) : IAttester, IDisposable
 {
     /// <summary>The client's ceiling on a frame; the attester may advertise a lower one.</summary>
     private const int MaxRequestBytes = 1 << 30;
-    /// <summary>The largest stream reply: a block's acknowledgement, the proof or a rejection.</summary>
     private const int MaxResponseBytes = 64 * 1024;
 
     private readonly StreamingProver _prover = new(channel.CreateCallInvoker(), service);
@@ -385,7 +370,6 @@ internal sealed class StreamingAttester(GrpcChannel channel, ProveService servic
 
     internal ProveService Service => service;
 
-    /// <summary>The attesters of the configured <c>url=attester=proofSystem</c> entries, all on <paramref name="service"/>.</summary>
     public static StreamingAttester[] For(string[] provers, ProveService service)
     {
         StreamingAttester[] attesters = new StreamingAttester[provers.Length];
@@ -426,8 +410,6 @@ internal sealed class StreamingAttester(GrpcChannel channel, ProveService servic
         return finalize;
     }
 
-    /// <summary>Reads the attester's capabilities afresh, which later sessions then carry the validation identity of.</summary>
-    /// <exception cref="ProveException">The attester does not answer.</exception>
     internal async Task<CapabilitiesResponse> Capabilities(CancellationToken token)
     {
         try

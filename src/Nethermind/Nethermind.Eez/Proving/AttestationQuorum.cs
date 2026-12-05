@@ -69,8 +69,6 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
         }
     }
 
-    /// <returns>The proofs, ascending by proof system, at least as many as the threshold.</returns>
-    /// <exception cref="ProveException">The quorum was not reached.</exception>
     public async Task<Attestation[]> Attest(ProveRequest request, QuorumRegistration registration, BundleTarget target, CancellationToken token)
     {
         if (registration.Threshold > registration.Registered)
@@ -94,10 +92,7 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
         while (pending.Count > 0)
         {
             Task finished = graceOver is null ? await Task.WhenAny(pending) : await Task.WhenAny([.. pending, graceOver]);
-            if (finished == graceOver)
-            {
-                break;
-            }
+            if (finished == graceOver) break;
 
             Task<Attestation> done = (Task<Attestation>)finished;
             pending.Remove(done);
@@ -131,7 +126,6 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
         return [.. tally.Attestations.OrderBy(static a => a.ProofSystem)];
     }
 
-    /// <summary><paramref name="batch"/> carrying <paramref name="attestations"/>, each naming its proof system.</summary>
     /// <param name="attestations">Ascending by proof system, as <see cref="Attest"/> returns them.</param>
     public static PostBatch Attested(PostBatch batch, ulong rollupId, Attestation[] attestations)
     {
@@ -146,7 +140,6 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
         return batch with { ProofSystems = proofSystems, RollupIdsWithProofSystems = [new RollupProofSystems(rollupId, indexes)], Proofs = proofs };
     }
 
-    /// <summary>Cancels the attesters still proving and waits for them, so none outlives the batch.</summary>
     private async Task Abandon(List<Task<Attestation>> pending, CancellationTokenSource cancel)
     {
         await cancel.CancelAsync();
@@ -158,10 +151,7 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
             }
             catch (Exception e) when (e is ProveException or OperationCanceledException)
             {
-                if (e is ProveException && _logger.IsWarn)
-                {
-                    _logger.Warn($"An abandoned attester failed: {e.Message}");
-                }
+                if (e is ProveException && _logger.IsWarn) _logger.Warn($"An abandoned attester failed: {e.Message}");
             }
         }
     }
@@ -189,30 +179,19 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
             : new Attestation(attester.ProofSystem, proof);
     }
 
-    /// <returns>Why the proof would not verify on L1, or <see langword="null"/> when it would.</returns>
     internal string? Validity(byte[] proof, in ValueHash256 digest, Address signer)
     {
-        if (proof.Length != ProofSize)
-        {
-            return $"{proof.Length} bytes, not {ProofSize}";
-        }
+        if (proof.Length != ProofSize) return $"{proof.Length} bytes, not {ProofSize}";
 
         byte v = proof[ProofSize - 1];
-        if (v is not (27 or 28))
-        {
-            return $"the recovery byte {v}, not 27 or 28";
-        }
+        if (v is not (27 or 28)) return $"the recovery byte {v}, not 27 or 28";
 
-        if (proof.AsSpan(32, 32).SequenceCompareTo(HalfCurveOrder) > 0)
-        {
-            return "a high s";
-        }
+        if (proof.AsSpan(32, 32).SequenceCompareTo(HalfCurveOrder) > 0) return "a high s";
 
         Address? recovered = _ecdsa.RecoverAddress(new Signature(proof.AsSpan(0, 64), v - 27), in digest);
         return recovered == signer ? null : $"it recovers to {recovered}, not {signer}, over {digest}";
     }
 
-    /// <summary>The proofs and failures so far, and whether the quorum can still be reached.</summary>
     private sealed class Tally(int registered, int threshold)
     {
         public List<Attestation> Attestations { get; } = [with(registered)];
@@ -226,10 +205,7 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
         /// </summary>
         public ProveException? Verdict(int pending)
         {
-            if (Attestations.Count + pending >= threshold)
-            {
-                return null;
-            }
+            if (Attestations.Count + pending >= threshold) return null;
 
             int blocking = registered - threshold + 1;
             (RefusedEffect? effect, int refusals) = MostRefused();
@@ -238,10 +214,7 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
                 return new ProveException(ProveFailureKind.Actionable, $"{refusals} of {registered} attesters refused the same effect, enough to block the quorum.", effect);
             }
 
-            if (refusals + pending >= blocking)
-            {
-                return null;
-            }
+            if (refusals + pending >= blocking) return null;
 
             string[] messages = new string[Failures.Count];
             bool retryable = true;
@@ -264,20 +237,14 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
             int mostRefusals = 0;
             foreach (ProveException failure in Failures)
             {
-                if (failure.Refused is not { } effect)
-                {
-                    continue;
-                }
+                if (failure.Refused is not { } effect) continue;
 
                 int refusals = 0;
                 foreach (ProveException other in Failures)
                 {
                     if (other.Refused == effect) refusals++;
                 }
-                if (refusals > mostRefusals)
-                {
-                    (most, mostRefusals) = (effect, refusals);
-                }
+                if (refusals > mostRefusals) (most, mostRefusals) = (effect, refusals);
             }
 
             return (most, mostRefusals);

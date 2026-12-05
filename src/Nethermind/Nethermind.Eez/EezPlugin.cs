@@ -115,10 +115,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
 
     internal static void EnsureFollowerConfig(IEezConfig config)
     {
-        if (!config.FollowerEnabled)
-        {
-            return;
-        }
+        if (!config.FollowerEnabled) return;
 
         string? missing = config switch
         {
@@ -179,10 +176,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
 
     internal static void EnsureSequencerConfig(IEezConfig config, IKeyStoreConfig keyStoreConfig)
     {
-        if (!config.SequencerEnabled)
-        {
-            return;
-        }
+        if (!config.SequencerEnabled) return;
 
         RollupTiming timing = RollupTiming.From(config);
         string? violation = config switch

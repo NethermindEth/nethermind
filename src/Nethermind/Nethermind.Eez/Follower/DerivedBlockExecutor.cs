@@ -14,7 +14,6 @@ using Nethermind.State;
 
 namespace Nethermind.Eez.Follower;
 
-/// <summary>Executes derived blocks on the node's state, outside the main chain.</summary>
 public interface IDerivedBlockExecutor
 {
     /// <summary>A session that executes the blocks of one batch; each block runs on its parent's committed state.</summary>
@@ -74,17 +73,11 @@ public sealed class DerivedBlockExecutor : IDerivedBlockExecutor
         public ValueTask<Block> ExecuteAsync(BlockHeader parent, DerivedBlock derived, CancellationToken token = default)
         {
             token.ThrowIfCancellationRequested();
-            if (_native is not null)
-            {
-                _native.FirstTransaction = derived.NativeEffectsStart;
-            }
+            if (_native is not null) _native.FirstTransaction = derived.NativeEffectsStart;
             try { return ValueTask.FromResult(builder.Build(parent, derived, _processor, _worldState).Block); }
             finally
             {
-                if (_native is not null)
-                {
-                    _native.FirstTransaction = -1;
-                }
+                if (_native is not null) _native.FirstTransaction = -1;
             }
         }
 

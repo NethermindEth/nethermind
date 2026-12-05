@@ -67,13 +67,11 @@ public sealed class EezFollower(
 
     internal FollowerHeads Heads => _heads;
 
-    /// <summary>The latest L1 block the last poll saw, or <see langword="null"/> before the first.</summary>
     public EezL1Block? LatestL1 { get; private set; }
 
     /// <returns>Whether the follower booted; a transient failure is logged and left to the next attempt.</returns>
     public Task<bool> TryBoot(CancellationToken token) => Attempt(Boot, token);
 
-    /// <summary>Finds where to resume from, on L1 and on the local chain.</summary>
     internal async Task Boot(CancellationToken token)
     {
         ulong chainId = await l1.GetChainId(token) ?? throw new L1SourceIncompleteException(0, "L1 does not report its chain ID.");
@@ -88,8 +86,6 @@ public sealed class EezFollower(
         await Resume(await Latest(token), fromGenesis: Header(blockTree.SafeHash) is not { } safe || safe.Number == 0, token);
     }
 
-    /// <summary>One poll: what L1 settled since the last one, then the sequencer's head.</summary>
-    /// <returns>Whether L1 is caught up, has more blocks to scan, or needs a delayed retry.</returns>
     internal async Task<FollowerProgress> Poll(CancellationToken token)
     {
         engine.EnsureSoleDriver();
@@ -101,7 +97,6 @@ public sealed class EezFollower(
             : _followedLatest is null ? FollowerProgress.Behind : FollowerProgress.CaughtUp;
     }
 
-    /// <returns>Whether <paramref name="step"/> completed; a transient failure is logged and left to the next poll.</returns>
     private async Task<bool> Attempt(Func<CancellationToken, Task> step, CancellationToken token)
     {
         try
@@ -125,10 +120,7 @@ public sealed class EezFollower(
     {
         EezL1Block latest = await Latest(token);
         LatestL1 = latest;
-        if (latest.Hash == _followedLatest)
-        {
-            return;
-        }
+        if (latest.Hash == _followedLatest) return;
 
         _followedLatest = null;
         if (await l1.GetBlockByNumber(_lastScanned.Number, token) is not { } scanned || scanned.Hash != _lastScanned.Hash)
@@ -137,19 +129,12 @@ public sealed class EezFollower(
             await Resume(latest, fromGenesis: false, token);
         }
 
-        if (latest.Number >= _nextL1)
-        {
-            await Scan(Math.Min(latest.Number, _nextL1 + config.L1LogScanBlocks - 1), token);
-        }
+        if (latest.Number >= _nextL1) await Scan(Math.Min(latest.Number, _nextL1 + config.L1LogScanBlocks - 1), token);
 
         await AdvanceFinalized(token);
-        if (_nextL1 > latest.Number)
-        {
-            _followedLatest = latest.Hash;
-        }
+        if (_nextL1 > latest.Number) _followedLatest = latest.Hash;
     }
 
-    /// <summary>Derives what L1 settled in blocks <see cref="_nextL1"/> to <paramref name="to"/>, one settling block at a time.</summary>
     private async Task Scan(ulong to, CancellationToken token)
     {
         EezL1Block end = await Block(to, token);
@@ -193,10 +178,7 @@ public sealed class EezFollower(
         }
         catch (EezFollowerException e)
         {
-            if (await IsCanonical(block.Number, block.Hash, token))
-            {
-                throw;
-            }
+            if (await IsCanonical(block.Number, block.Hash, token)) throw;
 
             l1History?.Invalidate();
             throw new L1SourceIncompleteException(block.Number, $"L1 reorganized block {block.Number} while it was derived: {e.Message}");
@@ -220,30 +202,20 @@ public sealed class EezFollower(
 
     private void Remember(SettledRecord record)
     {
-        if (_settled.Count == MaxPendingSettlements)
-        {
-            _settled.Dequeue();
-        }
+        if (_settled.Count == MaxPendingSettlements) _settled.Dequeue();
 
         _settled.Enqueue(record);
     }
 
-    /// <summary>Moves the finalized head to the last settlement in a finalized L1 block.</summary>
     private async Task AdvanceFinalized(CancellationToken token)
     {
-        if (await l1.GetFinalizedBlock(token) is not { } finalized)
-        {
-            return;
-        }
+        if (await l1.GetFinalizedBlock(token) is not { } finalized) return;
 
         SettledRecord? last = null;
         int eligible = 0;
         foreach (SettledRecord record in _settled)
         {
-            if (record.L1Number > finalized.Number)
-            {
-                break;
-            }
+            if (record.L1Number > finalized.Number) break;
 
             last = record;
             eligible++;
@@ -274,10 +246,7 @@ public sealed class EezFollower(
         BlockHeader endpoint = record?.L2End ?? blockTree.Genesis!;
         ulong next = record is null ? config.RegistryDeployBlock : record.L1Number + 1;
         EezL1Block lastScanned = await Block(next - 1, token);
-        if (stateRecovery is not null)
-        {
-            await stateRecovery.Restore(endpoint, token);
-        }
+        if (stateRecovery is not null) await stateRecovery.Restore(endpoint, token);
 
         BlockHeader finalized = _heads.Finalized;
         bool restoreFinalized = record is not null && record.L2End.Number > finalized.Number;
@@ -307,10 +276,7 @@ public sealed class EezFollower(
         await _heads.Reset(endpoint, finalized);
 
         _settled.Clear();
-        if (record is not null)
-        {
-            _settled.Enqueue(record);
-        }
+        if (record is not null) _settled.Enqueue(record);
 
         _cursor = new SettledHead(endpoint, record?.DescendantSeed ?? headerRules.Seed(endpoint, record?.L1));
         _nextL1 = next;
@@ -323,16 +289,10 @@ public sealed class EezFollower(
     private async Task<BlockHeader> ResumeFinalized(SettledRecord safe, EezL1Block l1Finalized, CancellationToken token)
     {
         BlockHeader current = _heads.Finalized;
-        if (safe.L2End.Number <= current.Number)
-        {
-            return current;
-        }
+        if (safe.L2End.Number <= current.Number) return current;
 
         SettledRecord? record = safe.L1Number <= l1Finalized.Number ? safe : await resumePoints.FindFinalized(l1Finalized.Number, token);
-        if (record is null || record.L2End.Number <= current.Number)
-        {
-            return current;
-        }
+        if (record is null || record.L2End.Number <= current.Number) return current;
 
         bool settlementMatches = record.L1Number == l1Finalized.Number
             ? record.L1Hash == l1Finalized.Hash

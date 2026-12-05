@@ -1,27 +1,31 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Generic;
-using System.Threading.Tasks;
-using System.Threading;
 using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
-using Nethermind.Blockchain.Synchronization;
+using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Consensus.Validators;
-using Nethermind.Core.Crypto;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Follower;
 using Nethermind.History;
+using Nethermind.Init.Steps;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.Synchronization;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Trie;
 
 namespace Nethermind.Eez;
@@ -205,24 +209,16 @@ internal sealed class EezSnapBootstrap(
         Address registry = new(config.RegistryAddress!);
         Hash256 rollup = L1BatchScanner.RollupTopic(config.RollupId);
         Hash256 pivot = new(sync.PivotHash!);
-        ulong to = finalized.Number;
-        while (to >= config.RegistryDeployBlock)
+        foreach ((ulong from, ulong to) in ResumePointFinder.RangesDown(finalized.Number, config.RegistryDeployBlock, config.L1LogScanBlocks))
         {
-            ulong from = to - config.RegistryDeployBlock + 1 > config.L1LogScanBlocks
-                ? to - config.L1LogScanBlocks + 1 : config.RegistryDeployBlock;
             List<EezL1Log> logs = await l1.GetAllLogs(registry, L1BatchScanner.L2ExecutionPerformedTopic, rollup, from, to, token);
-            Dictionary<ulong, EezL1Log> last = [];
             foreach (EezL1Log log in logs)
             {
                 if (log.Address != registry || log.Topics is not { Length: 2 } || log.Topics[0] != L1BatchScanner.L2ExecutionPerformedTopic
                     || log.Topics[1] != rollup || log.BlockNumber < from || log.BlockNumber > to)
                     throw Refused("L1 returned a settlement outside the requested rollup or range.");
-                if (!last.TryGetValue(log.BlockNumber, out EezL1Log previous)
-                    || log.TransactionIndex > previous.TransactionIndex
-                    || log.TransactionIndex == previous.TransactionIndex && log.LogIndex > previous.LogIndex)
-                    last[log.BlockNumber] = log;
             }
-            foreach (EezL1Log log in last.Values)
+            foreach (EezL1Log log in ResumePointFinder.LastPerBlock(logs).Values)
             {
                 if (L1BatchScanner.SettledRootOf(log) is not { } root || new Hash256(root) != pivot) continue;
                 EezL1Block settling = await Block(log.BlockNumber, token);
@@ -232,8 +228,6 @@ internal sealed class EezSnapBootstrap(
                     throw Refused("L1 changed during pivot authorization.");
                 return settling;
             }
-            if (from == config.RegistryDeployBlock) break;
-            to = from - 1;
         }
         throw Refused("The pivot is not a final rollup commitment in canonical finalized L1 history.");
     }
@@ -247,4 +241,52 @@ internal sealed class EezSnapBootstrap(
     }
 
     private static EezFollowerException Refused(string message) => new($"EEZ SNAP bootstrap refused: {message}");
+}
+
+[RunnerStepDependencies([typeof(ReviewBlockTree)], [typeof(InitializeNetwork)])]
+internal sealed class PrepareEezSnapBootstrap(EezSnapBootstrap bootstrap) : IStep
+{
+    public Task Execute(CancellationToken cancellationToken) => bootstrap.Prepare(cancellationToken);
+}
+
+[RunnerStepDependencies(typeof(PrepareEezSnapBootstrap), typeof(InitializeNetwork), typeof(InitializeBlockProducer))]
+internal sealed class StartEezSnapBootstrap(
+    EezSnapBootstrap bootstrap,
+    StartEezDriver follower,
+    ISyncConfig sync,
+    IProcessExitSource exit,
+    ILogManager logs) : IStep
+{
+    public async Task Execute(CancellationToken cancellationToken)
+    {
+        if (!sync.SynchronizationEnabled)
+        {
+            await follower.Execute(cancellationToken);
+            return;
+        }
+        await bootstrap.VerifyDownload(cancellationToken);
+        ILogger logger = logs.GetClassLogger<StartEezSnapBootstrap>();
+        if (logger.IsInfo) logger.Info("EEZ SNAP download verified. Restart with Sync.SynchronizationEnabled=false and Init.ProcessingEnabled=true to install the checkpoint and start the follower.");
+        exit.Exit(ExitCodes.Ok);
+    }
+}
+
+internal sealed class EezSnapSyncRunner(IStateSyncRunner inner, EezSnapBootstrap bootstrap) : IStateSyncRunner
+{
+    public async Task Run(CancellationToken token)
+    {
+        try
+        {
+            await inner.Run(token);
+            token.ThrowIfCancellationRequested();
+            bootstrap.StateSyncFinished(null);
+        }
+        catch (Exception error)
+        {
+            bootstrap.StateSyncFinished(error);
+            throw;
+        }
+    }
+
+    public Task RunStateSyncRounds(CancellationToken token) => inner.RunStateSyncRounds(token);
 }

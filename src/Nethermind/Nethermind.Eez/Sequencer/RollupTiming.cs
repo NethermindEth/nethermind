@@ -43,7 +43,6 @@ public readonly record struct RollupTiming(uint L1BlockTimeMs, uint L2BlockTimeM
     /// <summary>How long after the anchor L1 block the slot is composed: the end of its Live region.</summary>
     public TimeSpan ProofWindowOpen => TimeSpan.FromMilliseconds(L1BlockTimeMs - (FutureCount + 1UL) * L2BlockTimeMs);
 
-    /// <returns>Why the timing cannot compose slots, or <see langword="null"/> when it can.</returns>
     public string? FindViolation()
     {
         if (L1BlockTimeMs == 0 || L2BlockTimeMs == 0 || ProofTimeMs == 0)
@@ -85,15 +84,11 @@ public readonly record struct RollupTiming(uint L1BlockTimeMs, uint L2BlockTimeM
             : null;
     }
 
-    /// <summary>What to produce when a slot is composed with the head at <paramref name="head"/>.</summary>
     /// <param name="syncHeight">The height of the slot's Sync block.</param>
     /// <param name="maxCatchup">The most blocks a catch-up may produce; its Sync block stays on the slot grid.</param>
     public SlotComposition Compose(ulong head, ulong syncHeight, ulong maxCatchup)
     {
-        if (head >= syncHeight)
-        {
-            return SlotComposition.Idle;
-        }
+        if (head >= syncHeight) return SlotComposition.Idle;
 
         ulong future = FutureCount;
         ulong k = K;
@@ -105,10 +100,7 @@ public readonly record struct RollupTiming(uint L1BlockTimeMs, uint L2BlockTimeM
         }
 
         ulong live = liveRegionEnd - head;
-        if (live <= k - (future + 1))
-        {
-            return SlotComposition.Slot(live, future);
-        }
+        if (live <= k - (future + 1)) return SlotComposition.Slot(live, future);
 
         ulong gap = syncHeight - head;
         ulong over = gap > maxCatchup ? gap - maxCatchup : 0;
@@ -129,10 +121,7 @@ public readonly record struct RollupTiming(uint L1BlockTimeMs, uint L2BlockTimeM
         ulong reach = cursor + cap;
         ulong over = syncHeight > reach ? syncHeight - reach : 0;
         ulong back = (over + k - 1) / k * k;
-        if (back > syncHeight)
-        {
-            return null;
-        }
+        if (back > syncHeight) return null;
 
         ulong boundary = syncHeight - back;
         return boundary > cursor && boundary < syncHeight ? boundary : null;
@@ -151,7 +140,6 @@ public enum SlotCompositionKind
     Slot,
 }
 
-/// <summary>The blocks one slot composition produces before its Sync block.</summary>
 public readonly record struct SlotComposition(SlotCompositionKind Kind, ulong Live, ulong Future)
 {
     public static SlotComposition Idle => default;
@@ -160,6 +148,5 @@ public readonly record struct SlotComposition(SlotCompositionKind Kind, ulong Li
 
     public static SlotComposition Slot(ulong live, ulong future) => new(SlotCompositionKind.Slot, live, future);
 
-    /// <summary>Every block produced, the Sync block included.</summary>
     public ulong Blocks => Kind == SlotCompositionKind.Idle ? 0 : Live + Future + 1;
 }

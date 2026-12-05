@@ -15,7 +15,6 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Proving;
 
-/// <summary>The execution witnesses of the blocks the sequencer committed, kept until L1 finalizes their settlement.</summary>
 public interface IWitnessStore
 {
     void Put(BlockHeader header, Witness witness);
@@ -23,7 +22,6 @@ public interface IWitnessStore
     /// <returns>The witness of the block, or <see langword="null"/> when it was never stored or is pruned.</returns>
     Witness? Find(ulong number, Hash256 hash);
 
-    /// <summary>Removes the witnesses of every block below <paramref name="number"/>.</summary>
     void PruneBelow(ulong number);
 }
 
@@ -54,10 +52,7 @@ public sealed class WitnessStore([KeyFilter(WitnessStore.DbName)] IDb db) : IWit
 
     public void PruneBelow(ulong number)
     {
-        if (number <= _prunedBelow)
-        {
-            return;
-        }
+        if (number <= _prunedBelow) return;
 
         db.DeleteBlockNumberRange(_prunedBelow, number);
         db.ReclaimBlockNumberRange(_prunedBelow, number);

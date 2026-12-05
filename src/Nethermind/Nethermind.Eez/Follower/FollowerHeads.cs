@@ -43,10 +43,7 @@ public sealed class FollowerHeads(IEezL2Engine engine, IBlockTree blockTree, Blo
 
     public Task SetHead(BlockHeader head)
     {
-        if (head.Number < Safe.Number)
-        {
-            throw Refused($"head {head.Number} would be below safe {Safe.Number}");
-        }
+        if (head.Number < Safe.Number) throw Refused($"head {head.Number} would be below safe {Safe.Number}");
 
         return Apply(head, Safe, Finalized);
     }
@@ -54,10 +51,7 @@ public sealed class FollowerHeads(IEezL2Engine engine, IBlockTree blockTree, Blo
     /// <summary>Moves safe up to a block L1 settled; the head stays when it builds on it.</summary>
     public Task AdvanceSafe(BlockHeader safe)
     {
-        if (safe.Number < Safe.Number)
-        {
-            throw Refused($"safe {safe.Number} would move back from {Safe.Number}");
-        }
+        if (safe.Number < Safe.Number) throw Refused($"safe {safe.Number} would move back from {Safe.Number}");
 
         BlockHeader head = Head.Number >= safe.Number && blockTree.IsMainChain(safe) ? Head : safe;
         return Apply(head, safe, Finalized);

@@ -18,21 +18,16 @@ using Nethermind.Logging;
 
 namespace Nethermind.Eez.Follower;
 
-/// <summary>A batch mined on L1 and what L1 settled of it.</summary>
 public readonly record struct ScannedBatch(L1Batch Batch, L1Settlement Settlement);
 
 /// <summary>An L1 block that settled our rollup: its batch logs, in transaction order, and the roots it emitted for us.</summary>
 public sealed record L1SettlingBlock(ulong Number, Hash256 Hash, EezL1Log[] BatchLogs, SettledRoot[] Roots);
 
-/// <summary>Finds what L1 settled for our rollup.</summary>
 public interface IL1BatchScanner
 {
-    /// <returns>The blocks from <paramref name="fromBlock"/> to <paramref name="toBlock"/> that settled our rollup, in L1 order.</returns>
     /// <exception cref="L1SourceIncompleteException">The reads disagree or the node cannot serve them yet; retry the range.</exception>
     Task<L1SettlingBlock[]> FindSettlingBlocks(ulong fromBlock, ulong toBlock, CancellationToken token);
 
-    /// <param name="header">The header of <paramref name="block"/>.</param>
-    /// <returns>The batches of <paramref name="block"/> and what L1 settled of each, in L1 order.</returns>
     /// <exception cref="L1SourceIncompleteException">L1 reorganized the block or cannot serve its transactions yet.</exception>
     Task<ScannedBatch[]> Scan(L1SettlingBlock block, EezL1Block header, CancellationToken token);
 }
@@ -64,11 +59,9 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     /// The root an <c>L2ExecutionPerformed</c> log settles: the first of its two data words, the second being the
     /// rollup's ether balance.
     /// </summary>
-    /// <returns><see langword="null"/> when the log is not shaped like one.</returns>
     public static ValueHash256? SettledRootOf(EezL1Log log) =>
         log.Data is { Length: 2 * Hash256.Size } data ? new ValueHash256(data.AsSpan(0, Hash256.Size)) : default(ValueHash256?);
 
-    /// <summary>The indexed <c>rollupId</c> topic of our rollup's <c>L2ExecutionPerformed</c> logs.</summary>
     public static Hash256 RollupTopic(ulong rollupId) => new(new UInt256(rollupId).ToBigEndian());
 
     public Task<L1SettlingBlock[]> FindSettlingBlocks(ulong fromBlock, ulong toBlock, CancellationToken token) =>
@@ -78,10 +71,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     public static async Task<L1SettlingBlock[]> FindSettlingBlocks(IEezL1Api l1, Address registry, ulong rollupId, ulong fromBlock, ulong toBlock, CancellationToken token)
     {
         List<EezL1Log> rootLogs = await l1.GetAllLogs(registry, L2ExecutionPerformedTopic, RollupTopic(rollupId), fromBlock, toBlock, token);
-        if (rootLogs.Count == 0)
-        {
-            return [];
-        }
+        if (rootLogs.Count == 0) return [];
 
         List<EezL1Log> batchLogs = await l1.GetAllLogs(registry, BatchPostedTopic, null, fromBlock, toBlock, token);
         rootLogs.Sort(Compare);
@@ -136,10 +126,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
                 listsUs |= Array.IndexOf(posted[end], rollupId) >= 0;
             }
 
-            if (!listsUs)
-            {
-                continue;
-            }
+            if (!listsUs) continue;
 
             EezL1Transaction transaction = await Transaction(logs[first], token);
             Hash256[] blobHashes = transaction.BlobVersionedHashes ?? [];
@@ -205,17 +192,11 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
 
     private static bool Walk(in EezL1CallFrame frame, Address registry, Hash256[] blobHashes, int inside, List<L1PostCall> calls, ref int committed)
     {
-        if (frame.Error is not null || frame.RevertReason is not null)
-        {
-            return true;
-        }
+        if (frame.Error is not null || frame.RevertReason is not null) return true;
 
         if (frame.Type == "CALL" && IsPost(frame.To, frame.Input ?? [], registry))
         {
-            if (inside >= 0)
-            {
-                return false;
-            }
+            if (inside >= 0) return false;
 
             inside = calls.Count;
             calls.Add(new L1PostCall(frame.Input!, blobHashes, 0));
@@ -239,10 +220,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
 
         foreach (EezL1CallFrame call in frame.Calls ?? [])
         {
-            if (!Walk(call, registry, blobHashes, inside, calls, ref committed))
-            {
-                return false;
-            }
+            if (!Walk(call, registry, blobHashes, inside, calls, ref committed)) return false;
         }
 
         return true;
@@ -251,7 +229,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     private static bool IsPost(Address? to, byte[] input, Address registry) =>
         to == registry && input.Length >= sizeof(uint) && BinaryPrimitives.ReadUInt32BigEndian(input) == EezCalldata.PostAndVerifyBatchSelector;
 
-    /// <exception cref="L1SourceIncompleteException">L1 reorganized the block or cannot serve the transaction yet.</exception>
     private async Task<EezL1Transaction> Transaction(EezL1Log log, CancellationToken token)
     {
         EezL1Transaction transaction = await l1.GetTransactionByBlockHashAndIndex(log.BlockHash, log.TransactionIndex, token)
@@ -260,9 +237,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
             : throw new L1SourceIncompleteException(log.BlockNumber, $"Transaction {log.TransactionIndex} of L1 block {log.BlockHash} is not {log.TransactionHash}: L1 reorganized during the scan.");
     }
 
-    /// <summary>Traces <paramref name="block"/> once and returns the call tree of each traced transaction, in order.</summary>
-    /// <exception cref="EezFollowerException">The trace endpoint does not serve the debug namespace.</exception>
-    /// <exception cref="L1SourceIncompleteException">The trace endpoint lags, or fails to trace a transaction the scan reads.</exception>
     private async Task<EezL1CallFrame[]> Trace(L1SettlingBlock block, List<int> traced, List<PostingTransaction> transactions, CancellationToken token)
     {
         if (await trace.GetBlockByHash(block.Hash, token) is null)
@@ -278,10 +252,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
                 "to an L1 node that serves the debug namespace and keeps state for this block.");
         }
 
-        if (answer.IsError)
-        {
-            throw TraceFailed(block, $"debug_traceBlockByHash: {answer.ErrorMessage}");
-        }
+        if (answer.IsError) throw TraceFailed(block, $"debug_traceBlockByHash: {answer.ErrorMessage}");
 
         EezL1TransactionTrace[] results = answer.Result ?? [];
         EezL1CallFrame[] frames = new EezL1CallFrame[traced.Count];
@@ -318,10 +289,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         List<EezL1Log> scanned = [.. block.BatchLogs];
         foreach (Hash256 topic in ScannedTopics)
         {
-            if (topic == BatchPostedTopic)
-            {
-                continue;
-            }
+            if (topic == BatchPostedTopic) continue;
 
             foreach (EezL1Log log in await l1.GetAllLogs(registry, topic, null, block.Number, block.Number, token))
             {
@@ -343,7 +311,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     /// Reads the committed calls of a traced transaction and where each starts: the k-th call made the k-th
     /// <c>BatchPosted</c>, and its scanned logs are contiguous and end with it.
     /// </summary>
-    /// <exception cref="EezFollowerException">The trace and the logs disagree on the transaction's posts or logs.</exception>
     private PostingTransaction Label(in PostingTransaction transaction, in EezL1CallFrame frame, List<EezL1Log> scanned, in EezL1Log head)
     {
         L1PostCall[] calls = CallsInTransaction(frame, registry, transaction.BlobHashes, out int committed)
@@ -367,10 +334,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         int floor = 0;
         for (int last = 0, k = 0; last < logs.Length; last++)
         {
-            if (logs[last].Topics[0] != BatchPostedTopic)
-            {
-                continue;
-            }
+            if (logs[last].Topics[0] != BatchPostedTopic) continue;
 
             int start = last + 1 - calls[k].Logs;
             if (start < floor || start > last)
@@ -385,8 +349,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         return transaction with { Calls = calls, CallStarts = starts };
     }
 
-    /// <summary>The trace and the logs must agree on a transaction's scanned logs, and every committed call posted.</summary>
-    /// <exception cref="EezFollowerException">They disagree, or a <c>BatchPosted</c> has no <c>CALL</c> of its own.</exception>
     private static void EnsureCallCount(int made, int posted, int committed, int scanned, in EezL1Log head)
     {
         string counts = $"{made} calls, {committed} logs traced; {posted} BatchPosted, {scanned} logs";
@@ -402,8 +364,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         }
     }
 
-    /// <summary>The batch <paramref name="call"/> posted, checked against its own <c>BatchPosted</c>, which lists our rollup.</summary>
-    /// <exception cref="EezFollowerException">The call does not decode, or lists other rollups than its log.</exception>
     private L1Batch Batch(in L1PostCall call, ulong[] posted, in EezL1Log log)
     {
         PostBatch decoded;
@@ -425,8 +385,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     /// <param name="CallStarts">The block log index each call's logs start at; 0 for a direct post, which owns its whole transaction.</param>
     private readonly record struct PostingTransaction(int First, int End, Hash256[] BlobHashes, L1PostCall[]? Calls, ulong[]? CallStarts);
 
-    /// <summary>The rollups a <c>BatchPosted</c> log lists.</summary>
-    /// <exception cref="EezFollowerException">The log data does not decode.</exception>
     public static ulong[] PostedRollupIds(in EezL1Log log, bool validate)
     {
         try
@@ -439,7 +397,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         }
     }
 
-    /// <exception cref="EezFollowerException">The batch does not list exactly the rollups its <c>BatchPosted</c> log lists.</exception>
     public static void EnsurePostedRollups(PostBatch batch, ulong[] posted, in EezL1Log log)
     {
         RollupProofSystems[] listed = batch.RollupIdsWithProofSystems;
@@ -455,7 +412,6 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         }
     }
 
-    /// <exception cref="L1SourceIncompleteException">The logs of one block number come from two forks of it: the reads straddled a reorg.</exception>
     private static void EnsureOnFork(in EezL1Log log, Hash256 blockHash)
     {
         if (log.BlockHash != blockHash)

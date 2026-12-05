@@ -14,7 +14,6 @@ using Nethermind.Logging;
 
 namespace Nethermind.Eez.Proving;
 
-/// <summary>Reads the attestation rules the rollup manager applies to the next batch.</summary>
 public interface IQuorumRegistrationReader
 {
     /// <exception cref="ProveException">L1 did not serve the rules in time; the batch waits for the next slot.</exception>

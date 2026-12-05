@@ -27,7 +27,6 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Eez;
 
-/// <summary>Registers the node services specific to an EEZ profile.</summary>
 public abstract class EezRollupModule : Module
 {
     private const string BuilderRpcClientKey = "Eez.Builder";
@@ -37,16 +36,10 @@ public abstract class EezRollupModule : Module
     /// <summary>Registers transaction decoder, validator and RPC bindings for the node process.</summary>
     public abstract void RegisterTransactionTypes(INethermindApi api);
 
-    /// <summary>Publishes the profile's transaction decoder to the node's RPC and compatibility registries.</summary>
     protected static void RegisterTransactionType<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(
         INethermindApi api, EezChainRules rules, ITxValidator validator) where T : TransactionForRpc, IFromTransaction<T> =>
         api.RegisterTxType<T>(rules.TransactionDecoder.GetDecoder(T.TxType), validator);
 
-    /// <summary>
-    /// Registers what every sequencer and composer settles its batches with: the attesters on <paramref name="service"/>,
-    /// the quorum registration reader, the L1 posting API through the builder and the poster.
-    /// </summary>
-    /// <param name="builderTimeout">How long a call to the builder may take.</param>
     private protected static void LoadSettlement(ContainerBuilder builder, IEezConfig config, RollupTiming timing, ProveService service,
         Func<PostingSettings> posting, TimeSpan builderTimeout) =>
         builder
@@ -66,7 +59,6 @@ public abstract class EezRollupModule : Module
     /// The poster key, read from the keystore with its own password file into a signer only the sequencer holds, so no
     /// JSON-RPC signing method of the node's wallet can reach the key that pays for L1.
     /// </summary>
-    /// <exception cref="InvalidConfigurationException">The keystore does not open the poster key with the password.</exception>
     private static Signer PosterSigner(IEezConfig config, IKeyStore keyStore, ILogManager logManager)
     {
         Address poster = new(config.PosterAddress!);

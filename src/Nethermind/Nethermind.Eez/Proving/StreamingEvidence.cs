@@ -22,10 +22,8 @@ using ExecutionWitness = Nethermind.Eez.Prove.ExecutionWitness;
 
 namespace Nethermind.Eez.Proving;
 
-/// <summary>The augmented execution witness a RollupX composer front serves.</summary>
 internal sealed record FrontWitness(byte[][] State, byte[][] Codes, byte[][] Keys, byte[][] Headers);
 
-/// <summary>Reads a window's witnesses sequentially, with a byte and item budget per reply.</summary>
 internal sealed class FrontWitnessReader(HttpClient front)
 {
     public const string Method = "eez_executionWitnessByBlockHash";
@@ -37,8 +35,6 @@ internal sealed class FrontWitnessReader(HttpClient front)
     /// <param name="maxBytes">The most bytes of the reply read, so an oversized witness is refused before it is decoded.</param>
     /// <param name="maxItems">The most witness values decoded across the four lists.</param>
     /// <returns>The witness, or <see langword="null"/> when the front does not hold the block.</returns>
-    /// <exception cref="HttpRequestException">The front failed, or its reply exceeds <paramref name="maxBytes"/>.</exception>
-    /// <exception cref="InvalidDataException">The front answered with an error or not as JSON-RPC.</exception>
     /// <remarks>The client's timeout bounds reading the body too, which <see cref="HttpCompletionOption.ResponseHeadersRead"/> leaves out.</remarks>
     public async Task<FrontWitness?> Read(Hash256 hash, long maxBytes, int maxItems, CancellationToken token)
     {
@@ -103,7 +99,6 @@ internal sealed class FrontWitnessReader(HttpClient front)
     }
 }
 
-/// <summary>Builds the per-block <c>ProveStream</c> evidence of a span.</summary>
 internal static class StreamingEvidence
 {
     /// <summary>The L1 headers each block carries, as inclusive number ranges; an empty range has <c>From &gt; To</c>.</summary>

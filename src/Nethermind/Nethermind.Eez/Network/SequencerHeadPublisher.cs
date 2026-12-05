@@ -50,8 +50,6 @@ public sealed class SequencerHeadPublisher : IDisposable
         _logger = logManager.GetClassLogger<SequencerHeadPublisher>();
     }
 
-    /// <summary>Reads the head signing key and checks that it belongs to the authorized sequencer signer.</summary>
-    /// <exception cref="InvalidConfigurationException">The file does not hold the signer's private key.</exception>
     internal static PrivateKey ReadKey(string path, Address signer)
     {
         PrivateKey key;

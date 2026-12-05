@@ -21,7 +21,6 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Posting;
 
-/// <summary>A signed <c>postAndVerifyBatch</c> transaction, ready to submit.</summary>
 public sealed record SignedPostBatch(byte[] Raw, Hash256 Hash, ulong Nonce, UInt256 Tip, UInt256 MaxFee);
 
 public enum PostOutcome
@@ -36,10 +35,8 @@ public enum PostOutcome
     SlotSkipped,
 }
 
-/// <summary>What became of a batch, and the L1 block it landed in or missed.</summary>
 public readonly record struct PostResult(PostOutcome Outcome, ulong L1Block);
 
-/// <summary>Signs, submits and follows the batches the sequencer posts to L1.</summary>
 public interface IPostBatchPoster
 {
     /// <summary>Signs with the poster's confirmed nonce, so a batch that failed in the mempool is replaced, not queued behind.</summary>
@@ -47,9 +44,7 @@ public interface IPostBatchPoster
     /// <exception cref="L1SourceIncompleteException">L1 does not serve the poster's nonce or the base fee yet.</exception>
     Task<SignedPostBatch> Sign(byte[] calldata, ShardBlobNetworkWrapper? sidecar, CancellationToken token);
 
-    /// <param name="batch">The signed settlement transaction that goes first in the bundle.</param>
     /// <param name="following">Any L1 transactions that must land after the batch, in order.</param>
-    /// <returns>The L1 block the bundle targets.</returns>
     Task<ulong> Submit(SignedPostBatch batch, BundleTarget target, CancellationToken token, IReadOnlyList<byte[]>? following = null);
 
     /// <summary>Waits until the batch lands, or its target block passes without it.</summary>
@@ -126,7 +121,6 @@ public sealed class PostBatchPoster(
         return new SignedPostBatch(raw, hash, nonce, tip, maxFee);
     }
 
-    /// <summary>The sidecar carrying <paramref name="blobs"/> with the proofs <paramref name="version"/> stands for.</summary>
     /// <remarks>Commits to each blob once: the versioned hashes the batch's public inputs bind come from the same commitments.</remarks>
     internal static (ShardBlobNetworkWrapper Sidecar, Hash256[] VersionedHashes) Sidecar(byte[][] blobs, ProofVersion version)
     {
@@ -180,10 +174,7 @@ public sealed class PostBatchPoster(
         if (!_bundlesUnsupported)
         {
             RpcAnswer<object> answer = await posting.SendBundle(bundle, block, target, token);
-            if (!answer.IsError)
-            {
-                return;
-            }
+            if (!answer.IsError) return;
 
             if (answer.ErrorCode != MethodNotFound)
             {
@@ -249,23 +240,18 @@ public sealed class PostBatchPoster(
         }
     }
 
-    /// <summary>Whether L1 stored <paramref name="settles"/> in the block the batch landed in.</summary>
     private async Task<bool> Settled(EezL1Receipt receipt, ValueHash256 settles, CancellationToken token)
     {
         EezL1Log[] logs = await l1.GetLogs(settings.Registry, L1BatchScanner.L2ExecutionPerformedTopic, _rollupTopic, receipt.BlockNumber, receipt.BlockNumber, token)
             ?? throw new L1SourceIncompleteException(receipt.BlockNumber, $"L1 does not serve the logs of block {receipt.BlockNumber}.");
         foreach (EezL1Log log in logs)
         {
-            if (log.BlockHash == receipt.BlockHash && L1BatchScanner.SettledRootOf(log) == settles)
-            {
-                return true;
-            }
+            if (log.BlockHash == receipt.BlockHash && L1BatchScanner.SettledRootOf(log) == settles) return true;
         }
 
         return false;
     }
 
-    /// <returns>How the batch missed its block, or <see langword="null"/> while it may still land.</returns>
     private async Task<PostOutcome?> Missed(Hash256 postBatch, ulong targetBlock, BundleTarget target, CancellationToken token)
     {
         if (!target.IsPinned)
@@ -284,10 +270,8 @@ public sealed class PostBatchPoster(
 }
 
 /// <summary>How the sequencer posts its batches.</summary>
-/// <param name="HasBuilder">Whether a builder RPC takes bundles; without one, batches go to the mempool.</param>
 /// <param name="BundlesOnly">Whether a batch goes only as a bundle pinned to its slot, never to the mempool, since in another block it reverts.</param>
 public sealed record PostingSettings(ulong ChainId, Address Registry, ulong RollupId, Address Poster, UInt256 PriorityFee, ulong GasLimit, bool HasBuilder,
     bool BundlesOnly = false);
 
-/// <summary>L1 refused a batch transaction outright.</summary>
 public sealed class PostException(string message) : Exception(message);

@@ -50,8 +50,6 @@ internal sealed class SequencerHeadCodec
     private readonly TxDecoder _transactions;
     private readonly TxType _systemTransactionType;
 
-    /// <param name="transactions">The chain's transaction decoder, which fixes its system transactions' destination.</param>
-    /// <param name="systemTransactionType">The one non-Ethereum transaction type a block may hold.</param>
     internal SequencerHeadCodec(ulong chainId, Address registry, ulong rollupId, Address sequencer, TxDecoder transactions,
         TxType systemTransactionType)
     {
@@ -95,11 +93,6 @@ internal sealed class SequencerHeadCodec
         return Keccak.Compute(typed);
     }
 
-    /// <summary>Signs <paramref name="claim"/> for <paramref name="block"/>.</summary>
-    /// <returns>
-    /// The compressed envelope to publish, or <see langword="null"/> when the envelope or its compressed form exceeds
-    /// <see cref="MaxMessageSize"/>, which no peer accepts.
-    /// </returns>
     internal byte[]? Encode(in SequencerHeadClaim claim, PrivateKey key, Block block)
     {
         Signature signature = Signer.Sign(key, SigningHash(claim).ValueHash256);

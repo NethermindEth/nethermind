@@ -10,9 +10,6 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Eez;
 
-/// <summary>
-/// Pool and block-building admission on an EEZ L2: no system transactions and no blob transactions.
-/// </summary>
 /// <remarks>
 /// A system transaction is unsigned, so anyone can build one; only derivation may place it in a block.
 /// Block import uses the chain-selected <see cref="EezTxType"/> validators instead, which this key never reaches.

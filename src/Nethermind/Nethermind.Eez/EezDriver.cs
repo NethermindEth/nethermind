@@ -39,13 +39,10 @@ public sealed class EezDriver(
 
     public string Description => "EEZ driver";
 
-    /// <summary>Whether the loop sequences the rollup as well as following it.</summary>
     internal bool Sequences => sequencer is not null;
 
-    /// <summary>Whether the loop signs and publishes the heads once the follower is caught up.</summary>
     internal bool Publishes => publisher is not null;
 
-    /// <summary>Starts driving; the returned task runs until the node stops.</summary>
     /// <remarks>Every failure is handled inside: transient ones are retried, the rest stop the node.</remarks>
     public Task Start() => _running ??= Run(_cancellation.Token);
 
@@ -85,8 +82,6 @@ public sealed class EezDriver(
         }
     }
 
-    /// <summary>Polls L1 when it is due, then lets the sequencer act once the follower is caught up.</summary>
-    /// <returns>When L1 is next polled, and when the loop next has anything to do.</returns>
     internal async Task<(DateTimeOffset NextPoll, DateTimeOffset Wake)> Step(DateTimeOffset nextPoll, CancellationToken token)
     {
         DateTimeOffset now = clock.UtcNowOffset;
@@ -103,10 +98,7 @@ public sealed class EezDriver(
             await follower.AdvanceUnsafeFromPeers(token);
         }
 
-        if (sequencer is null || !_caughtUp)
-        {
-            return (nextPoll, nextPoll);
-        }
+        if (sequencer is null || !_caughtUp) return (nextPoll, nextPoll);
 
         try
         {
@@ -122,16 +114,10 @@ public sealed class EezDriver(
 
     public async Task StopAsync()
     {
-        if (Interlocked.Exchange(ref _stopped, 1) == 1)
-        {
-            return;
-        }
+        if (Interlocked.Exchange(ref _stopped, 1) == 1) return;
 
         await _cancellation.CancelAsync();
-        if (_running is not null)
-        {
-            await _running;
-        }
+        if (_running is not null) await _running;
     }
 
     public async ValueTask DisposeAsync()
