@@ -15,6 +15,10 @@ on:
         type: choice
         options: [pinned, main]
         default: pinned
+      capture:
+        description: Capture a native RollupX replay in rollupx / wave-mixed
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -102,3 +106,4 @@ jobs:
       profile: ${{ matrix.profile }}
       upstream_ref: ${{ github.event_name == 'schedule' && 'main' || inputs.upstream_ref || 'pinned' }}
       suites: ${{ matrix.suites }}
+      capture: ${{ github.event_name == 'workflow_dispatch' && inputs.capture == true }}

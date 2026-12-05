@@ -85,4 +85,17 @@ else
     minimum=1
     if [[ "$phase" == verify-eezl2-deployment ]]; then minimum=0; fi
     verify nethermind-l2 "$phase" "$minimum" 1
+    if [[ "${EEZ_CAPTURE:-0}" == 1 && "$phase" == verify-cross-chain-waves ]]; then
+        [[ "${EEZ_PROFILE:?}" == rollupx && "${EEZ_SUITE:?}" == wave-mixed ]] \
+            || { echo "EEZ_CAPTURE is only supported for rollupx wave-mixed" >&2; exit 1; }
+        l1_genesis="$(mktemp -d)"
+        kurtosis files download "$KURTOSIS_ENCLAVE" el_cl_genesis_data "$l1_genesis" >/dev/null
+        beacon="$(kurtosis port print "$KURTOSIS_ENCLAVE" cl-1-lighthouse-reth http)"
+        if [[ "$beacon" != http://* && "$beacon" != https://* ]]; then beacon="http://$beacon"; fi
+        python3 "$HERE/capture.py" --l1 "$EEZ_DEVNET_L1_RPC" --l2 "$EEZ_DEVNET_L2_RPC" --beacon "$beacon" \
+            --registry-call "$(cast calldata 'rollups(uint64)' "$EEZ_ROLLUP_ID")" \
+            --batch-topic "$(cast keccak 'BatchPosted(bytes32,uint64[])')" \
+            --deployment "$deployment" --l1-genesis "$l1_genesis/genesis.json" \
+            --observation "$EEZ_CI_RESULT_DIR/$phase.json" --output "$EEZ_CI_RESULT_DIR/capture"
+    fi
 fi

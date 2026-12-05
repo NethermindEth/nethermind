@@ -34,6 +34,10 @@ gh workflow run eez-devnet-tests.yml --ref <branch> -f upstream_ref=main
 
 `upstream_ref=main` tests the current upstream main of both repositories. The nightly run always does this.
 
+`-f capture=true` makes the RollupX `wave-mixed` job write a native replay of the shortest settled prefix that has at
+least four batches and one cross-chain batch (`capture.py`). It is in the `capture/` folder of the
+`eez-live-rollupx-wave-mixed` artifact.
+
 ## Bump the upstream pins
 
 `upstream-revisions.txt` holds the tested Rollup0 and RollupX commits. To move to newer upstream commits, change the

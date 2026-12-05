@@ -12,6 +12,10 @@ on:
       suites:
         required: true
         type: string
+      capture:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -154,6 +158,7 @@ jobs:
       EEZ_NETHERMIND_PROVER_BASE_IMAGE: nethermind-eez-attester:eez-${{ github.run_id }}
       EEZ_PROTOCOL_MAX_PARALLEL: '8'
       EEZ_UPSTREAM_REVISION: ${{ needs.prepare.outputs.revision }}
+      EEZ_CAPTURE: ${{ inputs.capture && inputs.profile == 'rollupx' && matrix.suite == 'wave-mixed' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -205,6 +210,9 @@ jobs:
             artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/**/*.json
             artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/**/*.jsonl
             artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/**/*.log
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.blob
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.gz
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.env
           if-no-files-found: warn
           retention-days: 14
           overwrite: true
