@@ -1925,13 +1925,21 @@ public partial class VirtualMachine<TGasPolicy>(
             ? exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException
             : FindNativeLoadFailure(exception);
 
-    /// <summary>Logs <paramref name="loadFailure"/> and ends the process with <see cref="ExitCodes.MissingPrecompile"/>.</summary>
+    /// <summary>Called with the precompile and the loader's exception when a precompile's native library cannot be loaded;
+    /// <c>null</c>, the default, ends the process.</summary>
+    /// <remarks>Set by an embedder that must outlive the failure. The handler must throw: the result of the call cannot be
+    /// known. If it returns, the process ends as it does without a handler.</remarks>
+    public Action<IPrecompile, Exception>? MissingDependencyHandler { get; init; }
+
+    /// <summary>Passes <paramref name="loadFailure"/> to <see cref="MissingDependencyHandler"/>, if set; otherwise, or when it
+    /// returns, logs it and ends the process with <see cref="ExitCodes.MissingPrecompile"/>.</summary>
     /// <remarks>The process ends whether or not errors are logged: a node that cannot run the precompile cannot know the
     /// result of the call.</remarks>
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void ExitOnMissingDependency(IPrecompile precompile, Exception loadFailure)
     {
+        MissingDependencyHandler?.Invoke(precompile, loadFailure);
         if (_logger.IsError) LogMissingDependency(precompile, loadFailure);
         Environment.Exit(ExitCodes.MissingPrecompile);
     }

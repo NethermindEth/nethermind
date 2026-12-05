@@ -36,12 +36,12 @@ public class InitializePrecompilesTests
         ["secp256r1"] = "0000000000000000000000000000000000000000000000000000000000000001",
     };
 
-    private static IEnumerable<string> DefaultProbeLibraries => InitializePrecompiles.DefaultNativeLibraryProbes.Select(static probe => probe.Library);
+    private static IEnumerable<string> DefaultProbeLibraries => NativeLibraryProbe.DefaultProbes.Select(static probe => probe.Library);
 
     [Test]
     public void Default_probe_is_a_valid_call_needed_on_osaka([ValueSource(nameof(DefaultProbeLibraries))] string library)
     {
-        InitializePrecompiles.NativeLibraryProbe probe = GetDefaultProbe(library);
+        NativeLibraryProbe probe = GetDefaultProbe(library);
 
         Result<byte[]> result = probe.Precompile.Run(probe.Input, Osaka.Instance);
 
@@ -148,12 +148,12 @@ public class InitializePrecompilesTests
         {
             exitSource.DidNotReceiveWithAnyArgs().Exit(default);
             Assert.That(logManager.Errors, Is.Empty);
-            Assert.That(step.NativeLibraryProbes, Is.SameAs(InitializePrecompiles.DefaultNativeLibraryProbes));
+            Assert.That(step.NativeLibraryProbes, Is.SameAs(NativeLibraryProbe.DefaultProbes));
         }
     }
 
-    private static InitializePrecompiles.NativeLibraryProbe GetDefaultProbe(string library) =>
-        InitializePrecompiles.DefaultNativeLibraryProbes.Single(probe => probe.Library == library);
+    private static NativeLibraryProbe GetDefaultProbe(string library) =>
+        NativeLibraryProbe.DefaultProbes.Single(probe => probe.Library == library);
 
     private static readonly byte[] HealthyProbeInput = [1, 2, 3];
 
