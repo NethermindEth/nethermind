@@ -165,6 +165,8 @@ namespace Nethermind.Evm.TransactionProcessing
         protected ISpecProvider SpecProvider { get; }
         protected IWorldState WorldState { get; private set; }
         protected IVirtualMachine<TGasPolicy> VirtualMachine { get; }
+        // The machine's frame and environment caches, whose slot 0 holds the top-level frame; null for other machines.
+        private readonly Nethermind.Evm.VirtualMachine<TGasPolicy>? _frameCacheOwner;
         protected readonly ICodeInfoRepository _codeInfoRepository;
         private readonly bool _isCodeOverridable;
         private SystemTransactionProcessor<TGasPolicy>? _systemTransactionProcessor;
@@ -198,6 +200,7 @@ namespace Nethermind.Evm.TransactionProcessing
             SpecProvider = specProvider;
             WorldState = worldState;
             VirtualMachine = virtualMachine;
+            _frameCacheOwner = virtualMachine as Nethermind.Evm.VirtualMachine<TGasPolicy>;
             _codeInfoRepository = codeInfoRepository;
             _isCodeOverridable = codeInfoRepository.IsCodeOverridable;
             _blobBaseFeeCalculator = blobBaseFeeCalculator;
@@ -1555,14 +1558,25 @@ namespace Nethermind.Evm.TransactionProcessing
 
             // A guest whose memory is swizzled takes call input laid out the same way (see EvmPooledMemory.LoadInputAfterGas).
             if (EvmPooledMemory.IsSwizzled && !inputData.IsEmpty) inputData = SwizzledMemory.FromNatural(inputData.Span);
-            env = ExecutionEnvironment.Rent(
-                codeInfo: codeInfo,
-                executingAccount: recipient,
-                caller: tx.SenderAddress!,
-                codeSource: recipient,
-                callDepth: 0,
-                value: in tx.ValueRef,
-                inputData: in inputData);
+            Nethermind.Evm.VirtualMachine<TGasPolicy>? frameCacheOwner = _frameCacheOwner;
+            env = frameCacheOwner is not null
+                ? ExecutionEnvironment.Rent(
+                    frameCacheOwner.EnvironmentCache,
+                    codeInfo: codeInfo,
+                    executingAccount: recipient,
+                    caller: tx.SenderAddress!,
+                    codeSource: recipient,
+                    callDepth: 0,
+                    value: in tx.ValueRef,
+                    inputData: in inputData)
+                : ExecutionEnvironment.Rent(
+                    codeInfo: codeInfo,
+                    executingAccount: recipient,
+                    caller: tx.SenderAddress!,
+                    codeSource: recipient,
+                    callDepth: 0,
+                    value: in tx.ValueRef,
+                    inputData: in inputData);
 
             return TransactionResult.Ok;
         }
@@ -1636,7 +1650,10 @@ namespace Nethermind.Evm.TransactionProcessing
 
             ExecutionType executionType = tx.IsContractCreation ? ExecutionType.CREATE : ExecutionType.TRANSACTION;
 
-            using (VmState<TGasPolicy> state = VmState<TGasPolicy>.RentTopLevel(gasAvailable, executionType, env, in accessedItems, in snapshot))
+            Nethermind.Evm.VirtualMachine<TGasPolicy>? frameCacheOwner = _frameCacheOwner;
+            using (VmState<TGasPolicy> state = frameCacheOwner is not null
+                ? VmState<TGasPolicy>.RentTopLevel(frameCacheOwner.FrameCache, gasAvailable, executionType, env, in accessedItems, in snapshot)
+                : VmState<TGasPolicy>.RentTopLevel(gasAvailable, executionType, env, in accessedItems, in snapshot))
             {
                 if (spec.IsEip8037Enabled && topLevelCreateStateGasCharged && !TGasPolicy.TryConsumeCreateStateGas(ref state.Gas))
                 {

@@ -241,9 +241,10 @@ public partial class VirtualMachine<TGasPolicy>(
     protected readonly ILogger _logger = logManager?.GetClassLogger<VirtualMachine>() ?? throw new ArgumentNullException(nameof(logManager));
     protected readonly VmStateStack<TGasPolicy> _stateStack = new(MaxCallDepth + 1);
 
-    // Child frames and their environments by call depth (slot 0, the top level, stays empty). A VM runs one
-    // transaction at a time and child frames nest strictly, so each slot is free again before its depth is
-    // re-entered; this replaces the thread-static pool round-trip (VmState, environment and data stack) per frame.
+    // Frames and their environments by call depth: child frames take the slot of their depth, the transaction
+    // processor takes slot 0 for the top level. A VM runs one transaction at a time and frames nest strictly, so
+    // each slot is free again before its depth is re-entered; this replaces the thread-static pool round-trip
+    // (VmState, environment and data stack) per frame.
     // Not readonly: Dispose swaps both for empty arrays.
     internal VmState<TGasPolicy>?[] FrameCache = new VmState<TGasPolicy>?[MaxCachedFrameDepth + 1];
     internal ExecutionEnvironment?[] EnvironmentCache = new ExecutionEnvironment?[MaxCachedFrameDepth + 1];
