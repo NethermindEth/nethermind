@@ -137,6 +137,24 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
+    public async Task NativeCanonicalHistory_ReadyHistoryFromAnotherFork_IsReplaced()
+    {
+        using NativeHistoryTestSource fixture = CreateHistorySource();
+        NativeL1HeaderChain stale = await fixture.History.Prepare(0, fixture.Anchor(5), CancellationToken.None);
+        for (ulong number = 2; number <= 5; number++)
+            fixture.Headers[number] = RpcHeader(L1HeaderBytes(number, (ulong)fixture.Headers[number].Timestamp,
+                fixture.Headers[number - 1].Hash!.ValueHash256, 21, 12, Rlp.Encode(new byte[] { 7 })), 21);
+
+        NativeL1HeaderChain rebuilt = await fixture.History.Prepare(1, fixture.Anchor(3), CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stale.At(3).Hash, Is.Not.EqualTo(rebuilt.Endpoint.Hash), "precondition: the ready history spans the range on another fork");
+            Assert.That(fixture.History.Read(), Is.SameAs(rebuilt), "ready history is kept only when it holds the new endpoint by hash");
+        }
+    }
+
+    [Test]
     public async Task NativeCanonicalHistory_ExpandContradictoryGap_RejectsAndPreservesBorrowedRoot(
         [Values("join", "endpoint", "invalidated")] string failure)
     {
@@ -285,10 +303,11 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public async Task NativeCanonicalHistory_ConcurrentPreparation_WaitsForTheRunningOne()
+    [CancelAfter(30_000)]
+    public async Task NativeCanonicalHistory_ConcurrentPreparation_WaitsForTheRunningOne(CancellationToken testToken)
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        using CancellationTokenSource cancellation = new();
+        using CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         bool blocked = false;
         bool overlapped = false;
@@ -306,9 +325,9 @@ public partial class RollupXGenesisTests
             finally { blocked = false; }
         };
         Task<NativeL1HeaderChain> preparation = fixture.History.Prepare(0, fixture.Anchor(4), cancellation.Token);
-        await entered.Task;
+        await entered.Task.WaitAsync(testToken);
 
-        Task<NativeL1HeaderChain> waiting = fixture.History.Prepare(1, fixture.Anchor(4), CancellationToken.None);
+        Task<NativeL1HeaderChain> waiting = fixture.History.Prepare(1, fixture.Anchor(4), testToken);
 
         Assert.That(waiting.IsCompleted, Is.False, "a second preparation waits for the running one instead of failing");
         cancellation.Cancel();
@@ -320,6 +339,33 @@ public partial class RollupXGenesisTests
             Assert.That(fixture.History.Read(), Is.SameAs(prepared));
             Assert.That(overlapped, Is.False, "the real transport token stops the first request before the second preparation reads");
         }
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task NativeCanonicalHistory_WaitingPreparationCanceled_ThrowsWithoutStoppingTheRunningOne(CancellationToken testToken)
+    {
+        using NativeHistoryTestSource fixture = CreateHistorySource();
+        using CancellationTokenSource running = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+        using CancellationTokenSource waiter = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.WaitOnRead = async (_, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+        };
+        Task<NativeL1HeaderChain> preparation = fixture.History.Prepare(0, fixture.Anchor(4), running.Token);
+        await entered.Task.WaitAsync(testToken);
+        Task<NativeL1HeaderChain> waiting = fixture.History.Prepare(1, fixture.Anchor(4), waiter.Token);
+
+        waiter.Cancel();
+
+        await Assert.CatchAsync<OperationCanceledException>(async () => await waiting, "a canceled waiter stops waiting for the running preparation");
+        Assert.That(preparation.IsCompleted, Is.False, "the running preparation is not stopped by the waiter");
+        release.SetResult();
+        NativeL1HeaderChain prepared = await preparation.WaitAsync(testToken);
+        Assert.That(fixture.History.Read(), Is.SameAs(prepared));
     }
 
     [Test]

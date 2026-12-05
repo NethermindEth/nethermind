@@ -16,6 +16,7 @@ using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
@@ -93,6 +94,7 @@ public class RollupXBatchScannerTests
     [TestCase(Recorded, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDecodes_IsNotKept")]
     [TestCase(Recorded, new[] { RollupId, 2UL }, true, TestName = "Scan_OurPostListingOtherRollupsThanItsLog_Halts")]
     [TestCase(TrailingWord, new[] { RollupId }, true, TestName = "Scan_SettledPostWithNonCanonicalCalldata_Halts")]
+    [TestCase(TwoRollups, new[] { RollupId, 3UL }, true, TestName = "Scan_OurPostListingAsManyOtherRollupsAsItsLog_Halts")]
     public async Task Scan_SecondPost_FollowsTheUpstreamScan(string input, ulong[] listed, bool halts)
     {
         RecordedBatch first = Record(0, 0);
@@ -116,6 +118,23 @@ public class RollupXBatchScannerTests
 
         Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { first.Transaction.Hash }),
             "upstream ignores a post that does not list us");
+    }
+
+    [Test]
+    public async Task Scan_OurUnsettledPostWithDirtyUint64_IsDecoded()
+    {
+        RecordedBatch first = Record(0, 0);
+        RecordedBatch recorded = Record(6, 1);
+        RecordedBatch second = recorded with { Transaction = recorded.Transaction with { Input = Input(DirtyUint64, recorded.Transaction.Input) }, Roots = [] };
+
+        ScannedBatch[] scanned = await Scan(new CountingBlobs([.. first.SlotBlobs, .. second.SlotBlobs]), first, second);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { first.Transaction.Hash, second.Transaction.Hash }),
+                "the upstream RollupX scan decodes without validation, so a dirty uint64 word is truncated");
+            Assert.That(scanned[1].Settlement.IsEmpty, Is.True, "precondition: the post settled nothing, so its calldata is never checked for the canonical encoding");
+        }
     }
 
     [TestCase(RollupId, true, TestName = "FindSettlingBlocks_OurUnsettledPostThatDoesNotDecode_Halts")]
@@ -146,13 +165,28 @@ public class RollupXBatchScannerTests
     private const string Recorded = nameof(Recorded);
     private const string Undecodable = nameof(Undecodable);
     private const string TrailingWord = nameof(TrailingWord);
+    private const string TwoRollups = nameof(TwoRollups);
+    private const string DirtyUint64 = nameof(DirtyUint64);
 
-    private static byte[] Input(string input, byte[] recorded) => input switch
+    private static byte[] Input(string input, byte[] recorded)
     {
-        Undecodable => [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad],
-        TrailingWord => [.. recorded, .. new byte[32]],
-        _ => recorded,
-    };
+        switch (input)
+        {
+            case Undecodable:
+                return [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad];
+            case TrailingWord:
+                return [.. recorded, .. new byte[32]];
+            case TwoRollups:
+                PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(recorded);
+                return EezCalldata.EncodePostAndVerifyBatch(batch with { RollupIdsWithProofSystems = [.. batch.RollupIdsWithProofSystems, new RollupProofSystems(2, [0])] });
+            case DirtyUint64:
+                byte[] dirty = [.. recorded];
+                dirty[sizeof(uint) + (int)new UInt256(dirty.AsSpan(sizeof(uint), 32), isBigEndian: true) + 10 * 32] = 0x01;
+                return dirty;
+            default:
+                return recorded;
+        }
+    }
 
     private static Task<ScannedBatch[]> Scan(IL1BlobSource blobs, RecordedBatch first, RecordedBatch second)
     {

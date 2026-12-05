@@ -86,6 +86,55 @@ public class EezCalldataTests
     }
 
     [Test]
+    public void ReadCount_ChargesAccumulate_UpToTheMemoryLimit()
+    {
+        byte[] data = new byte[64];
+        data[31] = 1;
+        AbiReader reader = new(data);
+
+        reader.ReadCount(0, 1, 1 << 29);
+        reader.ReadCount(0, 1, 1 << 29);
+        EezAbiException? exception = null;
+        try
+        {
+            reader.ReadCount(0, 1, 1);
+        }
+        catch (EezAbiException e)
+        {
+            exception = e;
+        }
+
+        Assert.That(exception, Is.Not.Null, "upstream charges every token of one decode to the same 1 GiB limit");
+    }
+
+    [Test]
+    public void DecodePostedBatch_AliasedProofsAboveTheMemoryLimit_IsRejected()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(EezCalldata.DecodePostedBatch(AliasedProofs(1024), validate: false).Proofs, Has.Length.EqualTo(1024),
+                "upstream decodes aliased proofs below its memory limit");
+            Assert.That(() => EezCalldata.DecodePostedBatch(AliasedProofs(32768), validate: false), Throws.TypeOf<EezAbiException>(),
+                "upstream rejects aliased proofs whose copies exceed its 1 GiB memory limit");
+        }
+    }
+
+    [Test]
+    public void DecodePostedBatch_FalseBoolWithDirtyHighByte_DecodesTrueUnlessValidated()
+    {
+        byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch() with { BindMsgSenderInPublicInput = false });
+        calldata[Batch(calldata) + 11 * WordSize] = 0x01;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(EezCalldata.DecodePostedBatch(calldata, validate: false).BindMsgSenderInPublicInput, Is.True,
+                "upstream abi_decode reads a bool as true when any bit of its word is set");
+            Assert.That(() => EezCalldata.DecodePostedBatch(calldata, validate: true), Throws.TypeOf<EezAbiException>(),
+                "upstream abi_decode_validate accepts only 0 and 1");
+        }
+    }
+
+    [Test]
     public void ReadCount_AtTheMemoryLimit_IsAccepted()
     {
         byte[] data = new byte[64];
@@ -161,6 +210,8 @@ public class EezCalldataTests
         {
             Assert.That(EezCalldata.EncodePostAndVerifyBatch(decoded), Is.EqualTo(encoded), "decoding then encoding reproduces the calldata");
             Assert.That(decoded.Entries[0].RollupUpdates[0].EtherDelta, Is.EqualTo(new Int256.Int256(-5)), "a negative ether delta survives as two's complement");
+            Assert.That(decoded.Entries[0].RollupUpdates[1], Is.EqualTo(batch.Entries[0].RollupUpdates[1]), "static tuple arrays step by the tuple size");
+            Assert.That(decoded.ExpectedRoots[1], Is.EqualTo(batch.ExpectedRoots[1]), "static tuple arrays step by the tuple size");
             Assert.That(decoded.Entries[0].ExpectedCalls[0].Calls, Has.Length.EqualTo(2), "nested dynamic arrays decode in order");
         }
     }
@@ -173,6 +224,8 @@ public class EezCalldataTests
         TestName = "PositiveBeyondTheWidth")]
     [TestCase("ffffffffffffffff7fffffffffffffffffffffffffffffffffffffffffffffff", "00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", false,
         TestName = "NegativeNotSignExtended")]
+    [TestCase("00000000000000017fffffffffffffffffffffffffffffffffffffffffffffff", "00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", false,
+        TestName = "PositiveWithTheLowestExtensionBitSet")]
     public void ReadInt192_Word_SignExtendsBit191(string word, string value, bool valid)
     {
         byte[] data = Convert.FromHexString(word);
@@ -227,6 +280,10 @@ public class EezCalldataTests
     [
         Case(static b => Set(b, Batch(b) + 10 * WordSize, 0x01), "Uint64HighBits"),
         Case(static b => Set(b, Batch(b) + 11 * WordSize, 0x01), "BoolHighBits"),
+        Case(static b => Set(b, Batch(b) + 11 * WordSize + 31, 0x02), "BoolOutOfRange"),
+        Case(static b => Set(b, Batch(b) + 10 * WordSize + 23, 0x01), "Uint64Byte23"),
+        Case(static b => Set(b, CrossChainCall(b) + 29, 0x01), "Uint16Byte29"),
+        Case(static b => Set(b, Tail(b, Batch(b), 5) + WordSize + 11, 0x01), "AddressByte11"),
         Case(static b => Set(b, Tail(b, Batch(b), 5) + WordSize, 0x01), "AddressHighBits"),
         Case(static b => Set(b, EtherDelta(b), 0x00), "Int192HighBits"),
         Case(static b => Set(b, CrossChainCall(b), 0x01), "Uint16HighBits"),
@@ -238,6 +295,8 @@ public class EezCalldataTests
         Case(static b => Set(b, 0, 0x00), "WrongSelector"),
         Case(static b => SetWord(b, Selector, b.Length), "OffsetPastTheData"),
         Case(static b => Set(b, Selector, 0x01), "OffsetWithHighBits"),
+        Case(static b => Set(b, Selector + 23, 0x01), "OffsetByte23"),
+        Case(static b => Set(b, Tail(b, Batch(b), 8) + 23, 0x01), "LengthByte23"),
         Case(static b => Set(b, Tail(b, Batch(b), 8), 0x01), "LengthWithHighBits"),
         Case(static b => SetWord(b, Tail(b, Batch(b), 8), b.Length), "LengthPastTheData"),
         Case(static b => SetWord(b, Tail(b, Batch(b), 1), b.Length / WordSize), "CountPastTheData"),
@@ -250,8 +309,8 @@ public class EezCalldataTests
         CrossChainCall call = new(2, true, 7, new Address("0x00000000000000000000000000000000000000bb"), 3, new Address("0x00000000000000000000000000000000000000aa"),
             UInt256.MaxValue, [1, 2, 3]);
         return new PostBatch(
-            [new ExpectedRoot(4, Word(0x10))],
-            [new ExecutionEntry([new RollupUpdate(1, Word(1), Word(2), new Int256.Int256(-5))], Word(3), [call],
+            [new ExpectedRoot(4, Word(0x10)), new ExpectedRoot(5, Word(0x11))],
+            [new ExecutionEntry([new RollupUpdate(1, Word(1), Word(2), new Int256.Int256(-5)), new RollupUpdate(2, Word(0x12), Word(0x13), new Int256.Int256(6))], Word(3), [call],
                 [new ExpectedCall(Word(4), [call, call], Word(5), false, [9])], Word(6), 1, false, new byte[33])],
             [new StaticExecutionEntry([new ExpectedRoot(1, Word(7))], Word(8), [call], Word(9), 1, true, [])],
             5, 6,

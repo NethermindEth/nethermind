@@ -546,6 +546,10 @@ public class SyncSettlementTests
         dirtyPadding[^1] = 1;
         byte[] offCanonicalOffset = EventData(0);
         offCanonicalOffset[63] = 0xa0;
+        byte[] dirtySource = EventData(0);
+        dirtySource[0] = 1;
+        byte[] dirtyCallGas = EventData(0);
+        dirtyCallGas[3 * 32] = 1;
         byte[] dirtyProxy = new byte[32];
         dirtyProxy[0] = 1;
         LogEntry proxyWithHighBits = new(EezConstants.Eezl2Address, EventData(0), [OutboundEvent.Signature, Keccak.Zero, new Hash256(dirtyProxy)]);
@@ -557,6 +561,8 @@ public class SyncSettlementTests
             new(EventLog(default, data: dirtyPadding)) { ExpectedResult = false, TestName = "DirtyPadding" },
             new(EventLog(default, data: offCanonicalOffset)) { ExpectedResult = false, TestName = "NonCanonicalOffset" },
             new(proxyWithHighBits) { ExpectedResult = false, TestName = "ProxyWithHighBits" },
+            new(EventLog(default, data: dirtySource)) { ExpectedResult = false, TestName = "DirtySourceAddress" },
+            new(EventLog(default, data: dirtyCallGas)) { ExpectedResult = false, TestName = "DirtyCallGas" },
             new(new LogEntry(EezConstants.Eezl2Address, EventData(0), [.. EventLog(default).Topics, Keccak.Zero])) { ExpectedResult = false, TestName = "ExtraTopic" },
         ];
     }

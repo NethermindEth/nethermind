@@ -198,6 +198,22 @@ public class L1BatchScannerTests
         }
     }
 
+    [TestCase(false, TestName = "Scan_OurRegistryCallShorterThanASelector_IsSkipped")]
+    [TestCase(true, TestName = "Scan_OurRegistryCallWithAnotherSelector_IsSkipped")]
+    public async Task Scan_OurRegistryCallThatIsNotAPost_IsSkipped(bool otherSelector)
+    {
+        ValueHash256[] claimed = ClaimedChain(_recordedBatch);
+        Hash256 other = Keccak.Compute("another registry call");
+        Transaction(TransactionIndex + 1, other, otherSelector ? [0x00, .. _recordedBatch[1..]] : [0xe4, 0xa4, 0x80]);
+        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash), BatchPosted(TransactionIndex + 1, other));
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
+
+        ScannedBatch[] scanned = await ScanOnly(BlockNumber);
+
+        Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { TransactionHash }),
+            "upstream reads a direct post only from a call with the postAndVerifyBatch selector");
+    }
+
     [Test]
     public void Scan_OurPostListingOtherRollupsThanItsLog_Halts()
     {
