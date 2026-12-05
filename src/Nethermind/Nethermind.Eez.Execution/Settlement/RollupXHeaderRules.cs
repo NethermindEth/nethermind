@@ -55,6 +55,6 @@ public sealed class RollupXHeaderRules(ISpecProvider specProvider, EezChainRules
 
     /// <summary>The native profile reads each block's prevRandao from its parent's L1 history, so the endpoint's stays in effect.</summary>
     /// <exception cref="EezSettlementException">The endpoint carries no prevRandao.</exception>
-    public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null) =>
+    public Hash256 Seed(BlockHeader endpoint) =>
         endpoint.MixHash ?? throw new EezSettlementException($"Block {endpoint.Number} carries no prevRandao.");
 }

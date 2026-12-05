@@ -276,7 +276,7 @@ public sealed class EezFollower(
         _settled.Clear();
         if (record is not null) _settled.Enqueue(record);
 
-        _cursor = new SettledHead(endpoint, record?.DescendantSeed ?? headerRules.Seed(endpoint, record?.L1));
+        _cursor = new SettledHead(endpoint, headerRules.Seed(endpoint));
         _nextL1 = next;
         _lastScanned = lastScanned;
         _followedLatest = null;
@@ -289,7 +289,7 @@ public sealed class EezFollower(
         BlockHeader current = _heads.Finalized;
         if (safe.L2End.Number <= current.Number) return current;
 
-        SettledRecord? record = safe.L1Number <= l1Finalized.Number ? safe : await resumePoints.FindFinalized(l1Finalized.Number, token);
+        SettledRecord? record = safe.L1Number <= l1Finalized.Number ? safe : await resumePoints.Find(l1Finalized.Number, token);
         if (record is null || record.L2End.Number <= current.Number) return current;
 
         bool settlementMatches = record.L1Number == l1Finalized.Number

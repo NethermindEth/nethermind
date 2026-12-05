@@ -77,8 +77,7 @@ public interface IDerivedHeaderRules
     string? Mismatch(Block block, BlockHeader parent);
 
     /// <summary>The prevRandao of the blocks after a settled endpoint, until the next one.</summary>
-    /// <param name="settling">The L1 block that settled <paramref name="endpoint"/>; <see langword="null"/> for genesis.</param>
-    Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null);
+    Hash256 Seed(BlockHeader endpoint);
 }
 
 /// <summary>The L1 block a settlement landed in, as far as L2 derivation reads it.</summary>

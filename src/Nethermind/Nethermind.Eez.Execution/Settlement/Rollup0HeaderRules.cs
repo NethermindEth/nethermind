@@ -21,5 +21,5 @@ public sealed class Rollup0HeaderRules(ISpecProvider specProvider, EezSettlement
     public string? Mismatch(Block block, BlockHeader parent) => DerivedHeader.Mismatch(block, parent, specProvider.GetSpec(block.Header), context);
 
     /// <summary>rollup0 blocks carry no randomness: their prevRandao is zero.</summary>
-    public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null) => Keccak.Zero;
+    public Hash256 Seed(BlockHeader endpoint) => Keccak.Zero;
 }

@@ -49,7 +49,7 @@ public sealed class BatchReconciler(
         BlockHeader endpoint = await Settle(scanned, settling, cursor, heads, token);
         try
         {
-            return new SettledHead(endpoint, headerRules.Seed(endpoint, settling, cursor.Seed));
+            return new SettledHead(endpoint, headerRules.Seed(endpoint));
         }
         catch (EezSettlementException e)
         {

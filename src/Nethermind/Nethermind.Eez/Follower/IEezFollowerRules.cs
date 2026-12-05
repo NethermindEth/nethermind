@@ -3,8 +3,6 @@
 
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Core;
-using Nethermind.Core.Crypto;
 
 namespace Nethermind.Eez.Follower;
 
@@ -19,7 +17,4 @@ public interface IEezFollowerRules
 
     /// <summary>Checks the derived endpoint before the follower publishes it as safe.</summary>
     void ValidateSettlement(L1SettlingBlock block, SettledHead cursor) { }
-
-    /// <summary>Recovers the derivation seed for the next settled block, when the profile uses one.</summary>
-    ValueTask<Hash256?> RecoverDescendantSeed(BlockHeader endpoint, EezL1Block settling, CancellationToken token) => default;
 }

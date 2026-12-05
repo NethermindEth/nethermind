@@ -21,7 +21,6 @@ using Nethermind.Db;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Follower;
-using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Serialization.Rlp;
@@ -75,8 +74,7 @@ public class EezSnapBootstrapTests
             .AddSingleton(_l1)
             .AddSingleton(_source)
             .AddSingleton<ResumePointFinder, IEezL1Api, IBlockTree>((l1, blocks) =>
-                new ResumePointFinder(l1, blocks, Registry, 1, 2, 100,
-                    new RollupXFollowerRules(l1, _rules.Schedule!)))
+                new ResumePointFinder(l1, blocks, Registry, 1, 2, 100))
             .AddSingleton<EezSnapBootstrap>()
             .Build();
         _blocks = _container.Resolve<IBlockTree>();

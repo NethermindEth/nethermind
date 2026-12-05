@@ -12,7 +12,7 @@ using Nethermind.Eez.Execution.Settlement;
 namespace Nethermind.Eez.Follower;
 
 /// <summary>An L1 block that settled our rollup and the L2 block its settlement ended at.</summary>
-public sealed record SettledRecord(L1Anchor L1, BlockHeader L2End, Hash256? DescendantSeed = null)
+public sealed record SettledRecord(L1Anchor L1, BlockHeader L2End)
 {
     public ulong L1Number => L1.Number;
 
@@ -25,23 +25,18 @@ public sealed record SettledRecord(L1Anchor L1, BlockHeader L2End, Hash256? Desc
 /// that is the commitment L1 stores after the whole block, and a block can hold several batches for our rollup. The
 /// same search recovers from an L1 reorganization, which leaves the last surviving settlement just below it.
 /// </summary>
-public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Address registry, ulong rollupId, ulong deployBlock, ulong scanBlocks,
-    IEezFollowerRules? rules = null)
+public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Address registry, ulong rollupId, ulong deployBlock, ulong scanBlocks)
 {
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(rollupId);
 
     /// <returns>The last settlement the local chain holds, or <see langword="null"/> when none does.</returns>
     /// <exception cref="L1SourceIncompleteException">L1 cannot serve the search yet, or reorganized during it.</exception>
-    public Task<SettledRecord?> Find(ulong l1Head, CancellationToken token) => Find(l1Head, deriveDescendantSeed: true, token);
-
-    internal Task<SettledRecord?> FindFinalized(ulong l1Head, CancellationToken token) => Find(l1Head, deriveDescendantSeed: false, token);
-
-    private async Task<SettledRecord?> Find(ulong l1Head, bool deriveDescendantSeed, CancellationToken token)
+    public async Task<SettledRecord?> Find(ulong l1Head, CancellationToken token)
     {
         foreach ((ulong from, ulong to) in RangesDown(l1Head, deployBlock, scanBlocks))
         {
             List<EezL1Log> logs = await l1.GetAllLogs(registry, L1BatchScanner.L2ExecutionPerformedTopic, _rollupTopic, from, to, token);
-            if (await LastHeld(logs, deriveDescendantSeed, token) is { } record) return record;
+            if (await LastHeld(logs, token) is { } record) return record;
         }
 
         return null;
@@ -75,7 +70,7 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
         return lastPerBlock;
     }
 
-    private async Task<SettledRecord?> LastHeld(List<EezL1Log> logs, bool deriveDescendantSeed, CancellationToken token)
+    private async Task<SettledRecord?> LastHeld(List<EezL1Log> logs, CancellationToken token)
     {
         Dictionary<ulong, EezL1Log> lastPerBlock = LastPerBlock(logs);
         List<ulong> blocks = [.. lastPerBlock.Keys];
@@ -92,8 +87,7 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
                 ?? throw new L1SourceIncompleteException(log.BlockNumber, $"L1 cannot serve block {log.BlockNumber}.");
             if (canonical.Hash == log.BlockHash)
             {
-                Hash256? seed = rules is not null && deriveDescendantSeed ? await rules.RecoverDescendantSeed(header, canonical, token) : null;
-                return new SettledRecord(canonical.ToAnchor(), header, seed);
+                return new SettledRecord(canonical.ToAnchor(), header);
             }
         }
 

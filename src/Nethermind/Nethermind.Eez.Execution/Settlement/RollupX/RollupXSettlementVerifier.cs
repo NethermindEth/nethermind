@@ -18,7 +18,6 @@ internal static class RollupXSettlementVerifier
     private static readonly UInt256 MaxOutboundValue = UInt256.One << 191;
     private static readonly UInt256 MaxInboundValue = MaxOutboundValue - 1;
 
-
     internal static RollupXObservationClaim[] VerifyNative(PostBatch batch, NativeStream stream,
         IReadOnlyList<EezStatelessBlockResult> window, EezSettlementContext context, EezChainRules rules,
         NativeOfflineContext offline, CancellationToken cancellation)
