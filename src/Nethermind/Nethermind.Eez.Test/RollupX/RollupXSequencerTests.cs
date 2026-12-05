@@ -199,6 +199,56 @@ public class RollupXSequencerTests
     }
 
     [Test]
+    public async Task Advance_SlotNotPrepared_SettlesTheRetainedOrdinaryBlocksWhenDue()
+    {
+        Fixture fixture = new(Genesis + 7.5, prepare: false);
+        EezL1Block l1 = L1(8, Genesis + 5);
+
+        await fixture.Advance(l1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Heads.Head.Number, Is.EqualTo(7UL));
+            Assert.That(fixture.Settled, Is.EqualTo(new[] { (0UL, 7UL, l1.Hash, new BundleTarget(9, Genesis + 10)) }),
+                "the ordinary blocks up to the last Sync position settle when due (rX:crates/eez-composer/src/composer.rs:1972)");
+            _ = fixture.Policy.Received(1).IsDue(fixture.Heads, Arg.Is<BlockHeader>(h => h.Number == 7), 5UL, new BundleTarget(9, Genesis + 10), 8UL, Arg.Any<CancellationToken>());
+        }
+    }
+
+    [TestCase(false, true, TestName = "Advance_RetainedNotDue_PostsNothing")]
+    [TestCase(true, false, TestName = "Advance_RetainedInARecoverySlot_PostsNothing")]
+    public async Task Advance_RetainedNotSettled_PostsNothing(bool due, bool mayPost)
+    {
+        Fixture fixture = new(Genesis + 7.5, mayPost: mayPost, prepare: false, due: due);
+
+        await fixture.Advance(L1(8, Genesis + 5));
+
+        Assert.That(fixture.Settled, Is.Empty);
+    }
+
+    [Test]
+    public async Task Advance_SlotPosted_DoesNotSettleTheRetainedBlocksAgain()
+    {
+        Fixture fixture = new(Genesis + 2);
+
+        await fixture.Advance(L1(7, Genesis));
+
+        Assert.That(fixture.Settled, Has.Count.EqualTo(1), "a slot posts one batch (rX:crates/eez-composer/src/composer.rs:1974)");
+    }
+
+    [TestCase(7_500UL, 9UL, 10UL)]
+    [TestCase(9_299UL, 9UL, 10UL)]
+    [TestCase(9_300UL, 9UL, 15UL)]
+    [TestCase(29_299UL, 9UL, 30UL)]
+    public void PolicyTarget_FirstReachableSlotOnTheTipsChild(ulong nowMs, ulong block, ulong timestamp) =>
+        Assert.That(RollupXSequencer.PolicyTarget(L1(8, Genesis + 5), Genesis * 1000 + nowMs, Chiado), Is.EqualTo((BundleTarget?)new BundleTarget(block, Genesis + timestamp)),
+            "rX:crates/eez-l1/src/submitter.rs:427");
+
+    [Test]
+    public void PolicyTarget_MissedSlotAllowanceSpent_IsUnavailable() =>
+        Assert.That(RollupXSequencer.PolicyTarget(L1(8, Genesis + 5), Genesis * 1000 + 29_300, Chiado), Is.Null, "rX:crates/eez-l1/src/submitter.rs:449");
+
+    [Test]
     public async Task Advance_AtTheSpeculativeDepth_ProducesNothingAhead()
     {
         Fixture fixture = new(Genesis + 2, maxSpeculativeDepth: 1);

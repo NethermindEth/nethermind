@@ -33,6 +33,9 @@ internal sealed class RollupXSequencer(
 {
     private const int OffGridAlarm = 3;
 
+    /// <summary>The most blocks one retained batch settles, the window ceiling.</summary>
+    private const ulong MaxRetainedBlocks = RollupXSettlementPlanner.MaxWindowBlocks;
+
     /// <summary>The time a proven batch still needs to be signed and delivered.</summary>
     internal const ulong PostProofReserveMs = 150;
 
@@ -41,6 +44,8 @@ internal sealed class RollupXSequencer(
     private Hash256? _l1Seen;
     private ulong _nextTickMs;
     private Task _settling = Task.CompletedTask;
+    private bool? _slotOpen;
+    private bool _postedThisSlot;
     private int _offGridSkips;
 
     /// <summary>The batch being settled, completed when there is none.</summary>
@@ -63,6 +68,8 @@ internal sealed class RollupXSequencer(
         {
             _pending = slot.Replacement(timing);
             if (_pending is null && _logger.IsInfo) _logger.Info($"The slots anchored at L1 block {slot.Parent.Number} are spent; the next L1 block arms the next one.");
+            _slotOpen = null;
+            _postedThisSlot = false;
             try
             {
                 await Position(slot, heads, l1, token);
@@ -70,6 +77,15 @@ internal sealed class RollupXSequencer(
             catch (EezSequencerException e)
             {
                 if (_logger.IsWarn) _logger.Warn($"The slot of Sync block {slot.Height} is deferred: {e.Message}");
+            }
+
+            try
+            {
+                await Retained(heads, l1, token);
+            }
+            catch (EezSequencerException e)
+            {
+                if (_logger.IsWarn) _logger.Warn($"The retained ordinary blocks are not settled this slot: {e.Message}");
             }
         }
 
@@ -142,7 +158,7 @@ internal sealed class RollupXSequencer(
             return;
         }
 
-        bool prepare = _settling.IsCompleted && NowMs + PostProofReserveMs < timing.DeadlineMs(slot.Timestamp) && settlement.BeginSlot(heads, l1.Number)
+        bool prepare = NowMs + PostProofReserveMs < timing.DeadlineMs(slot.Timestamp) && SlotOpen(heads, l1)
             && await ShouldPrepare(heads, parent, slot, token);
         if (_logger.IsInfo) _logger.Info($"The slot of Sync block {slot.Height} is decided at block {parent.Number}: {(prepare ? "it settles" : "it posts nothing")}.");
         if (prepare && !timing.TooLate(slot.Timestamp, NowMs))
@@ -205,9 +221,55 @@ internal sealed class RollupXSequencer(
         _offGridSkips = 0;
         if (posting is { } post && await IsDue(heads, sync, sync.Number, post.Target, post.Parent.Number, token))
         {
+            _postedThisSlot = true;
             _settling = Settle(cursor, sync, post.Parent, post.Target, token);
         }
     }
+
+    /// <summary>
+    /// Settles the ordinary blocks the clock produced up to the last Sync position when the slot posted nothing and the
+    /// policy finds them due, to the first L1 slot the batch can still reach.
+    /// </summary>
+    /// <remarks>rX:crates/eez-composer/src/composer.rs:1972, rX:crates/eez-driver/src/sequencer.rs:1061.</remarks>
+    private async Task Retained(FollowerHeads heads, EezL1Block l1, CancellationToken token)
+    {
+        if (_postedThisSlot || !SlotOpen(heads, l1)) return;
+
+        BlockHeader cursor = heads.Safe;
+        BlockHeader head = heads.Head;
+        ulong reach = cursor.Number > ulong.MaxValue - MaxRetainedBlocks ? ulong.MaxValue : cursor.Number + MaxRetainedBlocks;
+        ulong boundary = Math.Min(head.Number, reach) / timing.K * timing.K;
+        if (boundary <= cursor.Number) return;
+
+        if (PolicyTarget(l1, NowMs, timing) is not { } target)
+        {
+            if (_logger.IsWarn) _logger.Warn($"No L1 slot after block {l1.Number} is still reachable; L2 blocks {cursor.Number + 1}-{boundary} stay retained.");
+            return;
+        }
+
+        if (await IsDue(heads, head, boundary, target, l1.Number, token))
+        {
+            _postedThisSlot = true;
+            _settling = Settle(cursor, head, l1, target, token);
+        }
+    }
+
+    /// <summary>
+    /// The first L1 slot after <paramref name="l1"/> a batch prepared now can still reach, on the child of
+    /// <paramref name="l1"/> as the proof binds its parent; <see langword="null"/> once more slots than a missed-slot
+    /// replacement allows have passed.
+    /// </summary>
+    /// <remarks>rX:crates/eez-l1/src/submitter.rs:427.</remarks>
+    internal static BundleTarget? PolicyTarget(EezL1Block l1, ulong nowMs, RollupXTiming timing)
+    {
+        ulong tipMs = l1.Timestamp * 1000;
+        ulong ready = nowMs + timing.SubmissionSlackMs;
+        ulong offset = (ready > tipMs ? ready - tipMs : 0) / timing.L1BlockTimeMs + 1;
+        return offset > RollupXSlot.MaxReplacements + 1 ? null : new BundleTarget(l1.Number + 1, (tipMs + offset * timing.L1BlockTimeMs) / 1000);
+    }
+
+    /// <summary>Whether this slot may post, decided once per slot since starting a slot recovers a failed batch.</summary>
+    private bool SlotOpen(FollowerHeads heads, EezL1Block l1) => _slotOpen ??= _settling.IsCompleted && settlement.BeginSlot(heads, l1.Number);
 
     /// <remarks>An unavailable hint keeps the paced path: the slot is not prepared (rX:crates/eez-driver/src/sequencer.rs:1349).</remarks>
     private async Task<bool> ShouldPrepare(FollowerHeads heads, BlockHeader parent, RollupXSlot slot, CancellationToken token)
