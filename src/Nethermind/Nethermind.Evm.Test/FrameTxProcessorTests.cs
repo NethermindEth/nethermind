@@ -79,6 +79,8 @@ public partial class FrameTxProcessorTests
         _stateProvider = TestWorldStateFactory.CreateForTest();
         _worldStateCloser = _stateProvider.BeginScope(IWorldState.PreGenesis);
         _transactionProcessor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
+        // EIP-8250 requires the nonce manager in the state before activation.
+        DeployNonceManager();
     }
 
     [TearDown]
@@ -3163,6 +3165,14 @@ public partial class FrameTxProcessorTests
 
     private void DeploySmartSender(byte[] code) => DeployContract(Sender, code, 1.Ether);
 
+    private void DeployNonceManager()
+    {
+        _stateProvider.CreateAccount(Eip8250Constants.NonceManagerAddress, UInt256.Zero, nonce: 1);
+        _stateProvider.InsertCode(Eip8250Constants.NonceManagerAddress, Eip8250Constants.NonceManagerCode, Spec);
+        _stateProvider.Commit(Spec);
+        _stateProvider.CommitTree(0);
+    }
+
     private void DeployContract(Address address, byte[] code, UInt256 balance = default)
     {
         _stateProvider.CreateAccount(address, balance);
@@ -3258,6 +3268,44 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.Error, Is.EqualTo(expectedError));
             Assert.That(result.ErrorDescription, Does.Contain(expectedDetail));
+        }
+    }
+
+    // Each case breaks the EIP-8250 activation requirement in one way.
+    [TestCase("absent", TestName = "a keyed nonce without a nonce manager is invalid")]
+    [TestCase("codeless", TestName = "a keyed nonce with a codeless nonce manager is invalid")]
+    [TestCase("other code", TestName = "a keyed nonce with a foreign nonce manager is invalid")]
+    public void Execute_KeyedNonce_RequiresTheNonceManagerCode(string manager)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+
+        // Replace the canonical manager from the fixture with the broken one.
+        Address managerAddress = Eip8250Constants.NonceManagerAddress;
+        _stateProvider.DeleteAccount(managerAddress);
+        if (manager == "codeless")
+        {
+            _stateProvider.CreateAccount(managerAddress, UInt256.One);
+        }
+        else if (manager == "other code")
+        {
+            _stateProvider.CreateAccount(managerAddress, UInt256.Zero, nonce: 1);
+            _stateProvider.InsertCode(managerAddress, Prepare.EvmCode.Op(Instruction.STOP).Done, Spec);
+        }
+
+        _stateProvider.Commit(Spec);
+
+        // Key 1 at sequence 0 reads as unused, so only the manager's code can reject it.
+        Transaction tx = FrameTx(nonce: 0, KeyedSelfVerifyFrame(1));
+        tx.NonceKeys = [1];
+
+        TransactionResult result = Process(tx);
+
+        // Without the rejection the write is lost and the same key can be replayed.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(result.ErrorDescription, Is.EqualTo("nonce manager missing"));
+            Assert.That(StorageAt(KeyedNonceManager.StorageSlot(Sender, 1)), Is.EqualTo(UInt256.Zero));
         }
     }
 

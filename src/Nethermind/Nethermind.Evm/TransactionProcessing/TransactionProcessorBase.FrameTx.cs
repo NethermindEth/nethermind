@@ -66,6 +66,13 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 : FrameTxNonceMismatch(tx.Nonce < accountNonce);
         }
 
+        // Keyed nonces live in the storage of NONCE_MANAGER.
+        // A chain whose manager lacks its canonical code cannot hold them, so the transaction is invalid.
+        if (WorldState.GetCodeHash(Eip8250Constants.NonceManagerAddress) != Eip8250Constants.NonceManagerCodeHash)
+        {
+            return TransactionResult.ErrorType.MalformedTransaction.WithDetail("nonce manager missing");
+        }
+
         if (KeyedNonceManager.IsNonceSetValid(WorldState, sender, nonceKeys, tx.Nonce))
         {
             return TransactionResult.Ok;
