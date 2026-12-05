@@ -19,7 +19,6 @@ public static class BlobStream
     public const int BytesPerBlob = FieldElementsPerBlob * BytesPerFieldElement;
     public const int DataBytesPerBlob = FieldElementsPerBlob * DataBytesPerFieldElement;
 
-    /// <exception cref="EezSettlementException">A blob has the wrong size or a field element with a non-zero top byte.</exception>
     public static byte[] Unpack(IReadOnlyList<byte[]> blobs)
     {
         byte[] stream = new byte[blobs.Count * DataBytesPerBlob];
@@ -32,8 +31,6 @@ public static class BlobStream
     }
 
     /// <summary>Unpacks one physical blob into its exact logical-byte destination.</summary>
-    /// <exception cref="EezSettlementException">The blob size or a field element's top byte is invalid.</exception>
-    /// <exception cref="ArgumentException">The destination does not have <see cref="DataBytesPerBlob"/> bytes.</exception>
     public static void Unpack(ReadOnlySpan<byte> blob, Span<byte> destination) => Unpack(blob, destination, 0);
 
     private static void Unpack(ReadOnlySpan<byte> blob, Span<byte> destination, int index)
@@ -61,10 +58,7 @@ public static class BlobStream
             for (int e = 0; e < FieldElementsPerBlob; e++)
             {
                 int start = b * DataBytesPerBlob + e * DataBytesPerFieldElement;
-                if (start >= stream.Length)
-                {
-                    break;
-                }
+                if (start >= stream.Length) break;
 
                 ReadOnlySpan<byte> data = stream[start..Math.Min(start + DataBytesPerFieldElement, stream.Length)];
                 Span<byte> element = blob.AsSpan(e * BytesPerFieldElement + 1, DataBytesPerFieldElement);

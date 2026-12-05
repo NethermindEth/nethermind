@@ -21,13 +21,10 @@ namespace Nethermind.Eez.Execution.Settlement;
 public static class SyncBlock
 {
     /// <param name="outbound">Each outbound entry, as its DA sidecar carries it, and the user transaction that consumes it.</param>
-    /// <param name="inbound">The inbound entries, as their DA sidecars carry them.</param>
-    /// <exception cref="EezSettlementException">An entry cannot be lowered, or the nonces overflow.</exception>
     public static byte[][] BuildTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
         ulong chainId, ulong rollupId, ulong startingNonce) =>
         BuildTransactions(outbound, inbound, chainId, rollupId, startingNonce, EezConstants.Eezl2Address);
 
-    /// <param name="eezl2">The EEZL2 manager the system transactions call.</param>
     public static byte[][] BuildTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
         ulong chainId, ulong rollupId, ulong startingNonce, Address eezl2) =>
         BuildTransactions(outbound, inbound, chainId, rollupId, startingNonce, eezl2, null, null, 0);
@@ -111,20 +108,19 @@ public static class SyncBlock
         return EncodeNative(transaction);
     }
 
-    internal static byte[] EncodeNative(Transaction transaction)
+    internal static byte[] EncodeNative(Transaction transaction, EezNativeSystemTxDecoder? decoder = null)
     {
         const RlpBehaviors behavior = RlpBehaviors.SkipTypedWrapping;
-        byte[] bytes = new byte[NativeDecoder.GetLength(transaction, behavior)];
+        decoder ??= NativeDecoder;
+        byte[] bytes = new byte[decoder.GetLength(transaction, behavior)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
-        NativeDecoder.Encode(transaction, ref writer, behavior);
+        decoder.Encode(transaction, ref writer, behavior);
         return bytes;
     }
 
-    /// <summary>The unsigned native system transaction every role reconstructs identically.</summary>
     public static byte[] Encode(ulong chainId, ulong nonce, in UInt256 value, byte[] calldata) =>
         Encode(chainId, nonce, value, calldata, EezConstants.Eezl2Address);
 
-    /// <param name="eezl2">The EEZL2 manager the transaction calls.</param>
     public static byte[] Encode(ulong chainId, ulong nonce, in UInt256 value, byte[] calldata, Address eezl2)
     {
         Transaction transaction = new()

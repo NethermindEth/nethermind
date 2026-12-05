@@ -5,11 +5,11 @@ using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
-/// <summary>The manager's native network profile: its inputs, their shape check and their commitment.</summary>
-/// <remarks>Validation does not establish that profile fields match locally authenticated genesis and L1 rules.</remarks>
 internal static class NativeNetworkProfile
 {
     internal const ulong ValidationVersion = 7;
@@ -74,4 +74,81 @@ internal static class NativeNetworkProfile
 
     internal readonly record struct Inputs(UInt256 L1ChainId, UInt256 L2ChainId, ValueHash256 GenesisHash, ulong GenesisTimestamp,
         ulong BlockInterval, uint SyncInterval, uint UpdateOffset, ValueHash256 L1ConfigHash, Address FeeCollector);
+}
+
+internal sealed class NativeOfflineContext
+{
+    private readonly NativeNetworkProfile.Inputs _profile;
+    private readonly byte[] _customData;
+
+    internal NativeEvidenceAnchor Anchor { get; }
+    internal ulong Selector => Anchor.Selector;
+    internal ulong RollupId { get; }
+    internal ReadOnlySpan<byte> CustomData => _customData;
+
+    internal NativeOfflineContext(in NativeNetworkProfile.Inputs profile,
+        Address registry, Address manager, ulong rollupId,
+        in NativeEvidenceAnchor anchor, NativeL1Header endpoint)
+    {
+        _profile = profile;
+        NativeNetworkProfile.Validate(in _profile, _profile.L1ChainId);
+        if (registry == Address.Zero || manager == Address.Zero || rollupId == 0 ||
+            anchor.Hash == default || anchor.Number == ulong.MaxValue || endpoint.Number != anchor.Number || endpoint.Hash != anchor.Hash ||
+            (anchor.TargetTimestamp is { } target ? target <= endpoint.Timestamp : anchor.Number == 0))
+            throw NativeL1Header.Invalid("invalid offline deployment or anchor");
+        Anchor = anchor;
+        RollupId = rollupId;
+        _customData = new L1PostingTarget(anchor.TargetTimestamp ?? 0, new Hash256(anchor.Hash)).CustomData();
+    }
+
+    internal NativeLiveSource LiveSource()
+    {
+        if (Anchor.TargetTimestamp is null || _profile.L2ChainId > ulong.MaxValue)
+            throw NativeL1Header.Invalid("historical context or unsupported chain ID cannot authorize native cross-chain actions");
+        return new NativeLiveSource((ulong)_profile.L2ChainId, Anchor.Hash);
+    }
+
+    internal void ValidateInclusion(NativeL1Header inclusion)
+    {
+        if (Anchor.TargetTimestamp is { } timestamp)
+        {
+            if (inclusion.Number != Anchor.Number + 1 || inclusion.ParentHash != Anchor.Hash || inclusion.Timestamp != timestamp)
+                throw NativeL1Header.Invalid("actual-parent inclusion mismatch");
+        }
+        else if (inclusion.Number <= Anchor.Number || inclusion.Number - Anchor.Number > 256)
+            throw NativeL1Header.Invalid("historical inclusion anchor unavailable");
+    }
+}
+
+internal static class RollupXValidationIdentity
+{
+    private static ReadOnlySpan<byte> Domain => "eez.validation-identity"u8;
+    internal const ulong Version = 9;
+
+    internal static Hash256 Compute(in Inputs input) => Keccak.Compute(Encode(in input));
+
+    internal static byte[] Encode(in Inputs input)
+    {
+        int length = Rlp.LengthOf(Domain) + Rlp.LengthOf(Version) + Rlp.LengthOf(input.RollupId) + Rlp.LengthOf(input.ChainId)
+            + Rlp.LengthOf(input.SystemAddress) + Rlp.LengthOf(input.Eezl2Address) + Rlp.LengthOf(input.ChainDocumentDigest)
+            + Rlp.LengthOf(input.OfflineProfileHash) + Rlp.LengthOf(input.Registry) + Rlp.LengthOf(input.Manager);
+        byte[] encoded = new byte[Rlp.LengthOfSequence(length)];
+        RlpWriter writer = RlpWriter.ContentWriter(encoded);
+        RlpSequence sequence = writer.StartSequence(length);
+        writer.Encode(Domain);
+        writer.Encode(Version);
+        writer.Encode(input.RollupId);
+        writer.Encode(input.ChainId);
+        writer.Encode(input.SystemAddress);
+        writer.Encode(input.Eezl2Address);
+        writer.Encode(input.ChainDocumentDigest);
+        writer.Encode(input.OfflineProfileHash);
+        writer.Encode(input.Registry);
+        writer.Encode(input.Manager);
+        writer.EndSequence(sequence);
+        return encoded;
+    }
+
+    internal readonly record struct Inputs(ulong RollupId, ulong ChainId, Address SystemAddress, Address Eezl2Address,
+        Hash256 ChainDocumentDigest, Hash256 OfflineProfileHash, Address Registry, Address Manager);
 }

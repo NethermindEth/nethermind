@@ -20,18 +20,17 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
     public const byte ProtocolVersion = 0x00;
     public const int MaxCallDepth = 64;
 
-    private const byte CloseBlobStream = 1;
-    private const byte ChainOperation = 2;
-    private const byte Initiate = 3;
-    private const byte Call = 4;
-    private const byte StaticCall = 5;
-    private const byte ReturnSuccess = 6;
-    private const byte ReturnFail = 7;
-    private const byte Snapshot = 8;
-    private const byte Revert = 9;
-    private const byte Finish = 10;
+    internal const byte CloseBlobStream = 1;
+    internal const byte ChainOperation = 2;
+    internal const byte Initiate = 3;
+    internal const byte Call = 4;
+    internal const byte StaticCall = 5;
+    internal const byte ReturnSuccess = 6;
+    internal const byte ReturnFail = 7;
+    internal const byte Snapshot = 8;
+    internal const byte Revert = 9;
+    internal const byte Finish = 10;
 
-    /// <exception cref="EezSettlementException">The stream is malformed, names another rollup or has non-zero padding.</exception>
     public static NativeStream Decode(ReadOnlyMemory<byte> stream, ulong rollupId)
     {
         DaReader reader = new(stream);
@@ -42,10 +41,7 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
 
         reader.Expect(ChainOperation);
         ulong chainId = reader.UInt64("chain id");
-        if (chainId != rollupId)
-        {
-            throw DaReader.Invalid($"the stream belongs to rollup {chainId}, not {rollupId}");
-        }
+        if (chainId != rollupId) throw DaReader.Invalid($"the stream belongs to rollup {chainId}, not {rollupId}");
 
         ReadOnlyMemory<byte> operations = reader.Bytes("operations", padded: true);
         Brackets brackets = new();
@@ -67,13 +63,12 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
     }
 
     /// <summary>The unpadded stream for <paramref name="rollupId"/>; <paramref name="messages"/> must form complete transactions.</summary>
-    /// <exception cref="EezSettlementException">The messages do not form complete cross-chain transactions.</exception>
     public static byte[] Encode(ulong rollupId, ReadOnlySpan<byte> operations, IReadOnlyList<StreamMessage> messages)
     {
         Brackets brackets = new();
         List<byte> output = [ProtocolVersion, ChainOperation];
-        AddUInt64(output, rollupId);
-        AddBytes(output, operations);
+        DaWriter.UInt64(output, rollupId);
+        DaWriter.Bytes(output, operations);
         foreach (StreamMessage message in messages)
         {
             brackets.Apply(message);
@@ -108,43 +103,40 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
     private static void EnsureZeroPadding(ReadOnlySpan<byte> padding)
     {
         int offset = padding.IndexOfAnyExcept((byte)0);
-        if (offset >= 0)
-        {
-            throw DaReader.Invalid($"non-zero byte {offset} bytes after the stream's end");
-        }
+        if (offset >= 0) throw DaReader.Invalid($"non-zero byte {offset} bytes after the stream's end");
     }
 
-    private static void EncodeMessage(List<byte> output, StreamMessage message)
+    internal static void EncodeMessage(List<byte> output, StreamMessage message)
     {
         Span<byte> value = stackalloc byte[32];
         switch (message)
         {
             case StreamMessage.Initiate initiate:
                 output.Add(Initiate);
-                AddUInt64(output, initiate.ChainId);
-                AddBytes(output, initiate.TxData.Span);
+                DaWriter.UInt64(output, initiate.ChainId);
+                DaWriter.Bytes(output, initiate.TxData.Span);
                 break;
             case StreamMessage.Call call:
                 output.Add(Call);
-                AddUInt64(output, call.ToChain);
+                DaWriter.UInt64(output, call.ToChain);
                 output.AddRange(call.From.Bytes);
                 output.AddRange(call.To.Bytes);
                 call.Value.ToLittleEndian(value);
                 output.AddRange(value);
-                AddUInt64(output, call.Gas);
-                AddBytes(output, call.Data.Span);
+                DaWriter.UInt64(output, call.Gas);
+                DaWriter.Bytes(output, call.Data.Span);
                 break;
             case StreamMessage.StaticCall call:
                 output.Add(StaticCall);
-                AddUInt64(output, call.ToChain);
+                DaWriter.UInt64(output, call.ToChain);
                 output.AddRange(call.From.Bytes);
                 output.AddRange(call.To.Bytes);
-                AddUInt64(output, call.Gas);
-                AddBytes(output, call.Data.Span);
+                DaWriter.UInt64(output, call.Gas);
+                DaWriter.Bytes(output, call.Data.Span);
                 break;
             case StreamMessage.Return result:
                 output.Add(result.Success ? ReturnSuccess : ReturnFail);
-                AddBytes(output, result.ReturnData.Span);
+                DaWriter.Bytes(output, result.ReturnData.Span);
                 break;
             case StreamMessage.Snapshot:
                 output.Add(Snapshot);
@@ -158,28 +150,6 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
         }
     }
 
-    private static void AddUInt64(List<byte> output, ulong value)
-    {
-        for (int i = 0; i < sizeof(ulong); i++)
-        {
-            output.Add((byte)(value >> (8 * i)));
-        }
-    }
-
-    private static void AddBytes(List<byte> output, ReadOnlySpan<byte> value)
-    {
-        uint remaining = (uint)value.Length;
-        while (remaining >= 0x80)
-        {
-            output.Add((byte)(remaining | 0x80));
-            remaining >>= 7;
-        }
-
-        output.Add((byte)remaining);
-        output.AddRange(value);
-    }
-
-    /// <summary>The open transaction, calls and snapshots while messages are applied in order.</summary>
     private sealed class Brackets
     {
         private readonly Stack<ulong> _context = new();
@@ -235,10 +205,25 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
 
         private static void Require(bool condition, string reason)
         {
-            if (!condition)
-            {
-                throw DaReader.Invalid(reason);
-            }
+            if (!condition) throw DaReader.Invalid(reason);
         }
     }
+}
+
+public abstract record StreamMessage
+{
+    /// <summary>Opens a cross-chain transaction that originates on <paramref name="ChainId"/>.</summary>
+    public sealed record Initiate(ulong ChainId, ReadOnlyMemory<byte> TxData) : StreamMessage;
+
+    public sealed record Call(ulong ToChain, Address From, Address To, UInt256 Value, ulong Gas, ReadOnlyMemory<byte> Data) : StreamMessage;
+
+    public sealed record StaticCall(ulong ToChain, Address From, Address To, ulong Gas, ReadOnlyMemory<byte> Data) : StreamMessage;
+
+    public sealed record Return(bool Success, ReadOnlyMemory<byte> ReturnData) : StreamMessage;
+
+    public sealed record Snapshot : StreamMessage;
+
+    public sealed record Revert : StreamMessage;
+
+    public sealed record Finish : StreamMessage;
 }

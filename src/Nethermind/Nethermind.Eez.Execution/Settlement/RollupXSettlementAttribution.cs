@@ -14,37 +14,6 @@ internal static class RollupXSettlementAttribution
     internal static (L1Settlement[] Settlements, int[] Superseded) Attribute(
         IReadOnlyList<L1Batch> batches, IReadOnlyList<ClaimedChain> claims, IReadOnlyList<SettledRoot> roots)
     {
-        L1Settlement[] settlements = AttributeWindows(batches, claims, roots);
-        return (settlements, SupersedeNoOps(claims, settlements));
-    }
-
-    internal static L1Settlement[] AttributeComplete(
-        IReadOnlyList<L1Batch> batches, IReadOnlyList<ClaimedChain> claims, IReadOnlyList<SettledRoot> roots)
-    {
-        L1Settlement[] settlements = AttributeWindows(batches, claims, roots);
-        (ulong Transaction, ulong Log)[] windowEnds = new (ulong Transaction, ulong Log)[batches.Count];
-        for (int i = 0; i < batches.Count; i++) windowEnds[i] = SettlementAttribution.WindowEnd(batches, batches[i]);
-        foreach (SettledRoot root in roots)
-        {
-            bool covered = false;
-            for (int i = 0; i < batches.Count; i++)
-            {
-                L1Batch batch = batches[i];
-                if (!settlements[i].IsEmpty && SettlementAttribution.InWindow(batch, windowEnds[i], root))
-                {
-                    covered = true;
-                    break;
-                }
-            }
-            if (!covered) throw new EezSettlementException("settlement roots lack complete batch attribution");
-        }
-        SupersedeNoOps(claims, settlements);
-        return settlements;
-    }
-
-    private static L1Settlement[] AttributeWindows(
-        IReadOnlyList<L1Batch> batches, IReadOnlyList<ClaimedChain> claims, IReadOnlyList<SettledRoot> roots)
-    {
         if (batches.Count != claims.Count) throw new ArgumentException("each batch requires one claim");
         L1Settlement[] settlements = new L1Settlement[batches.Count];
         for (int i = 0; i < batches.Count; i++)
@@ -59,7 +28,7 @@ internal static class RollupXSettlementAttribution
             }
             settlements[i] = CarrierAttribution.Attribute(claims[i], observed);
         }
-        return settlements;
+        return (settlements, SupersedeNoOps(claims, settlements));
     }
 
     private static int[] SupersedeNoOps(IReadOnlyList<ClaimedChain> claims, L1Settlement[] settlements)

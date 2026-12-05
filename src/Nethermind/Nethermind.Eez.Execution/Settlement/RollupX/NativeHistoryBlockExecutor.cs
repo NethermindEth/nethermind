@@ -16,11 +16,6 @@ using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
-/// <summary>Executes the recorded history transition before applications under its selected L1 randomness.</summary>
-/// <remarks>
-/// Evidence belongs to the serialized execution session and must be ready before execution.
-/// Final anchor authorization and block-level rollback remain the caller's responsibility.
-/// </remarks>
 internal sealed class NativeHistoryBlockExecutor(
     IBlockProcessor.IBlockTransactionsExecutor inner,
     IWorldState state,

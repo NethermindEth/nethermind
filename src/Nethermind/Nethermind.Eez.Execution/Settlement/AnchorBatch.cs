@@ -16,7 +16,6 @@ namespace Nethermind.Eez.Execution.Settlement;
 public static class AnchorBatch
 {
     /// <param name="settled">The block L1's commitment names now: the parent of the span's first block.</param>
-    /// <param name="last">The span's last block, which the batch settles.</param>
     /// <param name="span">Every block after <paramref name="settled"/> up to <paramref name="last"/>, as DA carries them.</param>
     /// <param name="proofSystems">The proof systems whose proofs the batch will carry, ascending.</param>
     /// <returns>The batch without proofs: they sign it as it is.</returns>
@@ -34,7 +33,6 @@ public static class AnchorBatch
             DaPayloadCodec.Encode(rollupId, span, []), [], 0, false);
     }
 
-    /// <summary>The span as the batch's DA carries it: each block's beneficiary, extra data and every transaction.</summary>
     public static DaBlock[] Da(IReadOnlyList<Block> span)
     {
         DaBlock[] da = new DaBlock[span.Count];

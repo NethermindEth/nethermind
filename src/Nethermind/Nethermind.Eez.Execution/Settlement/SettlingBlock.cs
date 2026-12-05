@@ -9,7 +9,6 @@ using Nethermind.Evm;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
-/// <summary>What the transactions of a window's blocks show about the effects the batch may claim.</summary>
 public sealed class SettlingBlock
 {
     private SettlingBlock(bool[] systemTransactions, InboundCandidate[] inboundCandidates, OutboundEvent[] outboundEvents, int[] effectTransactions)
@@ -20,18 +19,14 @@ public sealed class SettlingBlock
         EffectTransactions = effectTransactions;
     }
 
-    /// <summary>Whether each transaction is sent by the system address.</summary>
     public bool[] SystemTransactions { get; }
 
     public InboundCandidate[] InboundCandidates { get; }
 
     public OutboundEvent[] OutboundEvents { get; }
 
-    /// <summary>The transactions that end an effect, one per effect entry the batch may claim.</summary>
     public int[] EffectTransactions { get; }
 
-    /// <param name="receipts">The block's receipts, one per transaction.</param>
-    /// <exception cref="EezSettlementException">A system transaction is malformed or reverted.</exception>
     public static SettlingBlock Inspect(Block block, IReadOnlyList<TxReceipt> receipts, ulong rollupId, bool nativeRollup0 = false)
     {
         Transaction[] transactions = block.Transactions;
@@ -45,10 +40,7 @@ public sealed class SettlingBlock
         List<InboundCandidate> candidates = [];
         for (int i = 0; i < transactions.Length; i++)
         {
-            if (!system[i])
-            {
-                continue;
-            }
+            if (!system[i]) continue;
 
             Transaction transaction = transactions[i];
             if (!transaction.IsEezSystemTransaction() || transaction.To != EezConstants.Eezl2Address)
@@ -72,7 +64,6 @@ public sealed class SettlingBlock
     }
 
     /// <summary>Blocks before the settling block carry no effects: no system transactions and no outbound calls.</summary>
-    /// <exception cref="EezSettlementException">The block carries an effect.</exception>
     public static void EnsureNoEffects(Block block, IReadOnlyList<TxReceipt> receipts)
     {
         Transaction[] transactions = block.Transactions;
@@ -122,10 +113,7 @@ public sealed class SettlingBlock
         List<int> positions = [with(system.Length)];
         for (int i = 0; i < system.Length; i++)
         {
-            if (!system[i] || i + 1 == system.Length || system[i + 1])
-            {
-                positions.Add(i);
-            }
+            if (!system[i] || i + 1 == system.Length || system[i + 1]) positions.Add(i);
         }
 
         return positions.ToArray();
@@ -143,14 +131,10 @@ public sealed class SettlingBlock
         return system;
     }
 
-    /// <summary>The user transaction a reverted outbound load stages, if the load is one.</summary>
     private static int? PairedUser(Transaction[] transactions, bool[] system, int load)
     {
         int user = load + 1;
-        if (user == transactions.Length || system[user] || !transactions[load].Value.IsZero)
-        {
-            return null;
-        }
+        if (user == transactions.Length || system[user] || !transactions[load].Value.IsZero) return null;
 
         try
         {

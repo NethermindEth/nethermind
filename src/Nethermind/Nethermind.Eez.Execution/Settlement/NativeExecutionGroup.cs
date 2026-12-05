@@ -7,7 +7,6 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
-/// <summary>A proposed cursor becomes current only with its transaction's committed state.</summary>
 internal readonly record struct NativeExecutionGroup(bool AwaitingUser)
 {
     internal NativeExecutionGroup After(Transaction transaction, Address executionManager, out bool completes)

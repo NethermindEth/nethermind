@@ -34,7 +34,6 @@ public static class DerivedHeader
     /// <summary>The withdrawals every derived block carries: none, as an empty list once the fork has them.</summary>
     public static Withdrawal[]? Withdrawals(IReleaseSpec spec) => spec.WithdrawalsEnabled ? [] : null;
 
-    /// <exception cref="EezSettlementException">The header differs from the one derivation builds.</exception>
     public static void Ensure(Block block, BlockHeader parent, IReleaseSpec spec, EezSettlementContext context)
     {
         if (Mismatch(block, parent, spec, context) is { } field)
@@ -43,7 +42,6 @@ public static class DerivedHeader
         }
     }
 
-    /// <returns>The first header field that differs from the one derivation builds, or <see langword="null"/> when none does.</returns>
     public static string? Mismatch(Block block, BlockHeader parent, IReleaseSpec spec, EezSettlementContext context)
     {
         BlockHeader header = block.Header;
@@ -58,7 +56,45 @@ public static class DerivedHeader
             : null;
     }
 
-    /// <summary>The timestamp derivation gives the child of <paramref name="parent"/>.</summary>
     public static ulong Timestamp(BlockHeader parent, EezSettlementContext context) =>
         parent.Timestamp > ulong.MaxValue - context.BlockTimeSeconds ? ulong.MaxValue : parent.Timestamp + context.BlockTimeSeconds;
+}
+
+public sealed class Rollup0HeaderRules(ISpecProvider specProvider, EezSettlementContext context) : IDerivedHeaderRules
+{
+    public (BlockHeader Header, IReleaseSpec Spec) Build(BlockHeader parent, Address beneficiary, byte[] extraData, Hash256 prevRandao)
+    {
+        IReleaseSpec spec = specProvider.GetSpec(parent.Number + 1, DerivedHeader.Timestamp(parent, context));
+        return (DerivedHeader.Build(parent, spec, context, beneficiary, extraData), spec);
+    }
+
+    public Withdrawal[]? Withdrawals(IReleaseSpec spec) => DerivedHeader.Withdrawals(spec);
+
+    public string? Mismatch(Block block, BlockHeader parent) => DerivedHeader.Mismatch(block, parent, specProvider.GetSpec(block.Header), context);
+
+    public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null) => Keccak.Zero;
+}
+
+/// <summary>
+/// The header fields an EEZ chain derives for a block instead of reading them from DA. A follower rebuilds every block
+/// with them, the sequencer builds with them, and a block whose header differs is never kept as a derived block.
+/// </summary>
+public interface IDerivedHeaderRules
+{
+    /// <summary>The child of <paramref name="parent"/> before execution fills in its roots and gas, and the spec it runs under.</summary>
+    (BlockHeader Header, IReleaseSpec Spec) Build(BlockHeader parent, Address beneficiary, byte[] extraData, Hash256 prevRandao);
+
+    Withdrawal[]? Withdrawals(IReleaseSpec spec);
+
+    string? Mismatch(Block block, BlockHeader parent);
+
+    /// <summary>The prevRandao of the blocks after a settled endpoint, until the next one.</summary>
+    /// <param name="settling">The L1 block that settled <paramref name="endpoint"/>; <see langword="null"/> for genesis.</param>
+    Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null);
+}
+
+/// <summary>The L1 block a settlement landed in, as far as L2 derivation reads it.</summary>
+public readonly record struct L1Anchor(ulong Number, Hash256 Hash, ulong Timestamp, Hash256 MixHash)
+{
+    public Hash256? ParentHash { get; init; }
 }

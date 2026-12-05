@@ -5,6 +5,8 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution.Settlement;
@@ -22,29 +24,15 @@ public static class DaPayloadCodec
     public const byte SpanVersion = 0x00;
     public const int MaxExtraData = 32;
 
-    private const byte ChainOperation = 2;
-    private const byte Initiate = 3;
-    private const byte Call = 4;
-    private const byte ReturnSuccess = 6;
-    private const byte ReturnFail = 7;
-    private const byte Finish = 10;
-
-    /// <exception cref="EezSettlementException">The stream or its span is malformed.</exception>
     public static DaPayload Decode(ReadOnlyMemory<byte> payload)
     {
-        if (payload.Length == 0)
-        {
-            throw Invalid("the payload is empty");
-        }
+        if (payload.Length == 0) throw Invalid("the payload is empty");
 
         DaReader reader = new(payload);
 
-        if (reader.Byte("stream version") != StreamVersion)
-        {
-            throw Invalid("unsupported stream version");
-        }
+        if (reader.Byte("stream version") != StreamVersion) throw Invalid("unsupported stream version");
 
-        reader.Expect(ChainOperation);
+        reader.Expect(NativeStream.ChainOperation);
         ulong rollupId = reader.UInt64("chain id");
         DaSpan span = DecodeSpan(reader.Bytes("operations", padded: true));
 
@@ -57,31 +45,19 @@ public static class DaPayloadCodec
         return new DaPayload(rollupId, span, actions.ToArray());
     }
 
-    /// <exception cref="EezSettlementException">The span is empty or a field exceeds its limit.</exception>
     public static byte[] Encode(ulong rollupId, IReadOnlyList<DaBlock> blocks,
         IReadOnlyList<DaAction> actions)
     {
-        List<byte> spanBytes = EncodeSpan(blocks);
-        List<byte> stream = [StreamVersion, ChainOperation];
-        AddUInt64(stream, rollupId);
-        AddBytes(stream, spanBytes.ToArray());
-        Span<byte> value = stackalloc byte[32];
+        List<byte> stream = [StreamVersion, NativeStream.ChainOperation];
+        DaWriter.UInt64(stream, rollupId);
+        DaWriter.Bytes(stream, EncodeSpan(blocks).ToArray());
         foreach (DaAction action in actions)
         {
-            stream.Add(Initiate);
-            AddUInt64(stream, action.SourceRollupId);
-            AddBytes(stream, []);
-            stream.Add(Call);
-            AddUInt64(stream, action.TargetRollupId);
-            stream.AddRange(action.SourceAddress.Bytes);
-            stream.AddRange(action.TargetAddress.Bytes);
-            action.Value.ToLittleEndian(value);
-            stream.AddRange(value);
-            AddUInt64(stream, action.Gas);
-            AddBytes(stream, action.Data);
-            stream.Add(action.Success ? ReturnSuccess : ReturnFail);
-            AddBytes(stream, action.ReturnData);
-            stream.Add(Finish);
+            NativeStream.EncodeMessage(stream, new StreamMessage.Initiate(action.SourceRollupId, default));
+            NativeStream.EncodeMessage(stream, new StreamMessage.Call(action.TargetRollupId, action.SourceAddress, action.TargetAddress,
+                action.Value, action.Gas, action.Data));
+            NativeStream.EncodeMessage(stream, new StreamMessage.Return(action.Success, action.ReturnData));
+            NativeStream.EncodeMessage(stream, new StreamMessage.Finish());
         }
 
         return stream.ToArray();
@@ -89,10 +65,10 @@ public static class DaPayloadCodec
 
     private static DaAction DecodeAction(ref DaReader reader)
     {
-        reader.Expect(Initiate);
+        reader.Expect(NativeStream.Initiate);
         ulong sourceRollupId = reader.UInt64("initiate chain id");
         reader.Bytes("tx data", padded: true);
-        reader.Expect(Call);
+        reader.Expect(NativeStream.Call);
         ulong targetRollupId = reader.UInt64("to chain");
         Address sourceAddress = new(reader.Take("from address", Address.Size).ToArray());
         Address targetAddress = new(reader.Take("to address", Address.Size).ToArray());
@@ -101,12 +77,12 @@ public static class DaPayloadCodec
         byte[] data = reader.Bytes("data", padded: true).ToArray();
         bool success = reader.Byte("return message") switch
         {
-            ReturnSuccess => true,
-            ReturnFail => false,
+            NativeStream.ReturnSuccess => true,
+            NativeStream.ReturnFail => false,
             byte other => throw Invalid($"unknown message type {other}"),
         };
         byte[] returnData = reader.Bytes("return data", padded: true).ToArray();
-        reader.Expect(Finish);
+        reader.Expect(NativeStream.Finish);
         return new DaAction(sourceRollupId, targetRollupId, sourceAddress, targetAddress, value, gas, data, success, returnData);
     }
 
@@ -119,10 +95,7 @@ public static class DaPayloadCodec
         }
 
         int blockCount = reader.Varint("block count", padded: false);
-        if (blockCount == 0)
-        {
-            throw Invalid("the span has no blocks");
-        }
+        if (blockCount == 0) throw Invalid("the span has no blocks");
 
         reader.EnsurePlausible("block count", blockCount, 1);
         int[] counts = new int[blockCount];
@@ -146,10 +119,7 @@ public static class DaPayloadCodec
         for (int i = 0; i < lengths.Length; i++)
         {
             lengths[i] = reader.Varint("transaction length", padded: false);
-            if (lengths[i] == 0)
-            {
-                throw Invalid($"transaction {i} is empty");
-            }
+            if (lengths[i] == 0) throw Invalid($"transaction {i} is empty");
 
             totalBytes += lengths[i];
         }
@@ -179,21 +149,12 @@ public static class DaPayloadCodec
         while (filled < blockCount)
         {
             int runLength = reader.Varint(field, padded: false);
-            if (runLength == 0)
-            {
-                throw Invalid($"a {field} run is empty");
-            }
+            if (runLength == 0) throw Invalid($"a {field} run is empty");
 
             T value = read(ref reader);
-            if (hasPrevious && RunValuesEqual(previous, value))
-            {
-                throw Invalid($"adjacent {field} runs repeat a value");
-            }
+            if (hasPrevious && RunValuesEqual(previous, value)) throw Invalid($"adjacent {field} runs repeat a value");
 
-            if ((long)filled + runLength > blockCount)
-            {
-                throw Invalid($"{field} runs cover more than the span's blocks");
-            }
+            if ((long)filled + runLength > blockCount) throw Invalid($"{field} runs cover more than the span's blocks");
 
             values.AsSpan(filled, runLength).Fill(value);
             filled += runLength;
@@ -212,16 +173,13 @@ public static class DaPayloadCodec
 
     private static List<byte> EncodeSpan(IReadOnlyList<DaBlock> blocks)
     {
-        if (blocks.Count == 0)
-        {
-            throw Invalid("the span has no blocks");
-        }
+        if (blocks.Count == 0) throw Invalid("the span has no blocks");
 
         List<byte> span = [SpanVersion];
-        AddVarint(span, blocks.Count);
+        DaWriter.Varint(span, (uint)blocks.Count);
         foreach (DaBlock block in blocks)
         {
-            AddVarint(span, block.Transactions.Count);
+            DaWriter.Varint(span, (uint)block.Transactions.Count);
         }
 
         for (int start = 0; start < blocks.Count;)
@@ -232,7 +190,7 @@ public static class DaPayloadCodec
                 end++;
             }
 
-            AddVarint(span, end - start);
+            DaWriter.Varint(span, (uint)(end - start));
             span.AddRange(blocks[start].Beneficiary.Bytes);
             start = end;
         }
@@ -251,7 +209,7 @@ public static class DaPayloadCodec
                 end++;
             }
 
-            AddVarint(span, end - start);
+            DaWriter.Varint(span, (uint)(end - start));
             span.Add((byte)extraData.Length);
             span.AddRange(extraData);
             start = end;
@@ -261,7 +219,7 @@ public static class DaPayloadCodec
         {
             foreach (byte[] transaction in block.Transactions)
             {
-                AddVarint(span, transaction.Length);
+                DaWriter.Varint(span, (uint)transaction.Length);
             }
         }
 
@@ -276,30 +234,169 @@ public static class DaPayloadCodec
         return span;
     }
 
-    private static void AddUInt64(List<byte> output, ulong value)
+    private static EezSettlementException Invalid(string reason) => DaReader.Invalid(reason);
+}
+
+/// <summary>
+/// The L2 blocks a batch settles, as its DA carries them: per block the beneficiary, the extra data and the
+/// transactions that are not derived from L1. Transactions are kept in block-major order.
+/// </summary>
+public sealed record DaSpan(int[] TransactionCounts, Address[] Beneficiaries, ReadOnlyMemory<byte>[] ExtraData, ReadOnlyMemory<byte>[] Transactions)
+{
+    public int BlockCount => TransactionCounts.Length;
+}
+
+public readonly record struct DaBlock(Address Beneficiary, byte[] ExtraData, IReadOnlyList<byte[]> Transactions);
+
+public sealed record DaPayload(ulong RollupId, DaSpan Span, DaAction[] Actions);
+
+/// <summary>
+/// One cross-chain call as the DA stream publishes it: an <c>Initiate</c>, <c>Call</c>, <c>Return</c> and
+/// <c>Finish</c> bracket.
+/// </summary>
+public sealed record DaAction(
+    ulong SourceRollupId,
+    ulong TargetRollupId,
+    Address SourceAddress,
+    Address TargetAddress,
+    UInt256 Value,
+    ulong Gas,
+    byte[] Data,
+    bool Success,
+    byte[] ReturnData)
+{
+    /// <summary>The entry the action stands for, rebuilt the way derivation rebuilds it.</summary>
+    public ExecutionEntry ToEntry(ulong rollupId)
+    {
+        bool outbound = SourceRollupId == rollupId && TargetRollupId == EezConstants.L1RollupId;
+        bool inbound = TargetRollupId == rollupId;
+        if (!outbound && !inbound)
+        {
+            throw new EezSettlementException($"DA action from rollup {SourceRollupId} to rollup {TargetRollupId} does not involve rollup {rollupId}.");
+        }
+
+        CrossChainCall call = new(0, false, Gas, SourceAddress, SourceRollupId, TargetAddress, Value, Data);
+        if (outbound) return new ExecutionEntry([], default, [call], [], default, rollupId, Success, ReturnData);
+
+        ValueHash256 callHash = CrossChainCallHash.Compute(false, SourceAddress, SourceRollupId, TargetAddress, TargetRollupId, Value, 0, Data);
+        ValueHash256 rollingHash = RollingHash.SingleL2Call(callHash, Success, ReturnData);
+        return new ExecutionEntry([], callHash, [call], [], rollingHash, rollupId, Success, ReturnData);
+    }
+
+    /// <summary>The action that publishes <paramref name="entry"/>, the inverse of <see cref="ToEntry"/>.</summary>
+    public static DaAction FromEntry(ExecutionEntry entry, ulong rollupId)
+    {
+        if (entry.Calls is not [{ } call])
+        {
+            throw new EezSettlementException("A DA action needs exactly one call on its entry.");
+        }
+
+        if (entry.ExpectedCalls.Length != 0 || call.IsStatic || call.RevertNextNCalls != 0)
+        {
+            throw new EezSettlementException("A DA action needs a flat, mutable call without expected calls.");
+        }
+
+        ulong targetRollupId = call.SourceRollupId == rollupId ? EezConstants.L1RollupId : rollupId;
+        if (call.SourceRollupId != rollupId && entry.DestinationRollupId != rollupId)
+        {
+            throw new EezSettlementException($"A DA action's inbound entry targets rollup {entry.DestinationRollupId}, not {rollupId}.");
+        }
+
+        return new DaAction(call.SourceRollupId, targetRollupId, call.SourceAddress, call.TargetAddress, call.Value, call.Gas, call.Data,
+            entry.Success, entry.ReturnData);
+    }
+}
+
+internal struct DaReader(ReadOnlyMemory<byte> data)
+{
+    private const int MaxVarintBytes = 5;
+
+    private int _position;
+
+    public readonly int Remaining => data.Length - _position;
+
+    public ReadOnlyMemory<byte> Take(string field, int length)
+    {
+        if (length > Remaining) throw Invalid($"truncated while reading {field}");
+
+        ReadOnlyMemory<byte> slice = data.Slice(_position, length);
+        _position += length;
+        return slice;
+    }
+
+    public byte Byte(string field) => Take(field, 1).Span[0];
+
+    public ulong UInt64(string field) => BinaryPrimitives.ReadUInt64LittleEndian(Take(field, sizeof(ulong)).Span);
+
+    public void Expect(byte message)
+    {
+        if (Byte("message type") != message) throw Invalid($"expected message type {message}");
+    }
+
+    public ReadOnlyMemory<byte> Bytes(string field, bool padded) => Take(field, Varint(field, padded));
+
+    public int Varint(string field, bool padded)
+    {
+        uint value = UInt32Varint(field, padded);
+        return value <= int.MaxValue ? (int)value : throw Invalid($"{field} {value} is out of range");
+    }
+
+    /// <summary>A <c>uint32</c> in one to five bytes; unless <paramref name="padded"/>, only its shortest form.</summary>
+    public uint UInt32Varint(string field, bool padded)
+    {
+        uint value = 0;
+        for (int i = 0; i < MaxVarintBytes; i++)
+        {
+            byte current = Byte(field);
+            uint group = current & 0x7fu;
+            if (i == MaxVarintBytes - 1 && group > 0x0f) throw Invalid($"varint out of range while reading {field}");
+
+            value |= group << (7 * i);
+            if ((current & 0x80) == 0)
+            {
+                if (!padded && i > 0 && group == 0) throw Invalid($"padded varint while reading {field}");
+
+                return value;
+            }
+        }
+
+        throw Invalid($"varint too long while reading {field}");
+    }
+
+    public readonly void EnsurePlausible(string field, long count, int bytesPerElement)
+    {
+        if (count > Remaining / bytesPerElement)
+        {
+            throw Invalid($"{field} {count} exceeds what the {Remaining} remaining bytes can encode");
+        }
+    }
+
+    public static EezSettlementException Invalid(string reason) => new(EezSettlementFailure.InvalidDaPayload, $"Invalid DA payload: {reason}.");
+}
+
+internal static class DaWriter
+{
+    public static void UInt64(List<byte> output, ulong value)
     {
         Span<byte> bytes = stackalloc byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64LittleEndian(bytes, value);
         output.AddRange(bytes);
     }
 
-    private static void AddBytes(List<byte> output, byte[] value)
+    public static void Bytes(List<byte> output, ReadOnlySpan<byte> value)
     {
-        AddVarint(output, value.Length);
+        Varint(output, (uint)value.Length);
         output.AddRange(value);
     }
 
-    private static void AddVarint(List<byte> output, int value)
+    public static void Varint(List<byte> output, uint value)
     {
-        uint remaining = (uint)value;
-        while (remaining >= 0x80)
+        while (value >= 0x80)
         {
-            output.Add((byte)(remaining | 0x80));
-            remaining >>= 7;
+            output.Add((byte)(value | 0x80));
+            value >>= 7;
         }
 
-        output.Add((byte)remaining);
+        output.Add((byte)value);
     }
-
-    private static EezSettlementException Invalid(string reason) => DaReader.Invalid(reason);
 }

@@ -54,14 +54,10 @@ public sealed class RollupXHeaderRules(ISpecProvider specProvider, EezChainRules
             : null;
     }
 
-    /// <exception cref="EezSettlementException">The endpoint cannot anchor the chain from <paramref name="settling"/>.</exception>
     public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null)
     {
         Hash256 current = endpoint.MixHash ?? throw new EezSettlementException($"Block {endpoint.Number} carries no prevRandao.");
-        if (rules.UsesNativeContract || settling is not { } l1)
-        {
-            return current;
-        }
+        if (rules.UsesNativeContract || settling is not { } l1) return current;
 
         return _schedule.AnchorKind(endpoint.Number, l1.Timestamp) switch
         {

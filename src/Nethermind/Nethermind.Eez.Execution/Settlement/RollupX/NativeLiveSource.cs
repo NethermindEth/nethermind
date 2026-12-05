@@ -6,8 +6,6 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
-/// <summary>Identifies complete native groups in the original Live Sync block.</summary>
-/// <remarks>Source identity does not authenticate execution, settlement placement or a consumed prefix.</remarks>
 internal sealed class NativeLiveSource
 {
     private static ReadOnlySpan<byte> Domain => "SOURCE_ENTRY_V1"u8;
@@ -23,7 +21,6 @@ internal sealed class NativeLiveSource
 
     internal ulong ChainId => _chainId;
 
-    /// <remarks>The ordinal counts complete applying groups before any consumed suffix is selected.</remarks>
     internal ValueHash256 Entry(ulong index)
     {
         Span<byte> bytes = stackalloc byte[6 * AbiWord.Size];

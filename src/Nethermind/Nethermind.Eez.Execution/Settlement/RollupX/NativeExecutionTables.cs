@@ -4,11 +4,10 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
-/// <summary>Reconstructs execution tables for one two-chain native transaction.</summary>
-/// <remarks>Materialization alone does not authorize prover signing.</remarks>
 internal sealed partial class NativeExecutionTables(NativeCallTree tree, ulong rollupId, NativeL1Tables? l1 = null,
     OperationsVersion version = OperationsVersion.V0)
 {
@@ -217,4 +216,182 @@ internal sealed partial class NativeExecutionTables(NativeCallTree tree, ulong r
         a.RevertNextNCalls == b.RevertNextNCalls && a.IsStatic == b.IsStatic && a.Gas == b.Gas &&
         a.SourceAddress == b.SourceAddress && a.SourceRollupId == b.SourceRollupId && a.TargetAddress == b.TargetAddress &&
         a.Value == b.Value && a.Data.AsSpan().SequenceEqual(b.Data);
+
+    private void Append(NativeCallTree.Node call, Entry entry)
+    {
+        List<CrossChainCall> calls = entry.Frames.TryPeek(out List<CrossChainCall>? frame) ? frame : entry.Calls;
+        int index = calls.Count;
+        calls.Add(call.Encoded);
+        foreach (Region region in _regions)
+        {
+            if (call.Target == region.Host || call.Target == region.OtherNatural) continue;
+            if (region.Calls.TryGetValue(calls, out (int First, int End) previous))
+                region.Calls[calls] = (previous.First, index + 1);
+            else region.Calls.Add(calls, (index, index + 1));
+        }
+    }
+
+    private void BeginRegion(int index)
+    {
+        NativeCallTree.Node call = tree.Calls[index];
+        foreach (int end in call.RevertEnds)
+        {
+            bool natural = false;
+            foreach (Region region in _regions)
+            {
+                if (call.Parent >= 0 && tree.Calls[call.Parent].Children[0] == index && region.OtherNatural is not null &&
+                    region.Parent == call.Parent && region.Host == call.Encoded.SourceRollupId && region.End == end)
+                { natural = true; break; }
+            }
+            if (!natural) OpenRegion(end, call.Parent, call.Encoded.SourceRollupId, null);
+        }
+    }
+
+    private void OpenRegion(int end, int parent, ulong host, ulong? other)
+    {
+        Entry? entry = parent < 0 ? null : Active(host);
+        _regions.Add(new Region(end, parent, host, other, entry, entry?.Cursor ?? 0, entry?.Hash ?? default,
+            Events.Count, _sourceCursor, _sourceSlot));
+        entry?.Trace.Add(new(TableEventKind.RegionBegin, 0, default));
+    }
+
+    private void CloseRegion(int index)
+    {
+        NativeCallTree.Node call = tree.Calls[index];
+        while (_regions.Count != 0)
+        {
+            Region region = _regions[^1];
+            if (call.Parent != region.Parent || call.SubtreeEnd < region.End) return;
+            if (call.SubtreeEnd != region.End) throw NativeCallTree.Invalid("revert region crosses a subtree boundary");
+            _regions.RemoveAt(_regions.Count - 1);
+            foreach ((List<CrossChainCall> calls, (int firstAt, int end)) in region.Calls)
+            {
+                int first = firstAt;
+                while (first < end && calls[first].RevertNextNCalls != 0) first += calls[first].RevertNextNCalls;
+                if (first > end) throw NativeCallTree.Invalid("inner rollback crosses its outer scope");
+                if (first < end)
+                {
+                    if (end - first > ushort.MaxValue) throw NativeCallTree.Invalid("revert call count exceeds uint16");
+                    calls[first] = calls[first] with { RevertNextNCalls = (ushort)(end - first) };
+                }
+            }
+            Events.RemoveRange(region.Events, Events.Count - region.Events);
+            if (region.Parent < 0)
+            {
+                _sourceCursor = region.SourceCursor;
+                _sourceSlot = region.SourceSlot;
+            }
+            if (region.Entry is { } entry)
+            {
+                entry.Cursor = region.Cursor;
+                entry.Hash = region.Hash;
+                entry.Trace.Add(new(TableEventKind.RegionRestore, 0, default));
+            }
+        }
+    }
+
+    private sealed record Region(int End, int Parent, ulong Host, ulong? OtherNatural, Entry? Entry,
+        int Cursor, ValueHash256 Hash, int Events, int SourceCursor, int SourceSlot)
+    {
+        public Dictionary<List<CrossChainCall>, (int First, int End)> Calls { get; } = [];
+    }
+
+    private Dictionary<(int Entry, ValueHash256 Hash, ValueHash256 Fold), (bool Success, ReadOnlyMemory<byte> Data)>? _staticSourceResults;
+
+    private void ExecuteStatic(int index)
+    {
+        NativeCallTree.Node call = tree.Calls[index];
+        ValueHash256 fold = default;
+        for (int i = 0; i < call.Children.Count; i++)
+        {
+            NativeCallTree.Node child = tree.Calls[call.Children[i]];
+            fold = RollingHash.StaticResult(fold, child.Result.Success, child.Result.ReturnData.Span);
+        }
+        Entry? source = Active(call.Encoded.SourceRollupId);
+        Row? row = source?.StaticRow(call, tree, fold, version);
+        bool lookup = row is not null || call.Encoded.SourceRollupId == Origin;
+        if (row is not null) source!.Trace.Add(new(TableEventKind.StaticLookup, row.Index, call.Hash));
+        else if (lookup)
+        {
+            CrossChainCall[] callbacks = new CrossChainCall[call.Children.Count];
+            for (int i = 0; i < callbacks.Length; i++) callbacks[i] = tree.Calls[call.Children[i]].Encoded;
+            L2StaticExecutionEntry entry = new((UInt256)_sourceCursor, call.Hash, callbacks, fold,
+                call.Result.Success, call.Result.ReturnData.ToArray());
+            if (call.Encoded.SourceRollupId == rollupId)
+            {
+                _staticSourceResults ??= [];
+                CheckStaticOutcome(_staticSourceResults, (_sourceCursor, call.Hash, fold), call);
+                _statics.Add(entry);
+            }
+            else l1?.AppendStatic(entry);
+        }
+        if (lookup)
+        {
+            if (row is not null) row.Complete = false;
+            Reads(call.Encoded.SourceRollupId).Push(row);
+        }
+        Entry? direct = Reads(call.Target).Count == 0 ? Active(call.Target) : null;
+        if (direct is not null)
+        {
+            Append(call, direct);
+            direct.Begin(call.Hash);
+        }
+        foreach (int child in call.Children) ExecuteStatic(child);
+        direct?.End(call.Result);
+        if (lookup)
+        {
+            Reads(call.Encoded.SourceRollupId).Pop();
+            if (row is not null) row.Complete = true;
+        }
+    }
+    private static void CheckStaticOutcome<TKey>(Dictionary<TKey, (bool Success, ReadOnlyMemory<byte> Data)> results,
+        TKey key, NativeCallTree.Node call) where TKey : notnull
+    {
+        if (results.TryGetValue(key, out (bool Success, ReadOnlyMemory<byte> Data) first))
+        {
+            if (first.Success != call.Result.Success || !first.Data.Span.SequenceEqual(call.Result.ReturnData.Span))
+                throw NativeCallTree.Invalid("static lookup repeats a commitment with a different result");
+        }
+        else results.Add(key, (call.Result.Success, call.Result.ReturnData));
+    }
+
+    private static bool SameChildren(List<CrossChainCall> calls, NativeCallTree.Node call, NativeCallTree tree)
+    {
+        if (calls.Count != call.Children.Count) return false;
+        for (int i = 0; i < calls.Count; i++)
+            if (!SameCall(calls[i], tree.Calls[call.Children[i]].Encoded)) return false;
+        return true;
+    }
+}
+
+internal sealed class NativeL1Tables(ReadOnlyMemory<RollupUpdate> updates, ulong rollupId, ValueHash256 pin)
+{
+    public List<ExecutionEntry> Entries { get; } = [];
+    public List<StaticExecutionEntry> StaticEntries { get; } = [];
+    public List<ValueHash256[]> EntryEvents { get; } = [];
+    public List<ValueHash256> PendingEvents { get; } = [];
+    public ValueHash256 Pin { get; private set; } = pin;
+
+    public RollupUpdate NextUpdate => Entries.Count < updates.Length
+        ? updates.Span[Entries.Count] : throw NativeCallTree.Invalid("missing L1 root update");
+
+    public void Append(L2ExecutionEntry entry)
+    {
+        RollupUpdate update = NextUpdate;
+        Entries.Add(new ExecutionEntry([update], entry.ProxyEntryHash, entry.IncomingCalls, entry.ExpectedOutgoingCalls,
+            entry.RollingHash, rollupId, entry.Success, entry.ReturnData));
+        EntryEvents.Add(PendingEvents.ToArray());
+        PendingEvents.Clear();
+        Pin = update.NewRoot;
+    }
+
+    public void AppendStatic(L2StaticExecutionEntry entry) => StaticEntries.Add(new StaticExecutionEntry(
+        [new ExpectedRoot(rollupId, Pin)], entry.ProxyEntryHash, entry.IncomingCalls,
+        entry.RollingHash, rollupId, entry.Success, entry.ReturnData));
+
+    public void Complete()
+    {
+        if (Entries.Count != updates.Length || PendingEvents.Count != 0)
+            throw NativeCallTree.Invalid("L1 root updates do not cover the native stream");
+    }
 }

@@ -11,10 +11,8 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
-/// <summary>A RollupX postBatch settling committed blocks without cross-chain effects.</summary>
 internal static class RollupXAnchorBatch
 {
-    /// <summary>The batch without proofs, moving the rollup from <paramref name="settled"/> to the Sync block <paramref name="last"/>.</summary>
     public static PostBatch Build(ulong rollupId, in ValueHash256 settled, in ValueHash256 last, int blobCount, Address[] proofSystems,
         ulong blockNumber = RollupXPostBatchProfile.CurrentBlock)
     {
@@ -25,7 +23,6 @@ internal static class RollupXAnchorBatch
             [new RollupProofSystems(rollupId, Sequence<ulong>(proofSystems.Length))], Sequence<UInt256>(blobCount), [], [], blockNumber, false);
     }
 
-    /// <summary>The native stream carrying <paramref name="span"/>, the blocks after the settled one through the Sync block.</summary>
     public static byte[] Stream(ulong rollupId, IReadOnlyList<Block> span, OperationsVersion version = OperationsVersion.V1) =>
         Stream(rollupId, Runs(span), version);
 
@@ -35,7 +32,6 @@ internal static class RollupXAnchorBatch
     internal static int StreamLength(ArraySegment<OperationsRun> runs, OperationsVersion version = OperationsVersion.V1) =>
         NativeStream.OperationsOnlyLength(OperationsPayload.EncodedLength(runs, version));
 
-    /// <summary>A lower bound on the wire size. The operations codec copies these transaction bytes verbatim.</summary>
     internal static ulong PayloadBytes(Block block)
     {
         ulong bytes = 0;
@@ -61,10 +57,7 @@ internal static class RollupXAnchorBatch
             List<ReadOnlyMemory<byte>> ordinary = [];
             foreach (Transaction transaction in block.Transactions)
             {
-                if (EndsPayload(transaction))
-                {
-                    break;
-                }
+                if (EndsPayload(transaction)) break;
 
                 ordinary.Add(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
             }

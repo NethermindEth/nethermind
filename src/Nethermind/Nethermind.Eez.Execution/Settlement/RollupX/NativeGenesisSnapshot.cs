@@ -12,8 +12,6 @@ using Nethermind.Specs.ChainSpecStyle;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
-/// <summary>The native execution profile and commitments derived from one complete genesis document.</summary>
-/// <remarks>The configured L1 reference is not authenticated until request ancestry or canonical L1 is checked.</remarks>
 internal sealed class NativeGenesisSnapshot
 {
     internal EezChainRules Rules { get; }

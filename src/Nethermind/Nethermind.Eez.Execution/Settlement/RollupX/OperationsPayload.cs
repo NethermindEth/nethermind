@@ -57,14 +57,12 @@ public sealed class OperationsPayload
         _transactions = transactions;
     }
 
-    /// <summary>The execution-table construction version authenticated by the operations prefix.</summary>
     public OperationsVersion Version { get; }
 
     public uint BlockCount { get; }
 
     public int TransactionCount => _transactions.Length;
 
-    /// <exception cref="EezSettlementException">The operations are malformed or not canonical.</exception>
     public static OperationsPayload Decode(ReadOnlyMemory<byte> operations) => Decode(operations, TxDecoder.Instance);
 
     internal static OperationsPayload Decode(ReadOnlyMemory<byte> operations, TxDecoder transactionDecoder)
@@ -77,10 +75,7 @@ public sealed class OperationsPayload
         }
 
         uint blockCount = reader.UInt32Varint("block count", padded: false);
-        if (blockCount == 0)
-        {
-            throw DaReader.Invalid("the operations cover no blocks");
-        }
+        if (blockCount == 0) throw DaReader.Invalid("the operations cover no blocks");
 
         CountRun[] counts = DecodeCounts(ref reader, blockCount, out long transactionCount);
         MetadataRun<Address>[] beneficiaries = DecodeMetadata(ref reader, blockCount, "beneficiary",
@@ -120,15 +115,11 @@ public sealed class OperationsPayload
                     beneficiaryLeft = _beneficiaries[beneficiary].Blocks;
                 }
 
-                if (extraDataLeft == 0 && ++extraData < _extraData.Length)
-                {
-                    extraDataLeft = _extraData[extraData].Blocks;
-                }
+                if (extraDataLeft == 0 && ++extraData < _extraData.Length) extraDataLeft = _extraData[extraData].Blocks;
             }
         }
     }
 
-    /// <exception cref="EezSettlementException">The runs are empty, a run with transactions spans several blocks, or a field exceeds its limit.</exception>
     public static byte[] Encode(IReadOnlyList<OperationsRun> runs, OperationsVersion version = OperationsVersion.V0)
     {
         List<byte> bytes = [];
@@ -199,10 +190,7 @@ public sealed class OperationsPayload
         {
             CountRun run = ReadCountToken(ref reader);
             bool empty = run.Transactions == 0;
-            if (empty && previousEmpty)
-            {
-                throw DaReader.Invalid("adjacent empty-block tokens");
-            }
+            if (empty && previousEmpty) throw DaReader.Invalid("adjacent empty-block tokens");
 
             if (run.Blocks > blockCount - covered)
             {
@@ -301,7 +289,6 @@ public sealed class OperationsPayload
         return transactions;
     }
 
-    /// <summary>A canonical EIP-2718 transaction that is neither a native system transaction nor a blob transaction.</summary>
     private static void EnsureOrdinary(ReadOnlyMemory<byte> encoded, int index, TxDecoder transactionDecoder)
     {
         byte type = encoded.Span[0];
@@ -412,10 +399,7 @@ public sealed class OperationsPayload
 
             AddVarint(ref output, blocks);
             ReadOnlySpan<byte> bytes = variable ? runs[start].ExtraData.Span : runs[start].Beneficiary.Bytes;
-            if (variable)
-            {
-                output.Byte((byte)bytes.Length);
-            }
+            if (variable) output.Byte((byte)bytes.Length);
 
             output.Bytes(bytes);
             start = end;

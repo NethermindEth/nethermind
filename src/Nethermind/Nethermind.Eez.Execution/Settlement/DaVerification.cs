@@ -18,7 +18,6 @@ namespace Nethermind.Eez.Execution.Settlement;
 public static class DaVerification
 {
     /// <param name="window">The window's blocks, oldest first; the last is the settling block.</param>
-    /// <exception cref="EezSettlementException">The payload does not publish exactly the window and its effects.</exception>
     public static void Verify(ReadOnlyMemory<byte> payload, IReadOnlyList<Block> window, AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound,
         ulong chainId, ulong rollupId) =>
         Verify(payload, window, outbound, inbound, chainId, rollupId, null, null);
@@ -139,7 +138,6 @@ public static class DaVerification
         }
     }
 
-    /// <returns>Each outbound call's DA entry, with the result DA publishes for it.</returns>
     private static ExecutionEntry[] VerifySidecars(DaAction[] actions, AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound, ulong rollupId)
     {
         int expected = outbound.Length + inbound.Length;

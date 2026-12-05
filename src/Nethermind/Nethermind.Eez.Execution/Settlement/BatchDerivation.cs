@@ -3,13 +3,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
-/// <summary>One L2 block as derivation rebuilds it from a batch's DA: its header inputs and its transactions.</summary>
 public sealed record DerivedBlock(Address Beneficiary, byte[] ExtraData, byte[][] Transactions)
 {
     /// <summary>The seed L1 settlements put in effect for the block; zero on a rollup without one.</summary>
@@ -28,9 +29,7 @@ public sealed record DerivedBlock(Address Beneficiary, byte[] ExtraData, byte[][
 /// </summary>
 public static class BatchDerivation
 {
-    /// <param name="slice">The effects L1 applied, over the outbound effects followed by the inbound ones.</param>
     /// <param name="systemNonce">The system account's nonce at the parent of the batch's first block.</param>
-    /// <exception cref="EezSettlementException">The DA cannot rebuild the blocks it claims.</exception>
     public static DerivedBlock[] Derive(DaPayload payload, ProducingSlice slice, ulong systemNonce, ulong chainId, ulong rollupId) =>
         Derive(payload, slice, systemNonce, chainId, rollupId, false, null);
 
@@ -71,10 +70,7 @@ public static class BatchDerivation
         foreach (DaAction action in actions)
         {
             ExecutionEntry entry = action.ToEntry(rollupId);
-            if (entry.Calls.Length == 0)
-            {
-                continue;
-            }
+            if (entry.Calls.Length == 0) continue;
 
             (entry.ProxyEntryHash == default ? outbound : inbound).Add(entry);
         }
@@ -135,4 +131,70 @@ public static class BatchDerivation
 
         return transactions;
     }
+}
+
+public sealed class Rollup0BatchDerivation(EezSettlementContext context) : IBatchDerivation
+{
+    private readonly bool _native;
+
+    public Rollup0BatchDerivation(EezSettlementContext context, EezChainRules rules) : this(context) =>
+        _native = rules.UsesRollup0NativeTransactions;
+
+    public DecodedBatch Decode(ReadOnlyMemory<byte> daStream)
+    {
+        DaPayload payload = DaPayloadCodec.Decode(daStream);
+        return payload.RollupId == context.RollupId && payload.Span.BlockCount != 0
+            ? new Decoded(payload, context, _native)
+            : throw new EezSettlementException(EezSettlementFailure.InvalidDaPayload,
+                $"the DA is for rollup {payload.RollupId} and covers {payload.Span.BlockCount} blocks");
+    }
+
+    private sealed class Decoded(DaPayload payload, EezSettlementContext context, bool native) : DecodedBatch
+    {
+        public override ulong BlockCount => (ulong)payload.Span.BlockCount;
+
+        public override DerivedBlock[] Derive(ProducingSlice applied, in DerivationInputs inputs)
+        {
+            if (native && applied.Take != 0 && inputs.AnchorSelector != ulong.MaxValue)
+                throw new EezSettlementException("Native Rollup0 effects cannot settle outside a live L1 block.");
+            return BatchDerivation.Derive(payload, applied, inputs.SystemNonce, context.ChainId, context.RollupId, native, inputs.Settling.ParentHash);
+        }
+    }
+}
+
+public interface IBatchDerivation
+{
+    DecodedBatch Decode(ReadOnlyMemory<byte> daStream);
+}
+
+public abstract class DecodedBatch
+{
+    /// <summary>How many consecutive L2 blocks the batch covers, its Sync block last.</summary>
+    public abstract ulong BlockCount { get; }
+
+    /// <summary>The blocks the batch settles, with the Sync block carrying a system transaction per effect L1 applied.</summary>
+    /// <param name="applied">The effects L1 applied, over the outbound effects followed by the inbound ones.</param>
+    public abstract DerivedBlock[] Derive(ProducingSlice applied, in DerivationInputs inputs);
+
+    public virtual ValueTask<DerivedBlock[]> DeriveAsync(ProducingSlice applied, DerivationInputs inputs, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return new(Derive(applied, in inputs));
+    }
+}
+
+/// <summary>What a batch's blocks derive from besides its DA.</summary>
+/// <param name="SystemNonce">The system account's nonce at the parent of the first rebuilt block.</param>
+/// <param name="PrevRandao">The seed in effect after the previous settled endpoint, carried by every rebuilt block.</param>
+/// <param name="CandidateParent">
+/// The block the batch's whole range builds on, below the first rebuilt block when a competing batch made its first steps.
+/// </param>
+/// <param name="Settling">The L1 block that settled the batch.</param>
+/// <param name="Resumed">
+/// A competing batch already committed the Sync block, so only the transactions this batch appends to it are rebuilt.
+/// </param>
+public readonly record struct DerivationInputs(ulong SystemNonce, Hash256 PrevRandao, BlockHeader CandidateParent, L1Anchor Settling, bool Resumed)
+{
+    public BlockHeader? ExecutionParent { get; init; }
+    public ulong AnchorSelector { get; init; } = ulong.MaxValue;
 }

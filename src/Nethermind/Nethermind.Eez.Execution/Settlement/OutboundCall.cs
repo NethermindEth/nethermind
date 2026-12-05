@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
@@ -16,8 +18,6 @@ public static class OutboundCall
     /// </summary>
     /// <param name="effects">The bound effects, ascending by transaction.</param>
     /// <param name="events">The settling block's outbound events, in transaction and log order.</param>
-    /// <param name="systemTransactions">Whether each transaction of the settling block is a system transaction.</param>
-    /// <exception cref="EezSettlementException">An event is missing, unclaimed, malformed or claimed differently.</exception>
     public static AuthorizedOutbound[] AuthorizeAll(BoundEffect[] effects, OutboundEvent[] events, ReadOnlySpan<bool> systemTransactions, ulong rollupId)
     {
         List<AuthorizedOutbound> authorized = [with(events.Length)];
@@ -73,7 +73,6 @@ public static class OutboundCall
     /// The entry the call's DA sidecar carries before its result, and the rolling hash up to the call's begin. An
     /// immediate entry publishes no result on L1, so the result and the rolling hash's end are checked against DA.
     /// </returns>
-    /// <exception cref="EezSettlementException">The entry does not execute exactly the observed call.</exception>
     public static (ExecutionEntry BaseDaEntry, ValueHash256 PendingRollingHash) Authorize(ExecutionEntry entry, RollupUpdate update, in ValueHash256 eventCallHash,
         ulong eventCallGas, ulong rollupId)
     {
@@ -97,9 +96,76 @@ public static class OutboundCall
 
     private static void Require(bool condition, string rule)
     {
-        if (!condition)
+        if (!condition) throw new EezSettlementException($"Invalid outbound call: {rule}.");
+    }
+}
+
+/// <summary>
+/// An EEZL2 <c>CrossChainCallExecuted(bytes32 indexed crossChainCallHash, address indexed proxy, address
+/// sourceAddress, bytes callData, uint256 value, uint64 callGas)</c> log. A log with the event's signature that is
+/// not its canonical encoding keeps its position without decoded fields, so it can only fail a check later.
+/// </summary>
+public readonly record struct OutboundEvent(int TransactionIndex, int LogIndex, bool IsCanonical, ValueHash256 CallHash, ulong CallGas)
+{
+    public static readonly Hash256 Signature = Keccak.Compute("CrossChainCallExecuted(bytes32,address,address,bytes,uint256,uint64)");
+
+    private const int Word = AbiWord.Size;
+    private const int Head = 4 * Word;
+
+    public static OutboundEvent[] Observe(IReadOnlyList<TxReceipt> receipts) => Observe(receipts, EezConstants.Eezl2Address);
+
+    internal static OutboundEvent[] Observe(IReadOnlyList<TxReceipt> receipts, Address manager)
+    {
+        List<OutboundEvent> events = [];
+        for (int transactionIndex = 0; transactionIndex < receipts.Count; transactionIndex++)
         {
-            throw new EezSettlementException($"Invalid outbound call: {rule}.");
+            LogEntry[]? logs = receipts[transactionIndex].Logs;
+            for (int logIndex = 0; logs is not null && logIndex < logs.Length; logIndex++)
+            {
+                LogEntry log = logs[logIndex];
+                if (Matches(log, manager)) events.Add(Decode(transactionIndex, logIndex, log));
+            }
+        }
+
+        return events.ToArray();
+    }
+
+    internal static bool Contains(TxReceipt[] receipts, Address manager)
+    {
+        foreach (TxReceipt receipt in receipts)
+        {
+            LogEntry[]? logs = receipt.Logs;
+            for (int index = 0; logs is not null && index < logs.Length; index++)
+                if (Matches(logs[index], manager)) return true;
+        }
+        return false;
+    }
+
+    private static bool Matches(LogEntry log, Address manager) =>
+        log.Address == manager && log.Topics is [{ } topic, ..] && topic == Signature;
+
+    private static OutboundEvent Decode(int transactionIndex, int logIndex, LogEntry log)
+    {
+        OutboundEvent malformed = new(transactionIndex, logIndex, false, default, 0);
+        if (log.Topics is not [_, { } callHash, { } proxy] || !proxy.Bytes[..(Word - Address.Size)].IsZero())
+        {
+            return malformed;
+        }
+
+        try
+        {
+            AbiReader reader = new(log.Data, validate: true);
+            // The source address and value are read only to reject non-canonical words.
+            reader.ReadAddress(0);
+            reader.ExpectOffset(Word, 0, Head);
+            reader.ReadUInt256(2 * Word);
+            ulong callGas = reader.ReadUInt64(3 * Word);
+            reader.ReadPaddedBytes(Head, out int dataSize);
+            return Head + dataSize == log.Data.Length ? new OutboundEvent(transactionIndex, logIndex, true, callHash.ValueHash256, callGas) : malformed;
+        }
+        catch (EezAbiException)
+        {
+            return malformed;
         }
     }
 }

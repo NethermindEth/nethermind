@@ -27,7 +27,6 @@ public sealed class DerivedBlockBuilder(ISpecProvider specProvider, IDerivedHead
     public DerivedBlockBuilder(ISpecProvider specProvider, IDerivedHeaderRules headerRules)
         : this(specProvider, headerRules, TxDecoder.Instance) { }
 
-    /// <exception cref="EezSettlementException">A transaction does not decode, has no sender, or does not execute on the parent's state.</exception>
     public (Block Block, TxReceipt[] Receipts) Build(BlockHeader parent, DerivedBlock derived, IBlockProcessor processor, IWorldState worldState)
     {
         (BlockHeader header, IReleaseSpec spec) = headerRules.Build(parent, derived.Beneficiary, derived.ExtraData, derived.PrevRandao);

@@ -31,7 +31,6 @@ public sealed class RollupXBatchDerivation(EezSettlementContext context, EezChai
         return new Decoded(operations, transactions, this);
     }
 
-    /// <exception cref="EezSettlementException">The batch's range is not a candidate L1 can settle in this L1 block.</exception>
     private void EnsureCandidate(BlockHeader parent, uint blocks, in L1Anchor settling, bool hasActions)
     {
         uint interval = _schedule.SyncIntervalBlocks;

@@ -18,7 +18,6 @@ public static class InboundDelivery
     /// Inspects a delivery: its entry's single incoming call is the delivered call, so the call's hash, value and
     /// source are read from it.
     /// </summary>
-    /// <exception cref="EezSettlementException">The delivery is not a single, flat, successful L1-to-L2 call.</exception>
     public static InboundObservation Inspect(in UInt256 transactionValue, ReadOnlySpan<byte> calldata, bool transactionSucceeded, ulong rollupId)
     {
         Require(transactionSucceeded, "the delivery reverted");
@@ -59,17 +58,13 @@ public static class InboundDelivery
     /// </summary>
     /// <param name="effects">The bound effects, ascending by transaction.</param>
     /// <param name="candidates">The settling block's deliveries, ascending by transaction.</param>
-    /// <exception cref="EezSettlementException">A delivery is missing, unclaimed, invalid or claimed differently.</exception>
     public static AuthorizedInbound[] AuthorizeAll(BoundEffect[] effects, InboundCandidate[] candidates, ulong rollupId)
     {
         List<AuthorizedInbound> authorized = [with(candidates.Length)];
         int next = 0;
         foreach (BoundEffect effect in effects)
         {
-            if (effect.Shape != EntryShape.Inbound)
-            {
-                continue;
-            }
+            if (effect.Shape != EntryShape.Inbound) continue;
 
             if (next == candidates.Length || candidates[next].TransactionIndex != effect.TransactionIndex)
             {
@@ -89,7 +84,6 @@ public static class InboundDelivery
         return next < candidates.Length ? throw Unclaimed(candidates[next]) : authorized.ToArray();
     }
 
-    /// <exception cref="EezSettlementException">The L1 entry does not claim exactly the observed delivery.</exception>
     public static void Authorize(ExecutionEntry entry, RollupUpdate update, InboundObservation observation, ulong rollupId)
     {
         Require(entry.DestinationRollupId == rollupId, $"the entry must target rollup {rollupId}");
@@ -105,9 +99,6 @@ public static class InboundDelivery
 
     private static void Require(bool condition, string rule)
     {
-        if (!condition)
-        {
-            throw new EezSettlementException($"Invalid inbound delivery: {rule}.");
-        }
+        if (!condition) throw new EezSettlementException($"Invalid inbound delivery: {rule}.");
     }
 }
