@@ -176,6 +176,10 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <remarks>A reverted output, or code above the EIP-170 limit, is never deposited, so it can share the nested-output scratch.</remarks>
     private partial bool IsUndeployableCreateOutput(int length, bool isRevert) => isRevert || (Spec.LimitCodeSize && length > Spec.MaxCodeSize);
 
+    /// <inheritdoc/>
+    /// <remarks>The guest nests staged frames in its dispatch chain instead (<see cref="TryRunStagedFrameNested"/>).</remarks>
+    private partial bool ShouldRunStagedFrameInCaller() => false;
+
     /// <summary>
     /// Inline handling of a CALL whose target is a precompile. Precompiles run
     /// no bytecode, so instead of handing a child frame to the ExecuteTransaction
@@ -483,30 +487,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         }
 
         bool callerTestsEveryCharge = _chainTestsEveryCharge;
-        ReturnData = null;
-        _stateStack.Push(_currentState);
-        _currentState = child;
-        _previousCallResult = default;
-        nuint previousCallOutputLength = 0;
-        RunFrames<OffFlag>(_stateStack.Count, ref previousCallOutputLength, out _);
-
-        // As RunByteCode starts the caller again: nothing staged yet.
-        ReturnData = null;
-        _returnDataScratch.ResetStaged();
-
-        resumeResult = EvmExceptionType.None;
-        if (_previousCallResult.Success.HasValue)
-        {
-            resumeResult = _previousCallResult.CreatedAddress is { } createdAddress
-                ? stack.PushAddress<OffFlag>(createdAddress)
-                : stack.PushUInt32<OffFlag, OnFlag>(_previousCallResult.Success.GetValueOrDefault() ? 1u : 0u);
-            if (resumeResult != EvmExceptionType.None)
-                return true;
-        }
-
-        // CALL already expanded this range; returned output is clipped to the requested length.
-        if (previousCallOutputLength > 0)
-            _currentState.Memory.SaveAfterGas(in _previousCallOutputDestination, ReturnDataBuffer.Span[..(int)previousCallOutputLength]);
+        resumeResult = RunStagedFrameNested(ref stack);
+        if (resumeResult != EvmExceptionType.None)
+            return true;
 
         _chainTestsEveryCharge = callerTestsEveryCharge;
         if (!callerTestsEveryCharge && TestsEveryCharge(GetExecutionGas(ref _currentState.Gas), stack.CodeLength))

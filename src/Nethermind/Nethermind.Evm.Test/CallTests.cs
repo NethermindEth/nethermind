@@ -886,5 +886,151 @@ namespace Nethermind.Evm.Test
                 .Op(Instruction.JUMP)
                 .Op(Instruction.INVALID);
         }
+
+        public enum LeafCall
+        {
+            ReturnsMoreThanTheWindow,
+            RevertsAfterStore,
+            RunsOutOfGas,
+            StoresReceivedValue,
+            StoresInStaticCall,
+            PrecompileReceivesValue,
+            CreateFromInitCode,
+        }
+
+        private const int LeafValue = 7;
+
+        [Test]
+        public void Leaf_child_runs_as_on_the_frame_loop([Values] LeafCall leafCall)
+        {
+            Address leaf = leafCall switch
+            {
+                LeafCall.PrecompileReceivesValue => IdentityPrecompile.Address,
+                LeafCall.CreateFromInitCode => ContractAddress.From(Recipient, 0),
+                _ => TestItem.AddressC,
+            };
+            (Instruction instruction, UInt256 value, ulong gas, Prepare leafCode) = leafCall switch
+            {
+                LeafCall.ReturnsMoreThanTheWindow => (Instruction.STATICCALL, UInt256.Zero, 50_000UL,
+                    Prepare.EvmCode.PushData(0x2a).PushData(0).Op(Instruction.MSTORE).PushData(0x2b).PushData(32).Op(Instruction.MSTORE).RETURN(0, 64)),
+                LeafCall.RevertsAfterStore => (Instruction.CALL, UInt256.Zero, 50_000UL,
+                    Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).PushData(0x2a).PushData(0).Op(Instruction.MSTORE).REVERT(0, 32)),
+                LeafCall.RunsOutOfGas => (Instruction.CALL, UInt256.Zero, 10_000UL,
+                    Prepare.EvmCode.Op(Instruction.JUMPDEST).PushData(0).Op(Instruction.JUMP)),
+                LeafCall.StoresReceivedValue => (Instruction.CALL, (UInt256)LeafValue, 50_000UL,
+                    Prepare.EvmCode.Op(Instruction.CALLVALUE).PushData(0).Op(Instruction.SSTORE)),
+                LeafCall.StoresInStaticCall => (Instruction.STATICCALL, UInt256.Zero, 50_000UL,
+                    Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE)),
+                LeafCall.PrecompileReceivesValue => (Instruction.CALL, (UInt256)LeafValue, 50_000UL, Prepare.EvmCode),
+                LeafCall.CreateFromInitCode => (Instruction.CREATE, UInt256.Zero, 0UL, Prepare.EvmCode.RETURN(0, 1)),
+                _ => throw new ArgumentOutOfRangeException(nameof(leafCall), leafCall, null),
+            };
+
+            TestState.CreateAccount(Recipient, 1.Ether);
+            if (leafCall is not (LeafCall.PrecompileReceivesValue or LeafCall.CreateFromInitCode))
+            {
+                TestState.CreateAccount(leaf, UInt256.Zero);
+                TestState.InsertCode(leaf, leafCode.Done, SpecProvider.GenesisSpec);
+            }
+
+            byte[] parentCode = BuildLeafCallReport(instruction, leaf, value, gas, leafCode.Done);
+            (byte[] output, UInt256 leafSlot, UInt256 leafBalance) = RunLeafCall(parentCode, leaf, callDepth: 0, nested: true);
+
+            byte[] expectedResult = leafCall switch
+            {
+                LeafCall.CreateFromInitCode => leaf.Bytes.PadLeft(32),
+                LeafCall.ReturnsMoreThanTheWindow or LeafCall.StoresReceivedValue or LeafCall.PrecompileReceivesValue => UInt256.One.ToBigEndian(),
+                _ => UInt256.Zero.ToBigEndian(),
+            };
+            (int returnDataSize, int copiedWord, int storedValue, int receivedValue) = leafCall switch
+            {
+                LeafCall.ReturnsMoreThanTheWindow => (64, 0x2a, 0, 0),
+                LeafCall.RevertsAfterStore => (32, 0x2a, 0, 0),
+                LeafCall.StoresReceivedValue => (0, 0, LeafValue, LeafValue),
+                LeafCall.PrecompileReceivesValue => (0, 0, 0, LeafValue),
+                _ => (0, 0, 0, 0),
+            };
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(output[..32], Is.EqualTo(((UInt256)copiedWord).ToBigEndian()), "copied output");
+                Assert.That(output[32..64], Is.EqualTo(Enumerable.Repeat(byte.MaxValue, 32).ToArray()), "memory past the output window");
+                Assert.That(output[64..96], Is.EqualTo(expectedResult), "call result");
+                Assert.That(output[96..128], Is.EqualTo(((UInt256)returnDataSize).ToBigEndian()), "return data size");
+                Assert.That(leafSlot, Is.EqualTo((UInt256)storedValue), "leaf storage");
+                Assert.That(leafBalance, Is.EqualTo((UInt256)receivedValue), "leaf balance");
+                Assert.That(RunLeafCall(parentCode, leaf, callDepth: 0, nested: false), Is.EqualTo((output, leafSlot, leafBalance)), "frame loop");
+            }
+        }
+
+        [Test]
+        public void Leaf_child_keeps_the_call_depth_limit([Values] bool atLimit)
+        {
+            byte[] leafCode = Prepare.EvmCode.PushData(0x2a).PushData(0).Op(Instruction.MSTORE).RETURN(0, 32).Done;
+            TestState.CreateAccount(TestItem.AddressC, UInt256.Zero);
+            TestState.InsertCode(TestItem.AddressC, leafCode, SpecProvider.GenesisSpec);
+            byte[] parentCode = BuildLeafCallReport(Instruction.STATICCALL, TestItem.AddressC, UInt256.Zero, 50_000, leafCode);
+            int callDepth = VirtualMachineStatics.MaxCallDepth - (atLimit ? 0 : 1);
+
+            byte[] output = RunLeafCall(parentCode, TestItem.AddressC, callDepth, nested: true).Output;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(output[64..96], Is.EqualTo((atLimit ? UInt256.Zero : UInt256.One).ToBigEndian()), "call result");
+                Assert.That(output[..32], Is.EqualTo((atLimit ? UInt256.Zero : (UInt256)0x2a).ToBigEndian()), "copied output");
+                Assert.That(RunLeafCall(parentCode, TestItem.AddressC, callDepth, nested: false).Output, Is.EqualTo(output), "frame loop");
+            }
+        }
+
+        /// <summary>
+        /// Builds code that calls or creates <paramref name="target"/> with a 32-byte output window at 0, then returns five
+        /// words: the window, the word after it (filled with ones first), the call result, the return data size and the gas left.
+        /// </summary>
+        private static byte[] BuildLeafCallReport(Instruction instruction, Address target, UInt256 value, ulong gas, byte[] initCode)
+        {
+            Prepare code = Prepare.EvmCode.StoreDataInMemory(32, Enumerable.Repeat(byte.MaxValue, 32).ToArray());
+            if (instruction == Instruction.CREATE)
+            {
+                code = code.StoreDataInMemory(256, initCode).PushData(initCode.Length).PushData(256).PushData(value).Op(instruction);
+            }
+            else
+            {
+                code = code.PushData(32).PushData(0).PushData(0).PushData(0);
+                if (instruction is Instruction.CALL or Instruction.CALLCODE) code = code.PushData(value);
+                code = code.PushData(target).PushData((UInt256)gas).Op(instruction);
+            }
+
+            return code
+                .PushData(64).Op(Instruction.MSTORE)
+                .Op(Instruction.RETURNDATASIZE).PushData(96).Op(Instruction.MSTORE)
+                .Op(Instruction.GAS).PushData(128).Op(Instruction.MSTORE)
+                .RETURN(0, 160)
+                .Done;
+        }
+
+        /// <summary>Runs <paramref name="parentCode"/> as a top-level frame at <paramref name="callDepth"/>, then restores the state.</summary>
+        /// <param name="nested">Whether leaf children may run nested in their caller; an action tracer keeps every child on the frame loop.</param>
+        private (byte[] Output, UInt256 LeafSlot, UInt256 LeafBalance) RunLeafCall(byte[] parentCode, Address leaf, int callDepth, bool nested)
+        {
+            if (!TestState.AccountExists(Recipient)) TestState.CreateAccount(Recipient, UInt256.Zero);
+
+            Snapshot snapshot = TestState.TakeSnapshot();
+            ExecutionEnvironment env = ExecutionEnvironment.Rent(
+                new CodeInfo(parentCode), Recipient, Sender, Recipient, callDepth, UInt256.Zero, ReadOnlyMemory<byte>.Empty);
+            using StackAccessTracker accessTracker = new();
+            using VmState<EthereumGasPolicy> vmState = VmState<EthereumGasPolicy>.RentTopLevel(
+                EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, in accessTracker, in snapshot);
+            Machine.SetBlockExecutionContext(new BlockExecutionContext(Build.A.Block.TestObject.Header, Spec));
+            Machine.SetTxExecutionContext(new TxExecutionContext(Sender, CodeInfoRepository, null, UInt256.Zero));
+
+            ITxTracer tracer = nested ? new ReceiptOnlyTracer() : new TracingFlagsTracer(actions: true, instructions: false, memory: false, returnData: false);
+            TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(vmState, TestState, tracer);
+            Assert.That(substate.IsError, Is.False, "parent frame");
+
+            TestState.Get(new StorageCell(leaf, UInt256.Zero), out UInt256 leafSlot);
+            (byte[], UInt256, UInt256) result = (substate.Output.ToArray(), leafSlot, TestState.GetBalance(leaf));
+            TestState.Restore(snapshot);
+            return result;
+        }
     }
 }

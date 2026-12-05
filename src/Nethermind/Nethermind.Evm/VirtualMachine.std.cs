@@ -67,5 +67,13 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <remarks>Every create output gets its own array.</remarks>
     private partial bool IsUndeployableCreateOutput(int length, bool isRevert) => false;
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Only a leaf child (<see cref="CodeAnalysis.CodeInfo.IsLeaf"/>): it stages no frame of its own, so a run nests at
+    /// most one level deep whatever the call depth.
+    /// </remarks>
+    private partial bool ShouldRunStagedFrameInCaller() =>
+        !IsTracingActions && Unsafe.As<VmState<TGasPolicy>>(ReturnData!).Env.CodeInfo is { IsLeaf: true };
+
     public object? ReturnData { get; set; }
 }
