@@ -150,3 +150,54 @@ jobs:
       - name: Run the C smoke test and the library loading checks
         if: matrix.smoke
         run: make -C tools/Nevm/bindings/c check RID=${{ matrix.rid }}
+
+      - name: Upload libnevm
+        uses: actions/upload-artifact@v7
+        with:
+          name: libnevm-${{ matrix.rid }}
+          path: |
+            src/Nethermind/artifacts/publish/Nevm.Native/release_${{ matrix.rid }}/*.so
+            src/Nethermind/artifacts/publish/Nevm.Native/release_${{ matrix.rid }}/*.dylib
+            src/Nethermind/artifacts/publish/Nevm.Native/release_${{ matrix.rid }}/*.dll
+            src/Nethermind/artifacts/publish/Nevm.Native/release_${{ matrix.rid }}/kzg_trusted_setup.txt
+          if-no-files-found: error
+
+  nevm-rust:
+    name: Nevm Rust crates
+    needs: nevm-native
+    # Runs whenever the linux-x64 library was published, even if another RID failed
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tools/Nevm/bindings/rust
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download libnevm
+        uses: actions/download-artifact@v8
+        with:
+          name: libnevm-linux-x64
+          path: ${{ runner.temp }}/libnevm
+
+      - name: Set up Rust and libclang
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
+          echo "NEVM_LIB_DIR=$RUNNER_TEMP/libnevm" >> "$GITHUB_ENV"
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --features nevm-sys/bindgen -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Check the checked-in bindings
+        run: cargo test -p nevm-sys --features bindgen

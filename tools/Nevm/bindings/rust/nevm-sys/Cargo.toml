@@ -1,0 +1,18 @@
+[package]
+name = "nevm-sys"
+description = "Raw FFI bindings to libnevm, the Nethermind EVM as a C library"
+links = "nevm"
+build = "build.rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Generates the bindings from ../../c/nevm.h at build time instead of using src/bindings.rs; needs libclang.
+bindgen = ["dep:bindgen"]
+
+[build-dependencies]
+bindgen = { version = "0.72", optional = true }

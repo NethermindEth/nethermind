@@ -1,0 +1,21 @@
+[package]
+name = "nevm-bench"
+description = "Criterion benchmarks of nevm next to revm and evm2; internal numbers only"
+build = "build.rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+alloy-consensus = { version = "2", default-features = false }
+alloy-primitives = { version = "1", default-features = false }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+# Pure-Rust precompiles only: no C or C++ builds beyond libnevm's own.
+evm2 = { version = "=1.0.0", default-features = false, features = ["std"] }
+nevm = { path = "../nevm" }
+revm = { version = "=43.0.3", default-features = false, features = ["std"] }
+
+[[bench]]
+name = "workloads"
+harness = false
