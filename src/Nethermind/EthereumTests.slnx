@@ -60,6 +60,7 @@
     <Project Path="Nethermind.Trie.PruningTrieStore/Nethermind.Trie.PruningTrieStore.csproj" />
     <Project Path="Nethermind.TxPool/Nethermind.TxPool.csproj" />
     <Project Path="Nethermind.Wallet/Nethermind.Wallet.csproj" />
+    <Project Path="Nevm/Nevm.csproj" />
   </Folder>
   <Project Path="Ethereum.Abi.Test/Ethereum.Abi.Test.csproj" />
   <Project Path="Ethereum.ConsensusSpec.Test/Ethereum.ConsensusSpec.Test.csproj" />
@@ -84,4 +85,5 @@
   <Project Path="Nethermind.Blockchain.Test.Runner/Nethermind.Blockchain.Test.Runner.csproj" />
   <Project Path="Nethermind.State.Test.Runner.Test/Nethermind.State.Test.Runner.Test.csproj" />
   <Project Path="Nethermind.Test.Runner/Nethermind.Test.Runner.csproj" />
+  <Project Path="Nevm.StateTests/Nevm.StateTests.csproj" />
 </Solution>
