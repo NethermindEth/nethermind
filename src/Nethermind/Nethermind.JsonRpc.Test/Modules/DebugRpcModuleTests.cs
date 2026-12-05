@@ -1316,7 +1316,7 @@ public partial class DebugRpcModuleTests
     [Test]
     public async Task Debug_traceCall_opcode_logger_limit_counts_steps(
         [Values("602a60005260206000f3", "602a60005260206000fd", "6000600060006000600073000000000000000000000000000000000000901261c350f15060206000f3")] string code,
-        [Values(-1L, 0L, 1L, 3L, 9L, 2147483648L)] long limit,
+        [Values(0L, 1L, 3L, 9L, 2147483648L)] long limit,
         [Values] bool streamMode)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
@@ -1333,7 +1333,7 @@ public partial class DebugRpcModuleTests
 
         JToken expected = JToken.Parse(unlimitedResponse)["result"]!;
         JArray entries = (JArray)expected["structLogs"]!;
-        long expectedCount = limit switch { < 0 => 0, 0 => entries.Count, _ => limit };
+        long expectedCount = limit == 0 ? entries.Count : limit;
         while (entries.Count > expectedCount)
             entries.RemoveAt(entries.Count - 1);
 
@@ -1352,7 +1352,6 @@ public partial class DebugRpcModuleTests
     [TestCase(false, 0L, 4)]
     [TestCase(false, long.MaxValue, 4)]
     [TestCase(false, 2L, 2)]
-    [TestCase(false, -1L, 0)]
     [TestCase(true, 0L, 6)]
     public async Task Debug_traceCall_buffered_opcode_logs_are_capped_by_config(bool streamMode, long limit, int expectedCount)
     {
@@ -1386,7 +1385,8 @@ public partial class DebugRpcModuleTests
 
     [TestCase("null", null)]
     [TestCase("1", 1)]
-    [TestCase("-9223372036854775808", 0)]
+    [TestCase("-1", -32602)]
+    [TestCase("-9223372036854775808", -32602)]
     [TestCase("9223372036854775807", null)]
     [TestCase("\"1\"", -32602)]
     [TestCase("\"0x1\"", -32602)]
