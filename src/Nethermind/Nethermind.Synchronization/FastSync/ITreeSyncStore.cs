@@ -35,6 +35,26 @@ public interface ITreeSyncStore
     }
 
     /// <summary>
+    /// Recheck a possible mismatch and remove it when it is still present under a different hash.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when the expected node is present; otherwise, removes a mismatched node if present and
+    /// returns <see langword="false"/>.
+    /// </returns>
+    /// <remarks>
+    /// The caller is responsible for serializing this operation with node writes. The default keeps compatibility with
+    /// stores that only implement the original operations. Such stores cannot distinguish an absent node from a mismatched
+    /// one and therefore retain their conservative cleanup behavior.
+    /// </remarks>
+    bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
+    {
+        if (NodeExists(address, in path, in hash)) return true;
+
+        RemoveMismatchedNode(address, in path, in hash);
+        return false;
+    }
+
+    /// <summary>
     /// Remove the trie node stored at the path when it is not the node with the hash, leaving its subtree in place.
     /// </summary>
     /// <remarks>

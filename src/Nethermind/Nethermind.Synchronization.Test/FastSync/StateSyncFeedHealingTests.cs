@@ -191,6 +191,40 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         Assert.That(data.RequestedNodesCount, Is.LessThan(accounts.Count / 2));
     }
 
+    [Test]
+    public async Task Protected_recheck_routes_a_node_that_appears_after_the_fast_path_to_already_saved()
+    {
+        RemoteDbContext remote = new(_logManager);
+        remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.WithBalance(1).TestObject);
+        remote.StateTree.Commit();
+
+        await using IContainer container = BuildTestContainerBuilder(remote)
+            .AddDecorator<ITreeSyncStore>((_, inner) => new AppearingNodeTreeSyncStore(inner))
+            .Build();
+        IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
+        local.SetAccountsAndCommit((TestItem.KeccakB, Build.An.Account.WithBalance(2).TestObject));
+        Assert.That(local.RootHash, Is.Not.EqualTo(remote.StateTree.RootHash));
+
+        SafeContext ctx = container.Resolve<SafeContext>();
+        ctx.TreeFeed.ResetStateRootToBestSuggested();
+
+        using StateSyncBatch? request = await ctx.TreeFeed.PrepareRequest();
+        DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
+        AppearingNodeTreeSyncStore store = container.Resolve<ITreeSyncStore>() as AppearingNodeTreeSyncStore
+            ?? throw new InvalidOperationException("The test store decorator was not applied.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request, Is.Null);
+            Assert.That(store.ProtectedRechecks, Is.EqualTo(1));
+            Assert.That(store.Removals, Is.Zero);
+            Assert.That(data.RequestedNodesCount, Is.Zero);
+            Assert.That(data.CheckWasCached, Is.Zero);
+            Assert.That(data.StateWasThere, Is.EqualTo(1));
+            Assert.That(data.StateWasNotThere, Is.Zero);
+        }
+    }
+
     /// <summary>
     /// Response handlers and the request loop used to check node existence under the lock every node write takes
     /// exclusively, so a single slow write held up all of them and healing ran about one request at a time.
@@ -297,6 +331,9 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode) =>
             inner.NodeExists(address, in path, in hash, out mayHaveMismatchedNode);
 
+        public bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) =>
+            inner.NodeExistsOrRemoveMismatchedNode(address, in path, in hash);
+
         public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data)
         {
             gate.Pass();
@@ -305,6 +342,46 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
 
         public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
         public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
+        public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
+    }
+
+    private sealed class AppearingNodeTreeSyncStore(ITreeSyncStore inner) : ITreeSyncStore
+    {
+        public int ProtectedRechecks { get; private set; }
+        public int Removals { get; private set; }
+
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) =>
+            inner.NodeExists(address, in path, in hash);
+
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode)
+        {
+            bool exists = inner.NodeExists(address, in path, in hash, out mayHaveMismatchedNode);
+            if (address is null && path == TreePath.Empty && !exists) mayHaveMismatchedNode = true;
+            return exists;
+        }
+
+        public bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
+        {
+            if (address is null && path == TreePath.Empty)
+            {
+                ProtectedRechecks++;
+                return true;
+            }
+
+            return inner.NodeExistsOrRemoveMismatchedNode(address, in path, in hash);
+        }
+
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) =>
+            inner.SaveNode(address, in path, in hash, data);
+
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
+        {
+            Removals++;
+            inner.RemoveMismatchedNode(address, in path, in hash);
+        }
+
+        public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(in address);
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
     }

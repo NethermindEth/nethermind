@@ -494,8 +494,9 @@ namespace Nethermind.Synchronization.FastSync
                     return AddNodeResult.AlreadySaved;
                 }
 
-                // The existence check takes no lock: queueing it behind every node write made healing run about one request at
-                // a time. A node another response saves meanwhile is found already saved on its next check.
+                // Keep the common existence check outside the lock: queueing every lookup behind each node write made
+                // healing run about one request at a time. Stores that report a possible mismatch recheck below under
+                // the read lock, where cleanup is serialized with writes.
                 bool keyExists;
                 bool mayHaveMismatchedNode = false;
                 Interlocked.Increment(ref _data.DbChecks);
@@ -506,6 +507,23 @@ namespace Nethermind.Synchronization.FastSync
                 else
                 {
                     keyExists = _store.NodeExists(syncItem.Address, syncItem.Path, syncItem.Hash, out mayHaveMismatchedNode);
+                }
+
+                if (!keyExists && syncItem.NodeDataType != NodeDataType.Code && mayHaveMismatchedNode)
+                {
+                    // A node is saved only once its children are, so a round that moves on to a new root in between
+                    // leaves the node of an earlier root over children it changed, which a store keyed by path keeps
+                    // at the same path. Removing it makes a later root that has it again go down through it. Keep the
+                    // protected recheck and cleanup together so a node saved after the fast-path check is retained.
+                    _stateDbLock.EnterReadLock();
+                    try
+                    {
+                        keyExists = _store.NodeExistsOrRemoveMismatchedNode(syncItem.Address, syncItem.Path, syncItem.Hash);
+                    }
+                    finally
+                    {
+                        _stateDbLock.ExitReadLock();
+                    }
                 }
 
                 if (keyExists)
@@ -524,26 +542,6 @@ namespace Nethermind.Synchronization.FastSync
                     Interlocked.Increment(ref _data.StateWasThere);
                     _branchProgress.ReportSynced(syncItem, NodeProgressState.AlreadySaved);
                     return AddNodeResult.AlreadySaved;
-                }
-
-                if (syncItem.NodeDataType != NodeDataType.Code && mayHaveMismatchedNode)
-                {
-                    // A node is saved only once its children are, so a round that moves on to a new root in between
-                    // leaves the node of an earlier root over children it changed, which a store keyed by path keeps
-                    // at the same path. Removing it makes a later root that has it again go down through it. The
-                    // recheck prevents removing a node saved after the fast-path existence check.
-                    _stateDbLock.EnterReadLock();
-                    try
-                    {
-                        if (!_store.NodeExists(syncItem.Address, syncItem.Path, syncItem.Hash))
-                        {
-                            _store.RemoveMismatchedNode(syncItem.Address, syncItem.Path, syncItem.Hash);
-                        }
-                    }
-                    finally
-                    {
-                        _stateDbLock.ExitReadLock();
-                    }
                 }
 
                 Interlocked.Increment(ref _data.StateWasNotThere);

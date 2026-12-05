@@ -138,9 +138,58 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
     }
 
     [Test]
+    public void NodeExistsOrRemoveMismatchedNode_rechecks_and_removes_only_a_persistent_mismatch()
+    {
+        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        ValueHash256 hash = ValueKeccak.Compute(data);
+        ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
+        using (FlatTestContainer container = CreateContainer(_persistence))
+        {
+            container.Resolve<FlatTreeSyncStore>().SaveNode(null, path, hash, data);
+        }
+
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence recordingPersistence = new(_persistence, batch);
+        using FlatTestContainer recording = CreateContainer(recordingPersistence);
+        FlatTreeSyncStore store = recording.Resolve<FlatTreeSyncStore>();
+
+        bool matchingNodeExists = store.NodeExistsOrRemoveMismatchedNode(null, path, hash);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matchingNodeExists, Is.True);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(1));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.Zero);
+            Assert.That(batch.SetStateTrieNodeCalls, Is.Empty, "a matching node must not open a write");
+        }
+
+        bool mismatchRemoved = store.NodeExistsOrRemoveMismatchedNode(null, path, staleHash);
+        Assert.That(batch.SetStateTrieNodeCalls, Has.Count.EqualTo(1));
+        (TreePath Path, byte[] Rlp) removal = batch.SetStateTrieNodeCalls.Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(mismatchRemoved, Is.False);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(2));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.EqualTo(1));
+            Assert.That(removal.Path, Is.EqualTo(path));
+            Assert.That(removal.Rlp, Is.Empty);
+        }
+
+        TreePath absentPath = path.Append(0);
+        bool absentNode = store.NodeExistsOrRemoveMismatchedNode(null, absentPath, staleHash);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(absentNode, Is.False);
+            Assert.That(recordingPersistence.ReaderCount, Is.EqualTo(3));
+            Assert.That(recordingPersistence.WriteBatchCount, Is.EqualTo(1));
+            Assert.That(batch.SetStateTrieNodeCalls, Has.Count.EqualTo(1), "an absent node must not be written");
+        }
+    }
+
+    [Test]
     public void DefaultNodeExists_overload_is_conservative_for_legacy_stores()
     {
-        ITreeSyncStore store = new LegacyTreeSyncStore();
+        LegacyTreeSyncStore legacy = new();
+        ITreeSyncStore store = legacy;
 
         bool exists = store.NodeExists(null, TreePath.Empty, TestItem.KeccakA.ValueHash256, out bool mayHaveMismatchedNode);
 
@@ -148,6 +197,13 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         {
             Assert.That(exists, Is.False);
             Assert.That(mayHaveMismatchedNode, Is.True);
+        }
+
+        bool removedMismatchedNode = store.NodeExistsOrRemoveMismatchedNode(null, TreePath.Empty, TestItem.KeccakA.ValueHash256);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removedMismatchedNode, Is.False);
+            Assert.That(legacy.RemoveMismatchedNodeCalls, Is.EqualTo(1));
         }
     }
 
@@ -717,9 +773,11 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
 
     private sealed class LegacyTreeSyncStore : ITreeSyncStore
     {
+        public int RemoveMismatchedNodeCalls { get; private set; }
+
         public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => false;
 
-        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) { }
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => RemoveMismatchedNodeCalls++;
 
         public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) { }
 
@@ -794,9 +852,20 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
 
     private sealed class BatchRecordingPersistence(IPersistence inner, FakeWriteBatch batch) : IPersistence
     {
-        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None) => inner.CreateReader(flags);
+        public int ReaderCount { get; private set; }
+        public int WriteBatchCount { get; private set; }
 
-        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) => batch;
+        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None)
+        {
+            ReaderCount++;
+            return inner.CreateReader(flags);
+        }
+
+        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None)
+        {
+            WriteBatchCount++;
+            return batch;
+        }
 
         public void Flush() => inner.Flush();
 
