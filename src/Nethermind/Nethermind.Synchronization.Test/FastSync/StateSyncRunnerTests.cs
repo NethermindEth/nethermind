@@ -150,7 +150,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         Hash256? healedRoot = rangeLost ? null : TestItem.KeccakF;
         _healing.ApplyRange(TestItem.KeccakA, firstPivot, lastPivot, Arg.Any<CancellationToken>()).Returns((false, healedRoot));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunBalHealing(firstPivot, default));
+        await Assert.CatchAsync<InvalidOperationException>(() => runner.RunBalHealing(firstPivot, default));
 
         _healing.DidNotReceive().FinalizeSync(Arg.Any<BlockHeader>());
     }
@@ -328,6 +328,21 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         }
     }
 
+    [Test]
+    public async Task Finalization_failure_does_not_restart_the_download()
+    {
+        using IContainer container = BuildRunnerContainer();
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        BlockHeader pivot = container.Resolve<IBlockTree>().FindHeader(11)!;
+        _pivot.GetPivotHeader().Returns(pivot);
+        _healing.Reassemble(Arg.Any<IReadOnlyCollection<Hash256>>(), Arg.Any<CancellationToken>()).Returns(pivot.StateRoot);
+        InvalidOperationException failure = new("finalization failed");
+        _healing.When(h => h.FinalizeSync(pivot)).Do(_ => throw failure);
+
+        await Assert.ThatAsync(() => runner.RunSnapSyncWithBalHealing(pivot, default), Throws.Exception.SameAs(failure));
+        await _snapSyncRunner.Received(1).Run(Arg.Any<CancellationToken>());
+    }
+
     // A failure to heal, of a fresh or a resumed sync, falls back to syncing again from scratch, once: a sync started
     // over that fails again throws.
     [Test]
@@ -361,7 +376,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
 
         // Only a regression that keeps starting over runs into the timeout.
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        if (failsAgain) await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token));
+        if (failsAgain) await Assert.CatchAsync<InvalidOperationException>(() => runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token));
         else await runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token);
 
         // The sync started over must not resume the ranges of the state that failed to heal.
