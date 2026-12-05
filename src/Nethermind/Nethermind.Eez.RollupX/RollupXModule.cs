@@ -83,7 +83,8 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
             .AddSingleton<IDerivedHeaderRules, RollupXHeaderRules>()
             .AddSingleton<NativeParentHistory>()
             .AddSingleton<IBatchDerivation, NativeBatchDerivation>()
-            .AddSingleton<IDerivedBlockExecutor, NativeDerivedBlockExecutor>()
+            .AddSingleton<NativeDerivedBlockExecutor>()
+            .Bind<IDerivedBlockExecutor, NativeDerivedBlockExecutor>()
             .AddKeyedSingleton<HttpClient>(L1BeaconClientKey, _ => new HttpClient { BaseAddress = BeaconBase(config.L1BeaconUrl!) })
             .AddSingleton<IL1BlobSource>(static ctx => new BeaconBlobSource(ctx.ResolveKeyed<HttpClient>(L1BeaconClientKey)))
             .AddSingleton<IL1BatchScanner, IEezL1Api, IL1BlobSource, ILogManager>((l1, blobs, logManager) =>

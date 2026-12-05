@@ -178,6 +178,21 @@ public class RollupXSequencerTests
         Assert.That(fixture.Settled, Is.Empty, "the batch cannot reach the builder before L1 block 8");
     }
 
+    [Test]
+    public async Task Advance_BlockCannotBeProduced_LogsAndKeepsTheClock()
+    {
+        Fixture fixture = new(Genesis + 2) { FailFrom = 2 };
+
+        DateTimeOffset wake = await fixture.Advance(L1(7, Genesis));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Heads.Head.Number, Is.EqualTo(1UL), "production stops at the block that cannot be built");
+            Assert.That(wake, Is.GreaterThan(DateTimeOffset.FromUnixTimeSeconds((long)Genesis)),
+                "a failed tick is logged and the next tick still comes (rX:crates/eez-driver/src/sequencer.rs:1038,1053)");
+        }
+    }
+
     private static EezL1Block L1(ulong number, ulong timestamp) => new()
     {
         Number = number,
@@ -212,12 +227,15 @@ public class RollupXSequencerTests
 
         public List<(ulong Number, bool Empty)> Produced { get; } = [];
 
+        public ulong FailFrom { get; init; } = ulong.MaxValue;
+
         public List<(ulong Cursor, ulong Sync, Hash256 Parent, BundleTarget Target)> Settled { get; } = [];
 
         public Task<DateTimeOffset> Advance(EezL1Block l1) => _sequencer.Advance(Heads, l1, CancellationToken.None);
 
         public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token)
         {
+            if (parent.Number + 1 >= FailFrom) throw new EezSequencerException("The interval's blobs are full.");
             BlockHeader block = Build.A.BlockHeader.WithParent(parent).WithTimestamp(parent.Timestamp + 1).TestObject;
             Produced.Add((block.Number, empty));
             await heads.SetHead(block);

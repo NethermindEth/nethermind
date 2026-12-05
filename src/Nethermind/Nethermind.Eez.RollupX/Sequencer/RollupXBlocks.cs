@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
@@ -12,7 +13,6 @@ using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
-using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Sequencer;
@@ -29,21 +29,21 @@ internal interface IRollupXBlocks
 /// <summary>
 /// Builds each block as followers derive it: at a scheduled history position the 0x46 import of the consecutive L1
 /// blocks after the parent's endpoint up to the delayed cutoff comes first, the PREVRANDAO follows the selected origin,
-/// and pool transactions within the DA and gas budget follow. A pool transaction that does not execute fails the block
-/// strictly, so the block is built again without the pool.
+/// and pool transactions follow as the upstream payload builder takes them, within the block's gas and the DA budget of
+/// its Sync interval. The block is first executed to pick its pool transactions, then built strictly with them.
 /// </summary>
 internal sealed class RollupXBlocks(
     SequencedBlocks blocks,
-    LiveBlockProducer pool,
+    NativeDerivedBlockExecutor executor,
+    ITxSource pool,
+    RollupXSequencingDa da,
     IDerivedHeaderRules headerRules,
     NativeParentHistory parents,
     NativeCanonicalHistory l1History,
     EezChainRules rules,
     ulong chainId,
-    Address beneficiary,
-    ILogManager logManager) : IRollupXBlocks
+    Address beneficiary) : IRollupXBlocks
 {
-    private readonly ILogger _logger = logManager.GetClassLogger<RollupXBlocks>();
     private readonly NativeHistorySchedule _schedule = new(rules.Schedule!.GenesisTimestamp, rules.Schedule.BlockIntervalSeconds,
         rules.Schedule.SyncIntervalBlocks, rules.NativeHistoryOffset);
 
@@ -52,16 +52,20 @@ internal sealed class RollupXBlocks(
         L1Anchor anchor = l1.ToAnchor() with { ParentHash = l1.ParentHash };
         byte[]? import = await History(parent, anchor, token);
         byte[][] prefix = import is null ? [] : [import];
-        byte[][] transactions = empty ? prefix : [.. prefix, .. Pool(parent, import is null ? 0 : EezConstants.L1HistoryTxGasCap)];
-        try
+        if (empty) return await blocks.Sync(parent, Derived(prefix, anchor), heads);
+
+        int limit = da.BlockLimit(parent, parent.Timestamp + rules.Schedule!.BlockIntervalSeconds, l1.Number);
+        byte[][] candidates = Candidates(parent);
+        if (candidates.Length == 0) return await blocks.Sync(parent, Derived(prefix, anchor), heads);
+
+        RollupXPoolSelection selection = new(prefix.Length, limit,
+            RollupXSequencingDa.EmptyBlockBytes + (import is null ? 0 : RollupXSequencingDa.Item(import.Length)));
+        using (IDerivedBlockSession session = executor.BeginPoolSession(selection))
         {
-            return await blocks.Sync(parent, Derived(transactions, anchor), heads);
+            await session.ExecuteAsync(parent, Derived([.. prefix, .. candidates], anchor), token);
         }
-        catch (EezSettlementException e) when (transactions.Length > prefix.Length)
-        {
-            if (_logger.IsWarn) _logger.Warn($"Block {parent.Number + 1} does not execute with its pool transactions; it is produced without them: {e.Message}");
-            return await blocks.Sync(parent, Derived(prefix, anchor), heads);
-        }
+
+        return await blocks.Sync(parent, Derived([.. prefix, .. selection.Taken(candidates)], anchor), heads);
     }
 
     private DerivedBlock Derived(byte[][] transactions, L1Anchor anchor) =>
@@ -90,20 +94,17 @@ internal sealed class RollupXBlocks(
         return NativeHistoryEnvelope.CreateBlocks(chainId, imported).Encode();
     }
 
-    /// <summary>The pool transactions within the DA budget whose gas limits together fit the block besides <paramref name="reservedGas"/>.</summary>
-    private byte[][] Pool(BlockHeader parent, ulong reservedGas)
+    /// <summary>The pool's transactions for the child of <paramref name="parent"/>, in the order the pool offers them, as many as a block's V0 columns hold.</summary>
+    private byte[][] Candidates(BlockHeader parent)
     {
         (BlockHeader header, _) = headerRules.Build(parent, beneficiary, [], Keccak.Zero);
-        ulong gas = header.GasLimit > reservedGas ? header.GasLimit - reservedGas : 0;
-        List<byte[]> selected = [];
-        foreach (MempoolTransaction candidate in pool.Pool(parent, header))
+        List<byte[]> candidates = [];
+        foreach (MempoolTransaction candidate in pool.GetTransactions(parent, header, header.GasLimit, null, filterSource: true))
         {
-            Transaction transaction = candidate.Transaction;
-            if (transaction.GasLimit > gas) continue;
-            gas -= transaction.GasLimit;
-            selected.Add(Rlp.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
+            candidates.Add(Rlp.Encode(candidate.Transaction, RlpBehaviors.SkipTypedWrapping));
+            if (candidates.Count == OperationsPayload.MaxTransactionsPerBlock) break;
         }
 
-        return [.. selected];
+        return [.. candidates];
     }
 }

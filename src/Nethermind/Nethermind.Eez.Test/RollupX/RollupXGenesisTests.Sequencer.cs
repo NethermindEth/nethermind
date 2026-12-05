@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Threading.Tasks;
+using Nethermind.Blockchain;
+using Nethermind.Core;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Eez.Follower;
+using Nethermind.Eez.Follower.RollupX;
+using Nethermind.Eez.Sequencer;
+using Nethermind.State.Proofs;
+using NSubstitute;
+using NUnit.Framework;
+
+namespace Nethermind.Eez.Test.RollupX;
+
+public partial class RollupXGenesisTests
+{
+    [Test]
+    [NonParallelizable]
+    public async Task SequencerPoolSession_OrdinaryBlock_TakesWhatThePayloadBuilderTakesAndBuildsStrictly()
+    {
+        using NativeFollowerFixture follower = new();
+        BlockHeader parent = follower.Parent();
+        using IDisposable decoder = HistoryDecoder();
+        DerivedBlock ordinary = (await follower.Derive(parent, OperationsPayload.Encode([Run(1), Run(5)]), 2))[0];
+        byte[] first = Wire(PoolTransaction(0, 100_000));
+        byte[] replayed = Wire(PoolTransaction(0, 100_000, value: 1));
+        byte[] pastTheGasLeft = Wire(PoolTransaction(1, EezChainRules.RollupXBlockGasLimit));
+        byte[] second = Wire(PoolTransaction(1, 100_000));
+        byte[][] candidates = [first, replayed, pastTheGasLeft, second];
+
+        NativeDerivedBlockExecutor executor = (NativeDerivedBlockExecutor)follower.Resolve<IDerivedBlockExecutor>();
+        RollupXPoolSelection selection = new(0, int.MaxValue, RollupXSequencingDa.EmptyBlockBytes);
+        using (IDerivedBlockSession session = executor.BeginPoolSession(selection))
+        {
+            await session.ExecuteAsync(parent, ordinary with { Transactions = candidates });
+        }
+
+        byte[][] taken = selection.Taken(candidates);
+        Block block;
+        using (IDerivedBlockSession session = executor.BeginSession())
+        {
+            block = await session.ExecuteAsync(parent, ordinary with { Transactions = taken });
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(taken, Is.EqualTo(new[] { first, second }),
+                "an invalid transaction and one past the gas left are skipped (rX:crates/eez-node-common/src/payload_builder.rs:171,254)");
+            Assert.That(block.Transactions.Length, Is.EqualTo(2), "followers rebuild the block strictly from what the sequencer took");
+            Assert.That(block.GasUsed, Is.EqualTo(2 * GasCostOf.Transaction));
+            Assert.That(block.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(block.Transactions)));
+        }
+    }
+
+    [TestCase(0, 1, TestName = "SequencerPoolSession_DaBudgetOfOneTransaction_DefersTheRest")]
+    [TestCase(1, 2, TestName = "SequencerPoolSession_DeferredTransaction_CostsNoBudget")]
+    public async Task SequencerPoolSession_DaBudget_DefersWhatDoesNotFit(int spare, int expected)
+    {
+        using NativeFollowerFixture follower = new();
+        BlockHeader parent = follower.Parent();
+        using IDisposable decoder = HistoryDecoder();
+        DerivedBlock ordinary = (await follower.Derive(parent, OperationsPayload.Encode([Run(1), Run(5)]), 2))[0];
+        Transaction first = PoolTransaction(0, 100_000);
+        Transaction large = Build.A.Transaction.WithChainId(1).WithNonce(1).WithTo(TestItem.AddressB).WithGasLimit(1_000_000).WithData(new byte[10_000])
+            .WithGasPrice(2).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction second = PoolTransaction(1, 100_000);
+        byte[][] candidates = [Wire(first), Wire(large), Wire(second)];
+        int budget = RollupXSequencingDa.EmptyBlockBytes + RollupXSequencingDa.TransactionBytes(first) + spare * RollupXSequencingDa.TransactionBytes(second);
+
+        RollupXPoolSelection selection = new(0, budget, RollupXSequencingDa.EmptyBlockBytes);
+        using (IDerivedBlockSession session = ((NativeDerivedBlockExecutor)follower.Resolve<IDerivedBlockExecutor>()).BeginPoolSession(selection))
+        {
+            await session.ExecuteAsync(parent, ordinary with { Transactions = candidates });
+        }
+
+        Assert.That(selection.Taken(candidates).Length, Is.EqualTo(expected), "rX:crates/eez-node-common/src/payload.rs:323");
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void SequencingDa_BlockLimit_ReservesTheIntervalAndChargesItsEarlierBlocks()
+    {
+        using NativeFollowerFixture follower = new();
+        Block seventh = Build.A.Block.WithNumber(7).WithTransactions(PoolTransaction(0, 100_000)).TestObject;
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        tree.FindBlock(seventh.Hash!, BlockTreeLookupOptions.None).Returns(seventh);
+        RollupXSequencingDa da = new(tree, follower.Resolve<NativeL1Rules>(), 6, 2, 6);
+        BlockHeader sixth = Build.A.BlockHeader.WithNumber(6).TestObject;
+        BlockHeader fifth = Build.A.BlockHeader.WithNumber(5).TestObject;
+        int first = da.BlockLimit(sixth, 14, 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(da.BlockLimit(fifth, 12, 1), Is.EqualTo(RollupXSequencingDa.EmptyBlockBytes + RollupXSequencingDa.HistoryReserveBytes),
+                "a Sync block takes no pool data (rX:crates/eez-composer/src/composer/sequencing.rs:183)");
+            Assert.That(first, Is.GreaterThan(RollupXSequencingDa.EmptyBlockBytes));
+            Assert.That(da.BlockLimit(seventh.Header, 16, 1), Is.EqualTo(first + RollupXSequencingDa.EmptyBlockBytes - RollupXSequencingDa.BlockBytes(seventh)),
+                "an earlier block of the interval is charged its own bytes instead of an empty reservation (sequencing.rs:193)");
+        }
+    }
+
+    private static Transaction PoolTransaction(ulong nonce, ulong gasLimit, ulong value = 0) =>
+        Build.A.Transaction.WithChainId(1).WithNonce(nonce).WithTo(TestItem.AddressB).WithGasLimit(gasLimit).WithValue(value)
+            .WithGasPrice(2).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+}

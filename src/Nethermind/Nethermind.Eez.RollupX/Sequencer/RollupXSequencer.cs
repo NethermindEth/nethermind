@@ -62,13 +62,28 @@ internal sealed class RollupXSequencer(
         {
             _pending = slot.Replacement(timing);
             if (_pending is null && _logger.IsInfo) _logger.Info($"The slots anchored at L1 block {slot.Parent.Number} are spent; the next L1 block arms the next one.");
-            await Position(slot, heads, l1, token);
+            try
+            {
+                await Position(slot, heads, l1, token);
+            }
+            catch (EezSequencerException e)
+            {
+                if (_logger.IsWarn) _logger.Warn($"The slot of Sync block {slot.Height} is deferred: {e.Message}");
+            }
         }
 
         ulong now = NowMs;
         if (now >= _nextTickMs)
         {
-            await Ordinary(now, heads, l1, token);
+            try
+            {
+                await Ordinary(now, heads, l1, token);
+            }
+            catch (EezSequencerException e)
+            {
+                if (_logger.IsError) _logger.Error($"Ordinary block production failed: {e.Message}");
+            }
+
             _nextTickMs = RollupXSlot.NextGridTickMs(NowMs, heads.Head.Timestamp, timing);
         }
 
