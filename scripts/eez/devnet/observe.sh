@@ -60,10 +60,11 @@ wait_for_log() {
 if [[ "$phase" == genesis ]]; then
     verify nethermind-l2 initial-genesis 0 1
     if [[ "${EEZ_PROFILE:?}" == rollup0 ]]; then
+        : "${KURTOSIS_BUILDER_SERVICE:?}"
         wait_for_log mev-relay-api 'validator registrations call processed.*numRegistrations(New)?=[1-9][0-9]*'
         kurtosis service stop "$KURTOSIS_ENCLAVE" mev-relay-housekeeper
         kurtosis service start "$KURTOSIS_ENCLAVE" mev-relay-housekeeper
-        wait_for_log "${KURTOSIS_BUILDER_SERVICE:?}" 'Updated validator registrations.*len=[1-9][0-9]*'
+        wait_for_log "$KURTOSIS_BUILDER_SERVICE" 'Updated validator registrations.*len=[1-9][0-9]*'
     fi
 elif [[ "$phase" == recovery ]]; then
     verify nethermind-l2 before-restart 1 1
