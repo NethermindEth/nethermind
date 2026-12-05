@@ -245,6 +245,7 @@ public class FrameTxBlockProductionPickerTests
         IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
         state.CreateAccount(TestItem.AddressA, UInt256.Zero, AccountNonce);
         state.CreateAccount(Eip8250Constants.NonceManagerAddress, UInt256.Zero, 1);
+        state.InsertCode(Eip8250Constants.NonceManagerAddress, Eip8250Constants.NonceManagerCode, KeyedNonceSpec);
         state.Commit(KeyedNonceSpec);
         state.CommitTree(0);
         return new KeyedNonceStateScope(state, scope);

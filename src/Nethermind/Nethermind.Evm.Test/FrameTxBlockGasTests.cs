@@ -43,6 +43,11 @@ public class FrameTxBlockGasTests
         _closer = _state.BeginScope(IWorldState.PreGenesis);
         // EIP-7906 is on so an ASSERT frame is admissible; the opcodes it adds are unused here.
         UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip7906Enabled = true, IsEip8250Enabled = true });
+        // EIP-8250 requires the nonce manager in the state before activation.
+        _state.CreateAccount(Eip8250Constants.NonceManagerAddress, UInt256.Zero, nonce: 1);
+        _state.InsertCode(Eip8250Constants.NonceManagerAddress, Eip8250Constants.NonceManagerCode, Spec);
+        _state.Commit(Spec);
+        _state.CommitTree(0);
     }
 
     private void UseSpec(IReleaseSpec spec)
