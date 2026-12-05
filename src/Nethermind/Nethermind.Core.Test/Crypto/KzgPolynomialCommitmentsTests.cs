@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
@@ -137,4 +139,136 @@ public class KzgPolynomialCommitmentsTests
 
     private static nint ReadSetup(Type kzg) =>
         (nint)kzg.GetProperty(nameof(KzgPolynomialCommitments.CkzgSetup), BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+
+    [TestCaseSource(nameof(ProofVerificationCases))]
+    public async Task Proof_verification_matches_ckzg(byte[] commitment, byte[] z, byte[] y, byte[] proof, bool expected)
+    {
+        await KzgPolynomialCommitments.InitializeAsync();
+
+        bool ckzg;
+        try
+        {
+            ckzg = Ckzg.VerifyKzgProof(commitment, z, y, proof, KzgPolynomialCommitments.CkzgSetup);
+        }
+        catch (Exception e) when (e is ArgumentException or ApplicationException)
+        {
+            ckzg = false;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(KzgPolynomialCommitments.VerifyProof(commitment, z, y, proof), Is.EqualTo(expected));
+            Assert.That(ckzg, Is.EqualTo(expected));
+        }
+    }
+
+    private static IEnumerable<TestCaseData> ProofVerificationCases()
+    {
+        byte[] infinity = [0xc0, .. new byte[Ckzg.BytesPerCommitment - 1]];
+        byte[] zero = new byte[Ckzg.BytesPerFieldElement];
+        byte[] one = [.. new byte[Ckzg.BytesPerFieldElement - 1], 1];
+        byte[] modulus = KzgPolynomialCommitments.BlsModulusBigEndian.ToArray();
+        byte[] allOnes = Enumerable.Repeat((byte)0xff, Ckzg.BytesPerFieldElement).ToArray();
+        byte[] offCurve = [0x80, .. new byte[Ckzg.BytesPerCommitment - 2], 1];
+        byte[] outsideSubgroup = [0x80, .. new byte[Ckzg.BytesPerCommitment - 2], 4];
+        byte[] uncompressedFlags = [0x00, .. new byte[Ckzg.BytesPerCommitment - 2], 1];
+
+        nint setup = Ckzg.LoadTrustedSetup(Path.Combine(AppContext.BaseDirectory, "kzg_trusted_setup.txt"), 0);
+        try
+        {
+            Random random = new(42);
+            Opening[] openings = new Opening[8];
+            for (int i = 0; i < openings.Length; i++)
+                openings[i] = CreateOpening(setup, RandomBlob(random), i == 0 ? zero : RandomFieldElement(random));
+
+            for (int i = 0; i < openings.Length; i++)
+            {
+                (byte[] c, byte[] z, byte[] y, byte[] proof) = openings[i];
+                Opening other = openings[(i + 1) % openings.Length];
+                yield return Case($"Valid opening {i}", c, z, y, proof, true);
+                yield return Case($"Wrong claimed value {i}", c, z, Increment(y), proof, false);
+                yield return Case($"Wrong evaluation point {i}", c, Increment(z), y, proof, false);
+                yield return Case($"Proof of another opening {i}", c, z, y, other.Proof, false);
+                yield return Case($"Commitment of another opening {i}", other.Commitment, z, y, proof, false);
+                yield return Case($"Commitment and proof swapped {i}", proof, z, y, c, false);
+            }
+
+            (byte[] commitment, byte[] point, byte[] value, byte[] validProof) = openings[1];
+            yield return Case("Evaluation point is the modulus", commitment, modulus, value, validProof, false);
+            yield return Case("Claimed value is the modulus", commitment, point, modulus, validProof, false);
+            yield return Case("Evaluation point above the modulus", commitment, allOnes, value, validProof, false);
+            yield return Case("Claimed value above the modulus", commitment, point, allOnes, validProof, false);
+            yield return Case("Commitment off the curve", offCurve, point, value, validProof, false);
+            yield return Case("Commitment outside the subgroup", outsideSubgroup, point, value, validProof, false);
+            yield return Case("Proof outside the subgroup", commitment, point, value, outsideSubgroup, false);
+            yield return Case("Commitment with uncompressed flags", uncompressedFlags, point, value, validProof, false);
+            yield return Case("Commitment at infinity", infinity, point, value, validProof, false);
+            yield return Case("Proof at infinity", commitment, point, value, infinity, false);
+            yield return Case("Short commitment", commitment[1..], point, value, validProof, false);
+            yield return Case("Zero polynomial", infinity, point, zero, infinity, true);
+            yield return Case("Zero polynomial with a non-zero value", infinity, point, one, infinity, false);
+            yield return Case("Zero polynomial at a non-canonical point", infinity, modulus, zero, infinity, false);
+            // C = [y]G1 - [z]π makes C - [y]G1 + [z]π the point at infinity while π is not
+            yield return Case("Commitment cancelling the proof", CancellingCommitment(point, value, validProof), point, value, validProof, false);
+
+            byte[] constantBlob = new byte[Ckzg.BytesPerBlob];
+            byte[] constant = RandomFieldElement(random);
+            for (int offset = 0; offset < constantBlob.Length; offset += Ckzg.BytesPerFieldElement)
+                constant.CopyTo(constantBlob, offset);
+            Opening constantOpening = CreateOpening(setup, constantBlob, point);
+            yield return Case("Constant polynomial", constantOpening.Commitment, point, constantOpening.Y, constantOpening.Proof, true);
+            yield return Case("Constant polynomial with a wrong value", constantOpening.Commitment, point, Increment(constantOpening.Y), constantOpening.Proof, false);
+        }
+        finally
+        {
+            Ckzg.FreeTrustedSetup(setup);
+        }
+
+        static TestCaseData Case(string name, byte[] commitment, byte[] z, byte[] y, byte[] proof, bool expected) =>
+            new(commitment, z, y, proof, expected) { TestName = name };
+    }
+
+    private readonly record struct Opening(byte[] Commitment, byte[] Z, byte[] Y, byte[] Proof);
+
+    private static Opening CreateOpening(nint setup, byte[] blob, byte[] z)
+    {
+        byte[] commitment = new byte[Ckzg.BytesPerCommitment];
+        byte[] proof = new byte[Ckzg.BytesPerProof];
+        byte[] y = new byte[Ckzg.BytesPerFieldElement];
+        Ckzg.BlobToKzgCommitment(commitment, blob, setup);
+        Ckzg.ComputeKzgProof(proof, y, blob, z, setup);
+        return new(commitment, z, y, proof);
+    }
+
+    private static byte[] RandomBlob(Random random)
+    {
+        byte[] blob = new byte[Ckzg.BytesPerBlob];
+        for (int offset = 0; offset < blob.Length; offset += Ckzg.BytesPerFieldElement)
+            RandomFieldElement(random).CopyTo(blob, offset);
+        return blob;
+    }
+
+    // a zero top byte keeps the element below the BLS modulus
+    private static byte[] RandomFieldElement(Random random)
+    {
+        byte[] element = new byte[Ckzg.BytesPerFieldElement];
+        random.NextBytes(element.AsSpan(1));
+        return element;
+    }
+
+    private static byte[] Increment(byte[] bigEndian)
+    {
+        byte[] result = (byte[])bigEndian.Clone();
+        for (int i = result.Length - 1; i >= 0 && ++result[i] == 0; i--)
+        {
+        }
+
+        return result;
+    }
+
+    private static byte[] CancellingCommitment(byte[] z, byte[] y, byte[] proof)
+    {
+        Bls.P1 zProof = new Bls.P1(new Bls.P1Affine(proof)).Mult(Enumerable.Reverse(z).ToArray());
+        return Bls.P1.Generator().Mult(Enumerable.Reverse(y).ToArray()).Add(zProof.Neg()).Compress();
+    }
 }
