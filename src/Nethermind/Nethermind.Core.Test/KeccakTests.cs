@@ -223,6 +223,7 @@ namespace Nethermind.Core.Test
             const int stateLength = 25;
             ulong[] expected = new ulong[stateLength];
             ulong[] actual = new ulong[stateLength];
+            ulong[] rows = new ulong[stateLength];
 
             for (int testCase = 0; testCase < 64; testCase++)
             {
@@ -237,6 +238,7 @@ namespace Nethermind.Core.Test
                 }
 
                 actual.CopyTo(expected, 0);
+                actual.CopyTo(rows, 0);
 
                 KeccakHash.KeccakF1600Scalar(ref expected[0]);
                 if (Sha3.IsSupported)
@@ -245,6 +247,34 @@ namespace Nethermind.Core.Test
                     KeccakHash.KeccakF1600Avx512VL(ref actual[0]);
 
                 Assert.That(actual, Is.EqualTo(expected), $"Permutation mismatch for test case {testCase}.");
+
+                if (KeccakHash.UsesAvx512Rows)
+                {
+                    KeccakHash.KeccakF1600Avx512Rows(ref rows[0]);
+                    Assert.That(rows, Is.EqualTo(expected), $"Row permutation mismatch for test case {testCase}.");
+                }
+            }
+        }
+
+        // Every length through seven rate blocks, so each one-block fast path, every tail length and every rate
+        // boundary meets the vector permutation in use.
+        [Test]
+        public void One_shot_hash_matches_reference_for_every_length_up_to_1000([Values(32, 64)] int hashLength)
+        {
+            byte[] input = new byte[1000];
+            new Random(hashLength).NextBytes(input);
+            byte[] expected = new byte[hashLength];
+            byte[] actual = new byte[hashLength];
+            Org.BouncyCastle.Crypto.Digests.KeccakDigest reference = new(hashLength * 8);
+
+            for (int length = 0; length <= input.Length; length++)
+            {
+                reference.BlockUpdate(input, 0, length);
+                reference.DoFinal(expected, 0);
+
+                KeccakHash.ComputeHash(input.AsSpan(0, length), actual);
+
+                Assert.That(actual, Is.EqualTo(expected), $"Length {length}.");
             }
         }
 

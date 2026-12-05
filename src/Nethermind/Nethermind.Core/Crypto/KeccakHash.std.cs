@@ -17,34 +17,45 @@ public sealed partial class KeccakHash
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial bool TryComputeHash256Into(ReadOnlySpan<byte> input, Span<byte> output)
     {
-        if (!Sha3.IsSupported) return false;
+        if (Sha3.IsSupported)
+        {
+            ComputeHash256ArmSha3(input, output);
+            return true;
+        }
 
-        ComputeHash256ArmSha3(input, output);
-        return true;
+        // One-block fast path for the dominant EVM input sizes: address (20), word or hash (32), two words (64).
+        if (UsesAvx512Rows && input.Length is Address.Size or 32 or 64)
+        {
+            ComputeHash256Avx512Rows(
+                ref MemoryMarshal.GetReference(input), input.Length, ref MemoryMarshal.GetReference(output));
+            return true;
+        }
+
+        return false;
     }
 
     private const int LANE_BITS = 8 * 8;
     private const int TEMP_BUFF_SIZE = 144;
 
-    /// <summary>Whether whole 136-byte rate blocks are permuted one by one with <see cref="KeccakF1600Avx512VL"/>
+    /// <summary>Whether whole 136-byte rate blocks are permuted one by one with the vector <see cref="KeccakF"/>
     /// rather than absorbed by <see cref="AbsorbBlocksScalar"/>: on every AVX-512VL core except AMD family 1Ah and
     /// later. The scalar absorb was measured faster on Zen 5 only; later AMD families are assumed to follow it.</summary>
-    private static readonly bool PermutesBlocksWithAvx512VL = Avx512F.VL.IsSupported && !IsAmdZen5OrLater();
+    private static readonly bool PermutesBlocksWithAvx512VL = Avx512F.VL.IsSupported && AmdCpuFamily() < AmdZen5Family;
 
-    /// <summary>Whether the vendor id is <c>AuthenticAMD</c> and the CPUID family is 1Ah (Zen 5) or later.</summary>
-    private static bool IsAmdZen5OrLater()
+    /// <summary>The CPUID family of AMD Zen 5.</summary>
+    private const int AmdZen5Family = 0x1A;
+
+    /// <summary>The CPUID family when the vendor id is <c>AuthenticAMD</c>, otherwise 0.</summary>
+    private static int AmdCpuFamily()
     {
-        const int Zen5Family = 0x1A;
-
         (_, int ebx, int ecx, int edx) = X86Base.CpuId(0, 0);
         ReadOnlySpan<int> vendor = [ebx, edx, ecx];
         if (!MemoryMarshal.AsBytes(vendor).SequenceEqual("AuthenticAMD"u8))
-            return false;
+            return 0;
 
         int signature = X86Base.CpuId(1, 0).Eax;
         int baseFamily = (signature >> 8) & 0xF;
-        int family = baseFamily == 0xF ? baseFamily + ((signature >> 20) & 0xFF) : baseFamily;
-        return family >= Zen5Family;
+        return baseFamily == 0xF ? baseFamily + ((signature >> 20) & 0xFF) : baseFamily;
     }
 
     /// <inheritdoc cref="KeccakHash.InitializeState" />
@@ -109,6 +120,8 @@ public sealed partial class KeccakHash
         ref ulong state = ref MemoryMarshal.GetReference(st);
         if (Sha3.IsSupported)
             KeccakF1600ArmSha3(ref state);
+        else if (UsesAvx512Rows)
+            KeccakF1600Avx512Rows(ref state);
         else if (Avx512F.VL.IsSupported)
             KeccakF1600Avx512VL(ref state);
         else
