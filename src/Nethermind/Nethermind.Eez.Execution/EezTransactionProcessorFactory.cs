@@ -9,7 +9,6 @@ using Nethermind.Logging;
 
 namespace Nethermind.Eez.Execution;
 
-/// <summary>Builds <see cref="EezTransactionProcessor"/> for the processors that bypass the scoped registration.</summary>
 public sealed class EezTransactionProcessorFactory(EezChainRules rules) : ITransactionProcessorFactory
 {
     public ITransactionProcessor Create(

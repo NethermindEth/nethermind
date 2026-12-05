@@ -27,10 +27,6 @@ internal sealed class TransactionCheckpointRecorder(ISpecProvider specProvider, 
 
     public Hash256[] StateRoots { get; } = new Hash256[positions.Length];
 
-    /// <summary>
-    /// Wraps the block's transactions executor over <paramref name="worldState"/>, so the empty prefix is recorded
-    /// before the first transaction.
-    /// </summary>
     public IBlockProcessor.IBlockTransactionsExecutor Wrap(IBlockProcessor.IBlockTransactionsExecutor inner, IWorldState worldState)
     {
         _worldState = worldState;
@@ -41,10 +37,7 @@ internal sealed class TransactionCheckpointRecorder(ISpecProvider specProvider, 
 
     private void Record(int position, BlockHeader header)
     {
-        if (_next == positions.Length || positions[_next] != position)
-        {
-            return;
-        }
+        if (_next == positions.Length || positions[_next] != position) return;
 
         IWorldState worldState = _worldState!;
         if (position == EezTransactionCheckpoint.PreExecution) validateEmptyPrefix?.Invoke(header, worldState);

@@ -10,6 +10,7 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -17,6 +18,7 @@ using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Trie.Pruning;
@@ -29,13 +31,17 @@ namespace Nethermind.Eez.Execution.Stateless;
 /// execution witness, and checks that the window chains: every block builds on the previous block's hash and
 /// post-state root.
 /// </summary>
-public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, EezChainRules rules, ILogManager logManager)
+public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRules rules, ILogManager logManager)
 {
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
     private readonly EezTransactionProcessorFactory _transactionProcessorFactory = new(rules);
     private readonly ITxValidator _txValidator = CreateTxValidator(specProvider.ChainId, rules);
     private readonly Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> _blockValidatorFactory =
         rules.Profile.BindBlockValidator(specProvider, rules, logManager);
+    private readonly NativeHistoryContext? _nativeHistory;
+
+    internal EezStatelessExecutor(NativeGenesisSnapshot profile, NativeL1HeaderChain evidence, ILogManager logs)
+        : this(profile.Specs, profile.Rules, logs) => _nativeHistory = new NativeHistoryContext(profile, evidence);
 
     /// <param name="window">The blocks, oldest first.</param>
     /// <param name="lastBlockCheckpoints">
@@ -56,10 +62,7 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
             int[] checkpoints = i == window.Count - 1 ? lastBlockCheckpoints.ToArray() : [];
             EezStatelessBlock input = window[i];
             results[i] = ExecuteBlock(DecodeBlock(input.Rlp), input.Witness, checkpoints);
-            if (i > 0)
-            {
-                EnsureChains(results[i - 1], results[i]);
-            }
+            if (i > 0) EnsureChains(results[i - 1], results[i]);
         }
 
         return results;
@@ -94,7 +97,6 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         return new EezStatelessBlockResult(result.ProcessedBlock!, result.Parent!, result.Receipts, transactionCheckpoints);
     }
 
-    /// <summary>An environment that executes blocks under the chain's EEZ rules over <paramref name="witness"/>.</summary>
     public StatelessBlockProcessingEnv CreateEnvironment(Witness witness,
         BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? transactionProcessed = null,
         Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? transactionsExecutorDecorator = null) =>
@@ -162,10 +164,7 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         IReleaseSpec spec = specProvider.GetSpec(block.Header);
         foreach (Transaction tx in block.Transactions)
         {
-            if (tx.IsEezSystemTransaction())
-            {
-                continue;
-            }
+            if (tx.IsEezSystemTransaction()) continue;
 
             if (!_ecdsa.TryRecoverAddress(tx, out Address? sender, !spec.ValidateChainId))
             {
@@ -264,5 +263,21 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
 
         protected override IWorldStateScopeProvider CreateScopeProvider(ITrieStore trieStore, IKeyValueStoreWithBatching codeDb) =>
             projection?.CreateProvider(trieStore, codeDb) ?? base.CreateScopeProvider(trieStore, codeDb);
+    }
+
+    private sealed class NativeHistoryContext(NativeGenesisSnapshot profile, NativeL1HeaderChain evidence)
+    {
+        internal void ValidateEmptyPrefix(BlockHeader header, IWorldState state)
+        {
+            state.Get(new StorageCell(EezConstants.L1HistoryAddress, UInt256.One), out UInt256 endpoint);
+            if (endpoint > ulong.MaxValue) throw NativeL1Header.Invalid("history scalar exceeds uint64");
+            state.Get(new StorageCell(EezConstants.L1HistoryAddress, NativeHistoryBlockExecutor.HashSlot((ulong)endpoint)), out UInt256 hash);
+            ulong number = NativeProxyHistory.ResolveState((ulong)endpoint, hash.ToValueHash(), profile.Rules.Schedule!).Endpoint;
+            if (header.MixHash?.ValueHash256 != evidence.At(number).PrevRandao)
+                throw NativeL1Header.Invalid("empty prefix PREVRANDAO differs from inherited L1 origin");
+        }
+
+        internal IBlockProcessor.IBlockTransactionsExecutor Wrap(IBlockProcessor.IBlockTransactionsExecutor inner, IWorldState state) =>
+            new NativeHistoryBlockExecutor(inner, state, profile.Specs, profile.Rules, profile.History, evidence);
     }
 }

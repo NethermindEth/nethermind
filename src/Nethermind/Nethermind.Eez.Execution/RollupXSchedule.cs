@@ -19,7 +19,6 @@ public sealed record RollupXSchedule(ulong BlockIntervalSeconds, uint SyncInterv
 
     public ulong L1SlotSeconds => BlockIntervalSeconds * SyncIntervalBlocks;
 
-    /// <summary>The only timestamp block <paramref name="number"/> may carry; <c>null</c> if it overflows.</summary>
     public ulong? Timestamp(ulong number) =>
         number > (ulong.MaxValue - GenesisTimestamp) / BlockIntervalSeconds ? null : GenesisTimestamp + number * BlockIntervalSeconds;
 

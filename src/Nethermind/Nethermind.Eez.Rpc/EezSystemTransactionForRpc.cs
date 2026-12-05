@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Text.Json.Serialization;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
@@ -82,4 +85,63 @@ public class EezSystemTransactionForRpc : TransactionForRpc, IFromTransaction<Ee
 
     public static EezSystemTransactionForRpc FromTransaction(Transaction tx, in TransactionForRpcContext extraData) =>
         new(tx, extraData);
+}
+
+public sealed class EezNativeSystemTransactionForRpc : EezSystemTransactionForRpc, IFromTransaction<EezNativeSystemTransactionForRpc>
+{
+    private static readonly AuthorizationListForRpc EmptyAuthorizations = new();
+
+    public new static TxType TxType => EezConstants.NativeSystemTxType;
+    public override TxType? Type => TxType;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public Hash256? SourceHash { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public UInt256 YParity => UInt256.Zero;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public AccessListForRpc AccessList => AccessListForRpc.FromAccessList(null);
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public Hash256[] BlobVersionedHashes => [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public AuthorizationListForRpc AuthorizationList => EmptyAuthorizations;
+
+    [JsonConstructor]
+    public EezNativeSystemTransactionForRpc() { }
+
+    public EezNativeSystemTransactionForRpc(Transaction transaction, in TransactionForRpcContext extraData)
+        : base(transaction, in extraData) => SourceHash = transaction.GetEezSourceHash();
+
+    public new static EezNativeSystemTransactionForRpc FromTransaction(Transaction tx, in TransactionForRpcContext extraData) =>
+        new(tx, in extraData);
+}
+
+public sealed class EezNativeHistoryTransactionForRpc : EezSystemTransactionForRpc, IFromTransaction<EezNativeHistoryTransactionForRpc>
+{
+    public new static TxType TxType => (TxType)NativeHistoryEnvelope.Type;
+    public override TxType? Type => TxType;
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public UInt256 YParity => UInt256.Zero;
+
+    public ulong Version => NativeHistoryEnvelope.Version;
+    public HistoryBlock[]? Blocks { get; set; }
+
+    public readonly record struct HistoryBlock(ulong Number, ValueHash256 BlockHash);
+
+    [JsonConstructor]
+    public EezNativeHistoryTransactionForRpc() { }
+
+    public EezNativeHistoryTransactionForRpc(Transaction transaction, in TransactionForRpcContext context) : base(transaction, in context)
+    {
+        ReadOnlySpan<NativeHistoryBlock> blocks = ((NativeHistoryTransaction)transaction).Envelope.Blocks;
+        Blocks = new HistoryBlock[blocks.Length];
+        for (int index = 0; index < blocks.Length; index++)
+            Blocks[index] = new HistoryBlock(blocks[index].Number, blocks[index].Hash);
+    }
+
+    public new static EezNativeHistoryTransactionForRpc FromTransaction(Transaction transaction, in TransactionForRpcContext context) =>
+        new(transaction, in context);
 }

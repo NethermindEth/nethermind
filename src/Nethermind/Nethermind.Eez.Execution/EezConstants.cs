@@ -7,16 +7,12 @@ namespace Nethermind.Eez.Execution;
 
 public static class EezConstants
 {
-    /// <summary>The EIP-2718 type of EEZ's unsigned native system transactions.</summary>
     public const TxType SystemTxType = (TxType)0x76;
 
-    /// <summary>The EIP-2718 type of the fresh-network native envelope.</summary>
     public const TxType NativeSystemTxType = (TxType)0x45;
 
-    /// <summary>The fixed L1 history predeploy used by native history transactions.</summary>
     public static readonly Address L1HistoryAddress = new("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0077");
 
-    /// <summary>The maximum metered gas of a native L1 history transaction.</summary>
     public const ulong L1HistoryTxGasCap = 2_000_000;
 
     /// <summary>The execution budget every rollup0 system transaction receives; the wire format carries no gas fields.</summary>
@@ -25,7 +21,6 @@ public static class EezConstants
     /// <summary>The codeless sender of every system transaction, distinct from the Ethereum system caller.</summary>
     public static readonly Address SystemAddress = new("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0076");
 
-    /// <summary>The EEZ rollup id of Ethereum itself, the source of inbound and the target of outbound calls.</summary>
     public const ulong L1RollupId = 0;
 
     /// <summary>rollup0's immutable L2 execution manager predeploy, the only permitted target of its system transactions.</summary>

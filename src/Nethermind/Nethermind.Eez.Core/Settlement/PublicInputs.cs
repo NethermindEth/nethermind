@@ -9,12 +9,10 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
-/// <summary>The public inputs hash each proof system verifies for a batch, as the EEZ contract derives it.</summary>
 public static class PublicInputs
 {
     private const int HashSize = 32;
 
-    /// <returns>One hash per proof system, in the order of the batch's proof systems.</returns>
     public static ValueHash256[] Compute(
         ReadOnlySpan<ValueHash256> entryHashes,
         ReadOnlySpan<ValueHash256> staticEntryHashes,
@@ -96,10 +94,7 @@ public static class PublicInputs
         foreach (RollupProofAssignment assignment in assignments)
         {
             int position = Array.BinarySearch(assignment.ProofSystemIndexes, proofSystemIndex);
-            if (position < 0)
-            {
-                continue;
-            }
+            if (position < 0) continue;
 
             accumulator.Bytes.CopyTo(step);
             AbiWord.Write(step[32..64], assignment.RollupId);
@@ -115,7 +110,6 @@ public static class PublicInputs
 
     private static int EncodedLength(ReadOnlySpan<ValueHash256> hashes) => 2 * AbiWord.Size + hashes.Length * HashSize;
 
-    /// <summary>Writes <c>abi.encode(bytes32[])</c>: the offset word, the length word, then the items.</summary>
     private static int Write(Span<byte> buffer, ReadOnlySpan<ValueHash256> hashes)
     {
         AbiWord.Write(buffer[..32], (ulong)AbiWord.Size);

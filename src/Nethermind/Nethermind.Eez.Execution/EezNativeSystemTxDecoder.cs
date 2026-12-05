@@ -9,12 +9,10 @@ using Nethermind.Serialization.Rlp.TxDecoders;
 
 namespace Nethermind.Eez.Execution;
 
-/// <summary>Encodes the selected native envelope with its exact field contract.</summary>
 /// <remarks>Envelope validation does not authorize a native occurrence or its execution position.</remarks>
 public sealed class EezNativeSystemTxDecoder(Address executionManager, Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(EezConstants.NativeSystemTxType, transactionFactory)
 {
-
     public override void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
         ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
@@ -74,28 +72,24 @@ public sealed class EezNativeSystemTxDecoder(Address executionManager, Func<Tran
             throw new RlpReaderException("Native system transaction exceeds its gas cap.");
     }
 
-    private static void ReadPayload<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, Memory<byte> source)
-        where TCanonicalChecks : struct, IFlag
-    {
-        transaction.ChainId = decoderContext.DecodeULong<TCanonicalChecks>();
-        transaction.ExtensionData = decoderContext.DecodeKeccak();
-        transaction.GasLimit = decoderContext.DecodeULong<TCanonicalChecks>();
-        transaction.To = decoderContext.DecodeAddress();
-        transaction.Value = decoderContext.DecodeUInt256<TCanonicalChecks>();
-        ValidateEnvelope(transaction, null);
-        transaction.Data = decoderContext.DecodeByteArrayMemory<TCanonicalChecks>(source, DataRlpLimit);
-        transaction.SenderAddress = Address.SystemUser;
-        transaction.Nonce = 0;
-        transaction.GasPrice = 0;
-        transaction.DecodedMaxFeePerGas = 0;
-        transaction.Signature = null;
-    }
-
     private readonly struct Payload : ITxPayloadDecoder
     {
         public static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors)
-            where TCanonicalChecks : struct, IFlag =>
-            ReadPayload<TCanonicalChecks>(transaction, ref decoderContext, source);
+            where TCanonicalChecks : struct, IFlag
+        {
+            transaction.ChainId = decoderContext.DecodeULong<TCanonicalChecks>();
+            transaction.ExtensionData = decoderContext.DecodeKeccak();
+            transaction.GasLimit = decoderContext.DecodeULong<TCanonicalChecks>();
+            transaction.To = decoderContext.DecodeAddress();
+            transaction.Value = decoderContext.DecodeUInt256<TCanonicalChecks>();
+            ValidateEnvelope(transaction, null);
+            transaction.Data = decoderContext.DecodeByteArrayMemory<TCanonicalChecks>(source, DataRlpLimit);
+            transaction.SenderAddress = Address.SystemUser;
+            transaction.Nonce = 0;
+            transaction.GasPrice = 0;
+            transaction.DecodedMaxFeePerGas = 0;
+            transaction.Signature = null;
+        }
 
         public static void DecodeTrailing<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, RlpBehaviors rlpBehaviors)
             where TCanonicalChecks : struct, IFlag =>

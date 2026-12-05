@@ -8,7 +8,6 @@ using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
-/// <summary>Appends ABI words to a buffer sized by the codec beforehand.</summary>
 internal ref struct AbiWriter(Span<byte> buffer)
 {
     private const int Word = AbiWord.Size;
@@ -31,7 +30,6 @@ internal ref struct AbiWriter(Span<byte> buffer)
 
     public void WriteOffset(int offset) => Write((ulong)offset);
 
-    /// <summary>Writes <c>bytes</c>: the length word, then the data padded with zeros to whole words.</summary>
     public void WriteBytes(ReadOnlySpan<byte> data)
     {
         Write((ulong)data.Length);

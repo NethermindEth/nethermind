@@ -42,22 +42,26 @@ public sealed record L1Batch(ulong BlockNumber, Hash256 BlockHash, Hash256 Trans
             }
         }
 
-        return new L1Batch(blockNumber, blockHash, transactionHash, transactionIndex, Lists(batch, rollupId), current, [.. chain], daStream) { AnchorSelector = batch.BlockNumber };
-    }
-
-    private static bool Lists(PostBatch batch, ulong rollupId)
-    {
-        foreach (RollupProofSystems rollup in batch.RollupIdsWithProofSystems)
-        {
-            if (rollup.RollupId == rollupId)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        bool listsUs = Array.Exists(batch.RollupIdsWithProofSystems, rollup => rollup.RollupId == rollupId);
+        return new L1Batch(blockNumber, blockHash, transactionHash, transactionIndex, listsUs, current, [.. chain], daStream) { AnchorSelector = batch.BlockNumber };
     }
 }
 
-/// <summary>An <c>L2ExecutionPerformed</c> L1 emitted for our rollup: one settled step.</summary>
 public readonly record struct SettledRoot(ulong BlockNumber, Hash256 BlockHash, ulong TransactionIndex, ulong LogIndex, ValueHash256 Root);
+
+/// <summary>
+/// Which of a batch's claimed steps L1 ran. Each step moves the stored commitment one hop and emits one
+/// <c>L2ExecutionPerformed</c>; a skipped step stops the commitment, so the steps that ran are contiguous.
+/// </summary>
+/// <param name="Start">Index in the claimed chain of the first step that ran.</param>
+/// <param name="Length">How many consecutive steps ran; zero when none did.</param>
+/// <param name="FinalState">The commitment after the last step that ran: the L2 block hash L1 now stores.</param>
+/// <param name="EntryState">The commitment the run started from: the claimed current state, or the step before the run.</param>
+public readonly record struct L1Settlement(int Start, int Length, ValueHash256 FinalState, ValueHash256 EntryState)
+{
+    public static readonly L1Settlement None = default;
+
+    public bool IsEmpty => Length == 0;
+
+    public ProducingSlice Effects => ProducingSlice.OfSettledRun(Start, Length);
+}

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
@@ -59,7 +60,6 @@ public sealed record StaticExecutionEntry(
 
 public sealed record RollupProofSystems(ulong RollupId, ulong[] ProofSystemIndexes);
 
-/// <summary>The argument of <c>EEZ.postAndVerifyBatch</c>.</summary>
 public sealed record PostBatch(
     ExpectedRoot[] ExpectedRoots,
     ExecutionEntry[] Entries,
@@ -90,3 +90,22 @@ public sealed record L2StaticExecutionEntry(
     ValueHash256 RollingHash,
     bool Success,
     byte[] ReturnData);
+
+/// <summary>
+/// The arguments of <c>EEZL2.executeIncomingCrossChainCall</c>, which delivers an inbound call on L2: the entry's
+/// single incoming call is the delivered call.
+/// </summary>
+public sealed record IncomingCrossChainCall(L2ExecutionEntry[] Entries, L2StaticExecutionEntry[] StaticEntries);
+
+/// <summary>The arguments of <c>EEZL2.loadExecutionTable</c>, which loads the entries outbound calls consume.</summary>
+public sealed record ExecutionTable(L2ExecutionEntry[] Entries, L2StaticExecutionEntry[] StaticEntries);
+
+/// <summary>
+/// A rollup settled by a batch: the proof systems it requires (indexes into the batch's strictly increasing list,
+/// themselves strictly increasing), the verification key it registered for each, and its manager's custom data.
+/// </summary>
+public sealed record RollupProofAssignment(ulong RollupId, ulong[] ProofSystemIndexes, ValueHash256[] VerificationKeys, byte[] CustomData);
+
+public readonly record struct StateCommitment(ulong RollupId, ValueHash256 CurrentRoot);
+
+public sealed class EezAbiException(string message) : Exception(message);

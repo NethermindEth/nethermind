@@ -8,7 +8,6 @@ using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
-/// <summary>Writes one 32-byte ABI word: static values right-aligned, zero-padded on the left.</summary>
 internal static class AbiWord
 {
     public const int Size = 32;
@@ -29,6 +28,5 @@ internal static class AbiWord
 
     public static void Write(Span<byte> word, in UInt256 value) => value.ToBigEndian(word);
 
-    /// <summary>The length of <paramref name="length"/> bytes padded to whole words.</summary>
     public static int PaddedLength(int length) => (length + Size - 1) / Size * Size;
 }

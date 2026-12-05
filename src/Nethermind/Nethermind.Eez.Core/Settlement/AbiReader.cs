@@ -98,7 +98,6 @@ internal ref struct AbiReader(ReadOnlySpan<byte> data, bool validate = false, bo
         return _data.Slice(position + Word, length).ToArray();
     }
 
-    /// <summary>Checks that the offset at <paramref name="position"/>, relative to <paramref name="tupleStart"/>, is <paramref name="tail"/>.</summary>
     public readonly void ExpectOffset(int position, int tupleStart, int tail)
     {
         if (ReadSize(position) != tail - tupleStart)

@@ -39,11 +39,9 @@ public static class RollingHash
         return Concat(statesHash, proxyEntryHash);
     }
 
-    /// <summary>The L1 seed of an entry whose single state update is <paramref name="update"/>.</summary>
     public static ValueHash256 SeedL1(RollupUpdate update, in ValueHash256 proxyEntryHash) =>
         SeedL1([new StateCommitment(update.RollupId, update.CurrentRoot)], proxyEntryHash);
 
-    /// <summary>The L2 rolling hash of an entry that delivers one call and records its result.</summary>
     public static ValueHash256 SingleL2Call(in ValueHash256 callHash, bool success, ReadOnlySpan<byte> returnData) =>
         CallEnd(CallBegin(SeedL2(callHash), callHash), success, returnData);
 
@@ -102,10 +100,7 @@ public static class RollingHash
         }
         finally
         {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
         }
     }
 }

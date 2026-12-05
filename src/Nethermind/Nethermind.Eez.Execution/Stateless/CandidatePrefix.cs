@@ -44,18 +44,14 @@ internal sealed class CandidatePrefix : IDisposable
             | RlpBehaviors.SkipTypedWrapping;
     }
 
-    /// <summary>The number of transactions and receipts in the prefix.</summary>
     public int Count { get; private set; }
 
     public Hash256 TxRoot { get; private set; } = Keccak.EmptyTreeHash;
 
     public Hash256 ReceiptsRoot { get; private set; } = Keccak.EmptyTreeHash;
 
-    /// <summary>The bloom of the prefix; it changes when the prefix grows.</summary>
     public Bloom Bloom => _bloom;
 
-    /// <summary>Grows the prefix to the first <paramref name="count"/> transactions and receipts and hashes its roots.</summary>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="count"/> shrinks the prefix or exceeds the block.</exception>
     public void Extend(ReadOnlySpan<Transaction> transactions, ReadOnlySpan<TxReceipt> receipts, int count)
     {
         if (count < Count || count > transactions.Length || count > receipts.Length)

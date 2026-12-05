@@ -34,8 +34,6 @@ public static partial class RollupXGenesis
 
     private static readonly string[] UnsupportedForks = ["daoForkBlock"];
 
-    /// <summary>The schedule of a RollupX genesis, or <c>null</c> for a genesis without a <c>rollupX</c> section.</summary>
-    /// <exception cref="InvalidDataException">The section or the genesis breaks a RollupX rule.</exception>
     public static RollupXSchedule? Read(JsonElement genesis)
     {
         if (!genesis.TryGetProperty("config", out JsonElement config) || !config.TryGetProperty(SectionName, out JsonElement section))
@@ -43,31 +41,27 @@ public static partial class RollupXGenesis
             return null;
         }
 
-        RollupXSchedule schedule = ReadSchedule(section, Quantity(genesis, "timestamp"));
-        EnsureSchedule(schedule, Hash(genesis, "mixHash"));
-        EnsureForks(config);
-        EnsureBaseFee(genesis);
-        EnsureHistoryPredeploy(genesis);
-        return schedule;
-    }
-
-    private static RollupXSchedule ReadSchedule(JsonElement section, ulong genesisTimestamp)
-    {
+        ulong timestamp = Quantity(genesis, "timestamp");
         EnsureOnly(section, "blockIntervalSeconds", "syncIntervalBlocks", "l1Reference");
-        return ReadScheduleValues(section, genesisTimestamp);
+        return ReadSchedule(genesis, config, section, timestamp);
     }
 
-    private static RollupXSchedule ReadScheduleValues(JsonElement section, ulong genesisTimestamp)
+    private static RollupXSchedule ReadSchedule(JsonElement genesis, JsonElement config, JsonElement section, ulong genesisTimestamp)
     {
         JsonElement reference = Required(section, "l1Reference");
         EnsureOnly(reference, "chainId", "number", "hash", "timestamp", "prevRandao");
         ulong syncInterval = Number(section, "syncIntervalBlocks");
-        return new RollupXSchedule(
+        RollupXSchedule schedule = new(
             Number(section, "blockIntervalSeconds"),
             syncInterval <= uint.MaxValue ? (uint)syncInterval : throw Invalid("syncIntervalBlocks exceeds 32 bits"),
             new RollupXL1Reference(Number(reference, "chainId"), Number(reference, "number"), Hash(reference, "hash"),
                 Number(reference, "timestamp"), Hash(reference, "prevRandao")),
             genesisTimestamp);
+        EnsureSchedule(schedule, Hash(genesis, "mixHash"));
+        EnsureForks(config);
+        EnsureBaseFee(genesis);
+        EnsureHistoryPredeploy(genesis);
+        return schedule;
     }
 
     private static void EnsureSchedule(RollupXSchedule schedule, Hash256 genesisMixHash)
@@ -163,10 +157,7 @@ public static partial class RollupXGenesis
         foreach (JsonProperty account in alloc.EnumerateObject())
         {
             string name = account.Name.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? account.Name : "0x" + account.Name;
-            if (Address.TryParse(name, out Address? parsed) && parsed == address)
-            {
-                return account.Value;
-            }
+            if (Address.TryParse(name, out Address? parsed) && parsed == address) return account.Value;
         }
 
         return null;
@@ -174,18 +165,12 @@ public static partial class RollupXGenesis
 
     private static void EnsureOnly(JsonElement element, params string[] names)
     {
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            throw Invalid("expected an object");
-        }
+        if (element.ValueKind != JsonValueKind.Object) throw Invalid("expected an object");
 
         HashSet<string> allowed = [.. names];
         foreach (JsonProperty property in element.EnumerateObject())
         {
-            if (!allowed.Contains(property.Name))
-            {
-                throw Invalid($"unknown key {property.Name}");
-            }
+            if (!allowed.Contains(property.Name)) throw Invalid($"unknown key {property.Name}");
         }
     }
 
@@ -202,10 +187,7 @@ public static partial class RollupXGenesis
 
     private static ulong ParseQuantity(JsonElement value, string name)
     {
-        if (value.ValueKind == JsonValueKind.Number && value.TryGetUInt64(out ulong number))
-        {
-            return number;
-        }
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetUInt64(out ulong number)) return number;
 
         string? text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         return text is not null && (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)

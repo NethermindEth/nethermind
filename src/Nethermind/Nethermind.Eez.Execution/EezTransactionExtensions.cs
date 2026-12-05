@@ -14,9 +14,6 @@ public static class EezTransactionExtensions
     public static bool IsEezSystemTransaction(this Transaction tx) =>
         tx.Type is EezConstants.SystemTxType or EezConstants.NativeSystemTxType || (byte)tx.Type == NativeHistoryEnvelope.Type;
 
-    /// <summary>
-    /// Whether the envelope and its implicit fields match the chain's system transaction profile.
-    /// </summary>
     /// <remarks>
     /// The decoder always produces them; a transaction built any other way (RPC, block production, tests)
     /// must not reach execution with a different sender, target, budget or price.

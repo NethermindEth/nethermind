@@ -46,9 +46,6 @@ public sealed class ProtocolBalanceCleanup(
             }
         }
 
-        if (changed)
-        {
-            worldState.Commit(spec);
-        }
+        if (changed) worldState.Commit(spec);
     }
 }

@@ -31,10 +31,7 @@ public sealed record ClaimedChain(ValueHash256? CurrentRoot, ValueHash256[] Root
             bool lookup = IsLookupOnlyInbound(entry, rollupId);
             foreach (RollupUpdate update in entry.RollupUpdates)
             {
-                if (update.RollupId != rollupId)
-                {
-                    continue;
-                }
+                if (update.RollupId != rollupId) continue;
 
                 produces.Add(roots.Count > 0 && !lookup);
                 current ??= update.CurrentRoot;
@@ -101,15 +98,9 @@ public static class CarrierAttribution
     public static L1Settlement Attribute(ClaimedChain claim, IReadOnlyList<ValueHash256> observed)
     {
         Carrier[] carriers = Carriers(claim);
-        if (observed.Count == 0 || carriers.Length == 0 || observed.Count > carriers.Length)
-        {
-            return L1Settlement.None;
-        }
+        if (observed.Count == 0 || carriers.Length == 0 || observed.Count > carriers.Length) return L1Settlement.None;
 
-        if (Locate(carriers, observed) is not ({ } first, { } last))
-        {
-            return L1Settlement.None;
-        }
+        if (Locate(carriers, observed) is not ({ } first, { } last)) return L1Settlement.None;
 
         (int start, int length) = carriers[first].ClaimedIndex == 0
             ? (0, 1 + carriers[last].EffectEnd)
@@ -136,20 +127,11 @@ public static class CarrierAttribution
             int?[] next = new int?[carriers.Length + 1];
             for (int i = 0; i < carriers.Length; i++)
             {
-                if (starts[i] is not { } start)
-                {
-                    continue;
-                }
+                if (starts[i] is not { } start) continue;
 
-                if (carriers[i].Optional)
-                {
-                    starts[i + 1] = starts[i + 1] is { } later ? Math.Min(later, start) : start;
-                }
+                if (carriers[i].Optional) starts[i + 1] = starts[i + 1] is { } later ? Math.Min(later, start) : start;
 
-                if (carriers[i].Root == root)
-                {
-                    next[i + 1] = start;
-                }
+                if (carriers[i].Root == root) next[i + 1] = start;
             }
 
             starts = next;
@@ -190,10 +172,7 @@ public static class CarrierAttribution
         List<int> starts = [];
         for (int i = 1; i < roots.Length; i++)
         {
-            if (claim.Persists[i] || roots[i] != roots[i - 1])
-            {
-                starts.Add(i - 1);
-            }
+            if (claim.Persists[i] || roots[i] != roots[i - 1]) starts.Add(i - 1);
         }
 
         Carrier[] carriers = new Carrier[1 + starts.Count];

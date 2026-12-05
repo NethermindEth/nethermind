@@ -35,7 +35,6 @@ public sealed class RollupXHeaderValidator(IHeaderValidator inner, EezChainRules
         return error is null;
     }
 
-    /// <returns>The first way <paramref name="header"/> breaks the fixed profile, or <see langword="null"/> when it keeps it.</returns>
     public static string? ProfileMismatch(BlockHeader header, RollupXSchedule schedule) =>
         header switch
         {
