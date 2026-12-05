@@ -58,6 +58,7 @@ internal sealed partial class RollupXModule
             .AddSingleton<IEezSequencer>(ctx => new RollupXSequencer(timing, ctx.Resolve<IRollupXBlocks>(), ctx.Resolve<IRollupXSlotSettlement>(),
                 ctx.Resolve<IRollupXSettlementPolicy>(), ctx.Resolve<ITimestamper>(),
                 ctx.Resolve<IBlockTree>().Genesis!.Timestamp, config.MaxSpeculativeDepth, ctx.Resolve<ILogManager>()));
+        if (config.CrossChainEnabled) LoadCrossChain(builder);
     }
 
     /// <summary>The witness the node recorded when it committed the block, or generates now.</summary>

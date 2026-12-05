@@ -102,6 +102,21 @@ public class RollupXSequencerConfigTests
         }, NativeRollupX), Throws.Nothing,
             "the sequencer's timing is checked with the rest of its configuration");
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ValidateRoles_CrossChain_RequiresTheSequencer(bool sequencer) =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(new EezConfig
+        {
+            FollowerEnabled = true,
+            SequencerEnabled = sequencer,
+            CrossChainEnabled = true,
+            L1ChainConfigPath = "l1.json",
+            L1BeaconUrl = "http://127.0.0.1:5052",
+            L1ChainId = 10200
+        }, NativeRollupX), sequencer
+            ? Throws.Nothing
+            : Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("CrossChainEnabled requires SequencerEnabled"));
+
     [Test]
     public void PublicInputsHash_RollupX_BindsTheBlobsAndThePostingBlock()
     {

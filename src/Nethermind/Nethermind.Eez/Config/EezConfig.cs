@@ -39,6 +39,7 @@ public class EezConfig : IEezConfig
     public ulong SettlementPureL2IntervalMs { get; set; }
     public ulong SettlementMaxUnsettledL2Blocks { get; set; }
     public ushort SettlementBlobFullnessBps { get; set; }
+    public bool CrossChainEnabled { get; set; }
     public int CrossChainMaxHeldTransactions { get; set; } = 4096;
     public int CrossChainMaxHeldPerSender { get; set; } = 16;
     public long CrossChainMaxHeldBytes { get; set; } = 64 * 1024 * 1024;

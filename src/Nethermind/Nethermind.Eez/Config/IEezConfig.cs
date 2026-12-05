@@ -123,6 +123,12 @@ public interface IEezConfig : IConfig
         "settlement is due; 0 for off.", DefaultValue = "0")]
     ushort SettlementBlobFullnessBps { get; set; }
 
+    [ConfigItem(Description = "Whether a RollupX sequencer holds cross-chain transactions for its Sync slots: L2 transactions that call the EEZL2 " +
+        "manager through `eth_sendRawTransaction`, and L1 transactions through `eez_sendRawCrossChainTransaction` of the `eez` JSON-RPC module, " +
+        "which the operator serves on a URL of its own. Requires `SequencerEnabled`, whose bundles go to L1 only through `L1BuilderRpcUrl`.",
+        DefaultValue = "false")]
+    bool CrossChainEnabled { get; set; }
+
     [ConfigItem(Description = "On a RollupX sequencer with cross-chain transactions, the most transactions it holds for its Sync slots.",
         DefaultValue = "4096")]
     int CrossChainMaxHeldTransactions { get; set; }

@@ -23,6 +23,13 @@ internal enum HeldAdmission
     SenderFull,
 }
 
+/// <summary>Where a held transaction is: waiting for a Sync slot, or claimed by one.</summary>
+internal enum HeldLocation
+{
+    Queued,
+    Composing,
+}
+
 /// <summary>The outcome of <see cref="HeldPool.Admit"/>, with the values a rejection names.</summary>
 internal readonly record struct HeldAdmissionResult(HeldAdmission Kind, ulong ExpectedNonce = 0, ulong OnChainNonce = 0, UInt256 RequiredMaxFee = default,
     UInt256 RequiredPriorityFee = default)
@@ -227,6 +234,14 @@ internal sealed class HeldPool(HeldPoolLimits limits)
             }
 
             return [.. evicted];
+        }
+    }
+
+    public HeldLocation? Locate(Hash256 hash)
+    {
+        lock (_lock)
+        {
+            return _queued.Contains(hash) ? HeldLocation.Queued : _claimed.ContainsKey(hash) ? HeldLocation.Composing : null;
         }
     }
 
