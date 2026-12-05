@@ -16,6 +16,7 @@ internal enum NevmStatus
     Busy = 3,
     Callback = 4,
     Internal = 5,
+    NativeLibrary = 6,
 }
 
 /// <summary><c>nevm_account</c>.</summary>
@@ -41,11 +42,17 @@ internal unsafe struct NativeStateCallbacks
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeOptions
 {
+    public const ulong SkipTransactionValidation = 0x1;
+    public const ulong KnownFlags = SkipTransactionValidation;
+    public const int ReservedLength = 4;
+
     public byte* Fork;
     public ulong ChainId;
     public ulong CodeCacheSize;
     public delegate* unmanaged<void*, ulong, byte*, int> BlockHash;
     public void* BlockHashContext;
+    public ulong Flags;
+    public fixed ulong Reserved[ReservedLength];
 }
 
 /// <summary><c>nevm_block</c>.</summary>

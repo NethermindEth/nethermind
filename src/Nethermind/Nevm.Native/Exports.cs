@@ -19,9 +19,13 @@ namespace Nevm.Native;
 internal static unsafe class Exports
 {
     /// <summary><c>NEVM_ABI_VERSION</c>: bump it with every incompatible change to <c>nevm.h</c>.</summary>
-    private const uint AbiVersionNumber = 1;
+    private const uint AbiVersionNumber = 2;
 
     private const int MaxForkNameLength = 63;
+
+    /// <summary><c>NEVM_MAX_CODE_CACHE_SIZE</c>: the most entries the engine's code cache can hold.</summary>
+    private const ulong MaxCodeCacheSize = 1 << 27;
+
     private const int Ok = (int)NevmStatus.Ok;
 
     [UnmanagedCallersOnly(EntryPoint = "nevm_abi_version")]
@@ -186,10 +190,13 @@ internal static unsafe class Exports
     {
         try
         {
+            // Outputs are cleared before anything is checked, so they are zero on every failure.
+            if (account is not null)
+                *account = default;
+            if (exists is not null)
+                *exists = 0;
             Required(account, nameof(account));
             Required(exists, nameof(exists));
-            *account = default;
-            *exists = 0;
             Address key = ReadAddress(address, nameof(address));
             NativeEngine native = Enter(engine);
             Account? found;
@@ -304,6 +311,24 @@ internal static unsafe class Exports
         }
     }
 
+    [UnmanagedCallersOnly(EntryPoint = "nevm_keccak256")]
+    private static int Keccak256(byte* data, nuint length, byte* hash)
+    {
+        try
+        {
+            Required(hash, nameof(hash));
+            Span<byte> output = new(hash, Hash256.Size);
+            output.Clear();
+            ValueHash256 digest = ValueKeccak.Compute(ReadBytes(data, length, nameof(data)));
+            digest.Bytes.CopyTo(output);
+            return Ok;
+        }
+        catch (Exception exception)
+        {
+            return Fail(exception);
+        }
+    }
+
     private static int Execute(nint engine, NativeTx* tx, nint* result, bool commit)
     {
         try
@@ -334,8 +359,13 @@ internal static unsafe class Exports
 
     private static int Fail(Exception exception)
     {
-        NevmStatus status = exception is NativeException native ? native.Status : NevmStatus.Internal;
-        LastError.Set(status == NevmStatus.Internal ? $"{exception.GetType().Name}: {exception.Message}" : exception.Message);
+        NevmStatus status = exception switch
+        {
+            NativeException native => native.Status,
+            NativeLibraryUnavailableException => NevmStatus.NativeLibrary,
+            _ => NevmStatus.Internal,
+        };
+        LastError.Set(status, exception);
         return (int)status;
     }
 
@@ -383,6 +413,15 @@ internal static unsafe class Exports
 
     private static NevmOptions ToOptions(NativeOptions* options)
     {
+        ulong flags = options->Flags;
+        if ((flags & ~NativeOptions.KnownFlags) != 0)
+            throw NativeException.InvalidArgument($"options.flags 0x{flags:x} has unknown bits.");
+        for (int i = 0; i < NativeOptions.ReservedLength; i++)
+        {
+            if (options->Reserved[i] != 0)
+                throw NativeException.InvalidArgument($"options.reserved[{i}] is not zero.");
+        }
+
         NevmOptions defaults = new();
         return new NevmOptions
         {
@@ -391,10 +430,11 @@ internal static unsafe class Exports
             CodeCacheSize = options->CodeCacheSize switch
             {
                 0 => defaults.CodeCacheSize,
-                <= int.MaxValue => (int)options->CodeCacheSize,
-                _ => throw NativeException.InvalidArgument($"options.code_cache_size {options->CodeCacheSize} is more than {int.MaxValue}."),
+                <= MaxCodeCacheSize => (int)options->CodeCacheSize,
+                _ => throw NativeException.InvalidArgument($"options.code_cache_size {options->CodeCacheSize} is more than the {MaxCodeCacheSize} allowed."),
             },
             BlockhashCallback = options->BlockHash is null ? null : new BlockHashCallback(options->BlockHash, options->BlockHashContext).GetBlockHash,
+            ValidateTransactions = (flags & NativeOptions.SkipTransactionValidation) == 0,
         };
     }
 

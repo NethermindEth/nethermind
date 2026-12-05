@@ -2,9 +2,12 @@
  * SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
  * SPDX-License-Identifier: LGPL-3.0-only
  *
- * Smoke test of the nevm C ABI: runs a transfer, the compute-loop workload and a precompile with exact gas, over the
- * in-memory state and over host callbacks, then checks that bad arguments, bad handles and failing callbacks are
- * reported as status codes. Exits non-zero on any mismatch.
+ * Smoke test of the nevm C ABI: runs a transfer, the compute-loop workload and precompiles with exact gas, over the
+ * in-memory state and over host callbacks, checks transaction validation, then checks that bad arguments, bad handles
+ * and failing callbacks are reported as status codes. Exits non-zero on any mismatch.
+ *
+ * Usage: smoke [all | missing-libraries | missing-kzg]. The last two expect a libnevm copied without its native
+ * libraries, or without c-kzg only, and check that their absence is reported as NEVM_ERROR_NATIVE_LIBRARY.
  */
 
 #include "nevm.h"
@@ -12,6 +15,24 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+
+/* The layout every binding must mirror, on 64-bit targets (LP64 and LLP64 alike). */
+#define SIZE_ON_64_BIT(type, size) _Static_assert(sizeof(void *) != 8 || sizeof(type) == (size), #type " size")
+#define OFFSET_ON_64_BIT(type, field, offset) \
+    _Static_assert(sizeof(void *) != 8 || offsetof(type, field) == (offset), #type "." #field " offset")
+SIZE_ON_64_BIT(nevm_account, 72);
+SIZE_ON_64_BIT(nevm_state_callbacks, 32);
+SIZE_ON_64_BIT(nevm_options, 80);
+OFFSET_ON_64_BIT(nevm_options, flags, 40);
+OFFSET_ON_64_BIT(nevm_options, reserved, 48);
+SIZE_ON_64_BIT(nevm_block, 152);
+OFFSET_ON_64_BIT(nevm_block, coinbase, 128);
+SIZE_ON_64_BIT(nevm_tx, 176);
+OFFSET_ON_64_BIT(nevm_tx, flags, 168);
+SIZE_ON_64_BIT(nevm_result_info, 80);
+OFFSET_ON_64_BIT(nevm_result_info, created_address, 56);
+SIZE_ON_64_BIT(nevm_log, 56);
+_Static_assert(sizeof(nevm_status) == 4 && sizeof(nevm_exec_status) == 4, "status size");
 
 static int failures;
 
@@ -47,6 +68,7 @@ static const uint8_t LOGGER[20] = {[18] = 0x10, [19] = 0x65};
 static const uint8_t SLOADER[20] = {[18] = 0x51, [19] = 0x06};
 static const uint8_t HASHER[20] = {[18] = 0xb1, [19] = 0x0c};
 static const uint8_t BN254_ADD[20] = {[19] = 0x06};
+static const uint8_t POINT_EVALUATION[20] = {[19] = 0x0a};
 
 /* 500k iterations of JUMPDEST PUSH1 1 SWAP1 SUB DUP1 PUSH1 4 JUMPI (26 gas each), as Nevm.Spike runs it. */
 static const uint8_t LOOP_CODE[] = {0x62, 0x07, 0xa1, 0x20, 0x5b, 0x60, 0x01, 0x90, 0x03, 0x80, 0x60, 0x04, 0x57, 0x00};
@@ -95,6 +117,19 @@ static nevm_tx transfer_tx(uint64_t nonce) {
     tx.gas_limit = TRANSFER_GAS;
     word_from_u64(tx.value, ETHER);
     return tx;
+}
+
+/* A valid point evaluation: the zero polynomial is zero at zero, with the point at infinity as commitment and proof. */
+static nevm_tx point_evaluation_tx(void) {
+    /* 0x01 ++ sha256(commitment)[1..32] */
+    static const uint8_t versioned_hash[32] = {0x01, 0x06, 0x57, 0xf3, 0x75, 0x54, 0xc7, 0x81, 0x40, 0x2a, 0x22,
+                                               0x91, 0x7d, 0xee, 0x2f, 0x75, 0xde, 0xf7, 0xab, 0x96, 0x6d, 0x7b,
+                                               0x77, 0x09, 0x05, 0x39, 0x8e, 0xba, 0x3c, 0x44, 0x40, 0x14};
+    static uint8_t input[192];
+    memcpy(input, versioned_hash, 32);
+    input[96] = 0xc0;  /* commitment */
+    input[144] = 0xc0; /* proof */
+    return call_tx(POINT_EVALUATION, input, sizeof input);
 }
 
 /* Runs tx and checks that it succeeded with the expected gas (any when expect_gas is 0); returns the result. */
@@ -184,7 +219,44 @@ static void in_memory_engine(void) {
     CHECK(info.output_len == 32 && memcmp(info.output, value, 32) == 0, "sload: output");
     EXPECT(nevm_free(result), NEVM_OK);
 
+    /* The point evaluation precompile, which loads c-kzg and the trusted setup published next to libnevm; it returns
+     * FIELD_ELEMENTS_PER_BLOB (4096) and the BLS modulus. */
+    nevm_tx kzg = point_evaluation_tx();
+    result = run(engine, "memory point-eval", &kzg, 0, 0, &info);
+    CHECK(info.output_len == 64 && info.output[30] == 0x10 && info.output[31] == 0, "point evaluation: output");
+    EXPECT(nevm_free(result), NEVM_OK);
+
     EXPECT(nevm_destroy(engine), NEVM_OK);
+}
+
+/* nevm_transact applies the stateless rules of a node unless the engine opts out: here, a priority fee above the fee
+ * cap, which execution itself tolerates. */
+static void transaction_validation(void) {
+    nevm_tx tx = transfer_tx(0);
+    tx.flags = NEVM_TX_EIP1559;
+    word_from_u64(tx.gas_price, 2);
+    word_from_u64(tx.max_fee_per_gas, 1);
+    uint8_t balance[32];
+    word_from_u64(balance, 10 * ETHER);
+    for (int skip = 0; skip <= 1; skip++) {
+        const char *name = skip ? "tip > cap unvalidated" : "tip > cap validated";
+        nevm_options options = osaka();
+        options.flags = skip ? NEVM_OPTION_SKIP_TX_VALIDATION : 0;
+        nevm_engine *engine = NULL;
+        EXPECT(nevm_create(&options, NULL, &engine), NEVM_OK);
+        set_block(engine);
+        EXPECT(nevm_set_account(engine, SENDER, balance, 0), NEVM_OK);
+        nevm_result *result = NULL;
+        nevm_result_info info = {0};
+        EXPECT(nevm_transact(engine, &tx, &result), NEVM_OK);
+        EXPECT(nevm_result_get(result, &info), NEVM_OK);
+        int expected = skip ? NEVM_EXEC_SUCCESS : NEVM_EXEC_INVALID;
+        CHECK(info.status == expected, "%s: exec status %d, expected %d (%s)", name, info.status, expected,
+              info.error ? info.error : "");
+        printf("%-22s status=%d (%s)\n", name, info.status, info.error ? info.error : "");
+        EXPECT(nevm_free(result), NEVM_OK);
+        EXPECT(nevm_destroy(engine), NEVM_OK);
+    }
 }
 
 /* A host database: a few accounts with code, and slot 0 of every account. */
@@ -205,6 +277,7 @@ typedef struct host {
     int storage_rc;
     int code_null;
     int code_wrong;
+    int code_unknown;
     int block_hash_rc;
     /* Re-entrancy probe: get_account calls back into its own engine and records the status here. */
     int reenter;
@@ -247,6 +320,7 @@ static int32_t host_get_code(void *ctx, const uint8_t code_hash[32], const uint8
         *code_len = 10;
         return 0;
     }
+    if (state->code_unknown) return 0;
     for (size_t i = 0; i < state->count; i++) {
         if (memcmp(state->accounts[i].account.code_hash, code_hash, 32) != 0) continue;
         *code = state->code_wrong ? LOGGER_CODE : state->accounts[i].code;
@@ -261,18 +335,6 @@ static int32_t host_block_hash(void *ctx, uint64_t number, uint8_t hash[32]) {
     if (state->block_hash_rc) return state->block_hash_rc;
     memset(hash, 0x11, 32);
     return number == 0 ? 1 : 0;
-}
-
-/* The host keeps code hashes with its accounts; the in-memory engine computes them. */
-static void code_hash(const uint8_t *code, size_t code_len, uint8_t hash[32]) {
-    nevm_engine *engine = NULL;
-    nevm_account account;
-    int32_t exists;
-    EXPECT(nevm_create(NULL, NULL, &engine), NEVM_OK);
-    EXPECT(nevm_set_code(engine, LOOP, code, code_len), NEVM_OK);
-    EXPECT(nevm_get_account(engine, LOOP, &account, &exists), NEVM_OK);
-    memcpy(hash, account.code_hash, 32);
-    EXPECT(nevm_destroy(engine), NEVM_OK);
 }
 
 static void host_init(host *state) {
@@ -292,7 +354,7 @@ static void host_init(host *state) {
         contract->address = contracts[i].address;
         contract->code = contracts[i].code;
         contract->code_len = contracts[i].len;
-        code_hash(contract->code, contract->code_len, contract->account.code_hash);
+        EXPECT(nevm_keccak256(contract->code, contract->code_len, contract->account.code_hash), NEVM_OK);
     }
     word_from_u64(state->slot0, 7);
 }
@@ -372,6 +434,7 @@ static void fail_storage(host *state) { state->storage_rc = -7; }
 static void fail_code_null(host *state) { state->code_null = 1; }
 static void fail_code_wrong(host *state) { state->code_wrong = 1; }
 static void fail_block_hash(host *state) { state->block_hash_rc = -1; }
+static void fail_code_unknown(host *state) { state->code_unknown = 1; }
 
 static void negative(void) {
     nevm_engine *engine = (nevm_engine *)1;
@@ -393,6 +456,26 @@ static void negative(void) {
     memset(long_name, 'A', sizeof long_name);
     options.fork = long_name; /* not NUL-terminated within the 63 bytes allowed */
     EXPECT(nevm_create(&options, NULL, &engine), NEVM_ERROR_INVALID_ARGUMENT);
+    options = osaka();
+    options.code_cache_size = NEVM_MAX_CODE_CACHE_SIZE + 1ull;
+    EXPECT(nevm_create(&options, NULL, &engine), NEVM_ERROR_INVALID_ARGUMENT);
+    options = osaka();
+    options.flags = 0x80;
+    EXPECT(nevm_create(&options, NULL, &engine), NEVM_ERROR_INVALID_ARGUMENT);
+    options = osaka();
+    options.reserved[3] = 1;
+    EXPECT(nevm_create(&options, NULL, &engine), NEVM_ERROR_INVALID_ARGUMENT);
+
+    static const uint8_t empty_hash[32] = {0xc5, 0xd2, 0x46, 0x01, 0x86, 0xf7, 0x23, 0x3c, 0x92, 0x7e, 0x7d,
+                                           0xb2, 0xdc, 0xc7, 0x03, 0xc0, 0xe5, 0x00, 0xb6, 0x53, 0xca, 0x82,
+                                           0x27, 0x3b, 0x7b, 0xfa, 0xd8, 0x04, 0x5d, 0x85, 0xa4, 0x70};
+    uint8_t hash[32];
+    EXPECT(nevm_keccak256(NULL, 0, hash), NEVM_OK);
+    CHECK(memcmp(hash, empty_hash, 32) == 0, "keccak256 of empty input");
+    memset(hash, 0xff, sizeof hash);
+    EXPECT(nevm_keccak256(NULL, 3, hash), NEVM_ERROR_INVALID_ARGUMENT);
+    CHECK(memcmp(hash, word, 32) == 0, "keccak256 output after a NULL input");
+    EXPECT(nevm_keccak256(word, 32, NULL), NEVM_ERROR_INVALID_ARGUMENT);
 
     EXPECT(nevm_create(NULL, NULL, &engine), NEVM_OK);
     EXPECT(nevm_call(engine, NULL, &result), NEVM_ERROR_INVALID_ARGUMENT);
@@ -405,6 +488,14 @@ static void negative(void) {
     EXPECT(nevm_set_code(engine, LOOP, NULL, 0), NEVM_OK);
     EXPECT(nevm_set_storage(engine, LOOP, NULL, word), NEVM_ERROR_INVALID_ARGUMENT);
     EXPECT(nevm_get_account(engine, SENDER, NULL, NULL), NEVM_ERROR_INVALID_ARGUMENT);
+    nevm_account account;
+    int32_t exists = 5;
+    EXPECT(nevm_get_account(engine, SENDER, NULL, &exists), NEVM_ERROR_INVALID_ARGUMENT);
+    CHECK(exists == 0, "exists after a NULL account");
+    memset(&account, 0xff, sizeof account);
+    exists = 5;
+    EXPECT(nevm_get_account(engine, NULL, &account, &exists), NEVM_ERROR_INVALID_ARGUMENT);
+    CHECK(exists == 0 && account.nonce == 0 && account.balance[0] == 0, "account after a NULL address");
     EXPECT(nevm_get_storage(engine, SENDER, word, NULL), NEVM_ERROR_INVALID_ARGUMENT);
     EXPECT(nevm_result_get(NULL, NULL), NEVM_ERROR_INVALID_ARGUMENT);
 
@@ -440,17 +531,72 @@ static void negative(void) {
     expect_callback_failure("fail get_code NULL", &tx, 0, fail_code_null);
     expect_callback_failure("fail get_code hash", &tx, 0, fail_code_wrong);
     expect_callback_failure("fail block_hash", &hasher, 1, fail_block_hash);
+    expect_callback_failure("fail get_code unknown", &tx, 0, fail_code_unknown);
 }
 
-int main(void) {
+/* libnevm alone: nevm_create reports the native libraries of the fork's precompiles that it cannot load. */
+static void missing_libraries(void) {
+    nevm_options options = osaka();
+    nevm_engine *engine = (nevm_engine *)1;
+    nevm_status status = nevm_create(&options, NULL, &engine);
+    const char *error = nevm_last_error();
+    CHECK(status == NEVM_ERROR_NATIVE_LIBRARY && engine == NULL, "missing libraries: status %d", status);
+    CHECK(error != NULL && strstr(error, "[libraries: ") != NULL, "missing libraries: none named");
+    printf("missing libraries      status=%d (%s)\n", status, error ? error : "");
+
+    /* The library itself still works. */
+    uint8_t hash[32];
+    EXPECT(nevm_keccak256(NULL, 0, hash), NEVM_OK);
+}
+
+/* Without c-kzg, which nevm_create does not check, the point evaluation precompile reports it during the call; the
+ * transaction changes nothing, and the engine runs the next one as usual. */
+static void missing_kzg(void) {
+    nevm_options options = osaka();
+    nevm_engine *engine = NULL;
+    EXPECT(nevm_create(&options, NULL, &engine), NEVM_OK);
+    set_block(engine);
+    uint8_t balance[32];
+    word_from_u64(balance, 10 * ETHER);
+    EXPECT(nevm_set_account(engine, SENDER, balance, 0), NEVM_OK);
+
+    nevm_tx kzg = point_evaluation_tx();
+    nevm_result *result = (nevm_result *)1;
+    nevm_status status = nevm_transact(engine, &kzg, &result);
+    const char *error = nevm_last_error();
+    CHECK(status == NEVM_ERROR_NATIVE_LIBRARY && result == NULL, "missing c-kzg: status %d", status);
+    printf("missing c-kzg          status=%d (%s)\n", status, error ? error : "");
+
+    nevm_account account;
+    int32_t exists;
+    EXPECT(nevm_get_account(engine, SENDER, &account, &exists), NEVM_OK);
+    CHECK(exists == 1 && account.nonce == 0 && word_is_u64(account.balance, 10 * ETHER), "missing c-kzg: sender changed");
+    nevm_result_info info;
+    nevm_tx transfer = transfer_tx(0);
+    EXPECT(nevm_free(run(engine, "no c-kzg, then transfer", &transfer, 1, TRANSFER_GAS, &info)), NEVM_OK);
+    EXPECT(nevm_destroy(engine), NEVM_OK);
+}
+
+int main(int argc, char **argv) {
     if (nevm_abi_version() != NEVM_ABI_VERSION) {
         fprintf(stderr, "FAIL: libnevm ABI version %u, nevm.h %u\n", nevm_abi_version(), NEVM_ABI_VERSION);
         return 1;
     }
 
-    in_memory_engine();
-    callback_engine();
-    negative();
+    const char *mode = argc > 1 ? argv[1] : "all";
+    if (strcmp(mode, "all") == 0) {
+        in_memory_engine();
+        callback_engine();
+        transaction_validation();
+        negative();
+    } else if (strcmp(mode, "missing-libraries") == 0) {
+        missing_libraries();
+    } else if (strcmp(mode, "missing-kzg") == 0) {
+        missing_kzg();
+    } else {
+        fprintf(stderr, "usage: %s [all | missing-libraries | missing-kzg]\n", argv[0]);
+        return 2;
+    }
 
     printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

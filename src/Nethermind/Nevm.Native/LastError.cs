@@ -9,33 +9,58 @@ using System.Text;
 namespace Nevm.Native;
 
 /// <summary>The per-thread message that <c>nevm_last_error</c> returns.</summary>
+/// <remarks>
+/// The message lives in a pinned array held by a thread-static field, so its address is stable until the next
+/// message replaces it, and it is collected with the thread.
+/// </remarks>
 internal static unsafe class LastError
 {
+    [ThreadStatic] private static byte[]? _buffer;
     [ThreadStatic] private static byte* _message;
-    [ThreadStatic] private static bool _owned;
 
     public static byte* Message => _message;
 
-    /// <summary>Replaces the message of the calling thread; never throws, so it is safe in the catch-all of an export.</summary>
-    public static void Set(string message)
+    /// <summary>Describes <paramref name="exception"/> as the message of the calling thread; never throws, so it is safe in the catch-all of an export.</summary>
+    public static void Set(NevmStatus status, Exception exception)
     {
-        if (_owned)
-            NativeMemory.Free(_message);
-
         try
         {
+            string message = Describe(status, exception);
             int length = Encoding.UTF8.GetByteCount(message);
-            byte* buffer = (byte*)NativeMemory.Alloc((nuint)length + 1);
-            Encoding.UTF8.GetBytes(message, new Span<byte>(buffer, length));
+            byte[] buffer = GC.AllocateUninitializedArray<byte>(length + 1, pinned: true);
+            Encoding.UTF8.GetBytes(message, buffer);
             buffer[length] = 0;
-            _message = buffer;
-            _owned = true;
+            _buffer = buffer;
+            _message = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(buffer));
         }
         catch (OutOfMemoryException)
         {
-            // A u8 literal lives in the image's read-only data, so its address stays valid.
-            _message = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference("out of memory\0"u8));
-            _owned = false;
+            SetLiteral("out of memory\0"u8);
         }
+        catch (Exception)
+        {
+            // Only a faulty Message getter gets here; the status still tells what failed.
+            SetLiteral("the error message could not be built\0"u8);
+        }
+    }
+
+    private static string Describe(NevmStatus status, Exception exception)
+    {
+        if (exception is not NativeLibraryUnavailableException missing)
+            return status == NevmStatus.Internal ? $"{exception.GetType().Name}: {exception.Message}" : exception.Message;
+
+        string message = missing.Libraries.Count > 0
+            ? $"{missing.Message} [libraries: {string.Join(", ", missing.Libraries)}]"
+            : missing.Message;
+        return LibraryDirectory.Failure is { } failure
+            ? $"{message} libnevm could not find its own directory: {failure.GetType().Name}: {failure.Message}"
+            : message;
+    }
+
+    /// <remarks>A u8 literal lives in the image's read-only data, so its address stays valid.</remarks>
+    private static void SetLiteral(ReadOnlySpan<byte> message)
+    {
+        _buffer = null;
+        _message = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(message));
     }
 }

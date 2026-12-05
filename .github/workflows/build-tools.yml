@@ -147,6 +147,6 @@ jobs:
       - name: Publish Nevm.Native with NativeAOT
         run: dotnet publish src/Nethermind/Nevm.Native -c release -r ${{ matrix.rid }} -p:PublishAot=true
 
-      - name: Run the C smoke test
+      - name: Run the C smoke test and the library loading checks
         if: matrix.smoke
-        run: make -C tools/Nevm/bindings/c run RID=${{ matrix.rid }}
+        run: make -C tools/Nevm/bindings/c check RID=${{ matrix.rid }}

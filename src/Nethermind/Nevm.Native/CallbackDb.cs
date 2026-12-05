@@ -142,18 +142,22 @@ internal sealed unsafe class CallbackDb : IWorldStateScopeProvider, INativeState
             : throw NativeException.Callback($"get_storage returned {rc} for slot {index} of {address}.");
     }
 
-    private ReadOnlyMemory<byte> GetCode(in ValueHash256 codeHash)
+    /// <summary>The code with <paramref name="codeHash"/>, which an account in the state has, so the host must know it.</summary>
+    private byte[] GetCode(in ValueHash256 codeHash) =>
+        TryGetCode(codeHash) ?? throw NativeException.Callback($"get_code does not know the code with hash {codeHash}, which an account has.");
+
+    /// <returns>The code, or <c>null</c> when neither the overlay nor the host knows it.</returns>
+    private byte[]? TryGetCode(in ValueHash256 codeHash)
     {
         if (_code.TryGetValue(codeHash, out byte[]? code))
             return code;
         if (codeHash == ValueKeccak.OfAnEmptyString)
-            return Array.Empty<byte>();
+            return [];
 
         code = ReadCode(codeHash);
-        if (code is null)
-            return default;
+        if (code is not null)
+            _code[codeHash] = code;
 
-        _code[codeHash] = code;
         return code;
     }
 
@@ -222,7 +226,7 @@ internal sealed unsafe class CallbackDb : IWorldStateScopeProvider, INativeState
 
         public ReadOnlyMemory<byte> GetCode(in ValueHash256 codeHash) => db.GetCode(codeHash);
         public IWorldStateScopeProvider.ICodeSetter BeginCodeWrite() => new CodeSetter(db);
-        public bool ContainsCode(in ValueHash256 codeHash) => codeHash == ValueKeccak.OfAnEmptyString || !db.GetCode(codeHash).IsEmpty;
+        public bool ContainsCode(in ValueHash256 codeHash) => db.TryGetCode(codeHash) is not null;
     }
 
     private sealed class StorageTree(CallbackDb db, Address address) : IWorldStateScopeProvider.IStorageTree
