@@ -11,13 +11,12 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Xdc.Spec;
-using Nethermind.Int256;
 
 namespace Nethermind.Xdc;
 
@@ -75,33 +74,21 @@ internal class XdcBlockProcessor(
         }
     }
 
-    protected override BlockExecutionContext CreateBlockExecutionContext(BlockHeader header, IReleaseSpec spec)
+    protected override BlockExecutionContext CreateBlockExecutionContext(BlockHeader header, IReleaseSpec spec) =>
+        XdcBlockExecutionContextFactory.Create(header, spec);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// XDC enables EIP-4844 for its opcodes only: its headers have no blob gas fields, so the
+    /// <see cref="BlockHeader.BlobGasUsed"/> set by the base finalization is cleared again, and so is an
+    /// <see cref="BlockHeader.ExcessBlobGas"/> a simulated header carries. Execution reads neither: the
+    /// <see cref="BlockExecutionContext"/> keeps its own header for <c>BLOBBASEFEE</c>.
+    /// </remarks>
+    protected override TxReceipt[] FinalizeBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options, IReleaseSpec spec, TxReceipt[] receipts)
     {
-        // Match Go's big.Int.Bytes() behavior: zero produces empty bytes, not [0x00].
-        ValueHash256 prevRandao = ValueKeccak.Compute(
-            header.Number != 0 ? header.Number.ToBigEndianSpanWithoutLeadingZeros(out _) : default);
-
-        // XDC enables the BLOBBASEFEE opcode without blob transactions — ExcessBlobGas is never set. Check InstructionBlobBaseFee
-        if (spec.BlobBaseFeeEnabled)
-        {
-            BlockHeader clone = header.Clone();
-            clone.ExcessBlobGas = 0;
-            return BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(clone, spec, prevRandao, UInt256.Zero);
-        }
-
-        return BlockExecutionContext.WithPrevRandao(header, spec, prevRandao);
-    }
-
-    protected override Block PrepareBlockForProcessing(Block suggestedBlock)
-    {
-        XdcBlockHeader bh = suggestedBlock.Header as XdcBlockHeader;
-        XdcBlockHeader headerForProcessing = bh.CreateHeaderForProcessing();
-
-        if (!ShouldComputeStateRoot(bh))
-        {
-            headerForProcessing.StateRoot = bh.StateRoot;
-        }
-
-        return suggestedBlock.WithReplacedHeader(headerForProcessing);
+        TxReceipt[] finalized = base.FinalizeBlock(block, blockTracer, options, spec, receipts);
+        block.Header.BlobGasUsed = null;
+        block.Header.ExcessBlobGas = null;
+        return finalized;
     }
 }

@@ -507,7 +507,7 @@ public class ArkivChainTests
     [Test]
     [Platform(Include = "Linux")] // Unix file modes
     [SupportedOSPlatform("linux")]
-    public void A_restored_store_keeps_modes_no_broader_than_its_copys()
+    public void A_restored_store_keeps_modes_no_broader_than_the_checkpoint()
     {
         (ArkivChain chain, Block fork101) = ImportWithTwoCopies(new LevelLogger(), new SpaceProbe());
         using (chain)
