@@ -45,11 +45,12 @@ public sealed class InMemoryDb : IWorldStateScopeProvider
     }
 
     /// <summary>Sets the code of <paramref name="address"/>, creating the account if it does not exist.</summary>
+    /// <remarks>Keeps a copy of <paramref name="code"/>, so changing the array afterwards changes neither the code nor its hash.</remarks>
     /// <returns>This instance, for chaining.</returns>
     public InMemoryDb WithCode(Address address, byte[] code)
     {
         ValueHash256 codeHash = ValueKeccak.Compute(code);
-        _code[codeHash] = code;
+        _code[codeHash] = code.AsSpan().ToArray();
         SetAccount(address, GetOrCreate(address).WithChangedCodeHash(new Hash256(codeHash)));
         return this;
     }

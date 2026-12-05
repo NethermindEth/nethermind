@@ -484,6 +484,24 @@ public class NevmEngineTests
         }
     }
 
+    [Test]
+    public void Code_runs_as_given_to_WithCode_though_the_caller_changes_its_array()
+    {
+        // PUSH1 0x2a; PUSH0; MSTORE; PUSH1 32; PUSH0; RETURN
+        byte[] code = Hex("602a5f5260205ff3");
+        byte[] original = (byte[])code.Clone();
+        InMemoryDb db = DbWith(code);
+        code[1] = 0x07;
+
+        ExecutionResult result = Engine(db).Call(CallTo(Contract).Build());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Output[^1], Is.EqualTo(0x2a));
+            Assert.That(db.GetCode(Contract).ToArray(), Is.EqualTo(original));
+        }
+    }
+
     private sealed class ReversePrecompile : IPrecompile
     {
         public ulong BaseGasCost(IReleaseSpec releaseSpec) => 10;
