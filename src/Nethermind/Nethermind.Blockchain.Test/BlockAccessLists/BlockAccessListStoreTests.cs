@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Test.Blocks;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
@@ -78,7 +79,7 @@ public class BlockAccessListStoreTests
     [TestCase(1, 50, 1)]
     public async Task AppendRlps_appends_in_order_up_to_the_byte_limit(int pendingIndex, long byteLimit, int expectedAppended)
     {
-        TestMemDb db = new();
+        BatchReadMemDb db = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
         BlockAccessListStore store = new(db, null, writer);
         ulong[] numbers = [1, 2, 3, 4];
@@ -108,6 +109,7 @@ public class BlockAccessListStoreTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(appended, Is.EqualTo(expectedAppended));
+            Assert.That(db.BatchReads, Is.EqualTo(1), "only the stored run before the budget was exceeded");
             Assert.That(lists.Count, Is.EqualTo(expectedAppended * 100), "only the appended lists are copied");
             for (int i = 0; i < expectedAppended; i++)
             {

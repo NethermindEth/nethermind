@@ -493,6 +493,26 @@ public class SnapServerTests
         Assert.That(_balDb.Reads, Is.EqualTo(4), "One read of each hash in each of the two chunks");
     }
 
+    [Test]
+    public void Unbounded_append_fills_every_range_when_the_store_returns_partial_batches()
+    {
+        GivenBlock(TestItem.KeccakA, 1, [0xc1, 0x01]);
+        GivenBlock(TestItem.KeccakC, 3, [0xc0]);
+        IBlockAccessListStore store = new AppendTrackingStore(_balStore, oneListPerAppend: true);
+        using ArrayPoolList<byte> destination = new(4);
+        destination.Add(0xff);
+        Range?[] ranges = [0..0, 0..0, 0..0];
+
+        store.AppendRlps([1, 2, 3], [TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256, TestItem.KeccakC.ValueHash256],
+            destination, ranges);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(destination.ToArray(), Is.EqualTo(new byte[] { 0xff, 0xc1, 0x01, 0xc0 }));
+            Assert.That(ranges, Is.EqualTo(new Range?[] { 1..3, null, 3..4 }));
+        }
+    }
+
     /// <summary>Records the bytes that each <see cref="AppendRlps"/> call appends, and can append one list in each call.</summary>
     private sealed class AppendTrackingStore(IBlockAccessListStore inner, bool oneListPerAppend = false) : IBlockAccessListStore
     {

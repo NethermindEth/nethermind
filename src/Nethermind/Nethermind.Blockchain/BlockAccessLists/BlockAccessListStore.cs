@@ -109,11 +109,15 @@ public class BlockAccessListStore : IBlockAccessListStore
     }
 
     /// <inheritdoc/>
+    public void AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges) =>
+        AppendRlps(blockNumbers, blockHashes, destination, ranges, long.MaxValue);
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Appends the lists in the order of <paramref name="blockHashes"/>. Each run of stored lists between pending lists
     /// is read in one batch.
     /// </remarks>
-    public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit = long.MaxValue)
+    public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit)
     {
         AppendingDecoder decoder = new(destination, destination.Count, Math.Max(byteLimit, 0));
         using ArrayPoolSpan<byte> keys = new(blockHashes.Length * KeyLength);
@@ -133,6 +137,7 @@ public class BlockAccessListStore : IBlockAccessListStore
             if (ranges[i] is { } range && range.Equals(AppendingDecoder.Skipped)) return i;
 
             runStart = i + 1;
+            if (decoder.LimitExceeded) return runStart;
         }
 
         return AppendStored(keys, runStart, blockHashes.Length - runStart, ranges, decoder);
@@ -164,10 +169,12 @@ public class BlockAccessListStore : IBlockAccessListStore
         /// <summary>Marks a list that is not appended. An appended list never gets a range from the end.</summary>
         public static readonly Range Skipped = ^0..^0;
 
+        public bool LimitExceeded => destination.Count - first > byteLimit;
+
         public Range? Decode(ReadOnlySpan<byte> buffer)
         {
             if (buffer.IsEmpty) return null;
-            if (destination.Count - first > byteLimit) return Skipped;
+            if (LimitExceeded) return Skipped;
 
             int start = destination.Count;
             destination.AddRange(buffer);

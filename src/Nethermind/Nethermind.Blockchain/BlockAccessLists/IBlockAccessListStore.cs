@@ -51,6 +51,14 @@ public interface IBlockAccessListStore
     void Insert(ulong blockNumber, Hash256 blockHash, ReadOnlyBlockAccessList bal);
     MemoryManager<byte>? GetRlp(ulong blockNumber, Hash256 blockHash);
 
+    /// <summary>Appends all requested lists and fills every range, including missing entries.</summary>
+    void AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges)
+    {
+        int read = 0;
+        while (read < blockHashes.Length)
+            read += AppendRlps(blockNumbers[read..], blockHashes[read..], destination, ranges[read..], long.MaxValue);
+    }
+
     /// <summary>Appends the stored RLP of several blocks' access lists to <paramref name="destination"/>.</summary>
     /// <param name="blockNumbers">The numbers of the blocks.</param>
     /// <param name="blockHashes">The hashes of the blocks, in the order of <paramref name="blockNumbers"/>.</param>
@@ -58,7 +66,7 @@ public interface IBlockAccessListStore
     /// <param name="ranges">Receives where each block's list lies in <paramref name="destination"/>, or null when none is stored.</param>
     /// <param name="byteLimit">The bytes to append. The list that passes the limit is appended, the lists after it can be skipped.</param>
     /// <returns>The number of blocks, from the first, whose <paramref name="ranges"/> are set. It is at least one when a block is given.</returns>
-    int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit = long.MaxValue)
+    int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit)
     {
         int first = destination.Count;
         for (int i = 0; i < blockHashes.Length; i++)
