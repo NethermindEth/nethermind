@@ -10,7 +10,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
-using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -72,7 +71,7 @@ internal sealed class RollupXObservationCall(
             throw new EezSettlementException("Observation replay requires a transaction boundary with empty transient storage.");
         try
         {
-            IVirtualMachine machine = new ObservationMachine(virtualMachine, mode != ObservationMode.Lookup, dispatch);
+            IVirtualMachine machine = new ProxyDispatchMachine(virtualMachine, mode != ObservationMode.Lookup, dispatch);
             UInt256 balance = worldState.GetBalance(caller);
             if (balance < value)
                 worldState.AddToBalanceAndCreateIfNotExists(caller, value - balance, blockContext.Spec, out _);
@@ -141,13 +140,7 @@ internal sealed class RollupXObservationCall(
     {
         public override bool IsTracingActions => true;
         public override bool IsTracingInstructions => dispatch is not null;
-        public UInt256 InstructionMask => DispatchMask;
-
-        private static readonly UInt256 DispatchMask =
-            (UInt256.One << (int)Instruction.CALL) | (UInt256.One << (int)Instruction.STATICCALL) |
-            (UInt256.One << (int)Instruction.DELEGATECALL) | (UInt256.One << (int)Instruction.CALLCODE) |
-            (UInt256.One << (int)Instruction.EXTCODESIZE) | (UInt256.One << (int)Instruction.EXTCODECOPY) |
-            (UInt256.One << (int)Instruction.EXTCODEHASH) | (UInt256.One << (int)Instruction.SETCODEFROM);
+        public UInt256 InstructionMask => ProxyDispatch.InstructionMask;
 
         public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
             dispatch!.StartOperation(opcode);
@@ -163,31 +156,6 @@ internal sealed class RollupXObservationCall(
         private void Report(Address from, Address? to, UInt256 value, ReadOnlyMemory<byte> input, ExecutionType type, bool rejected) =>
             dispatch?.Report(from, to, value, input, type, rejected);
 
-    }
-
-    private sealed class ObservationMachine(IVirtualMachine inner, bool forceStatic, ProxyDispatch? dispatch) : IVirtualMachine
-    {
-        public ref readonly BlockExecutionContext BlockExecutionContext => ref inner.BlockExecutionContext;
-        public ref readonly TxExecutionContext TxExecutionContext => ref inner.TxExecutionContext;
-
-        public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(in context);
-        public void SetTxExecutionContext(in TxExecutionContext context) => inner.SetTxExecutionContext(in context);
-
-        public TransactionSubstate ExecuteTransaction<TTracingInst>(VmState<EthereumGasPolicy> state,
-            IWorldState stateProvider, ITxTracer tracer) where TTracingInst : struct, IFlag
-        {
-            dispatch?.Begin(in state.AccessTracker);
-            try
-            {
-                if (!forceStatic) return inner.ExecuteTransaction<TTracingInst>(state, stateProvider, tracer);
-                using VmState<EthereumGasPolicy> staticState = VmState<EthereumGasPolicy>.RentTopLevel(
-                    state.Gas, state.ExecutionType, state.Env, in state.AccessTracker, in state.Snapshot, isStatic: true);
-                TransactionSubstate result = inner.ExecuteTransaction<TTracingInst>(staticState, stateProvider, tracer);
-                state.Gas = staticState.Gas;
-                return result;
-            }
-            finally { dispatch?.End(); }
-        }
     }
 
     private ObservationOutcome ExecuteDelivery(RollupXObservationClaim claim, Address proxy, Address manager,

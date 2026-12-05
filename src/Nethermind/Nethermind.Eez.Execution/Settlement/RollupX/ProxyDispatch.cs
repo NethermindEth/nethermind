@@ -9,8 +9,10 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
@@ -48,6 +50,13 @@ internal sealed class ProxyDispatch(ICodeInfoRepository inner, IWorldState state
     private StackAccessTracker _access;
     private bool _hasAccess;
     private StorageCell? _rootRead;
+
+    /// <summary>The opcodes a tracer must report through <see cref="StartOperation"/>.</summary>
+    internal static readonly UInt256 InstructionMask =
+        (UInt256.One << (int)Instruction.CALL) | (UInt256.One << (int)Instruction.STATICCALL) |
+        (UInt256.One << (int)Instruction.DELEGATECALL) | (UInt256.One << (int)Instruction.CALLCODE) |
+        (UInt256.One << (int)Instruction.EXTCODESIZE) | (UInt256.One << (int)Instruction.EXTCODECOPY) |
+        (UInt256.One << (int)Instruction.EXTCODEHASH) | (UInt256.One << (int)Instruction.SETCODEFROM);
 
     public bool IsCodeOverridable => true;
 
@@ -139,5 +148,31 @@ internal sealed class ProxyDispatch(ICodeInfoRepository inner, IWorldState state
             if (!outcome.Success) handler.Refuse();
             return Core.Result<byte[]>.Success(outcome.Output);
         }
+    }
+}
+
+/// <summary>Runs a top-level frame with the <see cref="ProxyDispatch"/> bound to its access tracker, optionally as a static call.</summary>
+internal sealed class ProxyDispatchMachine(IVirtualMachine inner, bool forceStatic, ProxyDispatch? dispatch) : IVirtualMachine
+{
+    public ref readonly BlockExecutionContext BlockExecutionContext => ref inner.BlockExecutionContext;
+    public ref readonly TxExecutionContext TxExecutionContext => ref inner.TxExecutionContext;
+
+    public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(in context);
+    public void SetTxExecutionContext(in TxExecutionContext context) => inner.SetTxExecutionContext(in context);
+
+    public TransactionSubstate ExecuteTransaction<TTracingInst>(VmState<EthereumGasPolicy> state,
+        IWorldState stateProvider, ITxTracer tracer) where TTracingInst : struct, IFlag
+    {
+        dispatch?.Begin(in state.AccessTracker);
+        try
+        {
+            if (!forceStatic) return inner.ExecuteTransaction<TTracingInst>(state, stateProvider, tracer);
+            using VmState<EthereumGasPolicy> staticState = VmState<EthereumGasPolicy>.RentTopLevel(
+                state.Gas, state.ExecutionType, state.Env, in state.AccessTracker, in state.Snapshot, isStatic: true);
+            TransactionSubstate result = inner.ExecuteTransaction<TTracingInst>(staticState, stateProvider, tracer);
+            state.Gas = staticState.Gas;
+            return result;
+        }
+        finally { dispatch?.End(); }
     }
 }
