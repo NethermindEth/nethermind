@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
@@ -344,6 +345,21 @@ namespace Nethermind.Evm.Test.CodeAnalysis
 
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_code")]
         private static extern ref object CodeField(CodeInfo codeInfo);
+
+        [TestCase("", ExpectedResult = true, TestName = "Empty code")]
+        [TestCase("6001600201", ExpectedResult = true, TestName = "No call or create")]
+        [TestCase("6000f1", ExpectedResult = false, TestName = "CALL")]
+        [TestCase("f2", ExpectedResult = false, TestName = "CALLCODE")]
+        [TestCase("f4", ExpectedResult = false, TestName = "DELEGATECALL")]
+        [TestCase("fa", ExpectedResult = false, TestName = "STATICCALL")]
+        [TestCase("f0", ExpectedResult = false, TestName = "CREATE")]
+        [TestCase("f5", ExpectedResult = false, TestName = "CREATE2")]
+        [TestCase("60f1", ExpectedResult = true, TestName = "CALL in PUSH1 data")]
+        [TestCase("7f00000000000000000000000000000000000000000000000000000000000000f1", ExpectedResult = true, TestName = "CALL in the last byte of PUSH32 data")]
+        [TestCase("7f00000000000000000000000000000000000000000000000000000000000000f100f0", ExpectedResult = false, TestName = "CREATE after PUSH32 data")]
+        [TestCase("62f1f0", ExpectedResult = true, TestName = "CALL and CREATE in truncated PUSH3 data")]
+        public bool Is_leaf_when_no_call_or_create_is_outside_push_data(string code) =>
+            new CodeInfo(Bytes.FromHexString(code)).IsLeaf;
 
         [TestCase(-1, false)]
         [TestCase(0, true)]

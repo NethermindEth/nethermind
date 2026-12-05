@@ -178,7 +178,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
     /// <inheritdoc/>
     /// <remarks>The guest nests staged frames in its dispatch chain instead (<see cref="TryRunStagedFrameNested"/>).</remarks>
-    private partial bool ShouldRunStagedFrameInCaller() => false;
+    private partial EvmExceptionType RunStagedFrameInCaller(ref EvmStack stack) => EvmExceptionType.Suspend;
 
     /// <summary>
     /// Inline handling of a CALL whose target is a precompile. Precompiles run

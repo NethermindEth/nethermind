@@ -2082,16 +2082,17 @@ public partial class VirtualMachine<TGasPolicy>(
 
         // May not be zero when resuming after a call.
         nint programCounter = VmState.ProgramCounter;
-        EvmExceptionType exceptionType =
-            RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
-
-        while (!TTracingInst.IsActive && exceptionType == EvmExceptionType.Suspend && ShouldRunStagedFrameInCaller())
+        EvmExceptionType exceptionType;
+        // One RunFrameCode call site, so its inlined dispatch entry is in this frame only once.
+        while (true)
         {
-            exceptionType = RunStagedFrameNested(ref stack);
-            if (exceptionType != EvmExceptionType.None)
+            exceptionType = RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+            if (TTracingInst.IsActive || exceptionType != EvmExceptionType.Suspend)
                 break;
 
-            exceptionType = RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+            exceptionType = RunStagedFrameInCaller(ref stack);
+            if (exceptionType != EvmExceptionType.None)
+                break;
         }
 
         if (TTracingInst.IsActive
@@ -2161,9 +2162,13 @@ public partial class VirtualMachine<TGasPolicy>(
         return GetFailureReturn(TGasPolicy.GetRemainingGas(in gas), exceptionType);
     }
 
-    /// <summary>Whether <see cref="RunByteCode{TTracingInst, TCancelable}"/> runs the child frame just staged in its caller, through <see cref="RunStagedFrameNested"/>.</summary>
-    /// <remarks>Read only in untraced runs.</remarks>
-    private partial bool ShouldRunStagedFrameInCaller();
+    /// <summary>
+    /// Runs the child frame just staged in <see cref="RunByteCode{TTracingInst, TCancelable}"/>'s caller through
+    /// <see cref="RunStagedFrameNested"/> when the build allows it.
+    /// </summary>
+    /// <returns><c>Suspend</c> if the child stays staged for the frame loop; otherwise what <see cref="RunStagedFrameNested"/> returned.</returns>
+    /// <remarks>Called only in untraced runs.</remarks>
+    private partial EvmExceptionType RunStagedFrameInCaller(ref EvmStack stack);
 
     /// <summary>
     /// Runs the frame a CALL or CREATE staged to completion, then resumes the caller as
