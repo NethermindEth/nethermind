@@ -40,7 +40,6 @@ public class BatchDerivationTests
     {
         (Block[] recorded, DerivedBlock[] derived, EezSettlementContext context) = RecordedWindow();
         PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(StatelessFixtures.ReadPostBatch(Window));
-
         Assert.That(derived, Has.Length.EqualTo(recorded.Length), "the DA spans the recorded window");
         BlockHeader parent = WindowParent();
         for (int i = 0; i < recorded.Length; i++)
@@ -72,15 +71,12 @@ public class BatchDerivationTests
         (Block[] recorded, DerivedBlock[] derived, EezSettlementContext context) = RecordedWindow();
         EezStatelessExecutor executor = new(Spec.Value, EezChainRules.Rollup0, LimboLogs.Instance);
         DerivedBlockBuilder builder = new(Spec.Value, new Rollup0HeaderRules(Spec.Value, context));
-
         BlockHeader parent = WindowParent();
         for (int i = 0; i < recorded.Length; i++)
         {
             using Witness witness = StatelessFixtures.ReadWitness(Window, $"witness-{recorded[i].Number}.json");
             StatelessBlockProcessingEnv env = executor.CreateEnvironment(witness);
-
             (Block built, _) = builder.Build(parent, derived[i], env.BlockProcessor, env.WorldState);
-
             Assert.That(built.Hash, Is.EqualTo(recorded[i].Hash), $"block {recorded[i].Number} builds to the recorded hash");
             parent = recorded[i].Header;
         }
@@ -94,10 +90,8 @@ public class BatchDerivationTests
         StatelessBlockProcessingEnv env = new EezStatelessExecutor(Spec.Value, EezChainRules.Rollup0, LimboLogs.Instance).CreateEnvironment(witness);
         byte[] user = derived[^1].Transactions.First(static t => t[0] != (byte)EezConstants.SystemTxType);
         DerivedBlock replayed = derived[^1] with { Transactions = [.. derived[^1].Transactions, user] };
-
         EezSettlementException error = Assert.Throws<EezSettlementException>(() =>
             new DerivedBlockBuilder(Spec.Value, new Rollup0HeaderRules(Spec.Value, context)).Build(recorded[^2].Header, replayed, env.BlockProcessor, env.WorldState))!;
-
         Assert.That(error.Message, Does.Contain("does not execute"), "a replayed user transaction fails the block instead of being left out");
     }
 
@@ -105,62 +99,42 @@ public class BatchDerivationTests
     public void Derive_WholeBatchSettled_RebuildsTheSyncBlock()
     {
         DerivedBlock[] derived = Derive(new ProducingSlice(0, 2), _fixture.Payload());
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(derived[0].Transactions, Is.EqualTo(new[] { _fixture.PrecedingTransaction }), "a block before the Sync block keeps its published transactions");
-            Assert.That(derived[1].Transactions, Is.EqualTo(_fixture.SyncTransactions), "the Sync block is [load, user, delivery]");
-            Assert.That(derived[1].ExtraData, Is.EqualTo(new byte[] { 9 }), "the Sync block keeps its published extra data");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(derived[0].Transactions, Is.EqualTo(new[] { _fixture.PrecedingTransaction }), "a block before the Sync block keeps its published transactions");
+        Assert.That(derived[1].Transactions, Is.EqualTo(_fixture.SyncTransactions), "the Sync block is [load, user, delivery]");
+        Assert.That(derived[1].ExtraData, Is.EqualTo(new byte[] { 9 }), "the Sync block keeps its published extra data");
     }
 
     /// <summary>
     /// A competing batch in the same L1 block already applied the outbound effect:
     /// 1. its load and user transaction are not rebuilt, the user transaction is dropped;
     /// 2. the delivery takes the nonce after the skipped load.
+    /// When L1 applied only the outbound effect, the inbound effect gets no delivery.
     /// </summary>
-    [Test]
-    public void Derive_OutboundEffectAlreadyApplied_RebuildsOnlyTheDelivery()
-    {
-        DerivedBlock[] derived = Derive(new ProducingSlice(1, 1), _fixture.Payload());
-
-        Assert.That(derived[1].Transactions, Is.EqualTo(new[] { _fixture.SyncTransactions[2] }), "only the delivery remains, at the nonce after the skipped load");
-    }
-
-    [Test]
-    public void Derive_OnlyTheOutboundEffectSettled_DropsTheDelivery()
-    {
-        DerivedBlock[] derived = Derive(new ProducingSlice(0, 1), _fixture.Payload());
-
-        Assert.That(derived[1].Transactions, Is.EqualTo(_fixture.SyncTransactions[..2]), "the inbound effect L1 did not apply gets no delivery");
-    }
+    [TestCase(1, 1, 2, 3, TestName = "Derive_OutboundEffectAlreadyApplied_RebuildsOnlyTheDelivery")]
+    [TestCase(0, 1, 0, 2, TestName = "Derive_OnlyTheOutboundEffectSettled_DropsTheDelivery")]
+    public void Derive_PartlyAppliedEffects_RebuildsOnlyTheAppliedOnes(int skip, int take, int from, int to) =>
+        Assert.That(Derive(new ProducingSlice(skip, take), _fixture.Payload())[1].Transactions, Is.EqualTo(_fixture.SyncTransactions[from..to]),
+            "only the effects L1 applied in this batch are rebuilt, at consecutive nonces");
 
     [Test]
     public void Derive_TrailingUserTransaction_FollowsTheEffects()
     {
         byte[] trailing = _fixture.PrecedingTransaction;
-
         DerivedBlock[] derived = Derive(new ProducingSlice(0, 2), _fixture.Payload(settlingPublished: [_fixture.UserTransaction, trailing]));
-
         Assert.That(derived[1].Transactions, Is.EqualTo(_fixture.SyncTransactions.Append(trailing).ToArray()),
             "a published transaction that pairs with no effect runs after the deliveries");
     }
 
-    [Test]
-    public void Derive_FewerUserTransactionsThanOutboundEffects_Throws()
+    [TestCase(false, TestName = "Derive_FewerUserTransactionsThanOutboundEffects_Throws")]
+    [TestCase(true, TestName = "Derive_PayloadOfAnotherRollup_Throws")]
+    public void Derive_PayloadThatCannotBeRebuilt_Throws(bool otherRollup)
     {
-        EezSettlementException error = Assert.Throws<EezSettlementException>(() => Derive(new ProducingSlice(0, 2), _fixture.Payload(settlingPublished: [])))!;
-
-        Assert.That(error.Failure, Is.EqualTo(EezSettlementFailure.InvalidDaPayload), "the DA cannot pair every outbound effect with its user transaction");
-    }
-
-    [Test]
-    public void Derive_PayloadOfAnotherRollup_Throws()
-    {
-        DaPayload payload = DaPayloadCodec.Decode(_fixture.Payload());
-
-        Assert.Throws<EezSettlementException>(() =>
-            BatchDerivation.Derive(payload, new ProducingSlice(0, 2), SyncSettlementFixture.StartingNonce, SyncSettlementFixture.ChainId, SyncSettlementFixture.RollupId + 1));
+        EezSettlementException error = Assert.Throws<EezSettlementException>(() => _ = otherRollup
+            ? BatchDerivation.Derive(DaPayloadCodec.Decode(_fixture.Payload()), new ProducingSlice(0, 2), SyncSettlementFixture.StartingNonce,
+                SyncSettlementFixture.ChainId, SyncSettlementFixture.RollupId + 1)
+            : Derive(new ProducingSlice(0, 2), _fixture.Payload(settlingPublished: [])))!;
+        if (!otherRollup) Assert.That(error.Failure, Is.EqualTo(EezSettlementFailure.InvalidDaPayload), "the DA cannot pair every outbound effect with its user transaction");
     }
 
     [TestCase(0, 1, 0, 0, TestName = "AnchorOnly")]
@@ -198,18 +172,7 @@ public class BatchDerivationTests
 
     private static object Inputs(BlockHeader header) => new
     {
-        header.ParentHash,
-        header.Number,
-        header.Beneficiary,
-        ExtraData = Convert.ToHexString(header.ExtraData),
-        header.Timestamp,
-        header.GasLimit,
-        header.MixHash,
-        header.Nonce,
-        header.Difficulty,
-        header.UnclesHash,
-        header.ParentBeaconBlockRoot,
-        header.BaseFeePerGas,
-        header.ExcessBlobGas,
+        header.ParentHash, header.Number, header.Beneficiary, ExtraData = Convert.ToHexString(header.ExtraData), header.Timestamp, header.GasLimit,
+        header.MixHash, header.Nonce, header.Difficulty, header.UnclesHash, header.ParentBeaconBlockRoot, header.BaseFeePerGas, header.ExcessBlobGas,
     };
 }

@@ -11,6 +11,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Nethermind.Consensus.Stateless;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -36,7 +37,6 @@ public class AttesterTests
 {
     private const string EffectWindow = "captured-devnet-window-468";
 
-
     internal static RecordedWindow LiveWindow(string fixture)
     {
         RecordedWindow window = Window(fixture);
@@ -53,8 +53,7 @@ public class AttesterTests
     [TestCase(EezSettlementFailure.Rejected, StatusCode.FailedPrecondition, "settlement validation rejected")]
     public void ToStatus_SettlementFailure_IsTheReferenceStatus(EezSettlementFailure failure, StatusCode code, string message)
     {
-        RpcException e = AttestationPipeline.ToStatus(new EezSettlementException(failure, "detail"), [], Nethermind.Core.Test.Builders.Build.A.Block.TestObject);
-
+        RpcException e = AttestationPipeline.ToStatus(new EezSettlementException(failure, "detail"), [], Build.A.Block.TestObject);
         Assert.That((e.StatusCode, e.Status.Detail, e.Trailers.Count), Is.EqualTo((code, message, 0)), "the detailed reason is logged, never sent");
     }
 
@@ -63,10 +62,8 @@ public class AttesterTests
     {
         byte[] calldata = StatelessFixtures.ReadPostBatch(EffectWindow);
         SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(calldata);
-
         RpcException e = AttestationPipeline.ToStatus(new EezSettlementException("reverted") { PoisonedEntryIndex = 2 }, calldata,
-            Nethermind.Core.Test.Builders.Build.A.Block.TestObject);
-
+            Build.A.Block.TestObject);
         ProveFailure details = ProveFailure.Parser.ParseFrom(e.Trailers.GetValueBytes("grpc-status-details-bin"));
         Assert.That((details.Inbound.EntryIndex, details.Inbound.EntryHash.ToByteArray()), Is.EqualTo(((uint)2, EezCalldata.EntryHash(batch.Entries[2]).ToByteArray())),
             "raw ProveFailure bytes, the entry hashed as abi.encode(entry)");
@@ -75,11 +72,9 @@ public class AttesterTests
     [Test]
     public void ToStatus_UnloadableOutboundCall_CarriesTheUserTransactionToEvict()
     {
-        Transaction user = Nethermind.Core.Test.Builders.Build.A.Transaction.SignedAndResolved(Nethermind.Core.Test.Builders.TestItem.PrivateKeyA).TestObject;
-        Block settling = Nethermind.Core.Test.Builders.Build.A.Block.WithTransactions(user).TestObject;
-
+        Transaction user = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Block settling = Build.A.Block.WithTransactions(user).TestObject;
         RpcException e = AttestationPipeline.ToStatus(new EezSettlementException("missing event") { PoisonedTransactionIndex = 0 }, [], settling);
-
         ProveFailure details = ProveFailure.Parser.ParseFrom(e.Trailers.GetValueBytes("grpc-status-details-bin"));
         Assert.That((details.Outbound.TransactionIndex, details.Outbound.TransactionHash.ToByteArray()), Is.EqualTo(((uint)0, user.Hash!.BytesToArray())));
     }
@@ -94,14 +89,10 @@ public class AttesterTests
         try
         {
             Address imported = AttestationKeyStore.Import(directory, password, "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d\n", LimboLogs.Instance);
-
             Assert.That(AttestationKeyStore.Unlock(directory, password, imported, LimboLogs.Instance).Address, Is.EqualTo(AttesterServer.AttesterKey.Address));
             Assert.Throws<InvalidOperationException>(() => AttestationKeyStore.Unlock(directory, password, Address.Zero, LimboLogs.Instance));
         }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
+        finally { Directory.Delete(directory, true); }
     }
 
     [Test]
@@ -109,33 +100,21 @@ public class AttesterTests
     {
         string path = Path.Combine(Path.GetTempPath(), $"eez-collector-{Guid.NewGuid():N}.json");
         JsonNode config = JsonNode.Parse(File.ReadAllText(StatelessFixtures.PathOf(EffectWindow, "chain-config.json")))!;
-        config["feeCollector"] = Nethermind.Core.Test.Builders.TestItem.AddressD.ToString();
+        config["feeCollector"] = TestItem.AddressD.ToString();
         JsonNode document = new JsonObject
         {
-            ["config"] = config,
-            ["alloc"] = new JsonObject(),
-            ["gasLimit"] = "0x1c9c380",
-            ["difficulty"] = "0x0",
-            ["nonce"] = "0x0",
-            ["timestamp"] = "0x0",
-            ["extraData"] = "0x",
-            ["coinbase"] = Address.Zero.ToString(),
-            ["mixHash"] = Keccak.Zero.ToString(),
+            ["config"] = config, ["alloc"] = new JsonObject(), ["gasLimit"] = "0x1c9c380", ["difficulty"] = "0x0", ["nonce"] = "0x0",
+            ["timestamp"] = "0x0", ["extraData"] = "0x", ["coinbase"] = Address.Zero.ToString(), ["mixHash"] = Keccak.Zero.ToString(),
         };
         File.WriteAllText(path, document.ToJsonString());
         try
         {
             ISpecProvider provider = ChainConfigLoader.LoadProfile(path).Specs;
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(provider.GenesisSpec.FeeCollector, Is.EqualTo(Nethermind.Core.Test.Builders.TestItem.AddressD));
-                Assert.That(provider.GetSpec(new ForkActivation(1, 1)).FeeCollector, Is.EqualTo(Nethermind.Core.Test.Builders.TestItem.AddressD));
-            }
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(provider.GenesisSpec.FeeCollector, Is.EqualTo(TestItem.AddressD));
+            Assert.That(provider.GetSpec(new ForkActivation(1, 1)).FeeCollector, Is.EqualTo(TestItem.AddressD));
         }
-        finally
-        {
-            File.Delete(path);
-        }
+        finally { File.Delete(path); }
     }
 
     [Test]
@@ -174,23 +153,14 @@ public class AttesterTests
     }
 
     [TestCaseSource(nameof(InvalidSettings))]
-    public void Parse_InvalidSetting_Throws(string[] args, string error)
-    {
-        System.CommandLine.RootCommand root = [];
-        AttesterCommandLine.AddTo(root);
-
-        Assert.That(Assert.Throws<FormatException>(() => AttesterCommandLine.Parse(root.Parse([.. ValidArgs().Where(valid => !args.Any(arg => arg.Split('=')[0] == valid.Split('=')[0])), .. args])))!.Message,
+    public void Parse_InvalidSetting_Throws(string[] args, string error) =>
+        Assert.That(Assert.Throws<FormatException>(() => Parse([.. ValidArgs().Where(valid => !args.Any(arg => arg.Split('=')[0] == valid.Split('=')[0])), .. args]))!.Message,
             Does.Contain(error));
-    }
 
     [Test]
     public void Parse_ValidSettings_ReadsEverySetting()
     {
-        System.CommandLine.RootCommand root = [];
-        AttesterCommandLine.AddTo(root);
-
-        AttesterOptions options = AttesterCommandLine.Parse(root.Parse(ValidArgs()));
-
+        AttesterOptions options = Parse(ValidArgs());
         Assert.That((options.ListenAddress, options.RollupId, options.BlockTimeSeconds, options.GasLimit, options.Limits),
             Is.EqualTo((IPEndPoint.Parse("0.0.0.0:50061"), 1UL, 2UL, 30_000_000UL, WindowLimits.Default)));
     }
@@ -198,13 +168,11 @@ public class AttesterTests
     [Test]
     public void Parse_UpstreamProverFlags_ReachTheOptions([Values] bool present)
     {
-        System.CommandLine.RootCommand root = [];
-        AttesterCommandLine.AddTo(root);
         string[] args = present
             ? [.. ValidArgs(), "--tls-dir=/etc/eez/tls", "--l1-chain-config=chiado", "--registry-address=" + TestItem.AddressA,
                 "--manager-address=" + TestItem.AddressB]
             : ValidArgs();
-        AttesterOptions options = AttesterCommandLine.Parse(root.Parse(args));
+        AttesterOptions options = Parse(args);
         Assert.That((options.TlsDirectory, options.L1ChainConfigPath, options.Registry, options.Manager), Is.EqualTo(present
             ? ("/etc/eez/tls", "chiado", TestItem.AddressA, TestItem.AddressB)
             : ((string?)null, (string?)null, (Address?)null, (Address?)null)));
@@ -213,23 +181,15 @@ public class AttesterTests
     [TestCase(null, false)]
     [TestCase("true", true)]
     [TestCase("false", false)]
-    public void Parse_ConsensusSystemCalls_RequiresExplicitSelection(string? selection, bool expected)
-    {
-        System.CommandLine.RootCommand root = [];
-        AttesterCommandLine.AddTo(root);
-        string[] args = selection is null ? ValidArgs() : [.. ValidArgs(), "--skip-consensus-layer-calls=" + selection];
-        Assert.That(AttesterCommandLine.Parse(root.Parse(args)).SkipConsensusLayerCalls, Is.EqualTo(expected));
-    }
+    public void Parse_ConsensusSystemCalls_RequiresExplicitSelection(string? selection, bool expected) =>
+        Assert.That(Parse(selection is null ? ValidArgs() : [.. ValidArgs(), "--skip-consensus-layer-calls=" + selection]).SkipConsensusLayerCalls, Is.EqualTo(expected));
 
     [Test]
     public void Parse_SystemIdentity_MatchesTheSelectedGenesis([Values] bool native,
         [Values("default", "matching", "other", "zero")] string selection)
     {
-        string path = native ? StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json")
-            : "genesis.json";
+        string path = native ? StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json") : "genesis.json";
         EezChainRules rules = native ? ChainConfigLoader.LoadProfile(path).Rules : EezChainRules.Rollup0;
-        System.CommandLine.RootCommand root = [];
-        AttesterCommandLine.AddTo(root);
         string[] args = [.. ValidArgs().Where(arg => !arg.StartsWith("--chain-config=", StringComparison.Ordinal)), "--chain-config=" + path];
         Address address = selection switch
         {
@@ -239,9 +199,16 @@ public class AttesterTests
         };
         if (selection != "default") args = [.. args, "--l2-system-address=" + address];
         if (selection is "other" or "zero")
-            Assert.That(() => AttesterCommandLine.Parse(root.Parse(args), rules), Throws.TypeOf<FormatException>());
+            Assert.That(() => Parse(args, rules), Throws.TypeOf<FormatException>());
         else
-            Assert.That(AttesterCommandLine.Parse(root.Parse(args), rules).RollupId, Is.EqualTo(1UL));
+            Assert.That(Parse(args, rules).RollupId, Is.EqualTo(1UL));
+    }
+
+    private static AttesterOptions Parse(string[] args, EezChainRules? rules = null)
+    {
+        System.CommandLine.RootCommand root = [];
+        AttesterCommandLine.AddTo(root);
+        return AttesterCommandLine.Parse(root.Parse(args), rules);
     }
 
     private static string[] ValidArgs() =>
@@ -270,30 +237,15 @@ public class AttesterTests
         foreach (JsonElement block in StatelessFixtures.ReadJson(fixture, "blocks.json").EnumerateArray())
         {
             int number = block.GetProperty("number").GetInt32();
-            JsonElement witness = StatelessFixtures.ReadJson(fixture, $"witness-{number}.json");
-            blocks.Add(new BlockWitness
-            {
-                Number = (ulong)number,
-                Hash = Bytes32(block.GetProperty("hash").GetString()!),
-                ParentHash = Bytes32(block.GetProperty("parent_hash").GetString()!),
-                Rlp = ByteString.CopyFrom(StatelessFixtures.ReadBlock(fixture, $"block-{number}.rlp.hex")),
-                Witness = new ExecutionWitness
-                {
-                    State = { Items(witness, "state") },
-                    Codes = { Items(witness, "codes") },
-                    Keys = { Items(witness, "keys") },
-                    Headers = { Items(witness, "headers") },
-                },
-            });
+            using Witness witness = StatelessFixtures.ReadWitness(fixture, $"witness-{number}.json");
+            blocks.Add(SettlementFixtures.StreamBlock((ulong)number, Bytes32(block.GetProperty("hash").GetString()!),
+                Bytes32(block.GetProperty("parent_hash").GetString()!), StatelessFixtures.ReadBlock(fixture, $"block-{number}.rlp.hex"), witness));
         }
 
         return new RecordedWindow(ByteString.CopyFrom(StatelessFixtures.ReadPostBatch(fixture)), blocks);
     }
 
     private static ByteString Bytes32(string hex) => ByteString.CopyFrom(Bytes.FromHexString(hex));
-
-    private static IEnumerable<ByteString> Items(JsonElement witness, string property) =>
-        witness.GetProperty(property).EnumerateArray().Select(static item => ByteString.CopyFrom(Bytes.FromHexString(item.GetString()!)));
 }
 
 /// <summary>A recorded window: the batch calldata, the L1 parent a live batch binds, and each block with its witness.</summary>

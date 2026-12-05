@@ -38,11 +38,7 @@ public class EezProfileIsolationTests
             IInitConfig init = new InitConfig { ChainSpecPath = path };
             IEezConfig config = new EezConfig { Enabled = true };
             ChainSpec chain = new();
-            INethermindPlugin[] plugins = [
-                new EezRollup0Plugin(chain, config, init),
-                new EezRollupXPlugin(chain, config, init),
-                new CustomPlugin(chain, config, init),
-            ];
+            INethermindPlugin[] plugins = [new EezRollup0Plugin(chain, config, init), new EezRollupXPlugin(chain, config, init), new CustomPlugin(chain, config, init)];
             INethermindPlugin? enabled = null;
             foreach (INethermindPlugin plugin in plugins)
             {
@@ -50,20 +46,14 @@ public class EezProfileIsolationTests
                 Assert.That(enabled, Is.Null);
                 enabled = plugin;
             }
-
             Assert.That(enabled, Is.TypeOf(expected));
             using IContainer container = new ContainerBuilder().AddModule(enabled!.Module!).Build();
             EezChainRules rules = container.Resolve<EezChainRules>();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(rules.Profile.Id == "custom", Is.EqualTo(expected == typeof(CustomPlugin)));
-                Assert.That(container.Resolve<TxDecoder>(), Is.SameAs(rules.TransactionDecoder));
-            }
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(rules.Profile.Id == "custom", Is.EqualTo(expected == typeof(CustomPlugin)));
+            Assert.That(container.Resolve<TxDecoder>(), Is.SameAs(rules.TransactionDecoder));
         }
-        finally
-        {
-            File.Delete(path);
-        }
+        finally { File.Delete(path); }
     }
 
     [TestCase(0)]
@@ -80,11 +70,9 @@ public class EezProfileIsolationTests
     public void Native_profiles_keep_different_codecs_for_the_same_transaction_type()
     {
         EezChainRules rollup0 = EezChainRules.Rollup0.WithRollup0NativeTransactions();
-        EezChainRules rollupX = EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0),
-            TestItem.AddressA);
+        EezChainRules rollupX = EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0), TestItem.AddressA);
         Transaction[] txs = [NativeTransaction(rollup0), NativeTransaction(rollupX)];
         EezChainRules[] rules = [rollup0, rollupX];
-
         for (int i = 0; i < rules.Length; i++)
         {
             EezChainRules selected = rules[i];
@@ -92,41 +80,30 @@ public class EezProfileIsolationTests
             byte[] encoded = selected.BlockDecoder.Encode(block);
             Block decoded = selected.BlockDecoder.Decode(encoded)!;
             byte[] envelope = selected.TransactionDecoder.Encode(txs[i], RlpBehaviors.SkipTypedWrapping);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(decoded.Transactions[0].To, Is.EqualTo(selected.Eezl2Address));
-                ReceiptRecoveryBlock recovered = selected.BlockDecoder.DecodeToReceiptRecoveryBlock(null, encoded, RlpBehaviors.None)!.Value;
-                Assert.That(recovered.GetTransaction(0).To, Is.EqualTo(selected.Eezl2Address));
-                Assert.That(recovered.GetNextTransaction().To, Is.EqualTo(selected.Eezl2Address));
-                byte[] padded = [.. encoded, Rlp.EmptyListByte];
-                Assert.That(() => selected.BlockDecoder.DecodeComplete(padded), Throws.TypeOf<RlpReaderException>());
-
-                Transaction[] largeBlock = new Transaction[65];
-                Array.Fill(largeBlock, txs[i]);
-                byte[][] envelopes = new byte[largeBlock.Length][];
-                Array.Fill(envelopes, envelope);
-                Assert.That(TxTrie.CalculateRoot(largeBlock, selected.TransactionDecoder), Is.EqualTo(TxTrie.CalculateRoot(envelopes)));
-                Assert.That(TxTrie.CalculateRoot(block.Transactions, selected.TransactionDecoder),
-                    Is.EqualTo(TxTrie.CalculateRoot(new byte[][] { envelope })));
-                Assert.That(() => rules[1 - i].BlockDecoder.Decode(encoded), Throws.TypeOf<RlpReaderException>());
-            }
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(decoded.Transactions[0].To, Is.EqualTo(selected.Eezl2Address));
+            ReceiptRecoveryBlock recovered = selected.BlockDecoder.DecodeToReceiptRecoveryBlock(null, encoded, RlpBehaviors.None)!.Value;
+            Assert.That(recovered.GetTransaction(0).To, Is.EqualTo(selected.Eezl2Address));
+            Assert.That(recovered.GetNextTransaction().To, Is.EqualTo(selected.Eezl2Address));
+            byte[] padded = [.. encoded, Rlp.EmptyListByte];
+            Assert.That(() => selected.BlockDecoder.DecodeComplete(padded), Throws.TypeOf<RlpReaderException>());
+            Transaction[] largeBlock = new Transaction[65];
+            Array.Fill(largeBlock, txs[i]);
+            byte[][] envelopes = new byte[largeBlock.Length][];
+            Array.Fill(envelopes, envelope);
+            Assert.That(TxTrie.CalculateRoot(largeBlock, selected.TransactionDecoder), Is.EqualTo(TxTrie.CalculateRoot(envelopes)));
+            Assert.That(TxTrie.CalculateRoot(block.Transactions, selected.TransactionDecoder),
+                Is.EqualTo(TxTrie.CalculateRoot(new byte[][] { envelope })));
+            Assert.That(() => rules[1 - i].BlockDecoder.Decode(encoded), Throws.TypeOf<RlpReaderException>());
         }
     }
 
-    private static Transaction NativeTransaction(EezChainRules rules) => new()
-    {
-        Type = EezConstants.NativeSystemTxType,
-        ChainId = 123,
-        ExtensionData = TestItem.KeccakA,
-        To = rules.Eezl2Address,
-        GasLimit = 200_000,
-    };
+    private static Transaction NativeTransaction(EezChainRules rules) =>
+        new() { Type = EezConstants.NativeSystemTxType, ChainId = 123, ExtensionData = TestItem.KeccakA, To = rules.Eezl2Address, GasLimit = 200_000 };
 
     private sealed class CustomPlugin(ChainSpec chain, IEezConfig config, IInitConfig init) : EezPlugin(chain, config, init), INethermindPlugin
     {
         protected override EezExecutionProfile ExecutionProfile { get; } = new CustomProfile();
-
         protected override EezRollupModule CreateProfileModule(IEezConfig config, EezChainRules rules) => new CustomModule();
     }
 
@@ -139,11 +116,9 @@ public class EezProfileIsolationTests
     private sealed class CustomProfile : EezExecutionProfile
     {
         public override string Id => "custom";
-
         protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) =>
             CreateRules(EezConstants.Eezl2Address, null, EezConstants.SystemTxType, [], null, callsConsensusContracts: true,
                 usesPositionGas: false, finalizesProtocolBalances: false, checkDisabledConsensusFields: false);
-
         protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
             ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
             (tx, header, uncles) => new EezBlockValidator(tx, header, uncles, specs, logs, rules);

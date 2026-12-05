@@ -65,10 +65,8 @@ public class Rollup0SlotComposerTests
     [Test]
     public async Task Compose_OnTime_PostsTheBatchSettlingEverythingSinceTheCursor()
     {
-        BlockHeader parent = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
-
-        BlockHeader sync = await Composer().Compose(parent, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        BlockHeader parent = await Live();
+        BlockHeader sync = await Steady(Composer(), parent);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(sync.Number, Is.EqualTo(2), "the Sync block follows its parent");
@@ -82,24 +80,20 @@ public class Rollup0SlotComposerTests
     [Test]
     public async Task Compose_OnTime_ProvesFromTheCursorAsTheAnchor()
     {
-        BlockHeader cursor = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
+        BlockHeader cursor = await Live();
         await _heads.AdvanceSafe(cursor);
-        BlockHeader parent = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
+        BlockHeader parent = await Live();
         IAttester attester = Signing();
-
-        await Composer(attester: attester).Compose(parent, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        await Steady(Composer(attester: attester), parent);
         ProveRequest request = attester.ReceivedCalls().Where(static c => c.GetMethodInfo().Name == nameof(IAttester.Prove))
             .Select(static c => (ProveRequest)c.GetArguments()[0]!).Single();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((request.Anchor.RollupId, request.Anchor.AnchorNumber), Is.EqualTo((RollupId, cursor.Number)), "the stream begins on the cursor");
-            Assert.That(request.Anchor.AnchorHash.ToByteArray(), Is.EqualTo(cursor.Hash!.BytesToArray()));
-            Assert.That(request.Anchor.AnchorStateRoot.ToByteArray(), Is.EqualTo(cursor.StateRoot!.BytesToArray()));
-            Assert.That((request.FromBlock, request.ToBlock), Is.EqualTo((cursor.Number + 1, 3UL)));
-            Assert.That(request.Evidence.Select(static block => block.Number), Is.EqualTo(new ulong[] { 2, 3 }), "every block after the cursor is streamed");
-            Assert.That(request.Blobs, Is.Null, "a Rollup0 batch carries no blobs");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((request.Anchor.RollupId, request.Anchor.AnchorNumber), Is.EqualTo((RollupId, cursor.Number)), "the stream begins on the cursor");
+        Assert.That(request.Anchor.AnchorHash.ToByteArray(), Is.EqualTo(cursor.Hash!.BytesToArray()));
+        Assert.That(request.Anchor.AnchorStateRoot.ToByteArray(), Is.EqualTo(cursor.StateRoot!.BytesToArray()));
+        Assert.That((request.FromBlock, request.ToBlock), Is.EqualTo((cursor.Number + 1, 3UL)));
+        Assert.That(request.Evidence.Select(static block => block.Number), Is.EqualTo(new ulong[] { 2, 3 }), "every block after the cursor is streamed");
+        Assert.That(request.Blobs, Is.Null, "a Rollup0 batch carries no blobs");
     }
 
     [Test]
@@ -108,9 +102,7 @@ public class Rollup0SlotComposerTests
         IBatchCheck check = Substitute.For<IBatchCheck>();
         check.When(static c => c.Check(Arg.Any<ProveRequest>(), Arg.Any<IReadOnlyList<ProvedBlock>>(), Arg.Any<QuorumRegistration>(), Arg.Any<IReadOnlyList<IAttester>>()))
             .Do(static _ => throw new EezSettlementException("the span does not settle"));
-
-        BlockHeader sync = await Composer(check: check).Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        BlockHeader sync = await Steady(Composer(check: check), _heads.Head);
         Assert.That(sync.Number, Is.EqualTo(1), "the slot still gets its Sync block");
         await _poster.DidNotReceive().Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
     }
@@ -119,7 +111,6 @@ public class Rollup0SlotComposerTests
     public async Task Compose_CatchingUp_PostsToWhicheverBlockTakesIt()
     {
         await Composer().Compose(_heads.Head, SlotPlan.Catchup(10), _heads, CancellationToken.None);
-
         await _poster.Received(1).Submit(Arg.Any<SignedPostBatch>(), BundleTarget.NextBlock, Arg.Any<CancellationToken>());
     }
 
@@ -127,11 +118,9 @@ public class Rollup0SlotComposerTests
     public async Task Compose_BatchInFlight_NextSlotPostsNothingFromTheSameCursor()
     {
         Rollup0SlotComposer composer = Composer();
-        await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
-        BlockHeader next = await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
-        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
+        await Steady(composer, _heads.Head);
+        BlockHeader next = await Steady(composer, _heads.Head);
+        await Signed(1);
         Assert.That(_blocks.Syncs.Last(), Is.EqualTo(next), "the slot still gets its Sync block; a second batch from the cursor would revert");
     }
 
@@ -141,45 +130,34 @@ public class Rollup0SlotComposerTests
     {
         _observed.SetResult(new PostResult(PostOutcome.Settled, SettledIn));
         Rollup0SlotComposer composer = Composer();
-        await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        await Steady(composer, _heads.Head);
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, followed), _heads, CancellationToken.None);
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, followed), _heads, CancellationToken.None);
-
-        await _poster.Received(posted).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
+        await Signed(posted);
     }
 
     [Test]
     public async Task Compose_CursorReorganizedBelowASettledBatch_PostsItAgain()
     {
-        BlockHeader first = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
+        BlockHeader first = await Live();
         await _heads.AdvanceSafe(first);
         _observed.SetResult(new PostResult(PostOutcome.Settled, SettledIn));
         Rollup0SlotComposer composer = Composer();
-        await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        await Steady(composer, _heads.Head);
         await _heads.RetreatSafe(_chain.Genesis!);
-        await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
-        await _poster.Received(2).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
+        await Steady(composer, _heads.Head);
+        await Signed(2);
     }
 
     [TestCase(SyncSlotMode.Empty, false, TestName = "LateSlot")]
     [TestCase(SyncSlotMode.Steady, true, TestName = "BatchStillAboveTheCursor")]
     public async Task Compose_NothingToPost_StillProducesTheSyncBlock(SyncSlotMode mode, bool unsettledBatch)
     {
-        if (unsettledBatch)
-        {
-            _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!));
-        }
-
+        if (unsettledBatch) _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!));
         BlockHeader sync = await Composer().Compose(_heads.Head, new SlotPlan(mode, Pinned, 10), _heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(sync.Number, Is.EqualTo(1), "L2 cadence does not depend on settlement");
-            Assert.That(ProvenBlocks(), Is.Empty, "nothing is proven for a slot that posts nothing");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(sync.Number, Is.EqualTo(1), "L2 cadence does not depend on settlement");
+        Assert.That(ProvenBlocks(), Is.Empty, "nothing is proven for a slot that posts nothing");
     }
 
     [Test]
@@ -188,15 +166,11 @@ public class Rollup0SlotComposerTests
         _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!));
         _ledger.MarkFailed(6, slotSkipped: false);
         Rollup0SlotComposer composer = Composer();
-
-        BlockHeader recovery = await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-        await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(recovery.Number, Is.EqualTo(1), "precondition: the recovery slot still has its Sync block");
-            Assert.That(ProvenBlocks(), Is.EqualTo(new ulong[] { 1, 2 }), "the slot after the recovery settles from the cursor again");
-        }
+        BlockHeader recovery = await Steady(composer, _heads.Head);
+        await Steady(composer, _heads.Head);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(recovery.Number, Is.EqualTo(1), "precondition: the recovery slot still has its Sync block");
+        Assert.That(ProvenBlocks(), Is.EqualTo(new ulong[] { 1, 2 }), "the slot after the recovery settles from the cursor again");
     }
 
     /// <summary>
@@ -208,9 +182,7 @@ public class Rollup0SlotComposerTests
     public async Task Compose_BacklogOverTheBlockCap_SettlesTheOldestChunkOnTheGrid()
     {
         BlockHeader head = await Produce(13);
-
-        await Composer(maxBlocksPerBatch: 6).Compose(head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        await Steady(Composer(maxBlocksPerBatch: 6), head);
         Assert.That(ProvenBlocks(), Is.EqualTo(new ulong[] { 1, 2 }), "the chunk ends at a Sync height derivation rebuilds by position");
     }
 
@@ -225,9 +197,7 @@ public class Rollup0SlotComposerTests
         BlockHeader head = await Produce(11);
         ulong oneSlot = Gas(6);
         Assert.That(Gas(11), Is.GreaterThan(oneSlot), "precondition: the two slots need more gas than one");
-
-        await Composer(maxPostBatchGas: oneSlot).Compose(head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        await Steady(Composer(maxPostBatchGas: oneSlot), head);
         Assert.That(ProvenBlocks(), Is.EqualTo(new ulong[] { 1, 2, 3, 4, 5, 6 }), "one slot, ending on the grid, within one batch's gas");
         await _poster.Received(1).Submit(Arg.Any<SignedPostBatch>(), BundleTarget.NextBlock, Arg.Any<CancellationToken>());
     }
@@ -235,12 +205,10 @@ public class Rollup0SlotComposerTests
     [Test]
     public async Task Compose_EverySlot_ForgetsTheWitnessesOfFinalizedBlocks()
     {
-        BlockHeader finalized = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
+        BlockHeader finalized = await Live();
         await _heads.AdvanceSafe(finalized);
         await _heads.AdvanceFinalized(finalized);
-
-        await Composer().Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
-
+        await Steady(Composer(), _heads.Head);
         _witnesses.Received(1).ForgetThrough(1);
     }
 
@@ -256,11 +224,7 @@ public class Rollup0SlotComposerTests
     private async Task<BlockHeader> Produce(int count)
     {
         BlockHeader head = _heads.Head;
-        for (int i = 0; i < count; i++)
-        {
-            head = await _blocks.Live(head, _heads, CancellationToken.None);
-        }
-
+        for (int i = 0; i < count; i++) head = await _blocks.Live(head, _heads, CancellationToken.None);
         return head;
     }
 
@@ -291,9 +255,14 @@ public class Rollup0SlotComposerTests
 
     private static Witness EmptyWitness() => new()
     {
-        State = new ArrayPoolList<byte[]>(0),
-        Codes = new ArrayPoolList<byte[]>(0),
-        Keys = new ArrayPoolList<byte[]>(0),
-        Headers = new ArrayPoolList<byte[]>(0),
+        State = new ArrayPoolList<byte[]>(0), Codes = new ArrayPoolList<byte[]>(0), Keys = new ArrayPoolList<byte[]>(0), Headers = new ArrayPoolList<byte[]>(0),
     };
+
+    private Task<BlockHeader> Live() => _blocks.Live(_heads.Head, _heads, CancellationToken.None);
+
+    private Task<BlockHeader> Steady(Rollup0SlotComposer composer, BlockHeader parent) =>
+        composer.Compose(parent, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
+
+    private Task<SignedPostBatch> Signed(int count) =>
+        _poster.Received(count).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
 }

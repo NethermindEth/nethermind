@@ -56,8 +56,7 @@ internal sealed class TestTls : IDisposable
             request.CertificateExtensions.Add(names.Build());
             request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid(server ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2")], true));
         }
-        DateTimeOffset from = notBefore ?? NotBefore;
-        DateTimeOffset to = notAfter ?? NotAfter;
+        DateTimeOffset from = notBefore ?? NotBefore, to = notAfter ?? NotAfter;
         using X509Certificate2 created = issuer is null
             ? request.CreateSelfSigned(from, to)
             : request.Create(issuer, from, to, RandomNumberGenerator.GetBytes(8)).CopyWithPrivateKey(key);

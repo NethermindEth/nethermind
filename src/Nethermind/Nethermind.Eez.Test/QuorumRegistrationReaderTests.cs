@@ -43,7 +43,6 @@ public class QuorumRegistrationReaderTests
     public async Task Read_TwoAttesters_KeysOnlyTheRegisteredOne()
     {
         QuorumRegistration registration = await Reader().Read([Attester(FirstSystem, TestItem.AddressA), Attester(SecondSystem, TestItem.AddressB)], CancellationToken.None);
-
         Assert.That((registration.Threshold, registration.VerificationKeys), Is.EqualTo((1, new[] { FirstKey, default })),
             "an attester whose proof system is not registered is not asked, since its proof would revert the batch");
     }
@@ -52,7 +51,6 @@ public class QuorumRegistrationReaderTests
     public async Task Read_SignerRotated_AttesterIsNotAsked()
     {
         QuorumRegistration registration = await Reader().Read([Attester(FirstSystem, TestItem.AddressC)], CancellationToken.None);
-
         Assert.That(registration.VerificationKeys, Is.EqualTo(new[] { default(ValueHash256) }), "a proof by a signer the proof system no longer accepts reverts");
     }
 
@@ -62,9 +60,7 @@ public class QuorumRegistrationReaderTests
     public async Task Read_Threshold_IsWhatTheManagerAccepts(ulong stored, int expected)
     {
         ReturnsThreshold(stored);
-
         QuorumRegistration registration = await Reader().Read([Attester(FirstSystem, TestItem.AddressA)], CancellationToken.None);
-
         Assert.That(registration.Threshold, Is.EqualTo(expected), "a batch without proofs is never posted, and an unreachable threshold is never met");
     }
 
@@ -72,9 +68,7 @@ public class QuorumRegistrationReaderTests
     public async Task Read_RollupWithoutAManagerYet_IsRetriedNextSlot()
     {
         Returns(Registry, "rollups(uint64)", new byte[96]);
-
         ProveException e = (await Assert.ThrowsAsync<ProveException>(() => Reader().Read([Attester(FirstSystem, TestItem.AddressA)], CancellationToken.None)))!;
-
         Assert.That(e.Kind, Is.EqualTo(ProveFailureKind.Retryable), "the node may start before its rollup is registered");
     }
 
@@ -83,10 +77,8 @@ public class QuorumRegistrationReaderTests
     {
         QuorumRegistrationReader reader = Reader();
         IAttester[] attesters = [Attester(FirstSystem, TestItem.AddressA)];
-
         await reader.Read(attesters, CancellationToken.None);
         await reader.Read(attesters, CancellationToken.None);
-
         await _l1.Received(1).Call(Registry, Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
         await _l1.Received(2).Call(Manager, Arg.Is<byte[]>(static d => Calls(d, "threshold()", null)), Arg.Any<CancellationToken>());
     }
@@ -103,7 +95,6 @@ public class QuorumRegistrationReaderTests
     private void Returns(Address to, string signature, byte[] result, Address? argument = null) =>
         _l1.Call(to, Arg.Is<byte[]>(d => Calls(d, signature, argument)), Arg.Any<CancellationToken>()).Returns(result);
 
-    /// <summary>Whether <paramref name="data"/> calls <paramref name="signature"/>, with <paramref name="argument"/> as its address argument when given.</summary>
     private static bool Calls(byte[] data, string signature, Address? argument) =>
         data.AsSpan(0, 4).SequenceEqual(Selector(signature)) && (argument is null || data.AsSpan(4 + 12, 20).SequenceEqual(argument.Bytes));
 

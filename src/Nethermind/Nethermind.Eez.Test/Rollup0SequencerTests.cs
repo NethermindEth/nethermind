@@ -47,16 +47,12 @@ public class Rollup0SequencerTests
     {
         Rollup0Sequencer sequencer = Sequencer();
         EezL1Block anchor = Anchor(secondsAfterGenesis: 0);
-
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
         _clock.Add(TimeSpan.FromSeconds(2));
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_heads.Head.Number, Is.EqualTo(2), "a Live block each L2 block time, on the clock");
-            Assert.That(_composer.Calls, Is.Empty, "nothing is composed before the proof window opens");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_heads.Head.Number, Is.EqualTo(2), "a Live block each L2 block time, on the clock");
+        Assert.That(_composer.Calls, Is.Empty, "nothing is composed before the proof window opens");
     }
 
     /// <summary>
@@ -71,18 +67,14 @@ public class Rollup0SequencerTests
         EezL1Block anchor = Anchor(secondsAfterGenesis: 0);
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
         Assert.That(_heads.Head.Number, Is.EqualTo(1), "precondition: the first tick produced one Live block");
-
         _clock.Add(TimeSpan.FromSeconds(8));
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
-
         Assert.That(_composer.Calls, Has.Count.EqualTo(1), "one Sync block for the slot");
         (BlockHeader parent, SlotPlan plan) = _composer.Calls[0];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((parent.Number, parent.Timestamp), Is.EqualTo((5UL, _genesisTimestamp + 10)), "the Live blocks still missing and the Future block before it");
-            Assert.That(plan, Is.EqualTo(SlotPlan.Steady(new BundleTarget(11, _genesisTimestamp + 12), 10)),
-                "pinned to the next L1 block, whose timestamp the Sync block carries, with the anchor as what the follower has read");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((parent.Number, parent.Timestamp), Is.EqualTo((5UL, _genesisTimestamp + 10)), "the Live blocks still missing and the Future block before it");
+        Assert.That(plan, Is.EqualTo(SlotPlan.Steady(new BundleTarget(11, _genesisTimestamp + 12), 10)),
+            "pinned to the next L1 block, whose timestamp the Sync block carries, with the anchor as what the follower has read");
     }
 
     [Test]
@@ -90,9 +82,7 @@ public class Rollup0SequencerTests
     {
         Rollup0Sequencer sequencer = Sequencer();
         _clock.Add(TimeSpan.FromSeconds(10));
-
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 0), CancellationToken.None);
-
         Assert.That(_composer.Calls[0].Plan.Mode, Is.EqualTo(SyncSlotMode.Empty), "a proof started 2 s before the slot's block cannot land in it");
     }
 
@@ -101,16 +91,12 @@ public class Rollup0SequencerTests
     {
         Rollup0Sequencer sequencer = Sequencer();
         _clock.Add(TimeSpan.FromSeconds(1_208));
-
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 1_200), CancellationToken.None);
-
         (BlockHeader parent, SlotPlan plan) = _composer.Calls[0];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((parent.Number + 1) % Timing.K, Is.Zero, "the catch-up ends at a Sync height derivation rebuilds by position");
-            Assert.That(parent.Number + 1, Is.LessThanOrEqualTo(RollupTiming.MaxBlocksPerCatchup), "one catch-up settles in one batch");
-            Assert.That(plan, Is.EqualTo(SlotPlan.Catchup(10)), "past blocks settle in whichever L1 block takes them");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((parent.Number + 1) % Timing.K, Is.Zero, "the catch-up ends at a Sync height derivation rebuilds by position");
+        Assert.That(parent.Number + 1, Is.LessThanOrEqualTo(RollupTiming.MaxBlocksPerCatchup), "one catch-up settles in one batch");
+        Assert.That(plan, Is.EqualTo(SlotPlan.Catchup(10)), "past blocks settle in whichever L1 block takes them");
     }
 
     [Test]
@@ -119,9 +105,7 @@ public class Rollup0SequencerTests
         Rollup0Sequencer sequencer = Sequencer();
         _blocks.TimestampStep = 3;
         _clock.Add(TimeSpan.FromSeconds(8));
-
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 0), CancellationToken.None);
-
         Assert.That(_composer.Calls, Is.Empty, "a Sync block whose timestamp is not the next L1 block's cannot settle in it");
     }
 
@@ -130,9 +114,7 @@ public class Rollup0SequencerTests
     {
         Rollup0Sequencer sequencer = Sequencer(maxDepth: 3);
         _clock.Add(TimeSpan.FromSeconds(8));
-
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 0), CancellationToken.None);
-
         Assert.That((_heads.Head.Number, _composer.Calls.Count), Is.EqualTo((3UL, 0)), "no more than the depth above what L1 settled, and no Sync block past it");
     }
 
@@ -142,9 +124,7 @@ public class Rollup0SequencerTests
         Rollup0Sequencer sequencer = Sequencer();
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 0), CancellationToken.None);
         _clock.Add(TimeSpan.FromSeconds(20));
-
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 12, number: 11), CancellationToken.None);
-
         Assert.That(_composer.Calls[0].Parent.Number + 1, Is.EqualTo(12), "the newest L1 block anchors the slot, whose Sync block is at height 12");
     }
 
@@ -157,9 +137,7 @@ public class Rollup0SequencerTests
         await sequencer.Advance(_heads, Anchor(firstSeconds, firstNumber), CancellationToken.None);
         EezL1Block replacement = Anchor(replacementSeconds, replacementNumber) with { Hash = Keccak.Compute("replacement") };
         _clock.Add(TimeSpan.FromSeconds(replacementSeconds + 8));
-
         await sequencer.Advance(_heads, replacement, CancellationToken.None);
-
         Assert.That(_composer.Calls[0].Parent.Number + 1, Is.EqualTo(syncHeight), "the block L1 now has at that point anchors the slot, and so its Sync height");
     }
 

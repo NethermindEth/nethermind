@@ -21,11 +21,7 @@ internal sealed class ChainEngine(IBlockTree chain) : IEezL2Engine
 
     public Task Insert(Block block)
     {
-        if (Rejected.Contains(block.Hash!))
-        {
-            throw new EezFollowerException($"The node does not accept block {block.Number}.");
-        }
-
+        if (Rejected.Contains(block.Hash!)) throw new EezFollowerException($"The node does not accept block {block.Number}.");
         chain.SuggestBlock(block, BlockTreeSuggestOptions.None);
         Inserted.Add(block);
         return Task.CompletedTask;
@@ -38,7 +34,5 @@ internal sealed class ChainEngine(IBlockTree chain) : IEezL2Engine
         return Task.CompletedTask;
     }
 
-    public void EnsureSoleDriver()
-    {
-    }
+    public void EnsureSoleDriver() { }
 }

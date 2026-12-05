@@ -27,18 +27,14 @@ public class SettlementChecksTests
         PostBatch batch = RecordedBatch();
         ValueHash256 pre = new(oracle.GetProperty("window_pre_block_hash").GetString()!);
         ValueHash256 post = new(oracle.GetProperty("window_post_block_hash").GetString()!);
-
         PostBatchProfile.Validate(batch, RollupId, new Address(oracle.GetProperty("proof_system").GetString()!));
         RollupUpdate[] updates = RollupUpdateChain.Verify(batch, RollupId, pre, post);
         BoundEffect[] effects = EffectBinding.Bind(batch, updates, RollupId, [], [], []);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EntryShapes.Classify(batch.Entries[0], updates[0], RollupId), Is.EqualTo(EntryShape.Anchor), "the recorded entry is the canonical anchor");
-            Assert.That(effects, Is.Empty, "a window without cross-chain calls binds no effects");
-            Assert.That(PostBatchProfile.PublicInputsHash(batch, RollupId, new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!)),
-                Is.EqualTo(new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!)), "the profile's public inputs hash is the one the signer signed");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EntryShapes.Classify(batch.Entries[0], updates[0], RollupId), Is.EqualTo(EntryShape.Anchor), "the recorded entry is the canonical anchor");
+        Assert.That(effects, Is.Empty, "a window without cross-chain calls binds no effects");
+        Assert.That(PostBatchProfile.PublicInputsHash(batch, RollupId, new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!)),
+            Is.EqualTo(new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!)), "the profile's public inputs hash is the one the signer signed");
     }
 
     [TestCaseSource(nameof(OutOfProfileBatches))]
@@ -51,7 +47,6 @@ public class SettlementChecksTests
         PostBatch batch = RecordedBatch();
         ExecutionEntry inbound = batch.Entries[0] with { ProxyEntryHash = Word(9) };
         PostBatch twoEntries = batch with { Entries = [batch.Entries[0], inbound, batch.Entries[0]], ImmediateEntryCount = 1 };
-
         Assert.DoesNotThrow(() => PostBatchProfile.Validate(twoEntries, RollupId, ProofSystem), "the run stops at the first entry with a proxy entry hash");
         Assert.Throws<EezSettlementException>(() => PostBatchProfile.Validate(twoEntries with { ImmediateEntryCount = 2 }, RollupId, ProofSystem),
             "an entry after a proxied entry is not immediate");
@@ -62,7 +57,6 @@ public class SettlementChecksTests
     {
         ExecutionEntry template = RecordedBatch().Entries[0];
         PostBatch batch = RecordedBatch() with { Entries = Array.ConvertAll(updates, u => template with { RollupUpdates = u }) };
-
         Assert.That(Assert.Throws<EezSettlementException>(() => RollupUpdateChain.Verify(batch, RollupId, Word(1), Word(3)))!.Message, Does.Contain(rule));
     }
 
@@ -73,7 +67,6 @@ public class SettlementChecksTests
         RollupUpdate first = Update(1, 2);
         RollupUpdate second = Update(2, 3);
         PostBatch batch = RecordedBatch() with { Entries = [template with { RollupUpdates = [first] }, template with { RollupUpdates = [second] }] };
-
         Assert.That(RollupUpdateChain.Verify(batch, RollupId, Word(1), Word(3)), Is.EqualTo(new[] { first, second }));
     }
 
@@ -84,9 +77,7 @@ public class SettlementChecksTests
     public void InspectInbound_Delivery_ObservesTheCallAndDerivesItsDaEntry()
     {
         (IncomingCrossChainCall call, ValueHash256 callHash) = Delivery(7, [0xab]);
-
         InboundObservation observation = InboundDelivery.Inspect(7, EezCalldata.EncodeExecuteIncomingCrossChainCall(call), true, RollupId);
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(observation.CallHash, Is.EqualTo(callHash), "the call hash is recomputed from the delivered call");
@@ -113,7 +104,6 @@ public class SettlementChecksTests
         (IncomingCrossChainCall call, _) = Delivery(7, [0xab]);
         InboundObservation observation = InboundDelivery.Inspect(7, EezCalldata.EncodeExecuteIncomingCrossChainCall(call), true, RollupId);
         (ExecutionEntry entry, RollupUpdate update) = mutate(InboundEntry(observation, out RollupUpdate valid), valid);
-
         AssertRule(() => InboundDelivery.Authorize(entry, update, observation, RollupId), rule);
     }
 
@@ -124,7 +114,6 @@ public class SettlementChecksTests
         (ExecutionEntry entry, RollupUpdate update) = mutate(valid, validUpdate);
         CrossChainCall call = valid.Calls[0];
         ValueHash256 eventHash = CrossChainCallHash.Compute(false, call.SourceAddress, RollupId, call.TargetAddress, 0, call.Value, eventCallGas, call.Data);
-
         AssertRule(() => OutboundCall.Authorize(entry, update, eventHash, eventCallGas, RollupId), rule);
     }
 
@@ -132,21 +121,16 @@ public class SettlementChecksTests
     public void AuthorizeOutbound_ValidCall_LeavesTheResultToDa()
     {
         ExecutionEntry entry = OutboundEntry(L2Contract, out RollupUpdate update, out ValueHash256 callHash);
-
         (ExecutionEntry baseDaEntry, ValueHash256 pending) = OutboundCall.Authorize(entry, update, callHash, 0, RollupId);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(baseDaEntry, Is.EqualTo(entry with { RollupUpdates = [], RollingHash = default }), "the DA entry drops the updates and the L1 rolling hash");
-            Assert.That(RollingHash.CallEnd(pending, true, PublishedResult), Is.EqualTo(entry.RollingHash), "the call's end, closed with DA's result, is the claimed rolling hash");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(baseDaEntry, Is.EqualTo(entry with { RollupUpdates = [], RollingHash = default }), "the DA entry drops the updates and the L1 rolling hash");
+        Assert.That(RollingHash.CallEnd(pending, true, PublishedResult), Is.EqualTo(entry.RollingHash), "the call's end, closed with DA's result, is the claimed rolling hash");
     }
 
     [Test]
     public void AuthorizeOutbound_SystemAddressAsSource_Throws()
     {
         ExecutionEntry entry = OutboundEntry(EezConstants.SystemAddress, out RollupUpdate update, out ValueHash256 callHash);
-
         Assert.That(Assert.Throws<EezSettlementException>(() => OutboundCall.Authorize(entry, update, callHash, 0, RollupId))!.Message, Does.Contain("system address"));
     }
 
@@ -162,9 +146,7 @@ public class SettlementChecksTests
     public void Bind_AnchorThenEffects_BindsEachEntryToItsTransaction()
     {
         (PostBatch batch, RollupUpdate[] updates, EezTransactionCheckpoint[] checkpoints) = EffectBatch();
-
         BoundEffect[] effects = EffectBinding.Bind(batch, updates, RollupId, checkpoints, [1, 3], [true, false, true, true]);
-
         Assert.That(effects, Is.EqualTo(new[]
         {
             new BoundEffect(1, 1, EntryShape.Outbound, batch.Entries[1], updates[1]),
@@ -177,28 +159,17 @@ public class SettlementChecksTests
         int[] effectTransactions, bool[] systemTransactions, string rule)
     {
         (PostBatch batch, RollupUpdate[] updates, EezTransactionCheckpoint[] checkpoints) = mutate(EffectBatch());
-
         Assert.That(Assert.Throws<EezSettlementException>(() =>
             EffectBinding.Bind(batch, updates, RollupId, checkpoints, effectTransactions, systemTransactions))!.Message, Does.Contain(rule));
     }
 
-    [Test]
-    public void Bind_CheckpointsThatDoNotMatchTheEffects_IsTheCallersFault()
+    [TestCase(false, TestName = "Bind_CheckpointsThatDoNotMatchTheEffects_IsTheCallersFault")]
+    [TestCase(true, TestName = "Bind_FewerCheckpointsThanEffects_IsTheCallersFault")]
+    public void Bind_CheckpointsThatDoNotFitTheEffects_IsTheCallersFault(bool fewer)
     {
         (PostBatch batch, RollupUpdate[] updates, EezTransactionCheckpoint[] checkpoints) = EffectBatch();
-
-        Assert.That(Assert.Throws<EezSettlementException>(() =>
-            EffectBinding.Bind(batch, updates, RollupId, [checkpoints[0], checkpoints[1], checkpoints[2] with { TransactionIndex = 2 }], [1, 3], [true, false, true, true]))!.Failure,
-            Is.EqualTo(EezSettlementFailure.InternalInvariant));
-    }
-
-    [Test]
-    public void Bind_FewerCheckpointsThanEffects_IsTheCallersFault()
-    {
-        (PostBatch batch, RollupUpdate[] updates, EezTransactionCheckpoint[] checkpoints) = EffectBatch();
-
-        Assert.That(Assert.Throws<EezSettlementException>(() =>
-            EffectBinding.Bind(batch, updates, RollupId, checkpoints[..2], [1, 3], [true, false, true, true]))!.Failure,
+        EezTransactionCheckpoint[] passed = fewer ? checkpoints[..2] : [checkpoints[0], checkpoints[1], checkpoints[2] with { TransactionIndex = 2 }];
+        Assert.That(Assert.Throws<EezSettlementException>(() => EffectBinding.Bind(batch, updates, RollupId, passed, [1, 3], [true, false, true, true]))!.Failure,
             Is.EqualTo(EezSettlementFailure.InternalInvariant));
     }
 
@@ -206,10 +177,8 @@ public class SettlementChecksTests
     public void Bind_NoEffectsButCheckpoints_Throws()
     {
         PostBatch batch = RecordedBatch();
-        RollupUpdate[] updates = [batch.Entries[0].RollupUpdates[0]];
-
         Assert.That(Assert.Throws<EezSettlementException>(() =>
-            EffectBinding.Bind(batch, updates, RollupId, [new EezTransactionCheckpoint(EezTransactionCheckpoint.PreExecution, Keccak.Zero, Keccak.Zero)], [], []))!.Message,
+            EffectBinding.Bind(batch, [batch.Entries[0].RollupUpdates[0]], RollupId, [new EezTransactionCheckpoint(EezTransactionCheckpoint.PreExecution, Keccak.Zero, Keccak.Zero)], [], []))!.Message,
             Does.Contain("without transactions"), "a batch without effects claims the whole settling block, so it may hold none");
     }
 
@@ -348,29 +317,23 @@ public class SettlementChecksTests
         ExecutionEntry outbound = new([updates[1]], default, [new CrossChainCall(0, false, 0, L2Contract, RollupId, L1Sender, 0, [])], [], Word(5), RollupId, true, []);
         ExecutionEntry inbound = new([updates[2]], Word(6), [], [], Word(7), RollupId, true, []);
         PostBatch batch = RecordedBatch() with { Entries = [anchor, outbound, inbound] };
-        return (batch, updates,
-        [
-            new EezTransactionCheckpoint(EezTransactionCheckpoint.PreExecution, Keccak.Zero, new Hash256(Word(2))),
-            new EezTransactionCheckpoint(1, Keccak.Zero, new Hash256(Word(3))),
-            new EezTransactionCheckpoint(3, Keccak.Zero, new Hash256(Word(4))),
-        ]);
+        return (batch, updates, [new(EezTransactionCheckpoint.PreExecution, Keccak.Zero, new Hash256(Word(2))),
+            new(1, Keccak.Zero, new Hash256(Word(3))), new(3, Keccak.Zero, new Hash256(Word(4)))]);
     }
 
     private static (IncomingCrossChainCall Call, ValueHash256 CallHash) Delivery(UInt256 value, byte[] returnData)
     {
         byte[] data = [1, 2, 3];
-        CrossChainCall inner = new(0, false, 0, L1Sender, 0, L2Contract, value, data);
         ValueHash256 callHash = CrossChainCallHash.Compute(false, L1Sender, 0, L2Contract, RollupId, value, 0, data);
-        ValueHash256 rolling = RollingHash.SingleL2Call(callHash, true, returnData);
-        L2ExecutionEntry entry = new(callHash, [inner], [], rolling, true, returnData);
+        L2ExecutionEntry entry = new(callHash, [new CrossChainCall(0, false, 0, L1Sender, 0, L2Contract, value, data)], [],
+            RollingHash.SingleL2Call(callHash, true, returnData), true, returnData);
         return (new IncomingCrossChainCall([entry], []), callHash);
     }
 
     private static ExecutionEntry InboundEntry(InboundObservation observation, out RollupUpdate update)
     {
         update = Update(1, 2) with { EtherDelta = new Int256.Int256(7) };
-        ValueHash256 rolling = RollingHash.SeedL1(update, observation.CallHash);
-        return new ExecutionEntry([update], observation.CallHash, [], [], rolling, RollupId, true, observation.ReturnData);
+        return new ExecutionEntry([update], observation.CallHash, [], [], RollingHash.SeedL1(update, observation.CallHash), RollupId, true, observation.ReturnData);
     }
 
     /// <summary>The outbound call's result, which only DA publishes; the L1 entry's rolling hash records it.</summary>
@@ -381,8 +344,7 @@ public class SettlementChecksTests
         CrossChainCall call = new(0, false, 0, source, RollupId, L1Sender, 3, [4, 5]);
         update = Update(1, 2) with { EtherDelta = new Int256.Int256(-3) };
         callHash = CrossChainCallHash.Compute(false, source, RollupId, L1Sender, 0, 3, 0, call.Data);
-        ValueHash256 rolling = RollingHash.CallEnd(
-            RollingHash.CallBegin(RollingHash.SeedL1(update, default), callHash), true, PublishedResult);
+        ValueHash256 rolling = RollingHash.CallEnd(RollingHash.CallBegin(RollingHash.SeedL1(update, default), callHash), true, PublishedResult);
         return new ExecutionEntry([update], default, [call], [], rolling, RollupId, true, []);
     }
 
@@ -402,14 +364,8 @@ public class SettlementChecksTests
 
     private static void AssertRule(Action check, string? rule)
     {
-        if (rule is null)
-        {
-            Assert.DoesNotThrow(check);
-        }
-        else
-        {
-            Assert.That(Assert.Throws<EezSettlementException>(check)!.Message, Does.Contain(rule));
-        }
+        if (rule is null) Assert.DoesNotThrow(check);
+        else Assert.That(Assert.Throws<EezSettlementException>(check)!.Message, Does.Contain(rule));
     }
 
     private static TestCaseData Binding(

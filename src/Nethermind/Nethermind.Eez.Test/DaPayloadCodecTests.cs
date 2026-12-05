@@ -20,16 +20,12 @@ public class DaPayloadCodecTests
     public void Decode_RecordedPayload_ReencodesToTheSameBytes()
     {
         byte[] payload = EezCalldata.DecodePostAndVerifyBatch(StatelessFixtures.ReadPostBatch(StatelessFixtures.Window84)).CallData;
-
         DaPayload decoded = DaPayloadCodec.Decode(payload);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(decoded.RollupId, Is.EqualTo(RollupId));
-            Assert.That(decoded.Span.BlockCount, Is.EqualTo(6), "the recorded batch settles blocks 79 to 84");
-            Assert.That(DaPayloadCodec.Encode(decoded.RollupId, Blocks(decoded.Span), decoded.Actions), Is.EqualTo(payload),
-                "the codec writes what the composer wrote");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(decoded.RollupId, Is.EqualTo(RollupId));
+        Assert.That(decoded.Span.BlockCount, Is.EqualTo(6), "the recorded batch settles blocks 79 to 84");
+        Assert.That(DaPayloadCodec.Encode(decoded.RollupId, Blocks(decoded.Span), decoded.Actions), Is.EqualTo(payload),
+            "the codec writes what the composer wrote");
     }
 
     [Test]
@@ -42,24 +38,19 @@ public class DaPayloadCodecTests
             new DaBlock(Address.Zero, Enumerable.Repeat((byte)0xff, DaPayloadCodec.MaxExtraData).ToArray(), [new byte[200], [0x01]]),
         ];
         DaAction[] actions = [Action(true), Action(false)];
-
         DaPayload decoded = DaPayloadCodec.Decode(DaPayloadCodec.Encode(RollupId, blocks, actions));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(decoded.Span.TransactionCounts, Is.EqualTo(new[] { 1, 0, 2 }), "a zero count keeps an empty block in place");
-            Assert.That(decoded.Span.Beneficiaries, Is.EqualTo(new[] { Beneficiary, Beneficiary, Address.Zero }));
-            Assert.That(decoded.Span.ExtraData.Select(static e => e.ToArray()), Is.EqualTo(blocks.Select(static b => b.ExtraData)));
-            Assert.That(decoded.Span.Transactions.Select(static t => t.ToArray()), Is.EqualTo(blocks.SelectMany(static b => b.Transactions)));
-            Assert.That(decoded.Actions.Select(Describe), Is.EqualTo(actions.Select(Describe)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(decoded.Span.TransactionCounts, Is.EqualTo(new[] { 1, 0, 2 }), "a zero count keeps an empty block in place");
+        Assert.That(decoded.Span.Beneficiaries, Is.EqualTo(new[] { Beneficiary, Beneficiary, Address.Zero }));
+        Assert.That(decoded.Span.ExtraData.Select(static e => e.ToArray()), Is.EqualTo(blocks.Select(static b => b.ExtraData)));
+        Assert.That(decoded.Span.Transactions.Select(static t => t.ToArray()), Is.EqualTo(blocks.SelectMany(static b => b.Transactions)));
+        Assert.That(decoded.Actions.Select(Describe), Is.EqualTo(actions.Select(Describe)));
     }
 
     [Test]
     public void Encode_RepeatedValues_CollapseIntoOneRun()
     {
         DaBlock[] blocks = Enumerable.Range(0, 64).Select(static _ => new DaBlock(Beneficiary, "eez"u8.ToArray(), [])).ToArray();
-
         byte[] encoded = DaPayloadCodec.Encode(RollupId, blocks, []);
 
         const int span = 1 + 1 + 64 + (1 + Address.Size) + (1 + 1 + 3);
@@ -71,7 +62,6 @@ public class DaPayloadCodecTests
     {
         byte[] canonical = DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, [], [])], []);
         byte[] padded = [.. canonical[..10], (byte)(canonical[10] | 0x80), 0x00, .. canonical[11..]];
-
         Assert.That(DaPayloadCodec.Decode(padded).Span.BlockCount, Is.EqualTo(1), "stream byte lengths may use a padded varint");
     }
 
@@ -83,20 +73,14 @@ public class DaPayloadCodecTests
     public void Decode_NonCanonicalSpan_Throws(byte[] payload) =>
         Assert.That(Assert.Throws<EezSettlementException>(() => DaPayloadCodec.Decode(payload))!.Message, Does.Contain("padded varint").Or.Contain("repeat a value"));
 
-    [Test]
-    public void Encode_EmptySpan_Throws() =>
-        Assert.Throws<EezSettlementException>(() => DaPayloadCodec.Encode(RollupId, [], []));
-
-    [Test]
-    public void Encode_ExtraDataTooLong_Throws() =>
-        Assert.Throws<EezSettlementException>(() => DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, new byte[DaPayloadCodec.MaxExtraData + 1], [])], []));
+    [TestCaseSource(nameof(Unencodable))]
+    public void EncodeOrToEntry_InputThatCannotBePublished_Throws(Func<object> act) => Assert.Throws<EezSettlementException>(() => act());
 
     [TestCase(0UL, RollupId, TestName = "Inbound")]
     [TestCase(RollupId, 0UL, TestName = "Outbound")]
     public void ActionEntry_RoundTrips(ulong source, ulong target)
     {
         DaAction action = Action(true) with { SourceRollupId = source, TargetRollupId = target, Gas = 0 };
-
         Assert.That(Describe(DaAction.FromEntry(action.ToEntry(RollupId), RollupId)), Is.EqualTo(Describe(action)));
     }
 
@@ -104,36 +88,37 @@ public class DaPayloadCodecTests
     public void ToEntry_Inbound_CommitsTheCallAndItsResult()
     {
         DaAction action = Action(true) with { Gas = 0 };
-
         ExecutionEntry entry = action.ToEntry(RollupId);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(entry.ProxyEntryHash, Is.EqualTo(CrossChainCallHash.Compute(false, action.SourceAddress, 0, action.TargetAddress, RollupId, action.Value, 0, action.Data)));
-            Assert.That(entry.RollingHash, Is.EqualTo(RollingHash.CallEnd(RollingHash.CallBegin(RollingHash.SeedL2(entry.ProxyEntryHash), entry.ProxyEntryHash), true, action.ReturnData)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(entry.ProxyEntryHash, Is.EqualTo(CrossChainCallHash.Compute(false, action.SourceAddress, 0, action.TargetAddress, RollupId, action.Value, 0, action.Data)));
+        Assert.That(entry.RollingHash, Is.EqualTo(RollingHash.CallEnd(RollingHash.CallBegin(RollingHash.SeedL2(entry.ProxyEntryHash), entry.ProxyEntryHash), true, action.ReturnData)));
     }
-
-    [Test]
-    public void ToEntry_ActionOfAnotherRollup_Throws() =>
-        Assert.Throws<EezSettlementException>(() => (Action(true) with { SourceRollupId = 2, TargetRollupId = 3 }).ToEntry(RollupId));
-
-    [Test]
-    public void ToEntry_OutboundToAnotherRollup_Throws() =>
-        Assert.Throws<EezSettlementException>(() => (Action(true) with { SourceRollupId = RollupId, TargetRollupId = 3 }).ToEntry(RollupId));
 
     [TestCaseSource(nameof(UnpublishableEntries))]
     public void FromEntry_EntryThatNoActionPublishes_Throws(Func<ExecutionEntry, ExecutionEntry> mutate) =>
         Assert.Throws<EezSettlementException>(() => DaAction.FromEntry(mutate(Action(true).ToEntry(RollupId)), RollupId));
 
+    private static TestCaseData Named(string name, Delegate act) => new(act) { TestName = name };
+
+    private static TestCaseData[] Unencodable() =>
+    [
+        Named("Encode_EmptySpan_Throws", (Func<object>)(static () => DaPayloadCodec.Encode(RollupId, [], []))),
+        Named("Encode_ExtraDataTooLong_Throws", (Func<object>)(static () =>
+            DaPayloadCodec.Encode(RollupId, [new DaBlock(Beneficiary, new byte[DaPayloadCodec.MaxExtraData + 1], [])], []))),
+        Named("ToEntry_ActionOfAnotherRollup_Throws", (Func<object>)(static () => (Action(true) with { SourceRollupId = 2, TargetRollupId = 3 }).ToEntry(RollupId))),
+        Named("ToEntry_OutboundToAnotherRollup_Throws", (Func<object>)(static () => (Action(true) with { SourceRollupId = RollupId, TargetRollupId = 3 }).ToEntry(RollupId))),
+    ];
+
+    private static TestCaseData Mutation(string name, Func<ExecutionEntry, ExecutionEntry> mutate) => Named(name, mutate);
+
     private static TestCaseData[] UnpublishableEntries() =>
     [
-        new((Func<ExecutionEntry, ExecutionEntry>)(static e => e with { Calls = [] })) { TestName = "NoCall" },
-        new((Func<ExecutionEntry, ExecutionEntry>)(static e => e with { Calls = [e.Calls[0], e.Calls[0]] })) { TestName = "TwoCalls" },
-        new((Func<ExecutionEntry, ExecutionEntry>)(static e => e with { Calls = [e.Calls[0] with { IsStatic = true }] })) { TestName = "StaticCall" },
-        new((Func<ExecutionEntry, ExecutionEntry>)(static e => e with { Calls = [e.Calls[0] with { RevertNextNCalls = 1 }] })) { TestName = "RevertSpan" },
-        new((Func<ExecutionEntry, ExecutionEntry>)(static e => e with { ExpectedCalls = [new ExpectedCall(default, [], default, true, [])] })) { TestName = "ExpectedCalls" },
-        new((Func<ExecutionEntry, ExecutionEntry>)(static e => e with { DestinationRollupId = RollupId + 1 })) { TestName = "InboundForAnotherRollup" },
+        Mutation("NoCall", static e => e with { Calls = [] }),
+        Mutation("TwoCalls", static e => e with { Calls = [e.Calls[0], e.Calls[0]] }),
+        Mutation("StaticCall", static e => e with { Calls = [e.Calls[0] with { IsStatic = true }] }),
+        Mutation("RevertSpan", static e => e with { Calls = [e.Calls[0] with { RevertNextNCalls = 1 }] }),
+        Mutation("ExpectedCalls", static e => e with { ExpectedCalls = [new ExpectedCall(default, [], default, true, [])] }),
+        Mutation("InboundForAnotherRollup", static e => e with { DestinationRollupId = RollupId + 1 }),
     ];
 
     private static TestCaseData[] MalformedPayloads()

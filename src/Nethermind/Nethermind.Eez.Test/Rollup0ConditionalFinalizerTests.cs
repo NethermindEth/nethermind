@@ -55,10 +55,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
             new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!), 2);
         _predecessor = new Begin
         {
-            RollupId = 1,
-            AnchorNumber = parent.Number,
-            AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes),
-            AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes)
+            RollupId = 1, AnchorNumber = parent.Number, AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes), AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes)
         };
         _finalizer = new Rollup0ConditionalFinalizer(new AttestationPipeline(specs, _context, LimboLogs.Instance), new EezAttestationSigner(AttesterServer.AttesterKey));
         _executor = new StreamingBlockExecutor(specs, EezChainRules.Rollup0, LimboLogs.Instance);
@@ -101,106 +98,61 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         });
         await transport.Run(input, output, "composer", CancellationToken.None);
         await admission.WaitUntilIdle();
-        JsonElement oracle = StatelessFixtures.ReadJson(_fixture, live ? "live-context-vector.json" : "oracle.json");
         JsonElement evidence = JsonSerializer.Deserialize<JsonElement>(logger.Messages.Single(message => message.Contains("eez.proof_signer.window_signed"))).GetProperty("fields");
         Assert.That((evidence.GetProperty("wire").GetString(), evidence.GetProperty("validated_from_block").GetInt32(),
             evidence.GetProperty("validated_to_block").GetInt32(), evidence.GetProperty("recomputed_public_inputs_hash").GetString()),
-            Is.EqualTo(("prove.v2", from, to, oracle.GetProperty("public_inputs_hash").GetString())), "wire evidence must name the actual protocol, validated range and independent digest");
+            Is.EqualTo(("prove.v2", from, to, ExpectedHash())), "wire evidence must name the actual protocol, validated range and independent digest");
         Proof proof = output.Frames[^1].Proof;
         Assert.That(proof, Is.Not.Null, "the validated window must produce a terminal Proof");
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(proof.PublicInputsHash.ToByteArray().ToHexString(true), Is.EqualTo(oracle.GetProperty("public_inputs_hash").GetString()), "independent recorded public inputs");
-            Assert.That(proof.Proof_.ToByteArray().ToHexString(true), Is.EqualTo((oracle.TryGetProperty("mined_proof", out JsonElement mined) ? mined : oracle.GetProperty("expected_test_signature")).GetString()), "independent signature");
-            Assert.That((output.Frames.Count, output.Frames[^1].RequestId), Is.EqualTo((8, 99UL)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(Hex(proof.PublicInputsHash), Is.EqualTo(ExpectedHash()), "independent recorded public inputs");
+        Assert.That(Hex(proof.Proof_), Is.EqualTo(ExpectedSignature()), "independent signature");
+        Assert.That((output.Frames.Count, output.Frames[^1].RequestId), Is.EqualTo((8, 99UL)));
     }
 
-    [TestCase("blobs", StatusCode.FailedPrecondition)]
+    [TestCase("blobs", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMissingBlobSelection_Rejects")]
     [TestCase("blobs-context", StatusCode.InvalidArgument)]
     [TestCase("context", StatusCode.InvalidArgument)]
     [TestCase("block", StatusCode.FailedPrecondition)]
     [TestCase("sender", StatusCode.FailedPrecondition)]
-    [TestCase("proofsystem", StatusCode.FailedPrecondition)]
     [TestCase("rollup", StatusCode.FailedPrecondition)]
     [TestCase("destination", StatusCode.FailedPrecondition)]
-    [TestCase("static", StatusCode.FailedPrecondition)]
     [TestCase("truncated", StatusCode.InvalidArgument)]
+    [TestCase("chain", StatusCode.InvalidArgument)]
+    [TestCase("number", StatusCode.InvalidArgument)]
+    [TestCase("short", StatusCode.InvalidArgument)]
+    [TestCase("long", StatusCode.InvalidArgument)]
+    [TestCase("zero-parent", StatusCode.InvalidArgument)]
+    [TestCase("zero-time", StatusCode.InvalidArgument)]
+    [TestCase("wrong-time", StatusCode.InvalidArgument)]
+    [TestCase("parent", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalFalseParent_Rejects")]
+    [TestCase("terminal", StatusCode.FailedPrecondition, TestName = "Finalize_FalseSettlementRoot_RejectsRealExecutionWithoutProof")]
+    [TestCase("proofsystem", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongProofSystem_Rejects")]
+    [TestCase("no-proof-system", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMissingProofSystem_Rejects")]
+    [TestCase("proof-index", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongProofIndex_Rejects")]
+    [TestCase("immediate", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongImmediateCount_Rejects")]
+    [TestCase("static-count", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalStaticCount_Rejects")]
+    [TestCase("expected-root", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalExpectedRoot_Rejects")]
+    [TestCase("blob-context", StatusCode.InvalidArgument, TestName = "Finalize_ConditionalMalformedContext_PrecedesBlobSelection")]
+    [TestCase("blob-selection", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongBlobIndex_Rejects")]
+    [TestCase("blob-duplicate", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalDuplicateBlobIndex_Rejects")]
+    [TestCase("blob-mixed", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMixedCalldataAndBlobs_Rejects")]
+    [TestCase("blob-missing", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMissingBlobInput_Rejects")]
+    [TestCase("blob-profile", StatusCode.Unimplemented, TestName = "Finalize_ConditionalStructuredBlobProfile_RemainsUnsupported")]
+    [TestCase("cancelled", StatusCode.Aborted, TestName = "Finalize_ConditionalCancelledSession_Rejects")]
     public async Task Finalize_InvalidSettlement_FailsBeforeEvidenceAndAllowsValidRetry(string mutation, StatusCode code)
     {
         StreamingSession session = ExecutedSession();
-        Finalize finalization = Finalization();
-        if (mutation is "blobs" or "blobs-context")
-        {
-            finalization.Settlement.Blobs.Add(ByteString.CopyFrom(new byte[32]));
-            if (mutation == "blobs-context") finalization.Settlement.PostingContext = new L1PostingContext();
-        }
-        else if (mutation == "context") finalization.Settlement.PostingContext = new L1PostingContext();
-        else if (mutation == "truncated") finalization.Settlement.AbiCalldata = ByteString.CopyFrom(finalization.Settlement.AbiCalldata.ToByteArray()[..^1]);
-        else
-        {
-            SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(finalization.Settlement.AbiCalldata.Span);
-            batch = mutation switch
-            {
-                "block" => batch with { BlockNumber = 1 },
-                "sender" => batch with { BindMsgSenderInPublicInput = true },
-                "proofsystem" => batch with { ProofSystems = [TestItem.AddressC] },
-                "rollup" => batch with { RollupIdsWithProofSystems = [new RollupProofSystems(2, [0])] },
-                "missingproof" => batch with { Proofs = [] },
-                "extraproof" => batch with { Proofs = [[], []] },
-                "static" => batch with { ImmediateStaticEntryCount = 1 },
-                _ => batch,
-            };
-            if (mutation == "destination") batch.Entries[0] = batch.Entries[0] with { DestinationRollupId = 2 };
-            finalization.Settlement.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch));
-        }
-        using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, finalization);
+        using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, Mutated(mutation));
+        if (mutation == "cancelled") session.Cancel(session.Binding, 100);
         RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => _finalizer.Finalize(operation, CancellationToken.None)))!;
-        Assert.That((exception.StatusCode, session.Ready(session.Binding, 100).Ready.ValidatedThrough),
-            Is.EqualTo((code, (ulong)to)), "invalid settlement cannot consume the validated prefix");
+        Assert.That(exception.StatusCode, Is.EqualTo(code), "conditional admission cannot bypass settlement validation or session-owned signing");
+        if (mutation == "cancelled") return;
+        Assert.That(session.Ready(session.Binding, 100).Ready.ValidatedThrough, Is.EqualTo((ulong)to), "invalid settlement cannot consume the validated prefix");
         operation.Dispose();
         using SessionOperation retry = session.AdmitFinalize(session.Binding, 101, Finalization());
-        JsonElement oracle = StatelessFixtures.ReadJson(_fixture, live ? "live-context-vector.json" : "oracle.json");
-        Assert.That((await _finalizer.Finalize(retry, CancellationToken.None)).PublicInputsHash.ToByteArray().ToHexString(true),
-            Is.EqualTo(oracle.GetProperty("public_inputs_hash").GetString()), "the unchanged prefix still produces the independent valid digest");
-    }
-
-    private static readonly string[] InvalidLiveContexts = ["chain", "number", "short", "long", "zero-parent", "zero-time", "wrong-time"];
-
-    [Test]
-    public async Task Finalize_InvalidLiveContext_PreservesSessionForValidRetry([ValueSource(nameof(InvalidLiveContexts))] string mutation)
-    {
-        StreamingSession session = ExecutedSession();
-        Finalize finalization = Finalization();
-        Nethermind.Core.Block terminal = Rlp.Decode<Nethermind.Core.Block>(_window.Blocks[^1].Rlp.ToByteArray())!;
-        finalization.Settlement.PostingContext = new L1PostingContext
-        {
-            ParentHash = ByteString.CopyFrom(TestItem.KeccakA.Bytes),
-            TargetTimestamp = terminal.Timestamp,
-        };
-        L1PostingContext posting = finalization.Settlement.PostingContext;
-        switch (mutation)
-        {
-            case "chain": posting.ChainId = 1; break;
-            case "number": posting.ParentNumber = 1; break;
-            case "short": posting.ParentHash = ByteString.CopyFrom(new byte[31]); break;
-            case "long": posting.ParentHash = ByteString.CopyFrom(new byte[33]); break;
-            case "zero-parent": posting.ParentHash = ByteString.CopyFrom(new byte[32]); break;
-            case "zero-time": posting.TargetTimestamp = 0; break;
-            case "wrong-time": posting.TargetTimestamp++; break;
-        }
-        using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, finalization);
-        RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => _finalizer.Finalize(operation, CancellationToken.None)))!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.InvalidArgument));
-            Assert.That(session.Ready(session.Binding, 100).Ready.ValidatedThrough, Is.EqualTo((ulong)to));
-        }
-        operation.Dispose();
-        using SessionOperation retry = session.AdmitFinalize(session.Binding, 101, Finalization());
-        JsonElement oracle = StatelessFixtures.ReadJson(_fixture, live ? "live-context-vector.json" : "oracle.json");
-        Assert.That((await _finalizer.Finalize(retry, CancellationToken.None)).PublicInputsHash.ToByteArray().ToHexString(true),
-            Is.EqualTo(oracle.GetProperty("public_inputs_hash").GetString()));
+        Assert.That(Hex((await _finalizer.Finalize(retry, CancellationToken.None)).PublicInputsHash), Is.EqualTo(ExpectedHash()),
+            "the unchanged prefix still produces the independent valid digest");
     }
 
     [Test]
@@ -217,8 +169,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         }
         else
         {
-            Assert.That((await _finalizer.Finalize(operation, CancellationToken.None)).PublicInputsHash.ToByteArray().ToHexString(true),
-                Is.EqualTo(StatelessFixtures.ReadJson(_fixture, "oracle.json").GetProperty("public_inputs_hash").GetString()));
+            Assert.That(Hex((await _finalizer.Finalize(operation, CancellationToken.None)).PublicInputsHash), Is.EqualTo(ExpectedHash()));
         }
     }
 
@@ -231,8 +182,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         Rollup0ConditionalFinalizer finalizer = new(new AttestationPipeline(specs, _context, LimboLogs.Instance, rules), new EezAttestationSigner(AttesterServer.AttesterKey));
         StreamingSession session = ExecutedSession();
         using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, Finalization());
-        Assert.That((await finalizer.Finalize(operation, CancellationToken.None)).PublicInputsHash.ToByteArray().ToHexString(true),
-            Is.EqualTo(StatelessFixtures.ReadJson(_fixture, live ? "live-context-vector.json" : "oracle.json").GetProperty("public_inputs_hash").GetString()));
+        Assert.That(Hex((await finalizer.Finalize(operation, CancellationToken.None)).PublicInputsHash), Is.EqualTo(ExpectedHash()));
     }
 
     [TestCase(0, TestName = "Finalize_ConditionalNoProofSlots_ReturnsIndependentProof")]
@@ -246,95 +196,10 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(finalization.Settlement.AbiCalldata.Span);
         finalization.Settlement.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = encoding switch { 0 => [], 1 => [[]], 2 => [[1, 2, 3]], _ => [[1], [2]] } }));
         using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, finalization);
-        JsonElement oracle = StatelessFixtures.ReadJson(_fixture, live ? "live-context-vector.json" : "oracle.json");
         Proof proof = await _finalizer.Finalize(operation, CancellationToken.None);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(proof.PublicInputsHash.ToByteArray().ToHexString(true), Is.EqualTo(oracle.GetProperty("public_inputs_hash").GetString()), "proof slots do not alter validated public inputs");
-            Assert.That(proof.Proof_.ToByteArray().ToHexString(true), Is.EqualTo((oracle.TryGetProperty("mined_proof", out JsonElement mined) ? mined : oracle.GetProperty("expected_test_signature")).GetString()), "the expected signature matches the independent vector");
-        }
-    }
-
-    [TestCase("parent", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalFalseParent_Rejects")]
-    [TestCase("terminal", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalFalseTerminal_Rejects")]
-    [TestCase("proofsystem", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongProofSystem_Rejects")]
-    [TestCase("no-proof-system", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMissingProofSystem_Rejects")]
-    [TestCase("proof-index", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongProofIndex_Rejects")]
-    [TestCase("immediate", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongImmediateCount_Rejects")]
-    [TestCase("static-count", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalStaticCount_Rejects")]
-    [TestCase("expected-root", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalExpectedRoot_Rejects")]
-    [TestCase("blobs", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMissingBlobSelection_Rejects")]
-    [TestCase("blob-context", StatusCode.InvalidArgument, TestName = "Finalize_ConditionalMalformedContext_PrecedesBlobSelection")]
-    [TestCase("blob-selection", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalWrongBlobIndex_Rejects")]
-    [TestCase("blob-duplicate", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalDuplicateBlobIndex_Rejects")]
-    [TestCase("blob-mixed", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMixedCalldataAndBlobs_Rejects")]
-    [TestCase("blob-missing", StatusCode.FailedPrecondition, TestName = "Finalize_ConditionalMissingBlobInput_Rejects")]
-    [TestCase("blob-profile", StatusCode.Unimplemented, TestName = "Finalize_ConditionalStructuredBlobProfile_RemainsUnsupported")]
-    [TestCase("cancelled", StatusCode.Aborted, TestName = "Finalize_ConditionalCancelledSession_Rejects")]
-    public async Task Finalize_ConditionalInvalidClaim_ReturnsNoProof(string mutation, StatusCode code)
-    {
-        StreamingSession session = ExecutedSession();
-        Finalize finalization = Finalization();
-        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(finalization.Settlement.AbiCalldata.Span);
-        batch = mutation switch
-        {
-            "proofsystem" => batch with { ProofSystems = [TestItem.AddressA] },
-            "no-proof-system" => batch with { ProofSystems = [] },
-            "proof-index" => batch with { RollupIdsWithProofSystems = [new RollupProofSystems(_context.RollupId, [1])] },
-            "immediate" => batch with { ImmediateEntryCount = batch.ImmediateEntryCount + 1 },
-            "static-count" => batch with { ImmediateStaticEntryCount = 1 },
-            "expected-root" => batch with { ExpectedRoots = [new ExpectedRoot(_context.RollupId, TestItem.KeccakA.ValueHash256)] },
-            _ => batch,
-        };
-        if (mutation == "blob-context")
-        {
-            finalization.Settlement.Blobs.Add(ByteString.CopyFrom(new byte[131072]));
-            finalization.Settlement.PostingContext = new L1PostingContext
-            {
-                ChainId = 1,
-                ParentNumber = 1,
-                TargetTimestamp = 1,
-                ParentHash = ByteString.CopyFrom(new byte[32])
-            };
-        }
-        else if (mutation.StartsWith("blob-", StringComparison.Ordinal))
-        {
-            batch = batch with
-            {
-                BlobIndices = mutation == "blob-duplicate" ? [0, 0] : mutation == "blob-selection" ? [1] : [0],
-                CallData = mutation == "blob-mixed" ? batch.CallData : [],
-            };
-            int count = mutation == "blob-missing" ? 0 : mutation == "blob-duplicate" ? 2 : 1;
-            for (int i = 0; i < count; i++) finalization.Settlement.Blobs.Add(ByteString.CopyFrom(new byte[131072]));
-        }
-        if (mutation is "parent" or "terminal")
-        {
-            ExecutionEntry anchor = batch.Entries[0];
-            RollupUpdate update = anchor.RollupUpdates[0];
-            anchor.RollupUpdates[0] = mutation == "parent" ? update with { CurrentRoot = TestItem.KeccakA.ValueHash256 } : update with { NewRoot = TestItem.KeccakA.ValueHash256 };
-        }
-        finalization.Settlement.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch));
-        if (mutation == "blobs") finalization.Settlement.Blobs.Add(ByteString.CopyFrom(new byte[32]));
-        using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, finalization);
-        if (mutation == "cancelled") session.Cancel(session.Binding, 100);
-        RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => _finalizer.Finalize(operation, CancellationToken.None)))!;
-        Assert.That(exception.StatusCode, Is.EqualTo(code), "conditional admission cannot bypass settlement validation or session-owned signing");
-    }
-
-    [Test]
-    public async Task Finalize_FalseSettlementRoot_RejectsRealExecutionWithoutProof()
-    {
-        StreamingSession session = ExecutedSession();
-        Finalize finalization = Finalization();
-        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(finalization.Settlement.AbiCalldata.Span);
-        ExecutionEntry anchor = batch.Entries[0];
-        RollupUpdate update = anchor.RollupUpdates[0];
-        anchor.RollupUpdates[0] = update with { NewRoot = TestItem.KeccakA.ValueHash256 };
-        finalization.Settlement.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch));
-        using SessionOperation operation = session.AdmitFinalize(session.Binding, 99, finalization);
-        RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => _finalizer.Finalize(operation, CancellationToken.None)))!;
-        Assert.That((exception.StatusCode, session.Ready(session.Binding, 100).Ready.ValidatedThrough),
-            Is.EqualTo((StatusCode.FailedPrecondition, (ulong)to)), "actual settlement verification rejects false roots before signing");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(Hex(proof.PublicInputsHash), Is.EqualTo(ExpectedHash()), "proof slots do not alter validated public inputs");
+        Assert.That(Hex(proof.Proof_), Is.EqualTo(ExpectedSignature()), "the expected signature matches the independent vector");
     }
 
     [TestCase("Resume", TestName = "SignCurrent_ResumedSession_RejectsStaleWorker")]
@@ -376,6 +241,83 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         return session;
     }
 
+    private Finalize Mutated(string mutation)
+    {
+        Finalize finalization = Finalization();
+        SettlementInput settlement = finalization.Settlement;
+        if (mutation == "truncated")
+        {
+            settlement.AbiCalldata = ByteString.CopyFrom(settlement.AbiCalldata.ToByteArray()[..^1]);
+            return finalization;
+        }
+        if (mutation is "context" or "blobs-context") settlement.PostingContext = new L1PostingContext();
+        if (mutation is "blobs" or "blobs-context") settlement.Blobs.Add(ByteString.CopyFrom(new byte[32]));
+        if (mutation is "chain" or "number" or "short" or "long" or "zero-parent" or "zero-time" or "wrong-time")
+        {
+            ulong timestamp = Rlp.Decode<Nethermind.Core.Block>(_window.Blocks[^1].Rlp.ToByteArray())!.Timestamp;
+            L1PostingContext posting = settlement.PostingContext = new L1PostingContext { ParentHash = ByteString.CopyFrom(TestItem.KeccakA.Bytes), TargetTimestamp = timestamp };
+            switch (mutation)
+            {
+                case "chain": posting.ChainId = 1; break;
+                case "number": posting.ParentNumber = 1; break;
+                case "short": posting.ParentHash = ByteString.CopyFrom(new byte[31]); break;
+                case "long": posting.ParentHash = ByteString.CopyFrom(new byte[33]); break;
+                case "zero-parent": posting.ParentHash = ByteString.CopyFrom(new byte[32]); break;
+                case "zero-time": posting.TargetTimestamp = 0; break;
+                case "wrong-time": posting.TargetTimestamp++; break;
+            }
+        }
+        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(settlement.AbiCalldata.Span);
+        batch = mutation switch
+        {
+            "block" => batch with { BlockNumber = 1 },
+            "sender" => batch with { BindMsgSenderInPublicInput = true },
+            "rollup" => batch with { RollupIdsWithProofSystems = [new RollupProofSystems(2, [0])] },
+            "proofsystem" => batch with { ProofSystems = [TestItem.AddressA] },
+            "no-proof-system" => batch with { ProofSystems = [] },
+            "proof-index" => batch with { RollupIdsWithProofSystems = [new RollupProofSystems(_context.RollupId, [1])] },
+            "immediate" => batch with { ImmediateEntryCount = batch.ImmediateEntryCount + 1 },
+            "static-count" => batch with { ImmediateStaticEntryCount = 1 },
+            "expected-root" => batch with { ExpectedRoots = [new ExpectedRoot(_context.RollupId, TestItem.KeccakA.ValueHash256)] },
+            _ => batch,
+        };
+        if (mutation == "destination") batch.Entries[0] = batch.Entries[0] with { DestinationRollupId = 2 };
+        if (mutation == "blob-context")
+        {
+            settlement.Blobs.Add(ByteString.CopyFrom(new byte[131072]));
+            settlement.PostingContext = new L1PostingContext { ChainId = 1, ParentNumber = 1, TargetTimestamp = 1, ParentHash = ByteString.CopyFrom(new byte[32]) };
+        }
+        else if (mutation.StartsWith("blob-", StringComparison.Ordinal))
+        {
+            batch = batch with
+            {
+                BlobIndices = mutation == "blob-duplicate" ? [0, 0] : mutation == "blob-selection" ? [1] : [0],
+                CallData = mutation == "blob-mixed" ? batch.CallData : [],
+            };
+            int count = mutation == "blob-missing" ? 0 : mutation == "blob-duplicate" ? 2 : 1;
+            for (int i = 0; i < count; i++) settlement.Blobs.Add(ByteString.CopyFrom(new byte[131072]));
+        }
+        if (mutation is "parent" or "terminal")
+        {
+            RollupUpdate update = batch.Entries[0].RollupUpdates[0];
+            batch.Entries[0].RollupUpdates[0] = mutation == "parent" ? update with { CurrentRoot = TestItem.KeccakA.ValueHash256 } : update with { NewRoot = TestItem.KeccakA.ValueHash256 };
+        }
+        settlement.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch));
+        return finalization;
+    }
+
+    private JsonElement Oracle() => StatelessFixtures.ReadJson(_fixture, live ? "live-context-vector.json" : "oracle.json");
+
+    private string ExpectedHash() => Oracle().GetProperty("public_inputs_hash").GetString()!;
+
+    private string ExpectedSignature()
+    {
+        JsonElement oracle = Oracle();
+        return (oracle.TryGetProperty("mined_proof", out JsonElement mined) ? mined : oracle.GetProperty("expected_test_signature")).GetString()!;
+    }
+
+    private static string Hex(ByteString bytes) => bytes.ToByteArray().ToHexString(true);
+
     private Finalize Finalization() => new()
     {
         FromBlock = (ulong)from,
@@ -384,11 +326,9 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         Settlement = new SettlementInput
         {
             AbiCalldata = _window.Calldata,
-            PostingContext = live ? new L1PostingContext
-            {
-                ParentHash = _window.L1ParentHash,
-                TargetTimestamp = StatelessFixtures.ReadJson(_fixture, "live-context-vector.json").GetProperty("target_timestamp").GetUInt64(),
-            } : null,
+            PostingContext = live
+                ? new L1PostingContext { ParentHash = _window.L1ParentHash, TargetTimestamp = Oracle().GetProperty("target_timestamp").GetUInt64() }
+                : null,
         },
     };
 
@@ -409,5 +349,4 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
         public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
             Messages.Add(formatter(state, exception));
     }
-
 }

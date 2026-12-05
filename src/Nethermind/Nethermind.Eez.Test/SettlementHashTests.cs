@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Linq;
 using System.Text.Json;
 using Nethermind.Core;
@@ -28,39 +29,31 @@ public class SettlementHashTests
             new(1, new ValueHash256("0x0000000000000000000000000000000000000000000000000000000000000011")),
             new(ulong.MaxValue, new ValueHash256("0x0000000000000000000000000000000000000000000000000000000000000022")),
         ];
-
         ValueHash256 l1Seed = RollingHash.SeedL1(states, ProxyEntryHash);
         ValueHash256 afterCallBegin = RollingHash.CallBegin(l1Seed, CallHash);
         ValueHash256 afterCallEnd = RollingHash.CallEnd(afterCallBegin, true, [0xaa, 0xbb, 0xcc]);
         ValueHash256 afterNestedBegin = RollingHash.NestedBegin(afterCallEnd, CallHash);
         ValueHash256 afterNestedEnd = RollingHash.NestedEnd(afterNestedBegin);
         ValueHash256 afterCallNotFound = RollingHash.CallNotFound(afterNestedEnd, CallHash);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(l1Seed, Is.EqualTo(Expected(expected, "l1Seed")), "the L1 seed folds (rollupId, currentState) in order, then the proxy entry hash");
-            Assert.That(RollingHash.SeedL2(ProxyEntryHash), Is.EqualTo(Expected(expected, "l2Seed")), "the L2 seed binds only the proxy entry hash");
-            Assert.That(afterCallBegin, Is.EqualTo(Expected(expected, "afterCallBegin")), "CALL_BEGIN folds the tag and the call hash");
-            Assert.That(afterCallEnd, Is.EqualTo(Expected(expected, "afterCallEnd")), "CALL_END folds the tag, the success byte and the raw return data");
-            Assert.That(afterNestedBegin, Is.EqualTo(Expected(expected, "afterNestedBegin")), "NESTED_BEGIN folds the tag and the call hash");
-            Assert.That(afterNestedEnd, Is.EqualTo(Expected(expected, "afterNestedEnd")), "NESTED_END folds only the tag");
-            Assert.That(afterCallNotFound, Is.EqualTo(Expected(expected, "afterCallNotFound")), "CALL_NOT_FOUND folds the tag and the call hash");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(l1Seed, Is.EqualTo(Expected(expected, "l1Seed")), "the L1 seed folds (rollupId, currentState) in order, then the proxy entry hash");
+        Assert.That(RollingHash.SeedL2(ProxyEntryHash), Is.EqualTo(Expected(expected, "l2Seed")), "the L2 seed binds only the proxy entry hash");
+        Assert.That(afterCallBegin, Is.EqualTo(Expected(expected, "afterCallBegin")), "CALL_BEGIN folds the tag and the call hash");
+        Assert.That(afterCallEnd, Is.EqualTo(Expected(expected, "afterCallEnd")), "CALL_END folds the tag, the success byte and the raw return data");
+        Assert.That(afterNestedBegin, Is.EqualTo(Expected(expected, "afterNestedBegin")), "NESTED_BEGIN folds the tag and the call hash");
+        Assert.That(afterNestedEnd, Is.EqualTo(Expected(expected, "afterNestedEnd")), "NESTED_END folds only the tag");
+        Assert.That(afterCallNotFound, Is.EqualTo(Expected(expected, "afterCallNotFound")), "CALL_NOT_FOUND folds the tag and the call hash");
     }
 
     [Test]
     public void RollingHash_StaticResults_MatchTheContractVectors()
     {
         JsonElement expected = StatelessFixtures.ReadJson(Fixture, "rolling_hash_vectors.json");
-
         ValueHash256 afterSuccess = RollingHash.StaticResult(default, true, [0xaa, 0xbb, 0xcc]);
         ValueHash256 afterFailure = RollingHash.StaticResult(afterSuccess, false, [0xde, 0xad, 0xbe, 0xef]);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(afterSuccess, Is.EqualTo(Expected(expected, "afterStaticSuccess")), "static results fold untagged from a zero seed");
-            Assert.That(afterFailure, Is.EqualTo(Expected(expected, "afterStaticFailure")), "a failed static result folds a zero success byte");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(afterSuccess, Is.EqualTo(Expected(expected, "afterStaticSuccess")), "static results fold untagged from a zero seed");
+        Assert.That(afterFailure, Is.EqualTo(Expected(expected, "afterStaticFailure")), "a failed static result folds a zero success byte");
     }
 
     [TestCase(false, 7UL, 1UL, "0", 0UL, "0x010203", "0x16b1575ff5a4ec44167aebf047dd46f77db3766f7481445ad09c8136bff735a8", TestName = "CommonMutable")]
@@ -73,10 +66,8 @@ public class SettlementHashTests
     public void CrossChainCallHash_MatchesTheContractVectors(bool isStatic, ulong sourceRollupId, ulong targetRollupId, string value, ulong callGas, string data, string expected)
     {
         UInt256 amount = value == "max" ? UInt256.MaxValue : UInt256.Parse(value);
-
         ValueHash256 hash = CrossChainCallHash.Compute(isStatic, new Address("0x00000000000000000000000000000000000000bb"), sourceRollupId,
             new Address("0x00000000000000000000000000000000000000aa"), targetRollupId, amount, callGas, Bytes.FromHexString(data));
-
         Assert.That(hash, Is.EqualTo(new ValueHash256(expected)), "the call identity is keccak256 of the abi-encoded eight fields");
     }
 
@@ -91,19 +82,15 @@ public class SettlementHashTests
         ValueHash256[] customDataHashes = assignments.Select(static a => PublicInputs.CustomDataHash(a.RollupId, a.CustomData)).ToArray();
         byte[] callData = Bytes.FromHexString(vector.GetProperty("callData").GetString()!);
         Address boundSender = new(vector.GetProperty("boundSender").GetString()!);
-
         ValueHash256 shared = PublicInputs.SharedInput(Hashes(vector.GetProperty("entryHashes")), Hashes(vector.GetProperty("staticEntryHashes")),
             Hashes(vector.GetProperty("blobHashes")), callData, customDataHashes, boundSender);
         ValueHash256[] hashes = PublicInputs.Compute(Hashes(vector.GetProperty("entryHashes")), Hashes(vector.GetProperty("staticEntryHashes")),
             Hashes(vector.GetProperty("blobHashes")), callData, assignments, vector.GetProperty("proofSystemCount").GetInt32(), boundSender);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(shared, Is.EqualTo(new ValueHash256(vector.GetProperty("expectedSharedPublicInput").GetString()!)),
-            "the shared input binds every hash array, the calldata hash and the bound sender");
-            Assert.That(hashes, Is.EqualTo(Hashes(vector.GetProperty("expectedPublicInputsHashes"))),
-                "each proof system binds the shared input to the rollups and verification keys assigned to it");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(shared, Is.EqualTo(new ValueHash256(vector.GetProperty("expectedSharedPublicInput").GetString()!)),
+        "the shared input binds every hash array, the calldata hash and the bound sender");
+        Assert.That(hashes, Is.EqualTo(Hashes(vector.GetProperty("expectedPublicInputsHashes"))),
+            "each proof system binds the shared input to the rollups and verification keys assigned to it");
     }
 
     [Test]
@@ -115,13 +102,11 @@ public class SettlementHashTests
         L1PostingTarget target = new(42, new Hash256("0x9999999999999999999999999999999999999999999999999999999999999999"));
         PostBatchProfile.Validate(batch, 1, proofSystem, target);
         ValueHash256 hash = PostBatchProfile.PublicInputsHash(batch, 1, key, target);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(hash, Is.EqualTo(new ValueHash256("0x83c332392dceacc310d1892f43a321b25c7ed31dc84da77d3099e910e3f0bc3e")),
-                "upstream #234 PublicInputsHashVectors.t.sol and public_inputs_hash_vectors.rs");
-            Assert.That(PostBatchProfile.PublicInputsHash(batch, 1, key, target with { Timestamp = 43 }), Is.Not.EqualTo(hash));
-            Assert.That(PostBatchProfile.PublicInputsHash(batch, 1, key, target with { ParentHash = new Hash256("0x9898989898989898989898989898989898989898989898989898989898989898") }), Is.Not.EqualTo(hash));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(hash, Is.EqualTo(new ValueHash256("0x83c332392dceacc310d1892f43a321b25c7ed31dc84da77d3099e910e3f0bc3e")),
+            "upstream #234 PublicInputsHashVectors.t.sol and public_inputs_hash_vectors.rs");
+        Assert.That(PostBatchProfile.PublicInputsHash(batch, 1, key, target with { Timestamp = 43 }), Is.Not.EqualTo(hash));
+        Assert.That(PostBatchProfile.PublicInputsHash(batch, 1, key, target with { ParentHash = new Hash256("0x9898989898989898989898989898989898989898989898989898989898989898") }), Is.Not.EqualTo(hash));
     }
 
     [TestCase(0UL, false, 0UL, true, true)]
@@ -136,16 +121,9 @@ public class SettlementHashTests
         Address system = Address.Zero;
         PostBatch batch = new([], [], [], 0, 0, [system], [new RollupProofSystems(1, [0])], [], [], [[]], selector, false);
         L1PostingTarget? target = hasContext ? new(timestamp, zeroParent ? Hash256.Zero : new Hash256("0x9999999999999999999999999999999999999999999999999999999999999999")) : null;
-        if (valid)
-            Assert.That(() => PostBatchProfile.Validate(batch, 1, system, target), Throws.Nothing);
-        else
-        {
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(() => PostBatchProfile.Validate(batch, 1, system, target), Throws.TypeOf<EezSettlementException>());
-                Assert.That(() => PostBatchProfile.PublicInputsHash(batch, 1, default, target), Throws.TypeOf<EezSettlementException>());
-            }
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(() => PostBatchProfile.Validate(batch, 1, system, target), valid ? Throws.Nothing : Throws.TypeOf<EezSettlementException>());
+        if (!valid) Assert.That(() => PostBatchProfile.PublicInputsHash(batch, 1, default, target), Throws.TypeOf<EezSettlementException>());
     }
 
     private static TestCaseData[] PublicInputVectors() => StatelessFixtures.ReadJson(Fixture, "public_inputs_hash_vectors.json")

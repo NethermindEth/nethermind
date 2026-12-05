@@ -33,10 +33,8 @@ public sealed class NativeStreamingObservationTests
     [TestCase("lookup-correct.v2.protobuf")]
     public async Task Finalize_UpstreamObservation_UsesItsExactTransactionPosition(string filename)
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(
-            File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l2-genesis.json")));
-        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l1-genesis.json")));
-        NativeStreamingProfile profile = new(genesis, l1);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l2-genesis.json")));
+        NativeStreamingProfile profile = new(genesis, NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l1-genesis.json"))));
         using JsonDocument identity = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "identity.json")));
         JsonElement metadata = identity.RootElement;
         JsonElement selected = default;
@@ -49,10 +47,8 @@ public sealed class NativeStreamingObservationTests
             new Address(metadata.GetProperty("proof_system").GetString()!), new ValueHash256(metadata.GetProperty("vkey").GetString()!),
             genesis.Rules.Schedule!.BlockIntervalSeconds);
         using PrivateKey key = new("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
-        EezAttestationSigner signer = new(key);
-        NativeOfflineFinalizer finalizer = new(profile, context,
-            new Address(metadata.GetProperty("registry").GetString()!), new Address(metadata.GetProperty("manager").GetString()!),
-            signer, LimboLogs.Instance);
+        NativeOfflineFinalizer finalizer = new(profile, context, new Address(metadata.GetProperty("registry").GetString()!),
+            new Address(metadata.GetProperty("manager").GetString()!), new EezAttestationSigner(key), LimboLogs.Instance);
         StreamingBlockExecutor executor = new(profile, LimboLogs.Instance);
         using StreamingSessionRegistry sessions = new(2, new WindowLimits(64, 8 * 1024 * 1024, 100_000), RollupXProvingProfile.Instance.Protocol, profile);
         StreamingConnection connection = new(sessions, "composer", context.RollupId);

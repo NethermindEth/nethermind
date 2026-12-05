@@ -55,34 +55,20 @@ public class CandidatePrefixTests
         spec.IsEip658Enabled.Returns(eip658);
         spec.IsEip7668Enabled.Returns(eip7668);
         List<int> plan = [EezTransactionCheckpoint.PreExecution];
-        for (int index = 0; index < TransactionCount; index += stride)
-        {
-            plan.Add(index);
-        }
-
-        if (plan[^1] != TransactionCount - 1)
-        {
-            plan.Add(TransactionCount - 1);
-        }
-
+        for (int index = 0; index < TransactionCount; index += stride) plan.Add(index);
+        if (plan[^1] != TransactionCount - 1) plan.Add(TransactionCount - 1);
         using CandidatePrefix prefix = new(spec, TransactionCount, EezChainRules.Rollup0.TransactionDecoder);
         foreach (int checkpoint in plan)
         {
             int count = checkpoint + 1;
             prefix.Extend(_transactions, _receipts, count);
             Bloom bloom = new();
-            for (int i = 0; i < count; i++)
-            {
-                bloom.Accumulate(_receipts[i].Bloom);
-            }
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(prefix.Count, Is.EqualTo(count));
-                Assert.That(prefix.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(_transactions.AsSpan(0, count))), $"transactions root of prefix {count}");
-                Assert.That(prefix.ReceiptsRoot, Is.EqualTo(ReceiptTrie.CalculateRoot(spec, _receipts.AsSpan(0, count), ReceiptTrieDecoder)), $"receipts root of prefix {count}");
-                Assert.That(prefix.Bloom, Is.EqualTo(bloom), $"bloom of prefix {count}");
-            }
+            for (int i = 0; i < count; i++) bloom.Accumulate(_receipts[i].Bloom);
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(prefix.Count, Is.EqualTo(count));
+            Assert.That(prefix.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(_transactions.AsSpan(0, count))), $"transactions root of prefix {count}");
+            Assert.That(prefix.ReceiptsRoot, Is.EqualTo(ReceiptTrie.CalculateRoot(spec, _receipts.AsSpan(0, count), ReceiptTrieDecoder)), $"receipts root of prefix {count}");
+            Assert.That(prefix.Bloom, Is.EqualTo(bloom), $"bloom of prefix {count}");
         }
     }
 
@@ -103,12 +89,9 @@ public class CandidatePrefixTests
         using CandidatePrefix prefix = new(spec, transactions.Length, EezChainRules.Rollup0.TransactionDecoder);
         prefix.Extend(transactions, receipts, cachedKeys);
         prefix.Extend(transactions, receipts, transactions.Length);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(prefix.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(transactions)));
-            Assert.That(prefix.ReceiptsRoot, Is.EqualTo(ReceiptTrie.CalculateRoot(spec, receipts, ReceiptTrieDecoder)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(prefix.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(transactions)));
+        Assert.That(prefix.ReceiptsRoot, Is.EqualTo(ReceiptTrie.CalculateRoot(spec, receipts, ReceiptTrieDecoder)));
     }
 
     [Test]
@@ -116,12 +99,9 @@ public class CandidatePrefixTests
     {
         using CandidatePrefix prefix = new(Substitute.For<IReceiptSpec>(), TransactionCount, EezChainRules.Rollup0.TransactionDecoder);
         prefix.Extend(_transactions, _receipts, 2);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => prefix.Extend(_transactions, _receipts, 1), Throws.TypeOf<ArgumentOutOfRangeException>(), "a prefix cannot shrink");
-            Assert.That(() => prefix.Extend(_transactions, _receipts, TransactionCount + 1), Throws.TypeOf<ArgumentOutOfRangeException>(), "a prefix cannot pass the block");
-            Assert.That(prefix.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(_transactions.AsSpan(0, 2))), "a rejected extension keeps the prefix");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(() => prefix.Extend(_transactions, _receipts, 1), Throws.TypeOf<ArgumentOutOfRangeException>(), "a prefix cannot shrink");
+        Assert.That(() => prefix.Extend(_transactions, _receipts, TransactionCount + 1), Throws.TypeOf<ArgumentOutOfRangeException>(), "a prefix cannot pass the block");
+        Assert.That(prefix.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(_transactions.AsSpan(0, 2))), "a rejected extension keeps the prefix");
     }
 }

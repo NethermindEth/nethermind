@@ -43,9 +43,8 @@ public partial class SequencerHeadTests
     public void Author_fields_are_rejected_without_caching_the_clean_message(
         [Values("from", "seqno", "signature", "key")] string field, [Values] bool empty)
     {
-        SequencerHeadTracker tracker = new();
-        SequencerGossipValidator validator = CreateGossipValidator(tracker);
-        Message clean = new() { Topic = _codec.Topic, Data = ByteString.CopyFrom(Compressed) };
+        SequencerGossipValidator validator = CreateGossipValidator(out SequencerHeadTracker tracker);
+        Message clean = HeadMessage();
         Message signed = clean.Clone();
         ByteString value = empty ? ByteString.Empty : ByteString.CopyFrom([1]);
         switch (field)
@@ -55,54 +54,48 @@ public partial class SequencerHeadTests
             case "signature": signed.Signature = value; break;
             case "key": signed.Key = value; break;
         }
-
         MessageId signedId = validator.MessageId(signed);
         MessageId cleanId = validator.MessageId(clean);
         MessageValidity rejected = validator.Validate(signed);
         VerifiedSequencerHead[] afterRejected = tracker.Candidates();
         MessageValidity accepted = validator.Validate(clean);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(signedId, Is.EqualTo(cleanId));
-            Assert.That(rejected, Is.EqualTo(MessageValidity.Throttled));
-            Assert.That(afterRejected, Is.Empty);
-            Assert.That(accepted, Is.EqualTo(MessageValidity.Accepted));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(signedId, Is.EqualTo(cleanId));
+        Assert.That(rejected, Is.EqualTo(MessageValidity.Throttled));
+        Assert.That(afterRejected, Is.Empty);
+        Assert.That(accepted, Is.EqualTo(MessageValidity.Accepted));
     }
 
     [Test]
     public void Gossip_notifies_only_for_an_accepted_new_head()
     {
-        SequencerGossipValidator validator = CreateGossipValidator(new SequencerHeadTracker());
+        SequencerGossipValidator validator = CreateGossipValidator(out _);
         int notifications = 0;
         validator.HeadAccepted += () => notifications++;
-        Message message = new() { Topic = _codec.Topic, Data = ByteString.CopyFrom(Compressed) };
+        Message message = HeadMessage();
         MessageValidity first = validator.Validate(message);
         MessageValidity repeated = validator.Validate(message);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(first, Is.EqualTo(MessageValidity.Accepted));
-            Assert.That(repeated, Is.EqualTo(MessageValidity.Ignored));
-            Assert.That(notifications, Is.EqualTo(1));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(first, Is.EqualTo(MessageValidity.Accepted));
+        Assert.That(repeated, Is.EqualTo(MessageValidity.Ignored));
+        Assert.That(notifications, Is.EqualTo(1));
     }
 
-    [Test]
-    public void Foreign_topic_cannot_poison_the_expected_topic()
+    [TestCase(true, TestName = "Foreign_topic_cannot_poison_the_expected_topic")]
+    [TestCase(false, TestName = "Malformed_heads_are_dropped_without_negative_cache_retention")]
+    public void Invalid_message_is_throttled_without_poisoning_the_clean_head(bool foreignTopic)
     {
-        SequencerHeadTracker tracker = new();
-        SequencerGossipValidator validator = CreateGossipValidator(tracker);
-        Message message = new() { Topic = "/eez/1337/2/heads/0", Data = ByteString.CopyFrom(Compressed) };
+        SequencerGossipValidator validator = CreateGossipValidator(out SequencerHeadTracker tracker);
+        Message message = foreignTopic
+            ? new() { Topic = "/eez/1337/2/heads/0", Data = ByteString.CopyFrom(Compressed) }
+            : new() { Topic = _codec.Topic, Data = ByteString.CopyFrom([0xff]) };
         MessageValidity rejected = validator.Validate(message);
         VerifiedSequencerHead[] afterRejected = tracker.Candidates();
-        message.Topic = _codec.Topic;
-        MessageValidity accepted = validator.Validate(message);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(rejected, Is.EqualTo(MessageValidity.Throttled));
-            Assert.That(afterRejected, Is.Empty);
-            Assert.That(accepted, Is.EqualTo(MessageValidity.Accepted));
-        }
+        MessageValidity accepted = validator.Validate(HeadMessage());
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(rejected, Is.EqualTo(MessageValidity.Throttled));
+        Assert.That(afterRejected, Is.Empty);
+        Assert.That(accepted, Is.EqualTo(MessageValidity.Accepted));
     }
 
     [Test]
@@ -144,24 +137,19 @@ public partial class SequencerHeadTests
     {
         MemoryGossipChannel inner = new([]);
         IChannel channel = new SequencerFrameChannel(inner);
-        Message message = new() { Topic = _codec.Topic, Data = ByteString.CopyFrom(Compressed) };
+        Message message = HeadMessage();
         await channel.WriteSizeAndProtobufAsync(message);
         using MemoryStream stream = new(inner.Written!);
         Message decoded = Message.Parser.ParseDelimitedFrom(stream);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(decoded, Is.EqualTo(message));
-            Assert.That(stream.Position, Is.EqualTo(stream.Length));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(decoded, Is.EqualTo(message));
+        Assert.That(stream.Position, Is.EqualTo(stream.Length));
     }
 
     [Test]
     public async Task Protobuf_write_accepts_the_exact_size_limit()
     {
-        BytesValue message = new()
-        {
-            Value = ByteString.CopyFrom(new byte[SequencerHeadCodec.MaxFrameSize - 5])
-        };
+        BytesValue message = new() { Value = ByteString.CopyFrom(new byte[SequencerHeadCodec.MaxFrameSize - 5]) };
         Assert.That(message.CalculateSize(), Is.EqualTo(SequencerHeadCodec.MaxFrameSize));
         MemoryGossipChannel inner = new([]);
         IChannel channel = new SequencerFrameChannel(inner);
@@ -179,11 +167,9 @@ public partial class SequencerHeadTests
         {
             Assert.That(async () => await channel.WriteAsync(new ReadOnlySequence<byte>(bytes)),
                 Throws.TypeOf<InvalidDataException>());
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(inner.Closed, Is.True);
-                Assert.That(inner.Written, Is.Null);
-            }
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(inner.Closed, Is.True);
+            Assert.That(inner.Written, Is.Null);
         }
         else
         {
@@ -240,155 +226,60 @@ public partial class SequencerHeadTests
     }
 
     [Test]
-    public void Malformed_heads_are_dropped_without_negative_cache_retention()
-    {
-        SequencerHeadTracker tracker = new();
-        SequencerGossipValidator validator = CreateGossipValidator(tracker);
-        MessageValidity verdict = validator.Validate(new Message { Topic = _codec.Topic, Data = ByteString.CopyFrom([0xff]) });
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(verdict, Is.EqualTo(MessageValidity.Throttled));
-            Assert.That(tracker.Candidates(), Is.Empty);
-        }
-    }
-
-    [Test]
     public void Signed_equivocation_is_rejected_without_replacing_the_candidate()
     {
-        SequencerHeadTracker tracker = new();
-        SequencerGossipValidator validator = CreateGossipValidator(tracker);
-        Message first = new() { Topic = _codec.Topic, Data = ByteString.CopyFrom(Compressed) };
+        SequencerGossipValidator validator = CreateGossipValidator(out SequencerHeadTracker tracker);
+        Message first = HeadMessage();
         Assert.That(validator.Validate(first), Is.EqualTo(MessageValidity.Accepted));
         byte[][] header = HeaderFields();
         header[12] = Rlp.Encode("conflict"u8);
         Message conflict = new() { Topic = _codec.Topic, Data = ByteString.CopyFrom(EncodeBlock(header)) };
         MessageValidity verdict = validator.Validate(conflict);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(verdict, Is.EqualTo(MessageValidity.Rejected));
-            Assert.That(tracker.Candidates()[0].Claim, Is.EqualTo(Claim));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(verdict, Is.EqualTo(MessageValidity.Rejected));
+        Assert.That(tracker.Candidates()[0].Claim, Is.EqualTo(Claim));
     }
 
     [Test]
     public void Gossip_stack_retains_the_router_protocol_types_without_requiring_identify()
     {
-        using ServiceProvider services = new ServiceCollection()
-            .AddSingleton(_codec)
-            .AddSingleton<PeerStore>()
-            .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
-            .AddSingleton<MultiplexerSettings>()
-            .AddSingleton<MultistreamProtocol>()
-            .AddSingleton<PubsubSettings>()
-            .AddSingleton<PubsubRouter>()
-            .BuildServiceProvider();
+        using ServiceProvider services = PeerServices().AddSingleton(_codec).AddSingleton<PubsubSettings>().AddSingleton<PubsubRouter>().BuildServiceProvider();
         using SequencerPeerFactoryBuilder builder = new(services);
         IPeerFactory factory = builder.Build();
         IProtocolStackSettings stack = services.GetRequiredService<IProtocolStackSettings>();
         ProtocolRef[] protocols = [.. stack.Protocols!.Keys];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(factory, Is.TypeOf<PeerFactory>());
-            Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol.GetType() == typeof(GossipsubProtocolV12)));
-            Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol.GetType() == typeof(GossipsubProtocolV11)));
-            Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol.GetType() == typeof(GossipsubProtocol)));
-            Assert.That(protocols, Has.None.Matches<ProtocolRef>(p => p?.Protocol is IdentifyProtocol or FloodsubProtocol));
-            Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol is SequencerGossipSelector));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(factory, Is.TypeOf<PeerFactory>());
+        Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol.GetType() == typeof(GossipsubProtocolV12)));
+        Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol.GetType() == typeof(GossipsubProtocolV11)));
+        Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol.GetType() == typeof(GossipsubProtocol)));
+        Assert.That(protocols, Has.None.Matches<ProtocolRef>(p => p?.Protocol is IdentifyProtocol or FloodsubProtocol));
+        Assert.That(protocols, Has.Some.Matches<ProtocolRef>(p => p?.Protocol is SequencerGossipSelector));
     }
 
     [Test]
-    public async Task Signed_head_crosses_TCP_Noise_Yamux_and_the_registered_gossip_listener()
-    {
-        EezConfig config = new()
+    public Task Signed_head_crosses_TCP_Noise_Yamux_and_the_registered_gossip_listener() =>
+        OverWire(async (network, wire, token) =>
         {
-            FollowerEnabled = true,
-            PeerSyncEnabled = true,
-            RegistryAddress = Registry.ToString(),
-            SequencerP2PSigner = Signer.ToString(),
-            RollupId = 1,
-            L1RpcUrl = "http://127.0.0.1:8545",
-            SequencerP2PHost = "127.0.0.1",
-            SequencerP2PPort = 0
-        };
-        await using IContainer container = GossipContainer(config);
-        EezPeerNetwork network = container.Resolve<EezPeerNetwork>();
-        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(20));
-        await network.Start(deadline.Token);
-        WireHeadSender wire = new();
-        await using ServiceProvider services = new ServiceCollection()
-            .AddSingleton<PeerStore>()
-            .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
-            .AddSingleton<MultiplexerSettings>()
-            .AddSingleton<MultistreamProtocol>()
-            .AddSingleton(wire)
-            .BuildServiceProvider();
-        await using WireHeadFactoryBuilder builder = new(services);
-        await using ILocalPeer sender = builder.Build().Create(new Identity());
-        ISession session = await sender.DialAsync(network.ListenAddresses[0], deadline.Token);
-        Task stream = session.DialAsync(wire, deadline.Token);
-        try
-        {
-            IChannel channel = await wire.Ready.Task.WaitAsync(deadline.Token);
-            GossipRpc rpc = new()
-            {
-                Publish = { new Message { Topic = _codec.Topic, Data = ByteString.CopyFrom(Compressed) } }
-            };
-            await channel.WriteSizeAndProtobufAsync(rpc).AsTask().WaitAsync(deadline.Token);
-            await network.WaitForHead(TimeSpan.FromSeconds(20), deadline.Token);
+            IChannel channel = await wire.Ready.Task.WaitAsync(token);
+            await channel.WriteSizeAndProtobufAsync(new GossipRpc { Publish = { HeadMessage() } }).AsTask().WaitAsync(token);
+            await network.WaitForHead(TimeSpan.FromSeconds(20), token);
             Assert.That(network.Tracker.Candidates().Select(static head => head.Claim), Is.EqualTo(new[] { Claim }));
-        }
-        finally
-        {
-            await session.DisconnectAsync();
-            try { await stream.WaitAsync(deadline.Token); }
-            catch (OperationCanceledException) when (stream.IsCanceled) { }
-        }
-    }
+        });
 
     [Test]
-    public async Task Local_publish_goes_out_without_author_fields()
-    {
-        EezConfig config = new()
+    public Task Local_publish_goes_out_without_author_fields() =>
+        OverWire(async (network, wire, token) =>
         {
-            FollowerEnabled = true,
-            PeerSyncEnabled = true,
-            RegistryAddress = Registry.ToString(),
-            SequencerP2PSigner = Signer.ToString(),
-            RollupId = 1,
-            L1RpcUrl = "http://127.0.0.1:8545",
-            SequencerP2PHost = "127.0.0.1",
-            SequencerP2PPort = 0
-        };
-        await using IContainer container = GossipContainer(config);
-        EezPeerNetwork network = container.Resolve<EezPeerNetwork>();
-        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(20));
-        await network.Start(deadline.Token);
-        WireHeadSender wire = new();
-        await using ServiceProvider services = new ServiceCollection()
-            .AddSingleton<PeerStore>()
-            .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
-            .AddSingleton<MultiplexerSettings>()
-            .AddSingleton<MultistreamProtocol>()
-            .AddSingleton(wire)
-            .BuildServiceProvider();
-        await using WireHeadFactoryBuilder builder = new(services);
-        await using ILocalPeer subscriber = builder.Build().Create(new Identity());
-        ISession session = await subscriber.DialAsync(network.ListenAddresses[0], deadline.Token);
-        Task stream = session.DialAsync(wire, deadline.Token);
-        try
-        {
-            IChannel outbound = await wire.Ready.Task.WaitAsync(deadline.Token);
+            IChannel outbound = await wire.Ready.Task.WaitAsync(token);
             GossipRpc subscribe = new() { Subscriptions = { new GossipRpc.Types.SubOpts { Subscribe = true, Topicid = _codec.Topic } } };
-            await outbound.WriteSizeAndProtobufAsync(subscribe).AsTask().WaitAsync(deadline.Token);
-            IChannel inbound = await wire.Inbound.Task.WaitAsync(deadline.Token);
+            await outbound.WriteSizeAndProtobufAsync(subscribe).AsTask().WaitAsync(token);
+            IChannel inbound = await wire.Inbound.Task.WaitAsync(token);
             GossipRpc received;
-            do received = await inbound.ReadPrefixedProtobufAsync(GossipRpc.Parser, deadline.Token);
+            do received = await inbound.ReadPrefixedProtobufAsync(GossipRpc.Parser, token);
             while (received.Control is null || !received.Control.Graft.Any(graft => graft.TopicID == _codec.Topic));
-
             network.Publish(Compressed);
-
-            do received = await inbound.ReadPrefixedProtobufAsync(GossipRpc.Parser, deadline.Token);
+            do received = await inbound.ReadPrefixedProtobufAsync(GossipRpc.Parser, token);
             while (received.Publish.Count == 0);
             Message published = received.Publish[0];
             using (Assert.EnterMultipleScope())
@@ -397,30 +288,14 @@ public partial class SequencerHeadTests
                 Assert.That((published.HasFrom, published.HasSeqno, published.HasSignature, published.HasKey), Is.EqualTo((false, false, false, false)),
                     "StrictNoSign peers throttle a message that carries author fields");
             }
-        }
-        finally
-        {
-            await session.DisconnectAsync();
-            try { await stream.WaitAsync(deadline.Token); }
-            catch (OperationCanceledException) when (stream.IsCanceled) { }
-        }
-    }
+        });
 
     [Test]
     public async Task Accepted_head_wakes_the_driver_but_invalid_or_repeated_messages_do_not([Values] bool malformed)
     {
-        EezConfig config = new()
-        {
-            FollowerEnabled = true,
-            PeerSyncEnabled = true,
-            RegistryAddress = Registry.ToString(),
-            SequencerP2PSigner = Signer.ToString(),
-            RollupId = 1,
-            L1RpcUrl = "http://127.0.0.1:8545"
-        };
-        await using IContainer container = GossipContainer(config);
+        await using IContainer container = GossipContainer(GossipConfig());
         EezPeerNetwork network = container.Resolve<EezPeerNetwork>();
-        Message head = new() { Topic = _codec.Topic, Data = ByteString.CopyFrom(Compressed) };
+        Message head = HeadMessage();
         Assert.That(network.Validate(head), Is.EqualTo(MessageValidity.Accepted));
         using CancellationTokenSource cancellation = new(TimeSpan.FromSeconds(20));
         await network.WaitForHead(TimeSpan.FromDays(1), cancellation.Token);
@@ -440,18 +315,12 @@ public partial class SequencerHeadTests
         bytes[^1] = 1;
         using PrivateKey key = new(bytes);
         Identity identity = new(bytes, KeyType.Secp256K1);
-        Identity advertised = new(new Libp2pPublicKey
-        {
-            Type = KeyType.Secp256K1,
-            Data = ByteString.CopyFrom(key.CompressedPublicKey.Bytes)
-        });
+        Identity advertised = new(new Libp2pPublicKey { Type = KeyType.Secp256K1, Data = ByteString.CopyFrom(key.CompressedPublicKey.Bytes) });
         byte[] payload = [1, 2, 3];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(identity.PublicKey.Data.ToByteArray(), Is.EqualTo(key.CompressedPublicKey.Bytes));
-            Assert.That(identity.PeerId, Is.EqualTo(advertised.PeerId));
-            Assert.That(advertised.VerifySignature(payload, identity.Sign(payload)), Is.True);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(identity.PublicKey.Data.ToByteArray(), Is.EqualTo(key.CompressedPublicKey.Bytes));
+        Assert.That(identity.PeerId, Is.EqualTo(advertised.PeerId));
+        Assert.That(advertised.VerifySignature(payload, identity.Sign(payload)), Is.True);
     }
 
     [Test]
@@ -466,16 +335,10 @@ public partial class SequencerHeadTests
             case "iwant": rpc.Control.Iwant.Add(new ControlIWant { MessageIDs = { id } }); break;
             case "idontwant": rpc.Control.Idontwant.Add(new ControlIDontWant { MessageIDs = { id } }); break;
         }
-        MemoryGossipChannel inner = EncodeRpc(rpc);
-        IChannel channel = new SequencerFrameChannel(inner, _codec.Topic);
         if (length == 20)
-            Assert.That(await channel.ReadPrefixedProtobufAsync(GossipRpc.Parser), Is.EqualTo(rpc));
+            Assert.That(await new SequencerFrameChannel(EncodeRpc(rpc), _codec.Topic).ReadPrefixedProtobufAsync(GossipRpc.Parser), Is.EqualTo(rpc));
         else
-        {
-            Assert.That(async () => await channel.ReadPrefixedProtobufAsync(GossipRpc.Parser),
-                Throws.TypeOf<InvalidDataException>());
-            Assert.That(inner.Closed, Is.True);
-        }
+            AssertRpcRejected(rpc);
     }
 
     [Test]
@@ -491,12 +354,54 @@ public partial class SequencerHeadTests
             case "graft": rpc.Control.Graft.Add(new ControlGraft { TopicID = foreign }); break;
             case "prune": rpc.Control.Prune.Add(new ControlPrune { TopicID = foreign }); break;
         }
+        AssertRpcRejected(rpc);
+    }
+
+    private void AssertRpcRejected(GossipRpc rpc)
+    {
         MemoryGossipChannel inner = EncodeRpc(rpc);
         IChannel channel = new SequencerFrameChannel(inner, _codec.Topic);
-        Assert.That(async () => await channel.ReadPrefixedProtobufAsync(GossipRpc.Parser),
-            Throws.TypeOf<InvalidDataException>());
+        Assert.That(async () => await channel.ReadPrefixedProtobufAsync(GossipRpc.Parser), Throws.TypeOf<InvalidDataException>());
         Assert.That(inner.Closed, Is.True);
     }
+
+    private Message HeadMessage() => new() { Topic = _codec.Topic, Data = ByteString.CopyFrom(Compressed) };
+
+    private static EezConfig GossipConfig() => new()
+    {
+        FollowerEnabled = true, PeerSyncEnabled = true, RegistryAddress = Registry.ToString(), SequencerP2PSigner = Signer.ToString(),
+        RollupId = 1, L1RpcUrl = "http://127.0.0.1:8545"
+    };
+
+    private static async Task OverWire(Func<EezPeerNetwork, WireHeadSender, CancellationToken, Task> exchange)
+    {
+        EezConfig config = GossipConfig();
+        config.SequencerP2PHost = "127.0.0.1";
+        config.SequencerP2PPort = 0;
+        await using IContainer container = GossipContainer(config);
+        EezPeerNetwork network = container.Resolve<EezPeerNetwork>();
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(20));
+        await network.Start(deadline.Token);
+        WireHeadSender wire = new();
+        await using ServiceProvider services = PeerServices().AddSingleton(wire).BuildServiceProvider();
+        await using WireHeadFactoryBuilder builder = new(services);
+        await using ILocalPeer peer = builder.Build().Create(new Identity());
+        ISession session = await peer.DialAsync(network.ListenAddresses[0], deadline.Token);
+        Task stream = session.DialAsync(wire, deadline.Token);
+        try
+        {
+            await exchange(network, wire, deadline.Token);
+        }
+        finally
+        {
+            await session.DisconnectAsync();
+            try { await stream.WaitAsync(deadline.Token); }
+            catch (OperationCanceledException) when (stream.IsCanceled) { }
+        }
+    }
+
+    private static IServiceCollection PeerServices() => new ServiceCollection().AddSingleton<PeerStore>()
+        .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>().AddSingleton<MultiplexerSettings>().AddSingleton<MultistreamProtocol>();
 
     private static IContainer GossipContainer(EezConfig config) => new ContainerBuilder()
         .AddModule(new TestNethermindModule())
@@ -513,8 +418,8 @@ public partial class SequencerHeadTests
         return new MemoryGossipChannel(stream.ToArray());
     }
 
-    private SequencerGossipValidator CreateGossipValidator(SequencerHeadTracker tracker) =>
-        new(_codec, tracker, new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)Claim.EpochMs).UtcDateTime));
+    private SequencerGossipValidator CreateGossipValidator(out SequencerHeadTracker tracker) =>
+        new(_codec, tracker = new SequencerHeadTracker(), new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)Claim.EpochMs).UtcDateTime));
 
     private static IEnumerable<byte[]> InvalidFramePrefixes() =>
     [

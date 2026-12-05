@@ -39,7 +39,7 @@ public partial class SequencerHeadTests
     private readonly SequencerHeadCodec _codec = Codec(1337, Registry, 1, Signer);
 
     [Test]
-    public void Published_vector_matches_hashes_signature_block_and_message_id()
+    public void Published_vector_matches_hashes_signature_block_message_id_and_signed_envelope()
     {
         VerifiedSequencerHead head = Decode(Compressed);
         using (Assert.EnterMultipleScope())
@@ -53,20 +53,12 @@ public partial class SequencerHeadTests
             Assert.That(head.Block.Withdrawals, Is.Empty);
             Assert.That(_codec.MessageId(Compressed).ToHexString(), Is.EqualTo("81d7c145eb07b6c067870afb26ccda4aabdff8e7"));
         }
-    }
-
-    [Test]
-    public void Signing_the_published_vector_reproduces_its_envelope()
-    {
-        VerifiedSequencerHead head = Decode(Compressed);
         using PrivateKey key = new(SignerKey);
         byte[] published = _codec.Encode(Claim, key, head.Block)!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(Snappy.DecompressToArray(published), Is.EqualTo(Envelope));
-            Assert.That(_codec.TryDecode(published, out VerifiedSequencerHead? decoded), Is.True);
-            Assert.That(decoded!.Claim, Is.EqualTo(Claim));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(Snappy.DecompressToArray(published), Is.EqualTo(Envelope), "signing the published vector reproduces its envelope");
+        Assert.That(_codec.TryDecode(published, out VerifiedSequencerHead? decoded), Is.True);
+        Assert.That(decoded!.Claim, Is.EqualTo(Claim));
     }
 
     [Test]
@@ -74,55 +66,48 @@ public partial class SequencerHeadTests
     {
         byte[] literal = LiteralCompress(Envelope);
         Assert.That(literal, Is.Not.EqualTo(Compressed));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_codec.TryDecode(literal, out _), Is.True);
-            Assert.That(_codec.MessageId(literal), Is.EqualTo(_codec.MessageId(Compressed)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_codec.TryDecode(literal, out _), Is.True);
+        Assert.That(_codec.MessageId(literal), Is.EqualTo(_codec.MessageId(Compressed)));
     }
 
-    [TestCaseSource(nameof(InvalidSignatures))]
-    public void Rejects_noncanonical_or_invalid_signature(byte[] signature)
-    {
-        RlpReader outer = new(Envelope);
-        RlpReader reader = outer.EnterSequence(out _);
-        reader.SkipItem();
-        reader.SkipItem();
-        byte[] block = reader.DecodeByteArray();
-        byte[] encoded = RlpTestHelper.EncodeSequence(EncodeClaim(Claim), Rlp.Encode(signature), Rlp.Encode(block));
+    [TestCaseSource(nameof(MalformedEnvelopes))]
+    public void Rejects_noncanonical_invalid_or_extended_envelope(byte[] encoded) =>
         Assert.That(_codec.TryDecode(Snappy.CompressToArray(encoded), out _), Is.False);
-    }
 
-    private static IEnumerable<byte[]> InvalidSignatures()
+    private static IEnumerable<byte[]> MalformedEnvelopes()
     {
-        RlpReader outer = new(Envelope);
-        RlpReader reader = outer.EnterSequence(out _);
-        reader.SkipItem();
-        byte[] valid = reader.DecodeByteArray();
-        List<byte[]> signatures = [];
+        (byte[] valid, byte[] block) = EnvelopeItems();
+        byte[] claim = EncodeClaim(Claim);
+        List<byte[]> signatures = [valid[..64], [.. valid, 0]];
         foreach (byte recovery in new byte[] { 0, 1, 26, 29, 35, 255 })
         {
             byte[] signature = (byte[])valid.Clone();
             signature[64] = recovery;
             signatures.Add(signature);
         }
-        signatures.Add(valid[..64]);
-        signatures.Add([.. valid, 0]);
+        UInt256 order = UInt256.Parse("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
         foreach (int offset in new[] { 0, 32 })
         {
             byte[] zero = (byte[])valid.Clone();
             zero.AsSpan(offset, 32).Clear();
             signatures.Add(zero);
-            byte[] order = (byte[])valid.Clone();
-            UInt256.Parse("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141").ToBigEndian(order.AsSpan(offset, 32));
-            signatures.Add(order);
+            byte[] atOrder = (byte[])valid.Clone();
+            order.ToBigEndian(atOrder.AsSpan(offset, 32));
+            signatures.Add(atOrder);
         }
         byte[] malleated = (byte[])valid.Clone();
-        UInt256 s = new(valid.AsSpan(32, 32), isBigEndian: true);
-        (UInt256.Parse("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141") - s).ToBigEndian(malleated.AsSpan(32, 32));
+        (order - new UInt256(valid.AsSpan(32, 32), isBigEndian: true)).ToBigEndian(malleated.AsSpan(32, 32));
         malleated[64] = valid[64] == 27 ? (byte)28 : (byte)27;
         signatures.Add(malleated);
-        return signatures;
+        List<byte[]> envelopes = signatures.ConvertAll(signature => RlpTestHelper.EncodeSequence(claim, Rlp.Encode(signature), Rlp.Encode(block)));
+        envelopes.Add(RlpTestHelper.EncodeSequence(claim, Rlp.Encode(valid), RlpTestHelper.OfEmptyByteArray));
+        envelopes.Add(RlpTestHelper.EncodeSequence(claim, Rlp.Encode(valid), Rlp.Encode(block), Rlp.Encode(0UL)));
+        envelopes.Add([.. Envelope, 0]);
+        byte[] paddedClaim = RlpTestHelper.EncodeSequence([0x81, 1], Rlp.Encode(Claim.Number), Rlp.Encode(Claim.BlockHash),
+            Rlp.Encode(Claim.ParentHash), Rlp.Encode(Claim.EpochMs), Rlp.Encode(Claim.Counter));
+        envelopes.Add(RlpTestHelper.EncodeSequence(paddedClaim, Rlp.Encode(valid), Rlp.Encode(block)));
+        return envelopes;
     }
 
     [Test]
@@ -132,67 +117,23 @@ public partial class SequencerHeadTests
             Codec(1337, Registry, 2, Signer), Codec(1337, TestItem.AddressA, 1, Signer),
             Codec(1338, Registry, 1, Signer), Codec(1337, Registry, 1, TestItem.AddressB),
         ];
-        using (Assert.EnterMultipleScope())
-        {
-            foreach (SequencerHeadCodec codec in codecs) Assert.That(codec.TryDecode(Compressed, out _), Is.False);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        foreach (SequencerHeadCodec codec in codecs) Assert.That(codec.TryDecode(Compressed, out _), Is.False);
     }
 
     [Test]
-    public void Rejects_absent_block_extra_fields_and_trailing_bytes()
-    {
-        RlpReader outer = new(Envelope);
-        RlpReader reader = outer.EnterSequence(out _);
-        reader.SkipItem();
-        byte[] signature = reader.DecodeByteArray();
-        byte[] block = reader.DecodeByteArray();
-        byte[][] invalid = [
-            RlpTestHelper.EncodeSequence(EncodeClaim(Claim), Rlp.Encode(signature), RlpTestHelper.OfEmptyByteArray),
-            RlpTestHelper.EncodeSequence(EncodeClaim(Claim), Rlp.Encode(signature), Rlp.Encode(block), Rlp.Encode(0UL)),
-            [.. Envelope, 0],
-        ];
-        using (Assert.EnterMultipleScope())
-        {
-            foreach (byte[] encoded in invalid) Assert.That(_codec.TryDecode(Snappy.CompressToArray(encoded), out _), Is.False);
-        }
-    }
-
-    [Test]
-    public void Rejects_noncanonical_claim_integer()
-    {
-        RlpReader outer = new(Envelope);
-        RlpReader reader = outer.EnterSequence(out _);
-        reader.SkipItem();
-        byte[] signature = reader.DecodeByteArray();
-        byte[] block = reader.DecodeByteArray();
-        byte[] claim = RlpTestHelper.EncodeSequence([0x81, 1], Rlp.Encode(Claim.Number), Rlp.Encode(Claim.BlockHash),
-            Rlp.Encode(Claim.ParentHash), Rlp.Encode(Claim.EpochMs), Rlp.Encode(Claim.Counter));
-        byte[] encoded = RlpTestHelper.EncodeSequence(claim, Rlp.Encode(signature), Rlp.Encode(block));
-        Assert.That(_codec.TryDecode(Snappy.CompressToArray(encoded), out _), Is.False);
-    }
-
-    [Test]
-    public void Rejects_body_roots_that_do_not_match_a_validly_signed_header()
+    public void Rejects_claim_or_body_root_that_disagrees_with_its_block([Values("number", "parent", "hash", "txRoot")] string field)
     {
         VerifiedSequencerHead head = Decode(Compressed);
-        head.Block.Header.TxRoot = TestItem.KeccakA;
-        SequencerHeadClaim claim = Claim with { BlockHash = head.Block.Header.CalculateHash() };
-        byte[] bytes = SignEnvelope(claim, Rlp.Encode(head.Block));
-        Assert.That(_codec.TryDecode(Snappy.CompressToArray(bytes), out _), Is.False);
-    }
-
-    [Test]
-    public void Rejects_claim_that_disagrees_with_its_block([Values("number", "parent", "hash")] string field)
-    {
-        VerifiedSequencerHead head = Decode(Compressed);
+        if (field == "txRoot") head.Block.Header.TxRoot = TestItem.KeccakA;
         SequencerHeadClaim claim = field switch
         {
             "number" => Claim with { Number = 8 },
             "parent" => Claim with { ParentHash = TestItem.KeccakA },
-            _ => Claim with { BlockHash = TestItem.KeccakA },
+            "hash" => Claim with { BlockHash = TestItem.KeccakA },
+            _ => Claim with { BlockHash = head.Block.Header.CalculateHash() },
         };
-        byte[] bytes = SignEnvelope(claim, Rlp.Encode(head.Block));
-        Assert.That(_codec.TryDecode(Snappy.CompressToArray(bytes), out _), Is.False);
+        Assert.That(_codec.TryDecode(Snappy.CompressToArray(SignEnvelope(claim, Rlp.Encode(head.Block))), out _), Is.False);
     }
 
     [Test]
@@ -200,8 +141,7 @@ public partial class SequencerHeadTests
     {
         byte[][] header = HeaderFields();
         header[15] = Rlp.Encode(0UL);
-        byte[] encoded = EncodeBlock(header[..fields], withdrawals: fields >= 17 ? RlpTestHelper.OfEmptyList : null);
-        VerifiedSequencerHead head = Decode(encoded);
+        VerifiedSequencerHead head = Decode(EncodeBlock(header[..fields], withdrawals: fields >= 17 ? RlpTestHelper.OfEmptyList : null));
         Assert.That(head.Block.Hash, Is.EqualTo(Keccak.Compute(RlpTestHelper.EncodeSequence(header[..fields]))));
     }
 
@@ -211,11 +151,9 @@ public partial class SequencerHeadTests
         byte[][] header = HeaderFields();
         header[12] = Rlp.Encode(new byte[5 * 1024 * 1024]);
         byte[] encodedHeader = RlpTestHelper.EncodeSequence(header);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => new HeaderDecoder().DecodeComplete(encodedHeader), Throws.TypeOf<RlpLimitException>());
-            Assert.That(_codec.TryDecode(EncodeBlock(header), out _), Is.True);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(() => new HeaderDecoder().DecodeComplete(encodedHeader), Throws.TypeOf<RlpLimitException>());
+        Assert.That(_codec.TryDecode(EncodeBlock(header), out _), Is.True);
     }
 
     [Test]
@@ -231,31 +169,21 @@ public partial class SequencerHeadTests
         Assert.That(raw.Length, Is.EqualTo(SequencerHeadCodec.MaxMessageSize));
         byte[] literal = LiteralCompress(raw);
         Assert.That(literal.Length, Is.GreaterThan(SequencerHeadCodec.MaxMessageSize));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_codec.TryDecode(compressed, out _), Is.True);
-            Assert.That(_codec.TryDecode(literal, out _), Is.True);
-            Assert.That(_codec.MessageId(literal), Is.EqualTo(_codec.MessageId(compressed)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_codec.TryDecode(compressed, out _), Is.True);
+        Assert.That(_codec.TryDecode(literal, out _), Is.True);
+        Assert.That(_codec.MessageId(literal), Is.EqualTo(_codec.MessageId(compressed)));
     }
 
-    [Test]
-    public void Rejects_a_valid_compressed_stream_expanding_above_the_limit()
-    {
-        byte[] oversized = Snappy.CompressToArray(new byte[SequencerHeadCodec.MaxMessageSize + 1]);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_codec.TryDecode(oversized, out _), Is.False);
-            Assert.That(_codec.MessageId(oversized), Is.EqualTo(InvalidMessageId(oversized)));
-            Assert.That(SequencerHeadCodec.HasValidPreamble(new byte[SequencerHeadCodec.MaxFrameSize + 1]), Is.False);
-        }
-    }
-
-    [Test]
-    public void Rejects_validly_signed_ommer_and_withdrawal_root_mismatches([Values(1, 16)] int field)
+    [TestCase(1, false)]
+    [TestCase(16, false)]
+    [TestCase(19, true)]
+    [TestCase(20, true)]
+    [TestCase(21, true)]
+    public void Rejects_mismatched_or_empty_header_hash(int field, bool empty)
     {
         byte[][] header = HeaderFields();
-        header[field] = Rlp.Encode(TestItem.KeccakA);
+        header[field] = empty ? RlpTestHelper.OfEmptyByteArray : Rlp.Encode(TestItem.KeccakA);
         Assert.That(_codec.TryDecode(EncodeBlock(header), out _), Is.False);
     }
 
@@ -275,16 +203,12 @@ public partial class SequencerHeadTests
     {
         Transaction transaction = Build.A.Transaction.WithType(TxType.EIP1559).WithChainId(1337)
             .SignedAndResolved(TestItem.PrivateKeyA).TestObject;
-        byte[][] header = HeaderFields();
-        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction]));
-        byte[] wrapped = TxDecoder.Instance.Encode(transaction);
-        VerifiedSequencerHead head = Decode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([wrapped])));
+        Hash256 root = TxTrie.CalculateRoot([transaction]);
+        VerifiedSequencerHead head = Decode(EncodeTransactionBlock(root, TxDecoder.Instance.Encode(transaction)));
         byte[] unwrapped = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(head.Block.Transactions[0].Hash, Is.EqualTo(transaction.Hash));
-            Assert.That(_codec.TryDecode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([unwrapped])), out _), Is.False);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(head.Block.Transactions[0].Hash, Is.EqualTo(transaction.Hash));
+        Assert.That(_codec.TryDecode(EncodeTransactionBlock(root, unwrapped), out _), Is.False);
     }
 
     [Test]
@@ -293,11 +217,7 @@ public partial class SequencerHeadTests
         AuthorizationTuple authorization = new EthereumEcdsa(1337).Sign(TestItem.PrivateKeyB, 1337, TestItem.AddressC, 0);
         Transaction transaction = Build.A.Transaction.WithType(TxType.SetCode).WithChainId(1337).WithTo(TestItem.AddressB)
             .WithAuthorizationCode(authorization).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
-        byte[][] header = HeaderFields();
-        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction]));
-
-        VerifiedSequencerHead head = Decode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([TxDecoder.Instance.Encode(transaction)])));
-
+        VerifiedSequencerHead head = Decode(EncodeTransactionBlock(TxTrie.CalculateRoot([transaction]), TxDecoder.Instance.Encode(transaction)));
         Assert.That((head.Block.Transactions[0].Type, head.Block.Transactions[0].Hash), Is.EqualTo((TxType.SetCode, transaction.Hash)),
             "the 0x04 transactions of the profile ride on the overlay");
     }
@@ -309,23 +229,12 @@ public partial class SequencerHeadTests
     {
         Address to = new(destination);
         Transaction transaction = type == (byte)EezConstants.NativeSystemTxType
-            ? new Transaction
-            {
-                Type = EezConstants.NativeSystemTxType,
-                ChainId = 1337,
-                ExtensionData = TestItem.KeccakA,
-                SenderAddress = Address.SystemUser,
-                To = to,
-                GasLimit = 100_000,
-                Data = new byte[] { 1 },
-            }
+            ? new Transaction { Type = EezConstants.NativeSystemTxType, ChainId = 1337, ExtensionData = TestItem.KeccakA, SenderAddress = Address.SystemUser, To = to, GasLimit = 100_000, Data = new byte[] { 1 } }
             : SystemTransactions.Create(chainId: 1337, data: [1]);
         TxDecoder encoder = TxDecoder.Create();
         encoder.RegisterDecoder(new EezNativeSystemTxDecoder(to));
         encoder.RegisterDecoder(EezTxType.CreateDecoder());
-        byte[][] header = HeaderFields();
-        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction], encoder));
-        Assert.That(_codec.TryDecode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([encoder.Encode(transaction)])), out _), Is.EqualTo(accepted));
+        Assert.That(_codec.TryDecode(EncodeTransactionBlock(TxTrie.CalculateRoot([transaction], encoder), encoder.Encode(transaction)), out _), Is.EqualTo(accepted));
     }
 
     [Test]
@@ -333,22 +242,15 @@ public partial class SequencerHeadTests
     {
         Transaction transaction = new()
         {
-            Type = TxType.FrameTx,
-            ChainId = 1337,
-            SenderAddress = TestItem.AddressA,
+            Type = TxType.FrameTx, ChainId = 1337, SenderAddress = TestItem.AddressA, FrameSignatures = [],
             Frames = [new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressB, 100000, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty)],
-            FrameSignatures = [],
         };
         byte[] encoded = TxDecoder.Instance.Encode(transaction);
         RlpReader reader = new(encoded);
         Transaction decoded = TxDecoder.Instance.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipPooledTransactions | RlpBehaviors.ExcludeHashes);
-        byte[][] header = HeaderFields();
-        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction]));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(decoded.Type, Is.EqualTo(TxType.FrameTx));
-            Assert.That(_codec.TryDecode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([encoded])), out _), Is.False);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(decoded.Type, Is.EqualTo(TxType.FrameTx));
+        Assert.That(_codec.TryDecode(EncodeTransactionBlock(TxTrie.CalculateRoot([transaction]), encoded), out _), Is.False);
     }
 
     [Test]
@@ -368,54 +270,39 @@ public partial class SequencerHeadTests
         byte[][] transactions = new byte[100000][];
         Array.Fill(transactions, Bytes.FromHexString("c98080808080801b0101"));
         byte[] block = RlpTestHelper.EncodeSequence(RlpTestHelper.EncodeSequence(HeaderFields()[..21]), RlpTestHelper.EncodeSequence(transactions), RlpTestHelper.OfEmptyList, RlpTestHelper.OfEmptyList);
-        RlpReader outer = new(Envelope);
-        RlpReader reader = outer.EnterSequence(out _);
-        reader.SkipItem();
-        byte[] signature = reader.DecodeByteArray();
+        byte[] signature = EnvelopeItems().Signature;
         byte[] message = Snappy.CompressToArray(RlpTestHelper.EncodeSequence(EncodeClaim(Claim), Rlp.Encode(signature), Rlp.Encode(block)));
         Decode(Compressed);
         long before = GC.GetAllocatedBytesForCurrentThread();
         bool accepted = _codec.TryDecode(message, out _);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(accepted, Is.False);
-            Assert.That(allocated, Is.LessThan(4 * 1024 * 1024));
-        }
-    }
-
-    [Test]
-    public void Rejects_empty_optional_header_hashes([Values(19, 20, 21)] int field)
-    {
-        byte[][] header = HeaderFields();
-        header[field] = RlpTestHelper.OfEmptyByteArray;
-        Assert.That(_codec.TryDecode(EncodeBlock(header), out _), Is.False);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(accepted, Is.False);
+        Assert.That(allocated, Is.LessThan(4 * 1024 * 1024));
     }
 
     [Test]
     public void Rejects_padded_snappy_preamble_before_decompression()
     {
         byte[] padded = [Compressed[0], (byte)(Compressed[1] | 0x80), 0, .. Compressed.AsSpan(2)];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(SequencerHeadCodec.HasValidPreamble(padded), Is.False);
-            Assert.That(_codec.TryDecode(padded, out _), Is.False);
-            Assert.That(_codec.MessageId(padded), Is.EqualTo(InvalidMessageId(padded)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(SequencerHeadCodec.HasValidPreamble(padded), Is.False);
+        Assert.That(SequencerHeadCodec.HasValidPreamble(new byte[SequencerHeadCodec.MaxFrameSize + 1]), Is.False);
+        Assert.That(_codec.TryDecode(padded, out _), Is.False);
+        Assert.That(_codec.MessageId(padded), Is.EqualTo(InvalidMessageId(padded)));
     }
 
     [TestCaseSource(nameof(InvalidSnappy))]
     public void Rejects_invalid_or_oversized_snappy(byte[] bytes)
     {
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_codec.TryDecode(bytes, out _), Is.False);
-            Assert.That(_codec.MessageId(bytes), Is.EqualTo(InvalidMessageId(bytes)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_codec.TryDecode(bytes, out _), Is.False);
+        Assert.That(_codec.MessageId(bytes), Is.EqualTo(InvalidMessageId(bytes)));
     }
 
     private static IEnumerable<byte[]> InvalidSnappy() => [
         [], [0x80], [1, 0], [0x81, 0x80, 0x80, 5], [0x80, 0x80, 0x80, 0x80, 0],
+        Snappy.CompressToArray(new byte[SequencerHeadCodec.MaxMessageSize + 1]),
     ];
 
     [Test]
@@ -433,9 +320,10 @@ public partial class SequencerHeadTests
     }
 
     [Test]
-    public void Tracker_limits_sources_and_does_not_remember_future_heads()
+    public void Tracker_limits_sources_and_remembers_only_heads_up_to_the_future_boundary()
     {
         VerifiedSequencerHead head = Decode(Compressed);
+        Observe(new SequencerHeadTracker(), head, Claim.EpochMs - SequencerHeadTracker.MaxFutureMs, SequencerHeadVerdict.Accept);
         SequencerHeadTracker tracker = new();
         Observe(tracker, head, Claim.EpochMs - SequencerHeadTracker.MaxFutureMs - 1, SequencerHeadVerdict.Ignore);
         AssertCandidates(tracker);
@@ -457,19 +345,8 @@ public partial class SequencerHeadTests
         AssertCandidates(tracker, newer);
     }
 
-    [Test]
-    public void Tracker_accepts_the_exact_future_boundary()
-    {
-        VerifiedSequencerHead head = Decode(Compressed);
-        SequencerHeadTracker tracker = new();
-        Observe(tracker, head, Claim.EpochMs - SequencerHeadTracker.MaxFutureMs, SequencerHeadVerdict.Accept);
-    }
-
-    private static void Observe(SequencerHeadTracker tracker, VerifiedSequencerHead head, ulong now, SequencerHeadVerdict expected)
-    {
-        SequencerHeadVerdict actual = tracker.Observe(head, now);
-        Assert.That(actual, Is.EqualTo(expected));
-    }
+    private static void Observe(SequencerHeadTracker tracker, VerifiedSequencerHead head, ulong now, SequencerHeadVerdict expected) =>
+        Assert.That(tracker.Observe(head, now), Is.EqualTo(expected));
 
     private static void AssertCandidates(SequencerHeadTracker tracker, params VerifiedSequencerHead[] expected) =>
         Assert.That(tracker.Candidates(), Is.EqualTo(expected));
@@ -490,6 +367,21 @@ public partial class SequencerHeadTests
         return Snappy.CompressToArray(SignEnvelope(claim, block));
     }
 
+    private byte[] EncodeTransactionBlock(Hash256 txRoot, byte[] transaction)
+    {
+        byte[][] header = HeaderFields();
+        header[4] = Rlp.Encode(txRoot);
+        return EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([transaction]));
+    }
+
+    private static (byte[] Signature, byte[] Block) EnvelopeItems()
+    {
+        RlpReader outer = new(Envelope);
+        RlpReader reader = outer.EnterSequence(out _);
+        reader.SkipItem();
+        return (reader.DecodeByteArray(), reader.DecodeByteArray());
+    }
+
     private static byte[][] HeaderFields()
     {
         RlpReader outer = new(Envelope);
@@ -501,9 +393,7 @@ public partial class SequencerHeadTests
         RlpReader header = block.EnterSequence(out _);
         List<byte[]> fields = [];
         while (header.HasNext) fields.Add(header.ReadEncodedItem().ToArray());
-        fields.Add(Rlp.Encode(Keccak.Zero));
-        fields.Add(Rlp.Encode(0UL));
-        return fields.ToArray();
+        return [.. fields, Rlp.Encode(Keccak.Zero), Rlp.Encode(0UL)];
     }
 
     private static byte[] EncodeClaim(in SequencerHeadClaim claim) => RlpTestHelper.EncodeSequence(

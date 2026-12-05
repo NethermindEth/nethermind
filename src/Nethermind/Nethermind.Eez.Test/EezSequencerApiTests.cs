@@ -40,15 +40,9 @@ public class EezSequencerApiTests
             if (debug) rpc.Post<byte[]?>("debug_getRawBlock", block.Hash!.ToString()).Returns(expected);
             using IContainer container = Container(rpc);
             IEezSequencerApi source = container.Resolve<IEezSequencerApi>();
-
             byte[]? first = await source.GetRawBlock(block.Hash!, CancellationToken.None);
             byte[]? second = await source.GetRawBlock(block.Hash!, CancellationToken.None);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(first, Is.EqualTo(expected));
-                Assert.That(second, Is.EqualTo(expected));
-            }
+            Assert.That((first, second), Is.EqualTo((expected, expected)));
             await rpc.Received(debug ? 2 : 1).Post<byte[]?>("debug_getRawBlock", block.Hash!.ToString());
             await rpc.Received(debug ? 0 : 2).Post<SequencerRpcBlock?>("eth_getBlockByHash", block.Hash!.ToString(), false);
         }
@@ -80,9 +74,7 @@ public class EezSequencerApiTests
             case "missing-hashes": wire.Transactions = null; break;
         }
         using IContainer container = Container(rpc);
-        IEezSequencerApi source = container.Resolve<IEezSequencerApi>();
-
-        await Assert.ThrowsAsync<L1SourceIncompleteException>(() => source.GetRawBlock(block.Hash!, CancellationToken.None));
+        await Assert.ThrowsAsync<L1SourceIncompleteException>(() => container.Resolve<IEezSequencerApi>().GetRawBlock(block.Hash!, CancellationToken.None));
     }
 
     [Test]
@@ -92,9 +84,7 @@ public class EezSequencerApiTests
         rpc.Post<byte[]?>("debug_getRawBlock", TestItem.KeccakA.ToString()).Returns((byte[]?)null);
         rpc.Post<SequencerRpcBlock?>("eth_getBlockByHash", TestItem.KeccakA.ToString(), false).Returns((SequencerRpcBlock?)null);
         using IContainer container = Container(rpc);
-        IEezSequencerApi source = container.Resolve<IEezSequencerApi>();
-
-        Assert.That(await source.GetRawBlock(TestItem.KeccakA, CancellationToken.None), Is.Null);
+        Assert.That(await container.Resolve<IEezSequencerApi>().GetRawBlock(TestItem.KeccakA, CancellationToken.None), Is.Null);
     }
 
     [Test]
@@ -146,12 +136,8 @@ public class EezSequencerApiTests
     {
         EezConfig config = new()
         {
-            FollowerEnabled = true,
-            SequencerRpcUrl = "http://sequencer.test/",
-            L1RpcUrl = "http://l1.test/",
-            RegistryAddress = Address.Zero.ToString(),
-            RegistryDeployBlock = 1,
-            RollupId = 1,
+            FollowerEnabled = true, SequencerRpcUrl = "http://sequencer.test/", L1RpcUrl = "http://l1.test/", RegistryAddress = Address.Zero.ToString(),
+            RegistryDeployBlock = 1, RollupId = 1,
         };
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
@@ -185,13 +171,8 @@ public class EezSequencerApiTests
             transaction.Hash ??= Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
         Block block = Build.A.Block.WithNumber(7).WithTransactions(transactions).WithWithdrawals([]).TestObject;
         BlockHeader header = block.Header;
-        header.BaseFeePerGas = 7;
-        header.BlobGasUsed = 0;
-        header.ExcessBlobGas = 1;
-        header.ParentBeaconBlockRoot = TestItem.KeccakB;
-        header.RequestsHash = TestItem.KeccakC;
-        header.BlockAccessListHash = TestItem.KeccakD;
-        header.SlotNumber = 42;
+        (header.BaseFeePerGas, header.BlobGasUsed, header.ExcessBlobGas, header.SlotNumber) = (7, 0, 1, 42);
+        (header.ParentBeaconBlockRoot, header.RequestsHash, header.BlockAccessListHash) = (TestItem.KeccakB, TestItem.KeccakC, TestItem.KeccakD);
         header.Hash = Keccak.Compute(Rlp.Encode(header));
         return block;
     }

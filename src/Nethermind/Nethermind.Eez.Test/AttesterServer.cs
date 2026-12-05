@@ -23,22 +23,13 @@ namespace Nethermind.Eez.Test;
 /// An in-process <c>prove.v1.Prover/ProveStream</c> server that acknowledges every block it is sent and signs a recorded
 /// window's reference public inputs hash with the devnet attester key.
 /// </summary>
-internal sealed class AttesterServer : IAsyncDisposable
+internal sealed class AttesterServer(WebApplication app, GrpcChannel channel, AttesterServer.RecordedProver prover) : IAsyncDisposable
 {
     public static readonly PrivateKey AttesterKey = new("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 
-    private readonly WebApplication _app;
+    public GrpcChannel Channel { get; } = channel;
 
-    private AttesterServer(WebApplication app, GrpcChannel channel, RecordedProver prover)
-    {
-        _app = app;
-        Channel = channel;
-        Prover = prover;
-    }
-
-    public GrpcChannel Channel { get; }
-
-    public RecordedProver Prover { get; }
+    public RecordedProver Prover { get; } = prover;
 
     public static async Task<AttesterServer> Start(string fixture)
     {
@@ -59,8 +50,8 @@ internal sealed class AttesterServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Channel.Dispose();
-        await _app.StopAsync();
-        await _app.DisposeAsync();
+        await app.StopAsync();
+        await app.DisposeAsync();
     }
 
     internal sealed class RecordedProver(ValueHash256 publicInputs)
@@ -83,14 +74,11 @@ internal sealed class AttesterServer : IAsyncDisposable
                 {
                     ClientFrame.KindOneofCase.Begin => new ServerFrame { SessionId = ByteString.CopyFromUtf8("session"), Ready = new Ready() },
                     ClientFrame.KindOneofCase.Block => new ServerFrame { Validated = new Validated { Number = frame.Block.Data.Number, Hash = frame.Block.Data.Hash } },
-                    _ => new ServerFrame
+                    _ => new ServerFrame { Proof = new Proof
                     {
-                        Proof = new Proof
-                        {
-                            PublicInputsHash = ByteString.CopyFrom(publicInputs.Bytes),
-                            Proof_ = ByteString.CopyFrom(new EezAttestationSigner(AttesterKey).Sign(publicInputs)),
-                        },
-                    },
+                        PublicInputsHash = ByteString.CopyFrom(publicInputs.Bytes),
+                        Proof_ = ByteString.CopyFrom(new EezAttestationSigner(AttesterKey).Sign(publicInputs)),
+                    } },
                 };
                 response.RequestId = frame.RequestId;
                 await responses.WriteAsync(response);

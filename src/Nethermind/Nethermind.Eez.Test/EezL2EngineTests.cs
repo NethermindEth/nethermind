@@ -41,13 +41,14 @@ public class EezL2EngineTests
     [TearDown]
     public void TearDown() => _l2.Dispose();
 
-    [Test]
-    public async Task EnsureSoleDriver_OnlyTheFollowersForkchoice_Passes()
+    [TestCase(true, TestName = "EnsureSoleDriver_OnlyTheFollowersForkchoice_Passes")]
+    [TestCase(false, TestName = "EnsureSoleDriver_BeforeTheFollowerSentAnything_Passes")]
+    public async Task EnsureSoleDriver_NoForeignForkchoice_Passes(bool followerSent)
     {
-        await _l2.UpdateForkchoice(Head.Hash!, Safe, Finalized);
+        if (followerSent) await _l2.UpdateForkchoice(Head.Hash!, Safe, Finalized);
         Applied(Head, Safe, Finalized);
-
-        Assert.DoesNotThrow(_l2.EnsureSoleDriver, "the forkchoice the follower sent is the one applied");
+        Assert.DoesNotThrow(_l2.EnsureSoleDriver,
+            "the forkchoice the follower sent is the one applied; the node's own forkchoice before the follower starts is not a foreign one");
     }
 
     [Test]
@@ -55,23 +56,13 @@ public class EezL2EngineTests
     {
         await _l2.UpdateForkchoice(Head.Hash!, Safe, Finalized);
         Applied(Build.A.Block.WithNumber(8).TestObject, Safe, Finalized);
-
         Assert.Throws<EezFollowerException>(_l2.EnsureSoleDriver, "a consensus client on the engine endpoint moved the head");
-    }
-
-    [Test]
-    public void EnsureSoleDriver_BeforeTheFollowerSentAnything_Passes()
-    {
-        Applied(Head, Safe, Finalized);
-
-        Assert.DoesNotThrow(_l2.EnsureSoleDriver, "the node's own forkchoice before the follower starts is not a foreign one");
     }
 
     [TestCaseSource(nameof(ForkchoiceOutcomes))]
     public void UpdateForkchoice_NodeDoesNotApplyIt_ThrowsByWhetherItClears(ResultWrapper<ForkchoiceUpdatedV1Result> result, Type expected)
     {
         _engine.engine_forkchoiceUpdatedV3(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>()).Returns(result);
-
         Assert.That(() => _l2.UpdateForkchoice(Head.Hash!, Safe, Finalized), Throws.TypeOf(expected),
             "only an invalid forkchoice stops the follower; one the node has not processed yet is asked again");
     }
@@ -80,18 +71,14 @@ public class EezL2EngineTests
     public void Insert_NodeDoesNotValidateIt_ThrowsByWhetherItClears(ResultWrapper<PayloadStatusV1> result, Type expected)
     {
         _engine.engine_newPayloadV4(Arg.Any<ExecutionPayloadV3>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>()).Returns(result);
-
         Assert.That(() => _l2.Insert(Head), Throws.TypeOf(expected), "only an invalid block stops the follower; a busy node is asked again");
     }
 
     private static TestCaseData[] ForkchoiceOutcomes() =>
     [
-        new TestCaseData(ForkchoiceUpdatedV1Result.Syncing, typeof(EezEngineUnavailableException))
-            { TestName = "Syncing" },
-        new TestCaseData(ForkchoiceUpdatedV1Result.Invalid(Keccak.Zero), typeof(EezFollowerException))
-            { TestName = "Invalid" },
-        new TestCaseData(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("Timed out", ErrorCodes.Timeout), typeof(EezEngineUnavailableException))
-            { TestName = "LockTimedOut" },
+        new(ForkchoiceUpdatedV1Result.Syncing, typeof(EezEngineUnavailableException)) { TestName = "Syncing" },
+        new(ForkchoiceUpdatedV1Result.Invalid(Keccak.Zero), typeof(EezFollowerException)) { TestName = "Invalid" },
+        new(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("Timed out", ErrorCodes.Timeout), typeof(EezEngineUnavailableException)) { TestName = "LockTimedOut" },
         new TestCaseData(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("not an ancestor", MergeErrorCodes.InvalidForkchoiceState), typeof(EezFollowerException))
             { TestName = "InvalidForkchoiceState" },
     ];

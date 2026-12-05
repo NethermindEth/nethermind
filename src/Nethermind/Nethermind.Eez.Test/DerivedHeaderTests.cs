@@ -32,7 +32,6 @@ public class DerivedHeaderTests
         parent.Timestamp = ulong.MaxValue - 1;
         Block block = Derived(Keccak.Zero, []);
         block.Header.Timestamp = ulong.MaxValue;
-
         Assert.DoesNotThrow(() => DerivedHeader.Ensure(block, parent, Cancun.Instance, Context), "the timestamp stops at the largest value, as derivation's does");
     }
 

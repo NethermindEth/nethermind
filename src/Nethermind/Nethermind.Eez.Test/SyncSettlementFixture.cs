@@ -34,38 +34,27 @@ public sealed class SyncSettlementFixture
         OutboundCall = new CrossChainCall(0, false, 0, L2Contract, RollupId, L1Target, 3, [4, 5]);
         OutboundDaEntry = new ExecutionEntry([], default, [OutboundCall], [], default, RollupId, true, [0xee]);
         InboundAction = new DaAction(0, RollupId, L1Sender, L2Contract, 7, 0, [1, 2, 3], true, [0xab]);
-
         Transaction user = Build.A.Transaction.WithNonce(0).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         UserTransaction = Encode(user);
         SyncTransactions = SyncBlock.BuildTransactions([(OutboundDaEntry, UserTransaction)], [InboundAction.ToEntry(RollupId)], ChainId, RollupId, StartingNonce);
         Transaction[] settlingTransactions = Array.ConvertAll(SyncTransactions, Decode);
         settlingTransactions[1].SenderAddress = user.SenderAddress;
-
         Transaction preceding = Build.A.Transaction.WithNonce(1).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         PrecedingTransaction = Encode(preceding);
         PrecedingBlock = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithExtraData([]).WithTransactions(preceding).TestObject;
         Settling = Build.A.Block.WithNumber(2).WithParent(PrecedingBlock).WithBeneficiary(Beneficiary).WithExtraData([9])
             .WithTransactions(settlingTransactions).TestObject;
-
         Observation = InboundDelivery.Inspect(settlingTransactions[2].Value, settlingTransactions[2].Data.Span, true, RollupId);
     }
 
     public CrossChainCall OutboundCall { get; }
-
     public ExecutionEntry OutboundDaEntry { get; }
-
     public DaAction InboundAction { get; }
-
     public byte[] UserTransaction { get; }
-
     public byte[] PrecedingTransaction { get; }
-
     public byte[][] SyncTransactions { get; }
-
     public Block PrecedingBlock { get; }
-
     public Block Settling { get; }
-
     public InboundObservation Observation { get; }
 
     /// <summary>The call hash of the outbound call's event.</summary>
@@ -105,7 +94,6 @@ public sealed class SyncSettlementFixture
         ValueHash256 outboundRolling = RollingHash.CallEnd(
             RollingHash.CallBegin(RollingHash.SeedL1([new StateCommitment(RollupId, anchorEnd)], default), EventCallHash), true, OutboundDaEntry.ReturnData);
         ExecutionEntry outbound = OutboundDaEntry with { RollupUpdates = [outboundUpdate], RollingHash = outboundRolling, ReturnData = [] };
-
         RollupUpdate inboundUpdate = new(RollupId, outboundEnd, inboundEnd, new Int256.Int256(7));
         ValueHash256 inboundRolling = RollingHash.SeedL1([new StateCommitment(RollupId, outboundEnd)], Observation.CallHash);
         ExecutionEntry inbound = new([inboundUpdate], Observation.CallHash, [], [], inboundRolling, RollupId, true, Observation.ReturnData);

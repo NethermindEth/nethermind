@@ -34,14 +34,8 @@ public class StreamingConformanceTests
     private static IEnumerable<TestCaseData> Cases()
     {
         foreach (string file in new[] { "rollup0-transcripts.json", "rollup0-limits-transcripts.json" })
-        {
-            JsonElement document = Read(file);
-            foreach (JsonElement item in document.GetProperty("cases").EnumerateArray())
-            {
-                string name = item.GetProperty("name").GetString()!;
+            foreach (string name in Read(file).GetProperty("cases").EnumerateArray().Select(static item => item.GetProperty("name").GetString()!))
                 yield return new TestCaseData(file, name).SetName($"ProveStream_Upstream_{name}");
-            }
-        }
     }
 
     [TestCaseSource(nameof(Cases))]

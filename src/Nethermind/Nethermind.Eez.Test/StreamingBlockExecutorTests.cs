@@ -16,8 +16,8 @@ using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Eez.Prove;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
-using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.Test;
 using NUnit.Framework;
 using Block = Nethermind.Core.Block;
 
@@ -38,18 +38,7 @@ public class StreamingBlockExecutorTests
         Block block = Rlp.Decode<Block>(encoded)!;
         BlockHeader parent = Rlp.Decode<BlockHeader>(witness.Headers.Single())!;
         _parent = new BlockHeaderData(parent.Number, ByteString.CopyFrom(parent.Hash!.Bytes), ByteString.CopyFrom(parent.StateRoot!.Bytes));
-        _block = new BlockWitness
-        {
-            Number = block.Number,
-            Hash = ByteString.CopyFrom(block.Hash!.Bytes),
-            ParentHash = ByteString.CopyFrom(block.ParentHash!.Bytes),
-            Rlp = ByteString.CopyFrom(encoded),
-            Witness = new ExecutionWitness(),
-        };
-        _block.Witness.State.Add(witness.State.Select(static item => ByteString.CopyFrom(item)));
-        _block.Witness.Codes.Add(witness.Codes.Select(static item => ByteString.CopyFrom(item)));
-        _block.Witness.Keys.Add(witness.Keys.Select(static item => ByteString.CopyFrom(item)));
-        _block.Witness.Headers.Add(witness.Headers.Select(static item => ByteString.CopyFrom(item)));
+        _block = SettlementFixtures.StreamBlock(block.Number, ByteString.CopyFrom(block.Hash!.Bytes), ByteString.CopyFrom(block.ParentHash!.Bytes), encoded, witness);
         _executor = new StreamingBlockExecutor(StatelessFixtures.ReadSpecProvider(Fixture, "chain-config.json"), EezChainRules.Rollup0, LimboLogs.Instance);
         Assert.That((_parent.Number + 1, _parent.Hash), Is.EqualTo((_block.Number, _block.ParentHash)), "the independent witness carries the recorded parent");
     }
@@ -148,7 +137,11 @@ public class StreamingBlockExecutorTests
         StreamingSession session = Session(_block);
         using CancellationTokenSource cancellation = new();
         ISpecProvider spec = StatelessFixtures.ReadSpecProvider(Fixture, "chain-config.json");
-        StreamingBlockExecutor executor = new(new CancellingSpecProvider(spec, cancellation), EezChainRules.Rollup0, LimboLogs.Instance);
+        StreamingBlockExecutor executor = new(new OverridableSpecProvider(spec, release =>
+        {
+            cancellation.Cancel();
+            return release;
+        }), EezChainRules.Rollup0, LimboLogs.Instance);
         using SessionOperation operation = session.AdmitBlock(session.Binding, 1, _block);
         Assert.That(cancellation.IsCancellationRequested, Is.False, "cancellation must begin inside execution");
         Assert.That(() => executor.Execute(operation, cancellation.Token), Throws.TypeOf<OperationCanceledException>());
@@ -174,60 +167,25 @@ public class StreamingBlockExecutorTests
     internal static void AssertRecordedBlock(EezStatelessBlock input, EezStatelessBlockResult expected, Hash256 expectedHash,
         ISpecProvider specProvider, EezChainRules rules)
     {
-        BlockWitness block = new()
-        {
-            Number = expected.Block.Number,
-            Hash = ByteString.CopyFrom(expectedHash.Bytes),
-            ParentHash = ByteString.CopyFrom(expected.Block.ParentHash!.Bytes),
-            Rlp = ByteString.CopyFrom(input.Rlp),
-            Witness = new ExecutionWitness(),
-        };
-        block.Witness.State.Add(input.Witness.State.Select(static item => ByteString.CopyFrom(item)));
-        block.Witness.Codes.Add(input.Witness.Codes.Select(static item => ByteString.CopyFrom(item)));
-        block.Witness.Keys.Add(input.Witness.Keys.Select(static item => ByteString.CopyFrom(item)));
-        block.Witness.Headers.Add(input.Witness.Headers.Select(static item => ByteString.CopyFrom(item)));
-        StreamingSession session = new("composer", new Begin
-        {
-            RollupId = 1,
-            AnchorNumber = expected.Parent.Number,
-            AnchorHash = block.ParentHash,
-            AnchorStateRoot = ByteString.CopyFrom(expected.PreStateRoot.Bytes),
-        }, new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
+        BlockWitness block = SettlementFixtures.StreamBlock(expected.Block.Number, ByteString.CopyFrom(expectedHash.Bytes),
+            ByteString.CopyFrom(expected.Block.ParentHash!.Bytes), input.Rlp, input.Witness);
+        StreamingSession session = Session(block, ByteString.CopyFrom(expected.PreStateRoot.Bytes));
         StreamingBlockExecutor executor = new(specProvider, rules, LimboLogs.Instance);
         using SessionOperation operation = session.AdmitBlock(session.Binding, 1, block);
         Assert.That(session.CommitBlock(operation, executor.Execute(operation, CancellationToken.None)).Validated.Hash,
             Is.EqualTo(ByteString.CopyFrom(expectedHash.Bytes)), "streamed execution matches the independent recorded block hash");
     }
 
-    private StreamingSession Session(BlockWitness block, ByteString? root = null) => new("composer",
-        new Begin { RollupId = 1, AnchorNumber = block.Number - 1, AnchorHash = block.ParentHash, AnchorStateRoot = root ?? _parent.StateRoot },
+    private StreamingSession Session(BlockWitness block) => Session(block, _parent.StateRoot);
+
+    private static StreamingSession Session(BlockWitness block, ByteString root) => new("composer",
+        new Begin { RollupId = 1, AnchorNumber = block.Number - 1, AnchorHash = block.ParentHash, AnchorStateRoot = root },
         new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
 
     private static ByteString Hash(string value) => ByteString.CopyFrom(new Hash256(value).Bytes);
 
     private static void AssertCode(Action action, StatusCode code) =>
         Assert.That(action, Throws.TypeOf<RpcException>().With.Property(nameof(RpcException.StatusCode)).EqualTo(code));
-
-    private sealed class CancellingSpecProvider(ISpecProvider inner, CancellationTokenSource cancellation) : ISpecProvider
-    {
-        public ForkActivation? MergeBlockNumber => inner.MergeBlockNumber;
-        public ulong TimestampFork => inner.TimestampFork;
-        public UInt256? TerminalTotalDifficulty => inner.TerminalTotalDifficulty;
-        public IReleaseSpec GenesisSpec => inner.GenesisSpec;
-        public bool GenesisStateUnavailable => inner.GenesisStateUnavailable;
-        public ulong? DaoBlockNumber => inner.DaoBlockNumber;
-        public ulong? BeaconChainGenesisTimestamp => inner.BeaconChainGenesisTimestamp;
-        public ulong NetworkId => inner.NetworkId;
-        public ulong ChainId => inner.ChainId;
-        public string SealEngine => inner.SealEngine;
-        public ForkActivation[] TransitionActivations => inner.TransitionActivations;
-        public void UpdateMergeTransitionInfo(ulong? blockNumber, UInt256? terminalTotalDifficulty = null) => inner.UpdateMergeTransitionInfo(blockNumber, terminalTotalDifficulty);
-        public IReleaseSpec GetSpec(ForkActivation activation)
-        {
-            cancellation.Cancel();
-            return inner.GetSpec(activation);
-        }
-    }
 
     private readonly record struct BlockHeaderData(ulong Number, ByteString Hash, ByteString StateRoot);
 }

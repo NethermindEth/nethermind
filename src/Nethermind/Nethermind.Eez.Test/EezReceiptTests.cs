@@ -19,13 +19,9 @@ public class EezReceiptTests
     public void Encode_SystemTransactionReceipt_IsTypedWithTheSystemTransactionType([Values((byte)EezConstants.SystemTxType, (byte)EezConstants.NativeSystemTxType)] byte type)
     {
         ReceiptMessageDecoder decoder = new();
-        TxReceipt legacy = Build.A.Receipt.WithTxType(TxType.Legacy).WithStatusCode(1).WithGasUsedTotal(42_000).WithLogs(Build.A.LogEntry.TestObject).TestObject;
-        TxReceipt system = Build.A.Receipt.WithTxType((TxType)type).WithStatusCode(1).WithGasUsedTotal(42_000).WithLogs(Build.A.LogEntry.TestObject).TestObject;
-
-        byte[] legacyEncoding = decoder.EncodeNew(legacy, RlpBehaviors.SkipTypedWrapping);
-        byte[] systemEncoding = decoder.EncodeNew(system, RlpBehaviors.SkipTypedWrapping);
-
-        Assert.That(systemEncoding, Is.EqualTo(Bytes.Concat(type, legacyEncoding)),
+        byte[] Encode(TxType txType) => decoder.EncodeNew(Build.A.Receipt.WithTxType(txType).WithStatusCode(1).WithGasUsedTotal(42_000)
+            .WithLogs(Build.A.LogEntry.TestObject).TestObject, RlpBehaviors.SkipTypedWrapping);
+        Assert.That(Encode((TxType)type), Is.EqualTo(Bytes.Concat(type, Encode(TxType.Legacy))),
             "the receipts root commits to the system type followed by the ordinary receipt payload");
     }
 
@@ -36,11 +32,7 @@ public class EezReceiptTests
             .EnumerateArray().Single(item => item.GetProperty("id").GetString() == "native-success-receipt");
         TxReceipt receipt = new() { TxType = EezConstants.NativeSystemTxType, StatusCode = 1, GasUsedTotal = 21_000, Bloom = Bloom.Empty, Logs = [] };
         byte[] encoded = new ReceiptMessageDecoder().EncodeNew(receipt, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.Eip658Receipts);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(encoded, Is.EqualTo(Bytes.FromHexString(vector.GetProperty("expectedBytes").GetString()!)));
-            Assert.That(Keccak.Compute(encoded), Is.EqualTo(new Hash256(vector.GetProperty("expectedKeccak256").GetString()!)));
-        }
+        Assert.That((encoded, Keccak.Compute(encoded)), Is.EqualTo((Bytes.FromHexString(vector.GetProperty("expectedBytes").GetString()!),
+            new Hash256(vector.GetProperty("expectedKeccak256").GetString()!))));
     }
-
 }

@@ -13,6 +13,7 @@ using Nethermind.Int256;
 using L1PostingContext = Nethermind.Eez.Prove.V2.L1PostingContext;
 using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 using NUnit.Framework;
+using static Nethermind.Eez.Test.StreamingTestData;
 
 namespace Nethermind.Eez.Test;
 
@@ -63,10 +64,8 @@ public class StreamingRegistryTests
     public void Connection_UnauthorizedEnvelope_ReportsNoSessionProgress(string invalid, StatusCode code)
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection connection = new(registry, "first", 1);
-        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ClientFrame frame = Frame(ready, 7);
-        frame.Cancel = new Cancel();
+        (StreamingConnection connection, ServerFrame ready) = Connect(registry);
+        ClientFrame frame = Frame(ready, 7, new Cancel());
         switch (invalid)
         {
             case "empty": frame.SessionId = ByteString.Empty; break;
@@ -93,20 +92,18 @@ public class StreamingRegistryTests
     public void Connection_UnsupportedSettlement_DoesNotAdmitUnvalidatedRange(bool context, StatusCode code)
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection connection = new(registry, "first", 1);
-        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        SettlementInput settlement = new() { AbiCalldata = context ? Hash(50) : BlobBatch() };
-        if (context) settlement.PostingContext = new L1PostingContext();
-        else settlement.Blobs.Add(Hash(60));
-        ClientFrame frame = Frame(ready, 7);
-        frame.Finalize = new Finalize { FromBlock = 12, ToBlock = 12, TerminalHash = Hash(12), Settlement = settlement };
-        StreamingDispatch rejected = connection.Dispatch(frame);
+        (StreamingConnection connection, ServerFrame ready) = Connect(registry);
+        Finalize finalize = FinalizeRange(12, 12, 50);
+        if (context) finalize.Settlement.PostingContext = new L1PostingContext();
+        else
+        {
+            finalize.Settlement.AbiCalldata = BlobBatch();
+            finalize.Settlement.Blobs.Add(Hash(60));
+        }
+        StreamingDispatch rejected = connection.Dispatch(Frame(ready, 7, finalize));
         Assert.That((rejected.Operation, rejected.Response!.Rejected.Code, rejected.Response.Rejected.ValidatedThrough),
             Is.EqualTo(((SessionOperation?)null, (int)code, 10UL)));
-        ClientFrame block = Frame(ready, 8);
-        block.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
-        SessionOperation operation = connection.Dispatch(block).Operation!;
-        connection.FinishOperation(operation);
+        connection.FinishOperation(connection.Dispatch(Frame(ready, 8, Block())).Operation!);
     }
 
     [TestCase(false, StatusCode.Aborted)]
@@ -114,11 +111,9 @@ public class StreamingRegistryTests
     public void Connection_RetiredAttachment_ReturnsRepeatedUnboundRejections(bool copyNewEpoch, StatusCode code)
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection original = new(registry, "first", 1);
-        ServerFrame ready = original.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ServerFrame newer = new StreamingConnection(registry, "first", 1).Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() }).Response!;
-        ClientFrame old = Frame(ready, 7);
-        old.Cancel = new Cancel();
+        (StreamingConnection original, ServerFrame ready) = Connect(registry);
+        ServerFrame newer = Resume(registry, ready);
+        ClientFrame old = Frame(ready, 7, new Cancel());
         if (copyNewEpoch) old.Epoch = newer.Epoch;
         StreamingDispatch retired = original.Dispatch(old);
         Assert.That((retired.EndStream, retired.Response!.SessionId.IsEmpty, retired.Response.Epoch, retired.Response.RequestId,
@@ -168,13 +163,11 @@ public class StreamingRegistryTests
         Begin begin = Anchor();
         begin.RollupId = rollup;
         ServerFrame rejected = connection.Dispatch(new ClientFrame { RequestId = 7, Begin = begin }).Response!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((rejected.RequestId, rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code, rejected.Rejected.ValidatedHash.IsEmpty),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((rejected.RequestId, rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code, rejected.Rejected.ValidatedHash.IsEmpty),
             Is.EqualTo((7UL, true, 0UL, (int)StatusCode.Unimplemented, true)), "unsupported rollups never obtain a binding or consume session capacity");
-            Assert.That(connection.Dispatch(new ClientFrame { RequestId = 8, Begin = Anchor() }).Response!.Ready.ValidatedThrough,
-                Is.EqualTo(10), "a valid Begin succeeds after the unsupported request");
-        }
+        Assert.That(connection.Dispatch(new ClientFrame { RequestId = 8, Begin = Anchor() }).Response!.Ready.ValidatedThrough,
+            Is.EqualTo(10), "a valid Begin succeeds after the unsupported request");
     }
 
     [TestCase("Block", TestName = "Connection_BlockBeforeBegin_ReturnsMalformedEnvelope")]
@@ -185,60 +178,50 @@ public class StreamingRegistryTests
     {
         using StreamingSessionRegistry registry = Registry(1);
         StreamingConnection connection = new(registry, "first", 1);
-        ClientFrame frame = new() { RequestId = 7 };
-        switch (kind)
+        object operation = kind switch
         {
-            case "Block": frame.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() }; break;
-            case "Finalize": frame.Finalize = new Finalize(); break;
-            case "Rewind": frame.Rewind = new Rewind { AncestorHash = Hash(1) }; break;
-            default: frame.Cancel = new Cancel(); break;
-        }
-        ServerFrame rejected = connection.Dispatch(frame).Response!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((rejected.RequestId, rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code),
+            "Block" => Block(),
+            "Finalize" => new Finalize(),
+            "Rewind" => new Rewind { AncestorHash = Hash(1) },
+            _ => new Cancel(),
+        };
+        ServerFrame rejected = connection.Dispatch(With(new ClientFrame { RequestId = 7 }, operation)).Response!;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((rejected.RequestId, rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code),
             Is.EqualTo((7UL, true, 0UL, (int)StatusCode.InvalidArgument)), "operations without Begin or Resume cannot mutate any session");
-            Assert.That(connection.Dispatch(new ClientFrame { RequestId = 8, Begin = Anchor() }).Response!.Ready.ValidatedThrough,
-                Is.EqualTo(10), "the malformed envelope leaves admission available");
-        }
+        Assert.That(connection.Dispatch(new ClientFrame { RequestId = 8, Begin = Anchor() }).Response!.Ready.ValidatedThrough,
+            Is.EqualTo(10), "the malformed envelope leaves admission available");
     }
 
-    [Test]
-    public void Connection_OnlyResumeBySameTransportOwner_CanTakeAttachment()
+    [TestCase("other", 1UL, TestName = "Connection_OnlyResumeBySameTransportOwner_CanTakeAttachment")]
+    [TestCase("first", 2UL, TestName = "Connection_ResumeWrongRollup_DoesNotFenceOriginalAttachment")]
+    public void Connection_ForeignResume_DoesNotFenceOriginalAttachment(string owner, ulong rollup)
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection original = new(registry, "first", 1);
-        ServerFrame ready = original.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        StreamingConnection other = new(registry, "other", 1);
-        ServerFrame rejected = other.Dispatch(new ClientFrame { SessionId = ready.SessionId, RequestId = 7, Resume = new Resume() }).Response!;
-        Assert.That((rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code), Is.EqualTo((true, 0UL, (int)StatusCode.NotFound)));
-        StreamingConnection resumed = new(registry, "first", 1);
-        ServerFrame newer = resumed.Dispatch(new ClientFrame { SessionId = ready.SessionId, RequestId = 8, Resume = new Resume() }).Response!;
+        (StreamingConnection original, ServerFrame ready) = Connect(registry);
+        ServerFrame rejected = new StreamingConnection(registry, owner, rollup)
+            .Dispatch(new ClientFrame { SessionId = ready.SessionId, RequestId = 7, Resume = new Resume() }).Response!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(newer.Epoch, Is.EqualTo(2));
-            Assert.That(original.Dispatch(Frame(newer, 9)).Response!.Rejected.Code, Is.EqualTo((int)StatusCode.PermissionDenied));
+            Assert.That((rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code), Is.EqualTo((true, 0UL, (int)StatusCode.NotFound)));
+            Assert.That(original.Dispatch(Frame(ready, 8)).Response!.Epoch, Is.EqualTo(1));
         }
+        ServerFrame newer = Resume(registry, ready);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(newer.Epoch, Is.EqualTo(2));
+        Assert.That(original.Dispatch(Frame(newer, 9)).Response!.Rejected.Code, Is.EqualTo((int)StatusCode.PermissionDenied));
     }
 
     [Test]
     public void Connection_RewindFencesWork_AndWorkerFinishesBeforeRetry()
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection connection = new(registry, "first", 1);
-        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ClientFrame block = Frame(ready, 7);
-        block.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
-        SessionOperation operation = connection.Dispatch(block).Operation!;
-        ClientFrame duplicateId = Frame(ready, 7);
-        duplicateId.Cancel = new Cancel();
-        Assert.That(connection.Dispatch(duplicateId).Response!.Rejected.Code, Is.EqualTo((int)StatusCode.InvalidArgument));
-        ClientFrame rewind = Frame(ready, 8);
-        rewind.Rewind = new Rewind { AncestorHash = Hash(1) };
-        ServerFrame newer = connection.Dispatch(rewind).Response!;
+        (StreamingConnection connection, ServerFrame ready) = Connect(registry);
+        SessionOperation operation = connection.Dispatch(Frame(ready, 7, Block())).Operation!;
+        Assert.That(connection.Dispatch(Frame(ready, 7, new Cancel())).Response!.Rejected.Code, Is.EqualTo((int)StatusCode.InvalidArgument));
+        ServerFrame newer = connection.Dispatch(Frame(ready, 8, new Rewind { AncestorHash = Hash(1) })).Response!;
         AssertCode(() => connection.CommitBlock(operation, Executed(operation)), StatusCode.Aborted);
-        ClientFrame retry = Frame(newer, 9);
-        retry.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
+        ClientFrame retry = Frame(newer, 9, Block());
         Assert.That(connection.Dispatch(retry).Response!.Rejected.Code, Is.EqualTo((int)StatusCode.ResourceExhausted));
         connection.FinishOperation(operation);
         SessionOperation next = connection.Dispatch(retry).Operation!;
@@ -250,14 +233,9 @@ public class StreamingRegistryTests
     public void Connection_CancelEndsStream_WithoutReleasingRunningWorker()
     {
         using StreamingSessionRegistry registry = Registry(1);
-        StreamingConnection connection = new(registry, "first", 1);
-        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ClientFrame block = Frame(ready, 1);
-        block.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
-        SessionOperation operation = connection.Dispatch(block).Operation!;
-        ClientFrame cancel = Frame(ready, 2);
-        cancel.Cancel = new Cancel();
-        Assert.That(connection.Dispatch(cancel).EndStream, Is.True);
+        (StreamingConnection connection, ServerFrame ready) = Connect(registry);
+        SessionOperation operation = connection.Dispatch(Frame(ready, 1, Block())).Operation!;
+        Assert.That(connection.Dispatch(Frame(ready, 2, new Cancel())).EndStream, Is.True);
         AssertCode(() => connection.CommitBlock(operation, Executed(operation)), StatusCode.Aborted);
         AssertCode(() => registry.Begin("second", Anchor()), StatusCode.ResourceExhausted);
         connection.FinishOperation(operation);
@@ -265,34 +243,15 @@ public class StreamingRegistryTests
     }
 
     [Test]
-    public void Connection_ResumeWrongRollup_DoesNotFenceOriginalAttachment()
-    {
-        using StreamingSessionRegistry registry = Registry();
-        StreamingConnection original = new(registry, "first", 1);
-        ServerFrame ready = original.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        StreamingConnection wrong = new(registry, "first", 2);
-        ServerFrame rejected = wrong.Dispatch(new ClientFrame { SessionId = ready.SessionId, RequestId = 7, Resume = new Resume() }).Response!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code), Is.EqualTo((true, 0UL, (int)StatusCode.NotFound)));
-            Assert.That(original.Dispatch(Frame(ready, 8)).Response!.Epoch, Is.EqualTo(1));
-        }
-    }
-
-    [Test]
     public void Connection_DetachFencesLateWork_AndPreservesSessionForResume()
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection original = new(registry, "first", 1);
-        ServerFrame ready = original.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ClientFrame block = Frame(ready, 1);
-        block.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
-        SessionOperation pending = original.Dispatch(block).Operation!;
+        (StreamingConnection original, ServerFrame ready) = Connect(registry);
+        SessionOperation pending = original.Dispatch(Frame(ready, 1, Block())).Operation!;
         original.Detach();
         AssertCode(() => original.CommitBlock(pending, Executed(pending)), StatusCode.Aborted);
         original.FinishOperation(pending);
-        StreamingConnection resumed = new(registry, "first", 1);
-        ServerFrame newer = resumed.Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() }).Response!;
+        ServerFrame newer = Resume(registry, ready);
         Assert.That((newer.Epoch, newer.Ready.ValidatedThrough), Is.EqualTo((2UL, 10UL)));
     }
 
@@ -301,56 +260,38 @@ public class StreamingRegistryTests
     public void Connection_WrongFrameBinding_DoesNotChangeProgress(string wrong)
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection connection = new(registry, "first", 1);
-        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ClientFrame cancel = Frame(ready, 7);
-        cancel.Cancel = new Cancel();
+        (StreamingConnection connection, ServerFrame ready) = Connect(registry);
+        ClientFrame cancel = Frame(ready, 7, new Cancel());
         if (wrong == "id") cancel.SessionId = Hash(99);
         else cancel.Epoch++;
         ServerFrame rejected = connection.Dispatch(cancel).Response!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((rejected.SessionId.IsEmpty, rejected.Epoch, rejected.RequestId, rejected.Rejected.Code, rejected.Rejected.ValidatedThrough, rejected.Rejected.ValidatedHash.IsEmpty),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((rejected.SessionId.IsEmpty, rejected.Epoch, rejected.RequestId, rejected.Rejected.Code, rejected.Rejected.ValidatedThrough, rejected.Rejected.ValidatedHash.IsEmpty),
             Is.EqualTo((true, 0UL, 7UL, (int)StatusCode.PermissionDenied, 0UL, true)));
-            Assert.That(connection.Dispatch(Frame(ready, 8)).Response!.Rejected.Code, Is.EqualTo((int)StatusCode.Unimplemented));
-        }
+        Assert.That(connection.Dispatch(Frame(ready, 8)).Response!.Rejected.Code, Is.EqualTo((int)StatusCode.Unimplemented));
     }
 
     [Test]
     public void Connection_FinalizeProof_EndsStream_AndKeepsSessionResumable()
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection connection = new(registry, "first", 1);
-        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        (StreamingConnection connection, ServerFrame ready) = Connect(registry);
         Commit(connection, ready, 1);
-        ClientFrame finalize = Frame(ready, 2);
-        finalize.Finalize = new Finalize
-        {
-            FromBlock = 11,
-            ToBlock = 11,
-            TerminalHash = Hash(11),
-            Settlement = new SettlementInput { AbiCalldata = Hash(50) },
-        };
-        SessionOperation pending = connection.Dispatch(finalize).Operation!;
+        SessionOperation pending = connection.Dispatch(Frame(ready, 2, FinalizeRange(11, 11, 50))).Operation!;
         Assert.That(pending.CopyBlocks()[0].Number, Is.EqualTo(11));
         ServerFrame response = connection.CompleteProof(pending, new Proof { PublicInputsHash = Hash(70), Proof_ = Hash(71) });
         Assert.That((response.RequestId, response.Epoch), Is.EqualTo((2UL, 1UL)));
         Assert.Throws<InvalidOperationException>(() => connection.Dispatch(Frame(ready, 3)));
         connection.FinishOperation(pending);
-        StreamingConnection resumed = new(registry, "first", 1);
-        ServerFrame newer = resumed.Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() }).Response!;
-        Assert.That(newer.Ready.ValidatedThrough, Is.EqualTo(11));
+        Assert.That(Resume(registry, ready).Ready.ValidatedThrough, Is.EqualTo(11));
     }
 
     [Test]
     public void Connection_BackendRejection_IsCorrelated_AndAllowsRetryAfterDrain()
     {
         using StreamingSessionRegistry registry = Registry();
-        StreamingConnection connection = new(registry, "first", 1);
-        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ClientFrame block = Frame(ready, 1);
-        block.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
-        SessionOperation pending = connection.Dispatch(block).Operation!;
+        (StreamingConnection connection, ServerFrame ready) = Connect(registry);
+        SessionOperation pending = connection.Dispatch(Frame(ready, 1, Block())).Operation!;
         ServerFrame rejected = connection.RejectOperation(pending, new Status(StatusCode.FailedPrecondition, "execution rejected"));
         Assert.That((rejected.RequestId, rejected.Rejected.Code, rejected.Rejected.ValidatedThrough, rejected.Rejected.ValidatedHash),
             Is.EqualTo((1UL, (int)StatusCode.FailedPrecondition, 10UL, Hash(1))));
@@ -365,32 +306,28 @@ public class StreamingRegistryTests
     public void Capacity_DetachedOldestSessionIsEvictedWithoutTouchingActiveSessions()
     {
         using StreamingSessionRegistry registry = Registry(2);
-        StreamingConnection first = new(registry, "first", 1);
-        ServerFrame firstReady = first.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        (StreamingConnection first, ServerFrame firstReady) = Connect(registry);
         first.Detach();
-        StreamingConnection active = new(registry, "first", 1);
-        ServerFrame activeReady = active.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ServerFrame replacement = new StreamingConnection(registry, "second", 1).Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(replacement.Ready, Is.Not.Null);
-            AssertCode(() => registry.ResumeAttachment("first", firstReady.SessionId, 1), StatusCode.NotFound);
-            Assert.That(registry.ResumeAttachment("first", activeReady.SessionId, 1).Session.Id, Is.EqualTo(activeReady.SessionId));
-        }
+        (_, ServerFrame activeReady) = Connect(registry);
+        (_, ServerFrame replacement) = Connect(registry, "second");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(replacement.Ready, Is.Not.Null);
+        AssertCode(() => registry.ResumeAttachment("first", firstReady.SessionId, 1), StatusCode.NotFound);
+        Assert.That(registry.ResumeAttachment("first", activeReady.SessionId, 1).Session.Id, Is.EqualTo(activeReady.SessionId));
     }
 
     [Test]
     public void Capacity_SessionStillOwned_IsNotEvicted([Values("active", "resumed")] string state)
     {
         using StreamingSessionRegistry registry = Registry(1);
-        StreamingConnection first = new(registry, "first", 1);
-        ServerFrame ready = first.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        (StreamingConnection first, ServerFrame ready) = Connect(registry);
         if (state == "resumed")
-            new StreamingConnection(registry, "first", 1).Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() });
-        if (state != "active") first.Detach();
-        StreamingConnection other = new(registry, "second", 1);
-        ServerFrame rejected = other.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        Assert.That(rejected.Rejected.Code, Is.EqualTo((int)StatusCode.ResourceExhausted), "capacity cannot evict an attached session, whoever asks");
+        {
+            Resume(registry, ready);
+            first.Detach();
+        }
+        Assert.That(Connect(registry, "second").Ready.Rejected.Code, Is.EqualTo((int)StatusCode.ResourceExhausted),
+            "capacity cannot evict an attached session, whoever asks");
     }
 
     [Test]
@@ -401,20 +338,17 @@ public class StreamingRegistryTests
         using SessionOperation pending = first.AdmitBlock(first.Binding, 2, Block());
         registry.Detach(first, first.Binding);
         StreamingSession replacement = registry.Begin("second", Anchor());
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(replacement.Id, Is.Not.EqualTo(first.Id), "upstream evicts any disconnected session, even with work still draining");
-            AssertCode(() => first.CommitBlock(pending, Executed(pending)), StatusCode.Aborted);
-            AssertCode(() => registry.ResumeAttachment("first", first.Id, 1), StatusCode.NotFound);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(replacement.Id, Is.Not.EqualTo(first.Id), "upstream evicts any disconnected session, even with work still draining");
+        AssertCode(() => first.CommitBlock(pending, Executed(pending)), StatusCode.Aborted);
+        AssertCode(() => registry.ResumeAttachment("first", first.Id, 1), StatusCode.NotFound);
     }
 
     [Test]
     public void Capacity_FailedBegin_KeepsTheDetachedSessionResumable()
     {
         using StreamingSessionRegistry registry = Registry(1);
-        StreamingConnection first = new(registry, "first", 1);
-        ServerFrame ready = first.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        (StreamingConnection first, ServerFrame ready) = Connect(registry);
         first.Detach();
         Begin invalid = Anchor();
         invalid.AnchorHash = ByteString.Empty;
@@ -426,36 +360,30 @@ public class StreamingRegistryTests
     [Test]
     public void RepeatControl_Rollup0Binding_RetainsEmptyErrorCursor_ForeignBindingNeverDisclosesIt()
     {
-        const int expectedLength = 0;
         using StreamingSessionRegistry registry = Registry(2);
         StreamingConnection connection = new(registry, "first", 1);
         ServerFrame ready = connection.Dispatch(new ClientFrame { RequestId = 1, Begin = Anchor() }).Response!;
-        ClientFrame repeated = Frame(ready, 2);
-        repeated.Resume = new Resume();
+        ClientFrame repeated = Frame(ready, 2, new Resume());
         ServerFrame current = connection.Dispatch(repeated).Response!;
         repeated.SessionId = Hash(99);
         ServerFrame foreign = connection.Dispatch(repeated).Response!;
         repeated.SessionId = ready.SessionId;
         repeated.Epoch++;
         ServerFrame stale = connection.Dispatch(repeated).Response!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((current.SessionId.Length, foreign.SessionId.Length, stale.SessionId.Length), Is.EqualTo((expectedLength, 0, 0)));
-            Assert.That((foreign.Rejected.ValidatedHash.Length, stale.Rejected.ValidatedHash.Length), Is.EqualTo((0, 0)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((current.SessionId.Length, foreign.SessionId.Length, stale.SessionId.Length), Is.EqualTo((0, 0, 0)));
+        Assert.That((foreign.Rejected.ValidatedHash.Length, stale.Rejected.ValidatedHash.Length), Is.EqualTo((0, 0)));
     }
 
     [Test]
     public void Capacity_OldestCreatedDetachedSession_IsEvictedFirst()
     {
         using StreamingSessionRegistry registry = Registry(2);
-        StreamingConnection a = new(registry, "first", 1);
-        ServerFrame aReady = a.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        StreamingConnection b = new(registry, "first", 1);
-        ServerFrame bReady = b.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        (StreamingConnection a, ServerFrame aReady) = Connect(registry);
+        (StreamingConnection b, ServerFrame bReady) = Connect(registry);
         b.Detach();
         a.Detach();
-        Assert.That(new StreamingConnection(registry, "first", 1).Dispatch(new ClientFrame { Begin = Anchor() }).Response!.Ready, Is.Not.Null);
+        Assert.That(Connect(registry).Ready.Ready, Is.Not.Null);
         AssertCode(() => registry.ResumeAttachment("first", aReady.SessionId, 1), StatusCode.NotFound);
         Assert.That(registry.ResumeAttachment("first", bReady.SessionId, 1).Session.Id, Is.EqualTo(bReady.SessionId),
             "eviction follows creation order, as upstream does, not detach order");
@@ -474,30 +402,21 @@ public class StreamingRegistryTests
 
     private static void Commit(StreamingConnection connection, ServerFrame ready, ulong requestId)
     {
-        ClientFrame block = Frame(ready, requestId);
-        block.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
-        SessionOperation operation = connection.Dispatch(block).Operation!;
+        SessionOperation operation = connection.Dispatch(Frame(ready, requestId, Block())).Operation!;
         connection.CommitBlock(operation, Executed(operation));
         connection.FinishOperation(operation);
     }
 
-    private static StreamingSessionRegistry Registry(int count = 4) => new(count, new WindowLimits(8, 1000, 16), Rollup0ProvingProfile.Instance.Protocol);
-    private static Begin Anchor() => new() { RollupId = 1, AnchorNumber = 10, AnchorHash = Hash(1), AnchorStateRoot = Hash(2) };
-    private static ClientFrame Frame(ServerFrame ready, ulong requestId) => new() { SessionId = ready.SessionId, Epoch = ready.Epoch, RequestId = requestId };
-    private static ByteString Hash(byte value)
+    private static (StreamingConnection Connection, ServerFrame Ready) Connect(StreamingSessionRegistry registry, string owner = "first")
     {
-        byte[] bytes = new byte[32];
-        bytes.AsSpan().Fill(value);
-        return ByteString.CopyFrom(bytes);
+        StreamingConnection connection = new(registry, owner, 1);
+        return (connection, connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!);
     }
-    private static BlockWitness Block() => new()
-    {
-        Number = 11,
-        Hash = Hash(11),
-        ParentHash = Hash(1),
-        Rlp = Hash(11),
-        Witness = new ExecutionWitness(),
-    };
+
+    private static ServerFrame Resume(StreamingSessionRegistry registry, ServerFrame ready) =>
+        new StreamingConnection(registry, "first", 1).Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() }).Response!;
+
+    private static StreamingSessionRegistry Registry(int count = 4) => new(count, new WindowLimits(8, 1000, 16), Rollup0ProvingProfile.Instance.Protocol);
+    private static BlockWitness Block() => BlockData(11, Hash(1));
     private static ExecutedStreamingBlock Executed(SessionOperation operation) => new(11, Hash(11), Hash(1), operation.PreStateRoot, Hash(31));
-    private static void AssertCode(Action action, StatusCode code) => Assert.That(Assert.Throws<RpcException>(action)!.StatusCode, Is.EqualTo(code));
 }

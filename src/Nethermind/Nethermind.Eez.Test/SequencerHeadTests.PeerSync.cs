@@ -35,9 +35,7 @@ public partial class SequencerHeadTests
         await using PeerSyncFixture fixture = PeerSyncFixture.Create();
         Block[] branch = fixture.Branch(fixture.Heads.Safe, 3, 0x71);
         fixture.Announce(branch, 1);
-
         await fixture.Advance();
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(fixture.Engine.Inserted.Select(static block => block.Hash), Is.EqualTo(branch.Select(static block => block.Hash)));
@@ -55,9 +53,7 @@ public partial class SequencerHeadTests
         await using PeerSyncFixture fixture = PeerSyncFixture.Create();
         fixture.Announce(fixture.Branch(fixture.Heads.Safe, 2, 0x72), 1);
         fixture.Heads.UnsafeHeadHeld = true;
-
         await fixture.Advance();
-
         Assert.That(fixture.Engine.Inserted, Is.Empty);
         await fixture.Peer.DidNotReceiveWithAnyArgs().GetHeadBlockHeader(default, default);
     }
@@ -72,32 +68,26 @@ public partial class SequencerHeadTests
         Block[] second = fixture.Branch(fixture.Heads.Safe, 2, 0x74);
         fixture.Announce(second, 1, 2);
         fixture.Engine.Inserted.Clear();
-
         await fixture.Advance();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(fixture.Heads.Head.Hash, Is.EqualTo(second[^1].Hash));
-            Assert.That(fixture.Heads.Safe.Hash, Is.EqualTo(first[0].ParentHash));
-            Assert.That(fixture.Engine.Inserted.Select(static block => block.Hash), Is.EqualTo(second.Select(static block => block.Hash)));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(fixture.Heads.Head.Hash, Is.EqualTo(second[^1].Hash));
+        Assert.That(fixture.Heads.Safe.Hash, Is.EqualTo(first[0].ParentHash));
+        Assert.That(fixture.Engine.Inserted.Select(static block => block.Hash), Is.EqualTo(second.Select(static block => block.Hash)));
     }
 
-    [Test]
-    public async Task Missing_highest_ancestor_does_not_select_an_older_claim()
+    [TestCase(false, TestName = "Missing_highest_ancestor_does_not_select_an_older_claim")]
+    [TestCase(true, TestName = "Rejected_engine_block_does_not_change_safe_or_try_an_older_claim")]
+    public async Task Failed_highest_claim_does_not_select_an_older_claim(bool engineRejects)
     {
         await using PeerSyncFixture fixture = PeerSyncFixture.Create();
-        fixture.Announce(fixture.Branch(fixture.Heads.Safe, 1, 0x75), 1);
-        Block[] unavailable = fixture.Branch(fixture.Heads.Safe, 2, 0x76);
-        fixture.Announce(unavailable, 2, serve: false);
-
+        fixture.Announce(fixture.Branch(fixture.Heads.Safe, 1, engineRejects ? (byte)0x7a : (byte)0x75), 1);
+        Block[] highest = fixture.Branch(fixture.Heads.Safe, engineRejects ? 1 : 2, engineRejects ? (byte)0x7b : (byte)0x76);
+        fixture.Announce(highest, 2, serve: engineRejects);
+        if (engineRejects) fixture.Engine.Rejected.Add(highest[0].Hash!);
         await fixture.Advance();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(fixture.Engine.Inserted, Is.Empty);
-            Assert.That(fixture.Heads.Head.Hash, Is.EqualTo(fixture.Heads.Safe.Hash));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(fixture.Engine.Inserted, Is.Empty);
+        Assert.That(fixture.Heads.Head.Hash, Is.EqualTo(fixture.Heads.Safe.Hash));
     }
 
     [Test]
@@ -111,33 +101,11 @@ public partial class SequencerHeadTests
         Block[] compatible = fixture.Branch(safe.Header, 1, 0x78);
         fixture.Announce(compatible, 1);
         fixture.Announce(fixture.Branch(fixture.Tree.Genesis!, 2, 0x79), 2);
-
         await fixture.Advance();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(fixture.Heads.Head.Hash, Is.EqualTo(compatible[^1].Hash));
-            Assert.That(fixture.Heads.Safe.Hash, Is.EqualTo(safe.Hash));
-            Assert.That(fixture.Engine.Inserted.Select(static block => block.Hash), Is.EqualTo(compatible.Select(static block => block.Hash)));
-        }
-    }
-
-    [Test]
-    public async Task Rejected_engine_block_does_not_change_safe_or_try_an_older_claim()
-    {
-        await using PeerSyncFixture fixture = PeerSyncFixture.Create();
-        fixture.Announce(fixture.Branch(fixture.Heads.Safe, 1, 0x7a), 1);
-        Block invalid = fixture.Branch(fixture.Heads.Safe, 1, 0x7b)[0];
-        fixture.Announce([invalid], 2);
-        fixture.Engine.Rejected.Add(invalid.Hash!);
-
-        await fixture.Advance();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(fixture.Engine.Inserted, Is.Empty);
-            Assert.That(fixture.Heads.Head.Hash, Is.EqualTo(fixture.Heads.Safe.Hash));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(fixture.Heads.Head.Hash, Is.EqualTo(compatible[^1].Hash));
+        Assert.That(fixture.Heads.Safe.Hash, Is.EqualTo(safe.Hash));
+        Assert.That(fixture.Engine.Inserted.Select(static block => block.Hash), Is.EqualTo(compatible.Select(static block => block.Hash)));
     }
 
     [Test]
@@ -151,15 +119,11 @@ public partial class SequencerHeadTests
         using PoisonedBodyMemory memory = new(encoded);
         fixture.Peer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
             .Returns(_ => new OwnedBlockBodies(memory, [new Range(0, encoded.Length)], BlockBodyDecoder.Instance));
-
         Block? block = await fixture.ReadBody(expected.Header);
-
         Assert.That(block, Is.Not.Null);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(memory.Disposed, Is.True);
-            Assert.That(block.Transactions[0].Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3, 4 }));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(memory.Disposed, Is.True);
+        Assert.That(block.Transactions[0].Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3, 4 }));
     }
 
     private sealed class PoisonedBodyMemory(byte[] bytes) : IMemoryOwner<byte>
@@ -211,14 +175,9 @@ public partial class SequencerHeadTests
         {
             IContainer container = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(London.Instance))
-                .AddSingleton<ChainEngine>()
-                .AddSingleton<IEezL2Engine, ChainEngine>(static engine => engine)
-                .AddSingleton<ISpecProvider>(DerivedChain.SpecProvider)
-                .AddSingleton(DerivedChain.Context)
-                .AddSingleton<IDerivedHeaderRules, Rollup0HeaderRules>()
-                .AddSingleton<SequencerHeadTracker>()
-                .AddSingleton<SequencerPeerBlocks>()
-                .AddSingleton<SequencerPeerHeadSource>()
+                .AddSingleton<ChainEngine>().AddSingleton<IEezL2Engine, ChainEngine>(static engine => engine)
+                .AddSingleton<ISpecProvider>(DerivedChain.SpecProvider).AddSingleton(DerivedChain.Context).AddSingleton<IDerivedHeaderRules, Rollup0HeaderRules>()
+                .AddSingleton<SequencerHeadTracker>().AddSingleton<SequencerPeerBlocks>().AddSingleton<SequencerPeerHeadSource>()
                 .Build();
             try { return new PeerSyncFixture(container); }
             catch { container.Dispose(); throw; }
@@ -227,11 +186,7 @@ public partial class SequencerHeadTests
         internal Block[] Branch(BlockHeader parent, int count, byte marker)
         {
             Block[] blocks = new Block[count];
-            for (int i = 0; i < count; i++)
-            {
-                blocks[i] = DerivedChain.Child(parent, TestItem.AddressA, [marker, (byte)i]);
-                parent = blocks[i].Header;
-            }
+            for (int i = 0; i < count; i++) parent = (blocks[i] = DerivedChain.Child(parent, TestItem.AddressA, [marker, (byte)i])).Header;
             return blocks;
         }
 

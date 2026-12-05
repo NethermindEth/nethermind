@@ -42,7 +42,7 @@ public class SequencerHeadPublisherTests
         _heads = new FollowerHeads(Substitute.For<IEezL2Engine>(), _chain, _chain.Genesis!);
         _clock = new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)StartMs).UtcDateTime);
         _published = [];
-        _publisher = new SequencerHeadPublisher(Codec(), _published.Add, _chain, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, LimboLogs.Instance);
+        _publisher = Publisher(_published.Add, _chain, LimboLogs.Instance);
     }
 
     [TearDown]
@@ -52,7 +52,6 @@ public class SequencerHeadPublisherTests
     public async Task Publishes_nothing_before_it_is_enabled()
     {
         await _heads.SetHead(Block(3));
-
         Assert.That(_published, Is.Empty, "a syncing sequencer must not sign stale heads");
     }
 
@@ -65,7 +64,6 @@ public class SequencerHeadPublisherTests
         await _heads.SetHead(Block(3));
         await _heads.SetHead(Block(4));
         _publisher.Enable(_heads);
-
         Assert.That(Claims(), Is.EqualTo(new[] { (2UL, StartMs, 1UL), (3UL, StartMs, 2UL), (4UL, StartMs, 3UL) }),
             "the run's version is fixed when signing starts and the counter rises by one per head");
     }
@@ -77,19 +75,15 @@ public class SequencerHeadPublisherTests
         _publisher.Enable(_heads);
         await _heads.SetHead(Block(3));
         SequencerHeadCodec codec = Codec();
-
         VerifiedSequencerHead?[] decoded = [.. _published.Select(message => codec.TryDecode(message, out VerifiedSequencerHead? head) ? head : null)];
-
         BlockHeader[] expected = [Block(2), Block(3)];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(decoded.Select(static head => head?.Claim), Is.EqualTo(expected.Select(static (header, i) =>
-                (SequencerHeadClaim?)new SequencerHeadClaim(1, header.Number, header.Hash!, header.ParentHash!, StartMs, (ulong)i + 1))),
-                "each head is signed as followers check it");
-            Assert.That(decoded.Select(static head => head?.Signer), Is.EqualTo(new[] { TestItem.PrivateKeyB.Address, TestItem.PrivateKeyB.Address }),
-                "the signature recovers the head key's address");
-            Assert.That(decoded.Select(static head => head?.Block.Hash), Is.EqualTo(expected.Select(static header => header.Hash)), "the block is the signed head");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(decoded.Select(static head => head?.Claim), Is.EqualTo(expected.Select(static (header, i) =>
+            (SequencerHeadClaim?)new SequencerHeadClaim(1, header.Number, header.Hash!, header.ParentHash!, StartMs, (ulong)i + 1))),
+            "each head is signed as followers check it");
+        Assert.That(decoded.Select(static head => head?.Signer), Is.EqualTo(new[] { TestItem.PrivateKeyB.Address, TestItem.PrivateKeyB.Address }),
+            "the signature recovers the head key's address");
+        Assert.That(decoded.Select(static head => head?.Block.Hash), Is.EqualTo(expected.Select(static header => header.Hash)), "the block is the signed head");
     }
 
     [Test]
@@ -102,17 +96,12 @@ public class SequencerHeadPublisherTests
         tree.FindBlock(next.Hash!, BlockTreeLookupOptions.None).Returns(next);
         TestLogger logger = new();
         FollowerHeads heads = new(Substitute.For<IEezL2Engine>(), tree, oversized.Header);
-        using SequencerHeadPublisher publisher = new(Codec(), _published.Add, tree, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock,
-            new OneLoggerLogManager(new ILogger(logger)));
-
+        using SequencerHeadPublisher publisher = Publisher(_published.Add, tree, new OneLoggerLogManager(new ILogger(logger)));
         publisher.Enable(heads);
         await heads.SetHead(next.Header);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(Claims().Select(static claim => (claim.Number, claim.Counter)), Is.EqualTo(new[] { (2UL, 2UL) }), "no peer accepts the oversized head");
-            Assert.That(logger.LogList, Has.One.Contains("exceeds"), "an unpublishable head is reported");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(Claims().Select(static claim => (claim.Number, claim.Counter)), Is.EqualTo(new[] { (2UL, 2UL) }), "no peer accepts the oversized head");
+        Assert.That(logger.LogList, Has.One.Contains("exceeds"), "an unpublishable head is reported");
     }
 
     [Test]
@@ -122,7 +111,6 @@ public class SequencerHeadPublisherTests
         await _heads.SetHead(Block(5));
         await _heads.AdvanceFinalized(_chain.Genesis!);
         await _heads.SetHead(Block(3));
-
         Assert.That(Claims().Select(static claim => (claim.Number, claim.Counter)), Is.EqualTo(new[] { (0UL, 1UL), (5UL, 2UL), (3UL, 3UL) }));
     }
 
@@ -132,7 +120,6 @@ public class SequencerHeadPublisherTests
         _publisher.Enable(_heads);
         await _heads.SetHead(Build.A.BlockHeader.WithNumber(9).TestObject);
         await _heads.SetHead(Block(4));
-
         Assert.That(Claims().Select(static claim => (claim.Number, claim.Counter)), Is.EqualTo(new[] { (0UL, 1UL), (4UL, 2UL) }));
     }
 
@@ -140,17 +127,13 @@ public class SequencerHeadPublisherTests
     public async Task A_failed_publish_is_a_warning_and_does_not_reach_the_forkchoice()
     {
         TestLogger logger = new() { IsDebug = false };
-        using SequencerHeadPublisher publisher = new(Codec(), static _ => throw new InvalidOperationException("router stopped"), _chain,
-            new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, new OneLoggerLogManager(new ILogger(logger)));
+        using SequencerHeadPublisher publisher = Publisher(static _ => throw new InvalidOperationException("router stopped"), _chain,
+            new OneLoggerLogManager(new ILogger(logger)));
         publisher.Enable(_heads);
-
         await _heads.SetHead(Block(4));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_heads.Head.Number, Is.EqualTo(4));
-            Assert.That(logger.LogList, Has.Exactly(2).Contains("was not published: router stopped"), "the operator sees each head that did not go out");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_heads.Head.Number, Is.EqualTo(4));
+        Assert.That(logger.LogList, Has.Exactly(2).Contains("was not published: router stopped"), "the operator sees each head that did not go out");
     }
 
     [TestCase("signer", false, TestName = "ReadKey_KeyOfTheSigner_ReturnsIt")]
@@ -199,6 +182,9 @@ public class SequencerHeadPublisherTests
             File.Delete(path);
         }
     }
+
+    private SequencerHeadPublisher Publisher(Action<byte[]> publish, IBlockTree tree, ILogManager logManager) =>
+        new(Codec(), publish, tree, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, logManager);
 
     private static SequencerHeadCodec Codec() =>
         new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder, Rules.SystemTransactionType);

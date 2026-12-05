@@ -36,9 +36,7 @@ public class StreamingProverTests
     {
         Server server = new(answerAfter: StreamingProver.MaxInFlight, static frame => Validated(frame.Block.Data));
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-
         Proof proof = await new StreamingProver(server, ProveService.V2).Prove(Request(40), ByteString.Empty, timeout.Token);
-
         Assert.That((proof.Proof_.ToStringUtf8(), server.MostUnanswered), Is.EqualTo(("proof", StreamingProver.MaxInFlight)),
             "the blocks go out without waiting for each answer, and never more than the window ahead");
     }
@@ -47,7 +45,6 @@ public class StreamingProverTests
     public void Prove_ProverValidatesAnotherBlock_Throws()
     {
         Server server = new(answerAfter: 1, static frame => Validated(new BlockWitness { Number = frame.Block.Data.Number + 1, Hash = frame.Block.Data.Hash }));
-
         Assert.That(() => new StreamingProver(server, ProveService.V2).Prove(Request(3), ByteString.Empty, CancellationToken.None),
             Throws.TypeOf<ProveException>());
     }
@@ -60,27 +57,20 @@ public class StreamingProverTests
         ByteString inbound = new ProveFailure { Inbound = new InboundFailure { EntryIndex = 5, EntryHash = ByteString.CopyFrom(RefusedHash.Bytes) } }.ToByteString();
         ByteString shortHash = new ProveFailure { Inbound = new InboundFailure { EntryIndex = 5, EntryHash = ByteString.CopyFrom(new byte[31]) } }.ToByteString();
         ByteString garbage = ByteString.CopyFrom(0xff, 0xff, 0xff);
-        yield return new TestCaseData(false, StatusCode.FailedPrecondition, outbound, ProveFailureKind.Actionable, new RefusedEffect(true, 3, RefusedHash))
-            .SetName("Prove_RefusalNamingAnOutboundEffect_IsActionable");
-        yield return new TestCaseData(false, StatusCode.FailedPrecondition, inbound, ProveFailureKind.Actionable, new RefusedEffect(false, 5, RefusedHash))
-            .SetName("Prove_RefusalNamingAnInboundEntry_IsActionable");
-        yield return new TestCaseData(false, StatusCode.FailedPrecondition, shortHash, ProveFailureKind.Backend, null)
-            .SetName("Prove_RefusalWithA31ByteHash_RefusesTheBatch");
-        yield return new TestCaseData(false, StatusCode.FailedPrecondition, garbage, ProveFailureKind.Backend, null)
-            .SetName("Prove_RefusalWithGarbageDetails_RefusesTheBatch");
-        yield return new TestCaseData(false, StatusCode.FailedPrecondition, ByteString.Empty, ProveFailureKind.Backend, null)
-            .SetName("Prove_RefusalWithoutDetails_RefusesTheBatch");
-        yield return new TestCaseData(false, StatusCode.Unavailable, outbound, ProveFailureKind.Retryable, null)
-            .SetName("Prove_UnavailableWithDetails_IsRetryable");
-        yield return new TestCaseData(false, StatusCode.ResourceExhausted, ByteString.Empty, ProveFailureKind.Backend, null)
-            .SetName("Prove_V1ResourceExhausted_RefusesTheBatch");
-        yield return new TestCaseData(true, StatusCode.ResourceExhausted, ByteString.Empty, ProveFailureKind.Retryable, null)
-            .SetName("Prove_V2ResourceExhausted_IsRetryable");
-        yield return new TestCaseData(false, StatusCode.NotFound, ByteString.Empty, ProveFailureKind.Retryable, null)
-            .SetName("Prove_V1SessionNotFound_IsRetryable");
-        yield return new TestCaseData(true, StatusCode.NotFound, ByteString.Empty, ProveFailureKind.Backend, null)
-            .SetName("Prove_V2SessionNotFound_RefusesTheBatch");
+        yield return Rejection(false, StatusCode.FailedPrecondition, outbound, ProveFailureKind.Actionable, new RefusedEffect(true, 3, RefusedHash), "RefusalNamingAnOutboundEffect_IsActionable");
+        yield return Rejection(false, StatusCode.FailedPrecondition, inbound, ProveFailureKind.Actionable, new RefusedEffect(false, 5, RefusedHash), "RefusalNamingAnInboundEntry_IsActionable");
+        yield return Rejection(false, StatusCode.FailedPrecondition, shortHash, ProveFailureKind.Backend, null, "RefusalWithA31ByteHash_RefusesTheBatch");
+        yield return Rejection(false, StatusCode.FailedPrecondition, garbage, ProveFailureKind.Backend, null, "RefusalWithGarbageDetails_RefusesTheBatch");
+        yield return Rejection(false, StatusCode.FailedPrecondition, ByteString.Empty, ProveFailureKind.Backend, null, "RefusalWithoutDetails_RefusesTheBatch");
+        yield return Rejection(false, StatusCode.Unavailable, outbound, ProveFailureKind.Retryable, null, "UnavailableWithDetails_IsRetryable");
+        yield return Rejection(false, StatusCode.ResourceExhausted, ByteString.Empty, ProveFailureKind.Backend, null, "V1ResourceExhausted_RefusesTheBatch");
+        yield return Rejection(true, StatusCode.ResourceExhausted, ByteString.Empty, ProveFailureKind.Retryable, null, "V2ResourceExhausted_IsRetryable");
+        yield return Rejection(false, StatusCode.NotFound, ByteString.Empty, ProveFailureKind.Retryable, null, "V1SessionNotFound_IsRetryable");
+        yield return Rejection(true, StatusCode.NotFound, ByteString.Empty, ProveFailureKind.Backend, null, "V2SessionNotFound_RefusesTheBatch");
     }
+
+    private static TestCaseData Rejection(bool v2, StatusCode code, ByteString details, ProveFailureKind expected, RefusedEffect? refused, string name) =>
+        new TestCaseData(v2, code, details, expected, refused).SetName("Prove_" + name);
 
     [TestCaseSource(nameof(Rejections))]
     [CancelAfter(10_000)]
@@ -88,10 +78,8 @@ public class StreamingProverTests
         RefusedEffect? refused, CancellationToken token)
     {
         Server server = new(answerAfter: 1, frame => new ServerFrame { Rejected = new Rejected { Code = (int)code, Message = "refused", Details = details } });
-
         ProveException e = (await Assert.ThrowsAsync<ProveException>(() =>
             new StreamingProver(server, v2 ? ProveService.V2 : ProveService.V1).Prove(Request(1), v2 ? ByteString.Empty : null, token)))!;
-
         Assert.That((e.Kind, e.Refused), Is.EqualTo((expected, refused)), "the effect a prover names in the Rejected details lets the composer drop it");
     }
 
@@ -106,9 +94,7 @@ public class StreamingProverTests
         ProveFailure failure = new() { Outbound = new OutboundFailure { TransactionIndex = 3, TransactionHash = ByteString.CopyFrom(RefusedHash.Bytes) } };
         Metadata trailers = details ? new Metadata { { StreamingProver.StatusDetailsTrailer, failure.ToByteArray() } } : [];
         StreamingProver prover = new(Substitute.For<CallInvoker>(), v2 ? ProveService.V2 : ProveService.V1);
-
         ProveException e = (ProveException)prover.Failure(new RpcException(new Status(code, "refused"), trailers), "Prove 1-1", CancellationToken.None);
-
         Assert.That((e.Kind, e.Refused), Is.EqualTo((expected, expected == ProveFailureKind.Actionable ? new RefusedEffect(true, 3, RefusedHash) : (RefusedEffect?)null)),
             "a prove.v1 refusal carries its ProveFailure in the grpc-status-details-bin trailer");
     }
@@ -117,14 +103,11 @@ public class StreamingProverTests
     public void Printable_ProverMessage_IsCutAndEscaped()
     {
         string printable = StreamingProver.Printable("line\nforged\u001b[31m" + new string('a', 1_000));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(printable, Does.StartWith("line\\u000aforged\\u001b[31m"));
-            Assert.That(printable, Has.Length.EqualTo(StreamingProver.MaxMessageLength + 2 * 5 + 3));
-            Assert.That(printable, Does.EndWith("..."));
-            Assert.That(printable.Any(char.IsControl), Is.False);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(printable, Does.StartWith("line\\u000aforged\\u001b[31m"));
+        Assert.That(printable, Has.Length.EqualTo(StreamingProver.MaxMessageLength + 2 * 5 + 3));
+        Assert.That(printable, Does.EndWith("..."));
+        Assert.That(printable.Any(char.IsControl), Is.False);
     }
 
     [Test]
@@ -143,11 +126,9 @@ public class StreamingProverTests
         ProveRequest request = new(1, 1, 1, RollupXAnchorBatch.Build(1, Keccak.Zero, Keccak.Zero, 1, [TestItem.AddressA]), new Begin(),
             [new BlockWitness { Number = 1, Hash = ByteString.CopyFrom(new byte[32]) }],
             new BlobSettlement(new ShardBlobNetworkWrapper([new byte[1]], [], [], ProofVersion.V1), [Keccak.Compute("blob")], new L1PostingContext()));
-
         Assert.That(() => attester.Prove(request, CancellationToken.None), Throws.TypeOf<ProveException>());
         await attester.Capabilities(CancellationToken.None);
         Assert.That(() => attester.Prove(request, CancellationToken.None), Throws.TypeOf<ProveException>());
-
         Assert.That(prover.Sent, Is.EqualTo(new[] { "v1", "v2" }), "an upgraded prover's identity reaches the sessions after its capabilities are read again");
     }
 
@@ -159,12 +140,10 @@ public class StreamingProverTests
         SessionQuorum quorum = new(new QuorumRegistration(2, keys),
             [new(30, 2_000, 199, 100), new(12, 1_000, 200, 400), new(18, 900, 400, 300), SessionLimits.None]);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(quorum.CanProve(required), Is.True);
-            Assert.That(quorum.For(required).VerificationKeys, Is.EqualTo(new[] { default, keys[1], keys[2], default }));
-            Assert.That(quorum.CanProve(required with { Blocks = 18 }), Is.False);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(quorum.CanProve(required), Is.True);
+        Assert.That(quorum.For(required).VerificationKeys, Is.EqualTo(new[] { default, keys[1], keys[2], default }));
+        Assert.That(quorum.CanProve(required with { Blocks = 18 }), Is.False);
     }
 
     [Test]
@@ -183,7 +162,6 @@ public class StreamingProverTests
         ValueHash256[] keys = [Keccak.Compute("a"), Keccak.Compute("b")];
         SessionLimits required = new(12, 800, 200, 300);
         SessionQuorum quorum = new(new QuorumRegistration(2, keys), [required, null]);
-
         Assert.That(quorum.For(required).VerificationKeys, Is.EqualTo(keys));
     }
 

@@ -21,6 +21,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
+using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
@@ -39,12 +40,9 @@ public partial class EezL2SystemCallsTests
     [TestCase("legacy", false, 11, 10, TestName = "Legacy_NeverReadsExecutionRequests_EvenWithPredeployCode")]
     [TestCase("l2", false, 10, 10)]
     [TestCase("l2", true, 10, 10)]
-    public void Process_EmptyBlock_PreservesHistoryAndSelectedConsensusRules(string profile, bool missingProofs, int beaconRoots, int requests)
-    {
-        UInt256[] counters = Process(profile, missingProofs);
-        Assert.That(counters, Is.EqualTo(new UInt256[] { (uint)beaconRoots, (uint)requests, (uint)requests }),
+    public void Process_EmptyBlock_PreservesHistoryAndSelectedConsensusRules(string profile, bool missingProofs, int beaconRoots, int requests) =>
+        Assert.That(Process(profile, missingProofs), Is.EqualTo(new UInt256[] { (uint)beaconRoots, (uint)requests, (uint)requests }),
             "actual predeploy code writes in the controls but is never read or executed in the selected L2 mode");
-    }
 
     [Test]
     public void Process_LegacyWithoutConsensusProofs_Rejects() =>
@@ -63,14 +61,10 @@ public partial class EezL2SystemCallsTests
         byte[][] original = [[1]];
         Block block = Build.A.Block.WithNumber(number).TestObject;
         block.ExecutionRequests = original;
-
         EezEmptyExecutionRequestsProcessor.Instance.ProcessExecutionRequests(block, Substitute.For<IWorldState>(), [], spec);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(block.Header.RequestsHash, commits ? Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash) : Is.Null);
-            Assert.That(block.ExecutionRequests, commits ? Is.Empty : Is.SameAs(original));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(block.Header.RequestsHash, commits ? Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash) : Is.Null);
+        Assert.That(block.ExecutionRequests, commits ? Is.Empty : Is.SameAs(original));
     }
 
     [Test]
@@ -79,12 +73,8 @@ public partial class EezL2SystemCallsTests
         using JsonDocument genesis = JsonDocument.Parse("{\"config\":{\"feeCollector\":\"0x0000000000000000000000000000000000000001\"}}");
         EezChainRules original = EezChainRules.FromGenesis(genesis.RootElement);
         EezChainRules selected = original.WithoutConsensusLayerCalls();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((selected.Eezl2Address, selected.FeeCollector, selected.Schedule), Is.EqualTo((original.Eezl2Address, original.FeeCollector, original.Schedule)));
-            Assert.That(selected.CallsBeaconRootsContract, Is.False);
-            Assert.That(original.CallsBeaconRootsContract, Is.True);
-        }
+        Assert.That((selected.Eezl2Address, selected.FeeCollector, selected.Schedule, selected.CallsBeaconRootsContract, original.CallsBeaconRootsContract),
+            Is.EqualTo((original.Eezl2Address, original.FeeCollector, original.Schedule, false, true)));
     }
 
     [Test]
@@ -93,12 +83,9 @@ public partial class EezL2SystemCallsTests
         RollupXSchedule schedule = new(2, 6, new RollupXL1Reference(1, 10, TestItem.KeccakA, 100, TestItem.KeccakB), 100);
         EezChainRules original = EezChainRules.RollupX(schedule);
         EezChainRules selected = original.WithoutConsensusLayerCalls();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(selected.Schedule, Is.SameAs(schedule));
-            Assert.That(selected.Eezl2Address, Is.EqualTo(original.Eezl2Address));
-            Assert.That(selected.IsRollupX, Is.True);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(selected.Schedule, Is.SameAs(schedule));
+        Assert.That((selected.Eezl2Address, selected.IsRollupX), Is.EqualTo((original.Eezl2Address, true)));
     }
 
     private static UInt256 ReadStorage(IWorldState state, Address address)
@@ -141,8 +128,7 @@ public partial class EezL2SystemCallsTests
         (Block processed, TxReceipt[] receipts) = scope.Resolve<IBlockProcessor>().ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, spec);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(receipts, Is.Empty);
-            Assert.That(processed.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash));
+            Assert.That((receipts.Length, processed.Header.RequestsHash), Is.EqualTo((0, ExecutionRequestExtensions.EmptyRequestsHash)));
             Assert.That(ReadStorage(state, Eip2935Constants.BlockHashHistoryAddress), Is.EqualTo(TestItem.KeccakA.ToUInt256()),
                 "the EIP-2935 parent hash update remains active before transactions");
             if (profile == "l2")
@@ -151,23 +137,76 @@ public partial class EezL2SystemCallsTests
                 Assert.That(scope.Resolve<IRewardCalculator>(), Is.SameAs(NoBlockRewards.Instance));
             }
         }
-        UInt256[] result = new UInt256[ConsensusAccounts.Length];
-        for (int i = 0; i < result.Length; i++) result[i] = ReadStorage(state, ConsensusAccounts[i]);
-        return result;
+        return Array.ConvertAll(ConsensusAccounts, account => ReadStorage(state, account));
     }
 
     private sealed class MissingConsensusProofs(IWorldState state) : WorldStateDecorator(state)
     {
-        public override bool AccountExists(Address address)
-        {
-            if (Array.IndexOf(ConsensusAccounts, address) >= 0) throw new InvalidOperationException("unwitnessed consensus account");
-            return base.AccountExists(address);
-        }
+        public override bool AccountExists(Address address) => base.AccountExists(Witnessed(address));
 
-        public override ref readonly ValueHash256 GetCodeHash(Address address)
+        public override ref readonly ValueHash256 GetCodeHash(Address address) => ref base.GetCodeHash(Witnessed(address));
+
+        private static Address Witnessed(Address address) =>
+            Array.IndexOf(ConsensusAccounts, address) >= 0 ? throw new InvalidOperationException("unwitnessed consensus account") : address;
+    }
+
+    [Test]
+    public void Process_OrdinaryProtocolDonationsAndSpending_ClearsAtBlockEnd()
+    {
+        EezChainRules rules = HistoryRules(ApplicationHistoryChain());
+        WithProcessor(rules, (scope, state, _, header) =>
         {
-            if (Array.IndexOf(ConsensusAccounts, address) >= 0) throw new InvalidOperationException("unwitnessed consensus account");
-            return ref base.GetCodeHash(address);
-        }
+            Address manager = rules.Eezl2Address;
+            Address recipient = Address.FromNumber(9876);
+            byte[] probe = Prepare.EvmCode.PushData(Address.SystemUser).Op(Instruction.BALANCE).PushData(0).Op(Instruction.SSTORE)
+                .PushData(manager).Op(Instruction.BALANCE).PushData(1).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+            byte[] spender = Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(5)
+                .PushData(recipient).Op(Instruction.GAS).Op(Instruction.CALL).Op(Instruction.POP).Op(Instruction.STOP).Done;
+            state.CreateAccount(TestItem.PrivateKeyA.Address, 1.Ether);
+            state.CreateAccount(manager, 5, 2);
+            state.InsertCode(manager, spender, Osaka.Instance);
+            state.Set(new StorageCell(manager, UInt256.One), 17);
+            state.CreateAccount(TestItem.AddressB, 0, 1);
+            state.InsertCode(TestItem.AddressB, probe, Osaka.Instance);
+            state.Commit(Osaka.Instance);
+            TxReceipt[] receipts = ExecuteHistory(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), new Block(header,
+                [UserTx(0, Address.SystemUser, 7, 200_000), UserTx(1, TestItem.AddressB, 0, 200_000), UserTx(2, manager, 0, 200_000)], []));
+            state.Get(new StorageCell(manager, UInt256.One), out UInt256 preserved);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReadStorage(state, TestItem.AddressB), Is.EqualTo((UInt256)7), "ordinary donation remains visible within its block");
+                state.Get(new StorageCell(TestItem.AddressB, UInt256.One), out UInt256 managerSeen);
+                Assert.That(managerSeen, Is.EqualTo((UInt256)5));
+                Assert.That(state.GetBalance(recipient), Is.EqualTo((UInt256)5),
+                    "only block-end cleanup permits spending the existing protocol balance during the block");
+                Assert.That((state.GetBalance(Address.SystemUser), state.GetBalance(manager), state.GetNonce(manager), state.GetCodeHash(manager), preserved, header.GasUsed),
+                    Is.EqualTo((UInt256.Zero, UInt256.Zero, 2UL, ValueKeccak.Compute(spender), (UInt256)17, receipts[^1].GasUsedTotal)));
+                Assert.That(state.GetBalance(rules.FeeCollector!), Is.GreaterThan(UInt256.Zero));
+                Assert.That(receipts, Has.All.Property(nameof(TxReceipt.StatusCode)).EqualTo(StatusCode.Success).And.All.Property(nameof(TxReceipt.Logs)).Empty);
+            }
+        });
+    }
+
+    [Test]
+    public void Process_EmptyNativeBlock_ClearsBalancesAfterGenesisOnly([Values(0UL, 1UL)] ulong number)
+    {
+        EezChainRules rules = HistoryRules(ApplicationHistoryChain());
+        WithProcessor(rules, (scope, state, _, header) =>
+        {
+            state.CreateAccount(Address.SystemUser, 7);
+            state.CreateAccount(rules.Eezl2Address, 5, 2);
+            state.InsertCode(rules.Eezl2Address, new byte[] { 0x00 }, Osaka.Instance);
+            state.CreateAccount(rules.FeeCollector!, 23);
+            state.Commit(Osaka.Instance);
+            header.Number = number;
+            TxReceipt[] receipts = ExecuteHistory(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), new Block(header, [], []));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(receipts, Is.Empty);
+                Assert.That((header.GasUsed, state.GetBalance(Address.SystemUser), state.AccountExists(Address.SystemUser), state.GetBalance(rules.Eezl2Address),
+                        state.GetNonce(rules.Eezl2Address), state.GetBalance(rules.FeeCollector!)),
+                    Is.EqualTo((0UL, number == 0 ? (UInt256)7 : UInt256.Zero, number == 0, number == 0 ? (UInt256)5 : UInt256.Zero, 2UL, (UInt256)23)));
+            }
+        });
     }
 }

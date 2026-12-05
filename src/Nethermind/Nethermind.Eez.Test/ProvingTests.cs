@@ -28,6 +28,7 @@ using Nethermind.Eez.Sequencer;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Specs.Test;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -45,25 +46,17 @@ public class ProvingTests
     public void LocalCheck_UsesSelectedConsensusRules([Values] bool skipConsensusLayerCalls)
     {
         JsonElement oracle = StatelessFixtures.ReadJson(Window, "oracle.json");
-        EezSettlementContext context = new(oracle.GetProperty("rollup_id").GetUInt64(), oracle.GetProperty("l2_chain_id").GetUInt64(),
-            new Address(oracle.GetProperty("proof_system").GetString()!), new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!),
-            oracle.GetProperty("l2_block_time_seconds").GetUInt64());
-        ISpecProvider provider = new ConsensusReadTrapProvider(StatelessFixtures.ReadSpecProvider(Window, "chain-config.json"));
+        EezSettlementContext context = SettlementFixtures.Context(Window);
+        ISpecProvider provider = new OverridableSpecProvider(StatelessFixtures.ReadSpecProvider(Window, "chain-config.json"), static spec => new ConsensusReadTrapSpec(spec));
         EezChainRules rules = skipConsensusLayerCalls ? EezChainRules.Rollup0.WithoutConsensusLayerCalls() : EezChainRules.Rollup0;
         LocalSettlementCheck check = new(provider, context, LimboLogs.Instance, rules);
         IAttester attester = Substitute.For<IAttester>();
         attester.ProofSystem.Returns(context.ProofSystem);
         ProvedBlock[] blocks = RecordedBlocks();
         ProveRequest request = RecordedRequest(blocks);
-        if (skipConsensusLayerCalls)
-        {
-            Assert.That(() => check.Check(request, blocks, Registration(oracle), [attester]), Throws.Nothing);
-        }
-        else
-        {
-            Assert.That(() => check.Check(request, blocks, Registration(oracle), [attester]),
-                Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo("consensus transition consulted"));
-        }
+        Assert.That(() => check.Check(request, blocks, Registration(oracle), [attester]), skipConsensusLayerCalls
+            ? Throws.Nothing
+            : Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo("consensus transition consulted"));
     }
 
     [Test]
@@ -75,24 +68,20 @@ public class ProvingTests
         using StreamingAttester attester = new(server.Channel, ProveService.V1, proofSystem, AttesterServer.AttesterKey.Address);
         AttestationQuorum quorum = Quorum(attester);
         ProveRequest request = RecordedRequest();
-
         Attestation[] attestations = await quorum.Attest(request, Registration(oracle), BundleTarget.NextBlock, CancellationToken.None);
-
         ClientFrame[] frames = [.. server.Prover.Frames];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(attestations.Select(static a => a.ProofSystem), Is.EqualTo(new[] { proofSystem }), "the one attester's proof system proves the window");
-            Assert.That(quorum.Validity(attestations[0].Proof, new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!), AttesterServer.AttesterKey.Address),
-                Is.Null, "the proof is the attester's signature over the hash the reference signer signed for this window");
-            Assert.That((server.Prover.Methods.Single(), server.Prover.IdentityHeaders.Single()), Is.EqualTo(("/prove.v1.Prover/ProveStream", false)),
-                "Rollup0 streams on prove.v1, which binds no validation identity");
-            Assert.That(frames[0].Begin, Is.EqualTo(request.Anchor), "the window begins on its anchor");
-            Assert.That(frames[1..^1].Select(static f => f.Block.Data), Is.EqualTo(request.Evidence), "one Block frame per block, in order, as the spec built it");
-            Assert.That(frames[^1].Finalize.Settlement.AbiCalldata.ToByteArray(), Is.EqualTo(EezCalldata.EncodePostAndVerifyBatch(request.For(proofSystem).Batch)),
-                "Finalize carries the proofless batch the attester signs");
-            Assert.That((frames[^1].Finalize.Settlement.Blobs.Count, frames[^1].Finalize.Settlement.PostingContext), Is.EqualTo((0, (L1PostingContext?)null)),
-                "an anchor-only Rollup0 batch is timeless calldata: no blobs and no posting context");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(attestations.Select(static a => a.ProofSystem), Is.EqualTo(new[] { proofSystem }), "the one attester's proof system proves the window");
+        Assert.That(quorum.Validity(attestations[0].Proof, new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!), AttesterServer.AttesterKey.Address),
+            Is.Null, "the proof is the attester's signature over the hash the reference signer signed for this window");
+        Assert.That((server.Prover.Methods.Single(), server.Prover.IdentityHeaders.Single()), Is.EqualTo(("/prove.v1.Prover/ProveStream", false)),
+            "Rollup0 streams on prove.v1, which binds no validation identity");
+        Assert.That(frames[0].Begin, Is.EqualTo(request.Anchor), "the window begins on its anchor");
+        Assert.That(frames[1..^1].Select(static f => f.Block.Data), Is.EqualTo(request.Evidence), "one Block frame per block, in order, as the spec built it");
+        Assert.That(frames[^1].Finalize.Settlement.AbiCalldata.ToByteArray(), Is.EqualTo(EezCalldata.EncodePostAndVerifyBatch(request.For(proofSystem).Batch)),
+            "Finalize carries the proofless batch the attester signs");
+        Assert.That((frames[^1].Finalize.Settlement.Blobs.Count, frames[^1].Finalize.Settlement.PostingContext), Is.EqualTo((0, (L1PostingContext?)null)),
+            "an anchor-only Rollup0 batch is timeless calldata: no blobs and no posting context");
     }
 
     [Test]
@@ -101,10 +90,8 @@ public class ProvingTests
         await using AttesterServer server = await AttesterServer.Start(Window);
         JsonElement oracle = StatelessFixtures.ReadJson(Window, "oracle.json");
         using StreamingAttester attester = new(server.Channel, ProveService.V1, new Address(oracle.GetProperty("proof_system").GetString()!), AttesterServer.AttesterKey.Address);
-
         ProveException e = (await Assert.ThrowsAsync<ProveException>(() => Quorum(attester).Attest(RecordedRequest(),
             new QuorumRegistration(1, [Keccak.Compute("another key").ValueHash256]), BundleTarget.NextBlock, CancellationToken.None)))!;
-
         Assert.That(e.Kind, Is.EqualTo(ProveFailureKind.Backend), "a proof over another key's public inputs would revert the batch on L1, so it never counts");
     }
 
@@ -114,43 +101,30 @@ public class ProvingTests
         ProveRequest request = SyntheticRequest();
         PrivateKey rogue = TestItem.PrivateKeyC;
         IAttester[] attesters = [Signing(1, TestItem.PrivateKeyA), Signing(2, TestItem.PrivateKeyB), Signing(3, TestItem.PrivateKeyD, signWith: rogue)];
-
         Attestation[] attestations = await Quorum(attesters).Attest(request, Keys(3, threshold: 2), BundleTarget.NextBlock, CancellationToken.None);
-
         Assert.That(attestations.Select(static a => a.ProofSystem), Is.EqualTo(new[] { ProofSystem(1), ProofSystem(2) }),
             "the two valid proofs, ascending; the one signed with another key is left out");
     }
 
-    [Test]
-    public async Task Attest_BlockingSetRefusesOneEffect_ReportsItAsActionable()
+    [TestCase(true, TestName = "Attest_BlockingSetRefusesOneEffect_ReportsItAsActionable")]
+    [TestCase(false, TestName = "Attest_OneRefusalBelowTheBlockingSet_IsNotActionable")]
+    public async Task Attest_Refusals_AreActionableOnlyFromABlockingSet(bool blocking)
     {
         RefusedEffect effect = new(true, 3, Keccak.Compute("outbound").ValueHash256);
-        IAttester[] attesters = [Refusing(1, effect), Refusing(2, effect), Signing(3, TestItem.PrivateKeyA)];
-
-        ProveException e = (await Assert.ThrowsAsync<ProveException>(() => Quorum(attesters).Attest(SyntheticRequest(), Keys(3, threshold: 2), BundleTarget.NextBlock,
-            CancellationToken.None)))!;
-
-        Assert.That((e.Kind, e.Refused), Is.EqualTo((ProveFailureKind.Actionable, (RefusedEffect?)effect)),
-            "two refusals of three with a threshold of two block the quorum, so the effect is dropped");
-    }
-
-    [Test]
-    public async Task Attest_OneRefusalBelowTheBlockingSet_IsNotActionable()
-    {
-        RefusedEffect effect = new(true, 3, Keccak.Compute("outbound").ValueHash256);
-        IAttester[] attesters = [Refusing(1, effect), Failing(2, ProveFailureKind.Retryable), Signing(3, TestItem.PrivateKeyA)];
-
-        ProveException e = (await Assert.ThrowsAsync<ProveException>(() => Quorum(ShortProofTime, attesters).Attest(SyntheticRequest(), Keys(3, threshold: 2),
-            BundleTarget.NextBlock, CancellationToken.None)))!;
-
-        Assert.That(e.Kind, Is.EqualTo(ProveFailureKind.Backend), "one attester alone cannot evict an effect the others did not refuse");
+        IAttester[] attesters = [Refusing(1, effect), blocking ? Refusing(2, effect) : Failing(2, ProveFailureKind.Retryable), Signing(3, TestItem.PrivateKeyA)];
+        ProveException e = (await Assert.ThrowsAsync<ProveException>(() => Quorum(blocking ? Timing : ShortProofTime, attesters).Attest(SyntheticRequest(),
+            Keys(3, threshold: 2), BundleTarget.NextBlock, CancellationToken.None)))!;
+        if (blocking)
+            Assert.That((e.Kind, e.Refused), Is.EqualTo((ProveFailureKind.Actionable, (RefusedEffect?)effect)),
+                "two refusals of three with a threshold of two block the quorum, so the effect is dropped");
+        else
+            Assert.That(e.Kind, Is.EqualTo(ProveFailureKind.Backend), "one attester alone cannot evict an effect the others did not refuse");
     }
 
     [Test]
     public async Task Attest_ThresholdAboveTheRegisteredAttesters_IsRefusedBeforeAsking()
     {
         IAttester attester = Signing(1, TestItem.PrivateKeyA);
-
         await Assert.ThrowsAsync<ProveException>(() => Quorum(attester).Attest(SyntheticRequest(), Keys(1, threshold: 2), BundleTarget.NextBlock, CancellationToken.None),
             "a threshold the registered attesters cannot meet fails fast");
         await attester.DidNotReceiveWithAnyArgs().Prove(default!, default);
@@ -161,7 +135,6 @@ public class ProvingTests
     {
         ProveRetry retry = new(Timing, Substitute.For<ITimestamper>());
         DateTimeOffset slot = DateTimeOffset.FromUnixTimeSeconds(1_000);
-
         Assert.That(retry.Budget(new BundleTarget(10, 1_000), slot - TimeSpan.FromMilliseconds(5_200)), Is.EqualTo(TimeSpan.FromMilliseconds(100)),
             "the proof must start proof time plus slack before the pinned L1 block");
         Assert.That(() => retry.Budget(new BundleTarget(10, 1_000), slot - TimeSpan.FromMilliseconds(5_000)),
@@ -176,9 +149,7 @@ public class ProvingTests
     public void Backoff_FailedAttempt_DoublesWithJitterUpToOneSecond(int attempt, int lowMs, int highMs)
     {
         foreach (int seed in (int[])[0, 1, 7, int.MaxValue, -1])
-        {
             Assert.That(ProveRetry.Backoff(attempt, seed).TotalMilliseconds, Is.InRange(lowMs, highMs), $"backoff after attempt {attempt} with seed {seed}");
-        }
     }
 
     [Test]
@@ -189,19 +160,22 @@ public class ProvingTests
         BlockHeader header = Build.A.BlockHeader.WithNumber(5).TestObject;
         using Witness stored = Witness([0x01, 0x02], [0x03], [0x04], [0x05, 0x06]);
         store.Put(header, stored);
-
         Assert.That(db[db.GetAllKeys().Single()], Is.EqualTo(Convert.FromHexString("ccc3820102c103c104c3820506")),
             "the persisted witness retains the existing four-list encoding");
         using Witness found = store.Find(5, header.Hash!)!;
-
         Assert.That((found.State.ToArray(), found.Codes.ToArray(), found.Keys.ToArray(), found.Headers.ToArray()),
             Is.EqualTo((new byte[][] { [0x01, 0x02] }, new byte[][] { [0x03] }, new byte[][] { [0x04] }, new byte[][] { [0x05, 0x06] })),
             "state, codes, keys and headers read back each as its own list");
     }
 
-    [Test]
-    public void WitnessStore_MalformedStoredLists_Rejects(
-        [Values("extra-list", "trailing", "truncated", "nested-state", "nested-codes", "nested-keys", "nested-headers")] string corruption)
+    [TestCase("extra-list", "c5c0c0c0c0c0")]
+    [TestCase("trailing", "c4c0c0c0c000")]
+    [TestCase("truncated", "c5c0c0c0c0")]
+    [TestCase("nested-state", "c5c1c0c0c0c0")]
+    [TestCase("nested-codes", "c5c0c1c0c0c0")]
+    [TestCase("nested-keys", "c5c0c0c1c0c0")]
+    [TestCase("nested-headers", "c5c0c0c0c1c0")]
+    public void WitnessStore_MalformedStoredLists_Rejects(string corruption, string invalid)
     {
         using MemDb db = new();
         EezConfig config = new() { FollowerEnabled = true, SequencerEnabled = true };
@@ -215,19 +189,7 @@ public class ProvingTests
         BlockHeader header = Build.A.BlockHeader.WithNumber(5).TestObject;
         using Witness witness = Witness([0x01], [0x02], [0x03], [0x04]);
         store.Put(header, witness);
-        byte[] invalid = Convert.FromHexString(corruption switch
-        {
-            "extra-list" => "c5c0c0c0c0c0",
-            "trailing" => "c4c0c0c0c000",
-            "truncated" => "c5c0c0c0c0",
-            "nested-state" => "c5c1c0c0c0c0",
-            "nested-codes" => "c5c0c1c0c0c0",
-            "nested-keys" => "c5c0c0c1c0c0",
-            "nested-headers" => "c5c0c0c0c1c0",
-            _ => throw new ArgumentOutOfRangeException(nameof(corruption))
-        });
-        db[db.GetAllKeys().Single()] = invalid;
-
+        db[db.GetAllKeys().Single()] = Convert.FromHexString(invalid);
         Assert.That(() =>
         {
             using Witness? decoded = store.Find(header.Number, header.Hash!);
@@ -247,7 +209,6 @@ public class ProvingTests
 
         store.PruneBelow(6);
         store.PruneBelow(5);
-
         Assert.That(headers.Select(h => store.Find((ulong)h.Number, h.Hash!) is { } w && Dispose(w)), Is.EqualTo(new[] { false, false, true }),
             "blocks below the pruning height are gone, a lower height later prunes nothing back, and the height itself is kept");
     }
@@ -256,9 +217,7 @@ public class ProvingTests
     public void ForgetThrough_Finalized_PrunesEverythingUpToIt()
     {
         IWitnessStore store = Substitute.For<IWitnessStore>();
-
         new WitnessRecorder(Substitute.For<IWitnessGeneratingBlockProcessingEnvFactory>(), store).ForgetThrough(9);
-
         store.Received(1).PruneBelow(10);
     }
 
@@ -278,9 +237,7 @@ public class ProvingTests
             Mutation.HighS => Malleated(proof),
             _ => proof,
         };
-
         string? invalid = Quorum().Validity(proof, digest, TestItem.PrivateKeyA.Address);
-
         Assert.That(invalid, reason is null ? Is.Null : Does.Contain(reason), "only a proof the EEZ contract accepts counts toward the quorum");
     }
 
@@ -293,20 +250,11 @@ public class ProvingTests
         DateTimeOffset slot = DateTimeOffset.FromUnixTimeSeconds(1_000);
         ManualTimestamper clock = new((slot - TimeSpan.FromMilliseconds(msBeforeTheSlot)).UtcDateTime);
         BundleTarget target = pinned ? new BundleTarget(10, 1_000) : BundleTarget.NextBlock;
-
         TimeSpan grace = new ProveRetry(Timing, clock).Grace(target, TimeSpan.FromMilliseconds(graceMs));
-
         Assert.That(grace, Is.EqualTo(TimeSpan.FromMilliseconds(expectedMs)), "collecting more proofs never costs a pinned batch its block");
     }
 
-    public enum Mutation
-    {
-        None,
-        Truncated,
-        RecoveryByte,
-        HighS,
-        OtherDigest,
-    }
+    public enum Mutation { None, Truncated, RecoveryByte, HighS, OtherDigest }
 
     /// <summary>The same signature with s replaced by n - s and the recovery byte flipped: it recovers to the same signer.</summary>
     private static byte[] Malleated(byte[] proof)
@@ -395,26 +343,9 @@ public class ProvingTests
         Keys = key.Length == 0 ? new ArrayPoolList<byte[]>(0) : new ArrayPoolList<byte[]>(1) { key },
         Headers = header.Length == 0 ? new ArrayPoolList<byte[]>(0) : new ArrayPoolList<byte[]>(1) { header },
     };
+
     private sealed class ConsensusReadTrapSpec(IReleaseSpec spec) : ReleaseSpecDecorator(spec)
     {
         public override Address? Eip4788ContractAddress => throw new InvalidOperationException("consensus transition consulted");
     }
-
-    private sealed class ConsensusReadTrapProvider(ISpecProvider inner) : ISpecProvider
-    {
-        public ForkActivation? MergeBlockNumber => inner.MergeBlockNumber;
-        public ulong TimestampFork => inner.TimestampFork;
-        public UInt256? TerminalTotalDifficulty => inner.TerminalTotalDifficulty;
-        public IReleaseSpec GenesisSpec => new ConsensusReadTrapSpec(inner.GenesisSpec);
-        public bool GenesisStateUnavailable => inner.GenesisStateUnavailable;
-        public ulong? DaoBlockNumber => inner.DaoBlockNumber;
-        public ulong? BeaconChainGenesisTimestamp => inner.BeaconChainGenesisTimestamp;
-        public ulong NetworkId => inner.NetworkId;
-        public ulong ChainId => inner.ChainId;
-        public string SealEngine => inner.SealEngine;
-        public ForkActivation[] TransitionActivations => inner.TransitionActivations;
-        public IReleaseSpec GetSpec(ForkActivation forkActivation) => new ConsensusReadTrapSpec(inner.GetSpec(forkActivation));
-        public void UpdateMergeTransitionInfo(ulong? blockNumber, UInt256? terminalTotalDifficulty = null) => inner.UpdateMergeTransitionInfo(blockNumber, terminalTotalDifficulty);
-    }
-
 }

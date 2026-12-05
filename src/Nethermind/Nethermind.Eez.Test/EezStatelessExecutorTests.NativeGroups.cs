@@ -1,15 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
-using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Eez.Attester;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -40,8 +38,7 @@ public partial class EezStatelessExecutorTests
             {
                 Transaction actual = TxDecoder.Instance.Decode(encoded[index], RlpBehaviors.SkipTypedWrapping)!;
                 Transaction expected = input.Execution.Block.Transactions[first + index];
-                if (actual.Type == EezConstants.NativeSystemTxType)
-                    actual.GasLimit = expected.GasLimit;
+                if (actual.Type == EezConstants.NativeSystemTxType) actual.GasLimit = expected.GasLimit;
                 Assert.That(TxDecoder.Instance.Encode(actual, RlpBehaviors.SkipTypedWrapping),
                     Is.EqualTo(TxDecoder.Instance.Encode(expected, RlpBehaviors.SkipTypedWrapping)),
                     "only position-dependent gas is left for the derived execution scope");
@@ -55,20 +52,22 @@ public partial class EezStatelessExecutorTests
     public void VerifyNativeSuffix_CapturedGroups_MatchesUnchangedExecution(int skip, int take, int firstTransaction)
     {
         NativeGroupCase input = LoadNativeGroups();
+        Transaction[] transactions = input.Execution.Block.Transactions;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(input.Execution.Block.Transactions, Has.Length.EqualTo(3), "precondition: the capture has one load/user pair and one inbound delivery");
-            Assert.That(input.Execution.Block.Transactions[0].GetEezSourceHash()!.ValueHash256,
+            Assert.That(transactions, Has.Length.EqualTo(3), "precondition: the capture has one load/user pair and one inbound delivery");
+            Assert.That(transactions[0].GetEezSourceHash()!.ValueHash256,
                 Is.EqualTo(new ValueHash256("0xa1e7a278f7d4b4d49dcdc96383a2f4bba769000ad7d9783bc81710bcf2a1cfce")), "unchanged upstream outbound source oracle");
-            Assert.That(input.Execution.Block.Transactions[2].GetEezSourceHash()!.ValueHash256,
+            Assert.That(transactions[2].GetEezSourceHash()!.ValueHash256,
                 Is.EqualTo(new ValueHash256("0x94ac0e3d51c11a40b72ace0634fc59cee9ed70237c9c0fab780c3f2d7d7e10dd")), "unchanged upstream inbound source oracle");
         }
-        Assert.DoesNotThrow(() => input.Groups.VerifyNativeSuffix(input.Execution, firstTransaction, new ProducingSlice(skip, take), input.Source, input.Rules));
+        Assert.DoesNotThrow(() => VerifySuffix(input, firstTransaction, skip, take));
     }
 
     [Test]
     [NonParallelizable]
-    public void VerifyNativeSuffix_MutatedCapturedTransaction_Rejects([ValueSource(nameof(NativeMutationFields))] string field)
+    public void VerifyNativeSuffix_MutatedCapturedTransaction_Rejects(
+        [Values("source", "gas", "value", "data", "chain", "target", "nonce", "sender", "fee", "signature", "user")] string field)
     {
         NativeGroupCase input = LoadNativeGroups();
         Transaction native = input.Execution.Block.Transactions[0];
@@ -86,8 +85,7 @@ public partial class EezStatelessExecutorTests
             case "signature": native.Signature = new Signature(1, 2, 27); break;
             default: input.Execution.Block.Transactions[1].Value += UInt256.One; break;
         }
-        Assert.That(() => input.Groups.VerifyNativeSuffix(input.Execution, 0, new ProducingSlice(0, 2), input.Source, input.Rules),
-            Throws.TypeOf<EezSettlementException>(), "supplied transaction fields cannot replace independently reconstructed contents");
+        AssertSuffixRejected(input, 0, 0, 2, "supplied transaction fields cannot replace independently reconstructed contents");
     }
 
     [Test]
@@ -96,18 +94,22 @@ public partial class EezStatelessExecutorTests
     {
         NativeGroupCase input = LoadNativeGroups();
         input.Execution.Block.Transactions[2].ExtensionData = new Hash256(input.Source.Entry(0).Bytes);
-        Assert.That(() => input.Groups.VerifyNativeSuffix(input.Execution, 2, new ProducingSlice(1, 1), input.Source, input.Rules),
-            Throws.TypeOf<EezSettlementException>(), "an applied suffix retains ordinal one from the complete original stream");
+        AssertSuffixRejected(input, 2, 1, 1, "an applied suffix retains ordinal one from the complete original stream");
     }
 
-    [TestCaseSource(nameof(NativeInvalidSelections))]
+    [TestCase(-1, 1, 0, TestName = "VerifyNativeSuffix_NegativeSkip_Rejects")]
+    [TestCase(0, -1, 0, TestName = "VerifyNativeSuffix_NegativeTake_Rejects")]
+    [TestCase(3, 0, 3, TestName = "VerifyNativeSuffix_SkipPastLastGroup_Rejects")]
+    [TestCase(1, 2, 2, TestName = "VerifyNativeSuffix_TakePastLastGroup_Rejects")]
+    [TestCase(1, 1, 1, TestName = "VerifyNativeSuffix_StartInsideLoadUserPair_Rejects")]
+    [TestCase(0, 1, 0, TestName = "VerifyNativeSuffix_UnconsumedTrailingDelivery_Rejects")]
+    [TestCase(0, 2, 3, TestName = "VerifyNativeSuffix_MissingGroup_Rejects")]
+    [TestCase(2, 0, 4, TestName = "VerifyNativeSuffix_TransactionOffsetPastBlock_Rejects")]
+    [TestCase(0, 2, -1, TestName = "VerifyNativeSuffix_NegativeTransactionOffset_Rejects")]
     [NonParallelizable]
-    public void VerifyNativeSuffix_InvalidSelection_Rejects(int skip, int take, int firstTransaction)
-    {
-        NativeGroupCase input = LoadNativeGroups();
-        Assert.That(() => input.Groups.VerifyNativeSuffix(input.Execution, firstTransaction, new ProducingSlice(skip, take), input.Source, input.Rules),
-            Throws.TypeOf<EezSettlementException>(), "reconstruction must cover complete groups and the exact selected transaction suffix");
-    }
+    public void VerifyNativeSuffix_InvalidSelection_Rejects(int skip, int take, int firstTransaction) =>
+        AssertSuffixRejected(LoadNativeGroups(), firstTransaction, skip, take,
+            "reconstruction must cover complete groups and the exact selected transaction suffix");
 
     [Test]
     [NonParallelizable]
@@ -124,8 +126,7 @@ public partial class EezStatelessExecutorTests
                 break;
             default: receipts[^1].GasUsedTotal--; break;
         }
-        Assert.That(() => input.Groups.VerifyNativeSuffix(input.Execution, 0, new ProducingSlice(0, 2), input.Source, input.Rules),
-            Throws.TypeOf<EezSettlementException>(), "position gas must come from complete monotonic execution evidence");
+        AssertSuffixRejected(input, 0, 0, 2, "position gas must come from complete monotonic execution evidence");
     }
 
     [Test]
@@ -134,9 +135,8 @@ public partial class EezStatelessExecutorTests
     {
         NativeGroupCase input = LoadNativeGroups();
         TxReceipt[] receipts = extra ? [.. input.Execution.Receipts, new TxReceipt()] : input.Execution.Receipts[..^1];
-        EezStatelessBlockResult changed = input.Execution with { Receipts = receipts };
-        Assert.That(() => input.Groups.VerifyNativeSuffix(changed, 0, new ProducingSlice(0, 2), input.Source, input.Rules),
-            Throws.TypeOf<EezSettlementException>(), "the checked gas facts must cover every actual transaction");
+        AssertSuffixRejected(input with { Execution = input.Execution with { Receipts = receipts } }, 0, 0, 2,
+            "the checked gas facts must cover every actual transaction");
     }
 
     [Test]
@@ -150,9 +150,8 @@ public partial class EezStatelessExecutorTests
         input.Execution.Receipts[2].GasUsedTotal = priorGas + 1;
         input.Execution.Block.Header.GasUsed = priorGas + 1;
         input.Execution.Block.Transactions[2].GasLimit = EezChainRules.RollupXSystemTxGasCap - (exact ? 1UL : 0UL);
-        Action verify = () => input.Groups.VerifyNativeSuffix(input.Execution, 2, new ProducingSlice(1, 1), input.Source, input.Rules);
-        if (exact) Assert.DoesNotThrow(verify);
-        else Assert.That(verify, Throws.TypeOf<EezSettlementException>(), "the global cap cannot replace a smaller remaining block budget");
+        if (exact) Assert.DoesNotThrow(() => VerifySuffix(input, 2, 1, 1));
+        else AssertSuffixRejected(input, 2, 1, 1, "the global cap cannot replace a smaller remaining block budget");
     }
 
     [Test]
@@ -160,28 +159,25 @@ public partial class EezStatelessExecutorTests
     public void VerifyNativeSuffix_OtherChainOrProfile_Rejects([Values] bool otherChain)
     {
         NativeGroupCase input = LoadNativeGroups();
-        NativeLiveSource source = otherChain ? new NativeLiveSource(input.Source.ChainId + 1, TestItem.KeccakA.ValueHash256) : input.Source;
         if (otherChain)
         {
+            NativeLiveSource source = new(input.Source.ChainId + 1, TestItem.KeccakA.ValueHash256);
             input.Execution.Block.Transactions[0].ExtensionData = new Hash256(source.Entry(0).Bytes);
             input.Execution.Block.Transactions[2].ExtensionData = new Hash256(source.Entry(1).Bytes);
+            input = input with { Source = source };
         }
-        EezChainRules rules = otherChain ? input.Rules
-            : EezChainRules.Rollup0;
-        Assert.That(() => input.Groups.VerifyNativeSuffix(input.Execution, 0, new ProducingSlice(0, 2), source, rules),
-            Throws.TypeOf<EezSettlementException>(), "reconstruction is available only for the native RollupX chain");
+        else input = input with { Rules = EezChainRules.Rollup0 };
+        AssertSuffixRejected(input, 0, 0, 2, "reconstruction is available only for the native RollupX chain");
     }
 
     [Test]
     [NonParallelizable]
     public void VerifyNative_CapturedSettlement_RequiresTheSourceReconstructionGate([Values("unchanged", "source", "gas", "chain")] string mutation)
     {
-        const string capture = NativeCapture;
-        List<ClientFrame> frames = ReadNativeFrames(capture);
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
-        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l1-genesis.json")));
-        using JsonDocument identity = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "identity.json")));
-        JsonElement fields = identity.RootElement;
+        List<ClientFrame> frames = ReadNativeFrames(NativeCapture);
+        NativeGenesisSnapshot genesis = ReadNativeGenesis(NativeCapture);
+        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(NativeCapture, "l1-genesis.json")));
+        JsonElement fields = StatelessFixtures.ReadJson(NativeCapture, "identity.json");
         EezSettlementContext context = new(frames[0].Begin.RollupId, genesis.Specs.ChainId,
             new Address(fields.GetProperty("proof_system").GetString()!), new ValueHash256(fields.GetProperty("vkey").GetString()!), 1);
         NativeL1HeaderChain history = new();
@@ -189,22 +185,15 @@ public partial class EezStatelessExecutorTests
         using (new NativeDecoderScope(genesis.Rules))
         {
             EezStatelessExecutor executor = new(genesis, history, LimboLogs.Instance);
-            foreach (ClientFrame frame in frames)
+            foreach (BlockWitness input in NativeBlocks(frames))
             {
-                if (frame.Block is null) continue;
-                BlockWitness input = frame.Block.Data;
-                ReadOnlyMemory<byte>[] segment = new ReadOnlyMemory<byte>[input.Witness.L1HeadersRlp.Count];
-                for (int index = 0; index < segment.Length; index++) segment[index] = input.Witness.L1HeadersRlp[index].Memory;
-                history.Append(segment, l1.Headers);
-                Block decoded = Rlp.Decode<Block>(input.Rlp.ToByteArray())!;
-                int[] positions = input.Number == frames[^1].Finalize.ToBlock ? RollupXCheckpointPlan.Create(decoded).Positions.ToArray() : [];
-                using Witness witness = StreamingBlockExecutor.ToL2Witness(input.Witness);
-                window.Add(executor.Execute([new EezStatelessBlock(input.Rlp.ToByteArray(), witness)], positions)[0]);
+                AppendL1(history, input, l1.Headers);
+                int[] positions = input.Number == frames[^1].Finalize.ToBlock
+                    ? RollupXCheckpointPlan.Create(Rlp.Decode<Block>(input.Rlp.ToByteArray())!).Positions.ToArray() : [];
+                window.Add(ExecuteNative(executor, input, positions));
             }
             SettlementInput settlement = frames[^1].Finalize.Settlement;
-            byte[][] blobs = new byte[settlement.Blobs.Count][];
-            for (int index = 0; index < blobs.Length; index++) blobs[index] = settlement.Blobs[index].ToByteArray();
-            NativeStream stream = NativeStream.Decode(BlobStream.Unpack(blobs), context.RollupId);
+            NativeStream stream = DecodeNativeStream(settlement, context.RollupId);
             PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(settlement.AbiCalldata.Span);
             NativeNetworkProfile.Inputs network = l1.Profile(genesis);
             NativeEvidenceAnchor anchor = new(settlement.PostingContext.ParentNumber, new ValueHash256(settlement.PostingContext.ParentHash.Span), settlement.PostingContext.TargetTimestamp);
@@ -225,50 +214,34 @@ public partial class EezStatelessExecutorTests
         }
     }
 
-    private static IEnumerable<string> NativeMutationFields() =>
-        ["source", "gas", "value", "data", "chain", "target", "nonce", "sender", "fee", "signature", "user"];
+    private static void VerifySuffix(NativeGroupCase input, int firstTransaction, int skip, int take) =>
+        input.Groups.VerifyNativeSuffix(input.Execution, firstTransaction, new ProducingSlice(skip, take), input.Source, input.Rules);
 
-    private static IEnumerable<TestCaseData> NativeInvalidSelections() =>
-    [
-        new TestCaseData(-1, 1, 0).SetName("VerifyNativeSuffix_NegativeSkip_Rejects"),
-        new TestCaseData(0, -1, 0).SetName("VerifyNativeSuffix_NegativeTake_Rejects"),
-        new TestCaseData(3, 0, 3).SetName("VerifyNativeSuffix_SkipPastLastGroup_Rejects"),
-        new TestCaseData(1, 2, 2).SetName("VerifyNativeSuffix_TakePastLastGroup_Rejects"),
-        new TestCaseData(1, 1, 1).SetName("VerifyNativeSuffix_StartInsideLoadUserPair_Rejects"),
-        new TestCaseData(0, 1, 0).SetName("VerifyNativeSuffix_UnconsumedTrailingDelivery_Rejects"),
-        new TestCaseData(0, 2, 3).SetName("VerifyNativeSuffix_MissingGroup_Rejects"),
-        new TestCaseData(2, 0, 4).SetName("VerifyNativeSuffix_TransactionOffsetPastBlock_Rejects"),
-        new TestCaseData(0, 2, -1).SetName("VerifyNativeSuffix_NegativeTransactionOffset_Rejects"),
-    ];
+    private static void AssertSuffixRejected(NativeGroupCase input, int firstTransaction, int skip, int take, string because) =>
+        Assert.That(() => VerifySuffix(input, firstTransaction, skip, take), Throws.TypeOf<EezSettlementException>(), because);
+
+    private static NativeStream DecodeNativeStream(SettlementInput settlement, ulong rollupId) =>
+        NativeStream.Decode(BlobStream.Unpack(settlement.Blobs.Select(static blob => blob.ToByteArray()).ToArray()), rollupId);
 
     private static NativeGroupCase LoadNativeGroups()
     {
-        const string capture = NativeCapture;
-        List<ClientFrame> frames = ReadNativeFrames(capture);
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
-        NativeL1HeaderRules headerRules = ReadNativeHeaderRules(capture);
+        List<ClientFrame> frames = ReadNativeFrames(NativeCapture);
+        NativeGenesisSnapshot genesis = ReadNativeGenesis(NativeCapture);
+        NativeL1HeaderRules headerRules = ReadNativeHeaderRules(NativeCapture);
         NativeL1HeaderChain evidence = new();
         BlockWitness terminal = null!;
-        foreach (ClientFrame frame in frames)
+        foreach (BlockWitness input in NativeBlocks(frames))
         {
-            if (frame.Block is null) continue;
-            terminal = frame.Block.Data;
-            ReadOnlyMemory<byte>[] headers = new ReadOnlyMemory<byte>[terminal.Witness.L1HeadersRlp.Count];
-            for (int index = 0; index < headers.Length; index++) headers[index] = terminal.Witness.L1HeadersRlp[index].Memory;
-            evidence.Append(headers, in headerRules);
+            terminal = input;
+            AppendL1(evidence, input, headerRules);
         }
         SettlementInput settlement = frames[^1].Finalize.Settlement;
-        byte[][] blobs = new byte[settlement.Blobs.Count][];
-        for (int index = 0; index < blobs.Length; index++) blobs[index] = settlement.Blobs[index].ToByteArray();
-        NativeStream stream = NativeStream.Decode(BlobStream.Unpack(blobs), frames[0].Begin.RollupId);
         EezSettlementContext context = new(frames[0].Begin.RollupId, genesis.Specs.ChainId, Address.Zero, default, 1);
-        NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context);
+        NativeTransactions groups = NativeTransactions.Parse(DecodeNativeStream(settlement, context.RollupId).Messages, context);
         NativeLiveSource source = new(context.ChainId, new ValueHash256(settlement.PostingContext.ParentHash.Span));
         using (new NativeDecoderScope(genesis.Rules))
-        using (Witness witness = StreamingBlockExecutor.ToL2Witness(terminal.Witness))
         {
-            EezStatelessBlockResult execution = new EezStatelessExecutor(genesis, evidence, LimboLogs.Instance)
-                .Execute([new EezStatelessBlock(terminal.Rlp.ToByteArray(), witness)], [])[0];
+            EezStatelessBlockResult execution = ExecuteNative(new EezStatelessExecutor(genesis, evidence, LimboLogs.Instance), terminal, []);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(execution.Hash.ValueHash256, Is.EqualTo(new ValueHash256(terminal.Hash.Span)), "precondition: replay matches the original sealed terminal block");

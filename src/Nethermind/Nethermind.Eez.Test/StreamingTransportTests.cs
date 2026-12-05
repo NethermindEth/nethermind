@@ -19,13 +19,14 @@ using Nethermind.Eez.Prove;
 using Nethermind.Eez.Prove.V2;
 using L1PostingContext = Nethermind.Eez.Prove.V2.L1PostingContext;
 using NUnit.Framework;
-using StreamBlock = Nethermind.Eez.Prove.V2.Block;
 using Block = Nethermind.Core.Block;
+using static Nethermind.Eez.Test.StreamingTestData;
 
 namespace Nethermind.Eez.Test;
 
 public class StreamingTransportTests
 {
+    private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
     private StreamingSessionRegistry _registry = null!;
     private BackendAdmission _admission = null!;
     private Reader _input = null!;
@@ -42,7 +43,7 @@ public class StreamingTransportTests
         _admission = new BackendAdmission(NullLogger<BackendAdmission>.Instance);
         _input = new Reader();
         _output = new Writer();
-        _worker = new TaskCompletionSource<ExecutedStreamingBlock>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _worker = Gate<ExecutedStreamingBlock>();
         _executions = 0;
         _workerCancellation = default;
         _transport = Transport(Execute);
@@ -65,12 +66,10 @@ public class StreamingTransportTests
         _transport = Transport(Execute);
         _input = new Reader();
         _input.AddAsync(() => Task.FromException<ClientFrame?>(new RpcException(new Status(StatusCode.ResourceExhausted, detail))));
-        RpcException error = (await Assert.ThrowsAsync<RpcException>(() => _transport.Run(_input, _output, "composer", CancellationToken.None)))!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(error.StatusCode, Is.EqualTo(expected));
-            Assert.That(_executions, Is.Zero, "reader rejection cannot admit execution or sign a claim");
-        }
+        RpcException error = (await Assert.ThrowsAsync<RpcException>(Run))!;
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(error.StatusCode, Is.EqualTo(expected));
+        Assert.That(_executions, Is.Zero, "reader rejection cannot admit execution or sign a claim");
     }
 
     [Test]
@@ -84,34 +83,30 @@ public class StreamingTransportTests
         _registry.Dispose();
         _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
         StreamingBlockExecutor executor = new(StatelessFixtures.ReadSpecProvider(fixture, "chain-config.json"), EezChainRules.Rollup0, LimboLogs.Instance);
-        _transport = new StreamingTransport(_registry, _admission, executor,
-            new StreamingTransportLimits(2, 16 * 1024 * 1024, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)),
+        _transport = new StreamingTransport(_registry, _admission, executor, new StreamingTransportLimits(2, 16 * 1024 * 1024, Minute, Minute, Minute),
             1, NullLogger<StreamingTransport>.Instance);
         _input = new Reader();
-        _input.Add(() => new ClientFrame
+        _input.Add(() => With(new ClientFrame(), new Begin
         {
-            Begin = new Begin
-            {
-                RollupId = 1,
-                AnchorNumber = parent.Number,
-                AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes),
-                AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes)
-            }
-        });
-        BlockWitness data = new()
+            RollupId = 1,
+            AnchorNumber = parent.Number,
+            AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes),
+            AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes)
+        }));
+        ExecutionWitness data = new();
+        data.State.Add(witness.State.Select(static item => ByteString.CopyFrom(item)));
+        data.Codes.Add(witness.Codes.Select(static item => ByteString.CopyFrom(item)));
+        data.Keys.Add(witness.Keys.Select(static item => ByteString.CopyFrom(item)));
+        data.Headers.Add(witness.Headers.Select(static item => ByteString.CopyFrom(item)));
+        _input.Add(() => Bound(2, new BlockWitness
         {
             Number = block.Number,
             Hash = ByteString.CopyFrom(block.Hash!.Bytes),
             ParentHash = ByteString.CopyFrom(block.ParentHash!.Bytes),
             Rlp = ByteString.CopyFrom(encoded),
-            Witness = new ExecutionWitness()
-        };
-        data.Witness.State.Add(witness.State.Select(static item => ByteString.CopyFrom(item)));
-        data.Witness.Codes.Add(witness.Codes.Select(static item => ByteString.CopyFrom(item)));
-        data.Witness.Keys.Add(witness.Keys.Select(static item => ByteString.CopyFrom(item)));
-        data.Witness.Headers.Add(witness.Headers.Select(static item => ByteString.CopyFrom(item)));
-        _input.Add(() => Bound(2, new StreamBlock { Data = data }));
-        TaskCompletionSource<ClientFrame?> eof = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Witness = data
+        }));
+        TaskCompletionSource<ClientFrame?> eof = Gate<ClientFrame?>();
         _input.AddAsync(() => eof.Task);
         _output.OnWrite = frame => { if (frame.Validated is not null) eof.SetResult(null); return Task.CompletedTask; };
         await Run();
@@ -141,18 +136,16 @@ public class StreamingTransportTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That((stream.IsCompleted, _workerCancellation.IsCancellationRequested), Is.EqualTo((false, false)),
-            "client half-close must wait for accepted execution rather than cancel it");
+                "client half-close must wait for accepted execution rather than cancel it");
             Assert.That(_admission.TryAcquire(), Is.Null, "the accepted backend worker keeps its slot while the client has half-closed");
         }
         _worker.SetResult(Executed());
         await stream;
         await _admission.WaitUntilIdle();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((_output.Frames.Count, _output.Frames[1].RequestId, _output.Frames[1].Validated.Number), Is.EqualTo((2, 2UL, 11UL)),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((_output.Frames.Count, _output.Frames[1].RequestId, _output.Frames[1].Validated.Number), Is.EqualTo((2, 2UL, 11UL)),
             "half-close drains and acknowledges accepted work without producing a proof");
-            Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(11), "fully validated progress survives a half-closed stream");
-        }
+        Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(11), "fully validated progress survives a half-closed stream");
     }
 
     [Test]
@@ -170,11 +163,9 @@ public class StreamingTransportTests
         _worker.SetResult(Executed());
         await _admission.WaitUntilIdle();
         using BackendAdmission.BackendLease? retry = _admission.TryAcquire();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(retry, Is.Not.Null, "actual completion releases global admission");
-            Assert.That(_output.Frames[^1].Cancelled, Is.Not.Null, "Cancel is the last response");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(retry, Is.Not.Null, "actual completion releases global admission");
+        Assert.That(_output.Frames[^1].Cancelled, Is.Not.Null, "Cancel is the last response");
     }
 
     [Test]
@@ -182,23 +173,17 @@ public class StreamingTransportTests
     {
         _input.Add(BlockFrame);
         _input.Add(() => Bound(3, new Rewind { AncestorHash = Hash(1) }));
-        _output.OnWrite = frame =>
-        {
-            if (frame.RequestId == 3) _worker.SetResult(Executed());
-            return Task.CompletedTask;
-        };
+        _output.OnWrite = frame => { if (frame.RequestId == 3) _worker.SetResult(Executed()); return Task.CompletedTask; };
         _input.AddAsync(async () =>
         {
             await _admission.WaitUntilIdle();
             return BlockFrame();
         });
         await Run();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((_executions, _output.Frames.Count, _output.Frames[1].Epoch, _output.Frames[2].Validated.Number),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((_executions, _output.Frames.Count, _output.Frames[1].Epoch, _output.Frames[2].Validated.Number),
             Is.EqualTo((2, 3, 2UL, 11UL)), "only the retry in the new epoch receives validation");
-            Assert.That(_output.Frames[2].Epoch, Is.EqualTo(2), "the rewound operation cannot publish its old epoch");
-        }
+        Assert.That(_output.Frames[2].Epoch, Is.EqualTo(2), "the rewound operation cannot publish its old epoch");
     }
 
     [Test]
@@ -213,11 +198,9 @@ public class StreamingTransportTests
         });
         await Run();
         await _admission.WaitUntilIdle();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_output.Frames.Count, Is.EqualTo(1), "no response from the superseded worker is written");
-            Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(10), "a superseded execution cannot advance retained state");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_output.Frames.Count, Is.EqualTo(1), "no response from the superseded worker is written");
+        Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(10), "a superseded execution cannot advance retained state");
     }
 
     [TestCase(false, TestName = "Run_KnownBackendRejection_AllowsRetry")]
@@ -229,20 +212,21 @@ public class StreamingTransportTests
         _input.Add(BlockFrame);
         _output.OnWrite = frame =>
         {
-            if (frame.Rejected is not null) _worker = new TaskCompletionSource<ExecutedStreamingBlock>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (frame.Rejected is not null) _worker.SetResult(Executed());
+            if (frame.Rejected is not null)
+            {
+                _worker = Gate<ExecutedStreamingBlock>();
+                _worker.SetResult(Executed());
+            }
             return Task.CompletedTask;
         };
         _input.Add(BlockFrame);
         await Run();
         ServerFrame rejected = _output.Frames[1];
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((rejected.RequestId, rejected.Rejected.Code, rejected.Rejected.ValidatedThrough),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((rejected.RequestId, rejected.Rejected.Code, rejected.Rejected.ValidatedThrough),
             Is.EqualTo((2UL, (int)(unexpected ? StatusCode.Internal : StatusCode.FailedPrecondition), 10UL)), "a rejection keeps its request correlation and previous progress");
-            Assert.That(rejected.Rejected.Message, Does.Not.Contain("private"), "internal backend details do not cross the wire");
-            Assert.That((_executions, _output.Frames[2].Validated.Number), Is.EqualTo((2, 11UL)), "draining a failed worker permits the same block to retry");
-        }
+        Assert.That(rejected.Rejected.Message, Does.Not.Contain("private"), "internal backend details do not cross the wire");
+        Assert.That((_executions, _output.Frames[2].Validated.Number), Is.EqualTo((2, 11UL)), "draining a failed worker permits the same block to retry");
     }
 
     [Test]
@@ -256,19 +240,17 @@ public class StreamingTransportTests
             "waiting v2 requests cannot execute next to the current backend owner");
         occupied.Dispose();
         await stream;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((_executions, _output.Frames[1].Validated.Number), Is.EqualTo((1, 11UL)), "release permits exactly one waiting execution");
-            Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(11));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((_executions, _output.Frames[1].Validated.Number), Is.EqualTo((1, 11UL)), "release permits exactly one waiting execution");
+        Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(11));
     }
 
     [Test]
     public async Task Run_PipelinedBlocksAndFinalize_KeepOneQueuedFrameAndDrainInOrder([Values(2, 7)] int blockCount)
     {
-        TaskCompletionSource<ExecutedStreamingBlock> second = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource queued = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource secondStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<ExecutedStreamingBlock> second = Gate<ExecutedStreamingBlock>();
+        TaskCompletionSource queued = Gate();
+        TaskCompletionSource secondStarted = Gate();
         _transport = Transport((operation, _) =>
         {
             _executions++;
@@ -287,42 +269,14 @@ public class StreamingTransportTests
         _input.Add(() =>
         {
             queued.SetResult();
-            ClientFrame frame = Bound(3, new StreamBlock
-            {
-                Data = new BlockWitness
-                {
-                    Number = 12,
-                    Hash = Hash(12),
-                    ParentHash = Hash(11),
-                    Rlp = Hash(12),
-                    Witness = new ExecutionWitness(),
-                }
-            });
-            return frame;
+            return Bound(3, BlockData(12, Hash(11)));
         });
         for (int index = 2; index < blockCount; index++)
         {
             ulong number = (ulong)(11 + index);
-            _input.Add(() => Bound(number - 9, new StreamBlock
-            {
-                Data = new BlockWitness
-                {
-                    Number = number,
-                    Hash = Hash((byte)number),
-                    ParentHash = Hash((byte)(number - 1)),
-                    Rlp = Hash((byte)number),
-                    Witness = new ExecutionWitness(),
-                }
-            }));
+            _input.Add(() => Bound(number - 9, BlockData(number, Hash((byte)(number - 1)))));
         }
-        ulong terminal = (ulong)(10 + blockCount);
-        _input.Add(() => Bound((ulong)(blockCount + 2), new Finalize
-        {
-            FromBlock = 11,
-            ToBlock = terminal,
-            TerminalHash = Hash((byte)terminal),
-            Settlement = new SettlementInput { AbiCalldata = Hash(90) },
-        }));
+        _input.Add(() => Bound((ulong)(blockCount + 2), FinalizeRange(11, (ulong)(10 + blockCount), 90)));
         Task stream = Run();
         await queued.Task;
         Assert.That((_input.Reads, _executions, _output.Frames.Count), Is.EqualTo((3, 1, 1)), "one queued data frame stops further reads");
@@ -332,15 +286,13 @@ public class StreamingTransportTests
         second.SetResult(new ExecutedStreamingBlock(12, Hash(12), Hash(11), Hash(31), Hash(32)));
         await stream;
         await _admission.WaitUntilIdle();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_output.Frames.Select(static frame => frame.RequestId),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_output.Frames.Select(static frame => frame.RequestId),
             Is.EqualTo(Enumerable.Range(1, blockCount + 2).Select(static number => (ulong)number)), "every queued request receives one ordered response");
-            Assert.That(_output.Frames.Skip(1).Take(blockCount).Select(static frame => frame.Validated.Number),
-                Is.EqualTo(Enumerable.Range(11, blockCount).Select(static number => (ulong)number)), "each block validates after its predecessor");
-            Assert.That((_output.Frames[^1].Proof, _executions), Is.EqualTo((TestProof(), blockCount)),
-                "pipelined validation and the terminal proof use one execution slot");
-        }
+        Assert.That(_output.Frames.Skip(1).Take(blockCount).Select(static frame => frame.Validated.Number),
+            Is.EqualTo(Enumerable.Range(11, blockCount).Select(static number => (ulong)number)), "each block validates after its predecessor");
+        Assert.That((_output.Frames[^1].Proof, _executions), Is.EqualTo((TestProof(), blockCount)),
+            "pipelined validation and the terminal proof use one execution slot");
     }
 
     [TestCase(false, TestName = "Run_QueueWaitDeadline_RejectsWithoutStartingWorker")]
@@ -349,41 +301,38 @@ public class StreamingTransportTests
     {
         ManualTime time = new();
         using BackendAdmission.BackendLease occupied = _admission.TryAcquire()!;
-        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _transport = Transport((operation, token) => { started.SetResult(); return Execute(operation, token); },
-            new StreamingTransportLimits(2, 1000, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(2)), time);
+        TaskCompletionSource started = Gate();
+        _transport = Transport((operation, token) => { started.SetResult(); return Execute(operation, token); }, OperationLimits(2), time);
         _input.Add(BlockFrame);
         Task stream = Run();
         Assert.That((_executions, stream.IsCompleted), Is.EqualTo((0, false)), "the pending frame waits on shared admission");
-        time.Advance(TimeSpan.FromMinutes(1));
+        time.Advance(Minute);
         if (execute)
         {
             occupied.Dispose();
             await started.Task;
         }
-        time.Advance(TimeSpan.FromMinutes(1));
+        time.Advance(Minute);
         await stream;
         using (Assert.EnterMultipleScope())
         {
             Assert.That((_output.Frames[^1].RequestId, _output.Frames[^1].Rejected.Code, _executions),
-            Is.EqualTo((2UL, (int)StatusCode.DeadlineExceeded, execute ? 1 : 0)), "waiting does not renew the operation deadline");
+                Is.EqualTo((2UL, (int)StatusCode.DeadlineExceeded, execute ? 1 : 0)), "waiting does not renew the operation deadline");
             Assert.That(_admission.TryAcquire(), Is.Null, "deadline expiry does not release another owner or an undrained worker");
         }
         if (execute) _worker.SetResult(Executed());
         else occupied.Dispose();
         await _admission.WaitUntilIdle();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_output.Frames.Exists(static frame => frame.Validated is not null), Is.False);
-            Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(10), "expired queued work cannot run later or commit stale progress");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_output.Frames.Exists(static frame => frame.Validated is not null), Is.False);
+        Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(10), "expired queued work cannot run later or commit stale progress");
     }
 
     [Test]
     public async Task Run_UnauthorizedQueuedFrame_DoesNotCancelAcceptedExecution()
     {
         _input.Add(BlockFrame);
-        _input.Add(() => new ClientFrame { RequestId = 3, SessionId = Hash(99), Epoch = 1, Block = new StreamBlock { Data = new BlockWitness() } });
+        _input.Add(() => new ClientFrame { RequestId = 3, SessionId = Hash(99), Epoch = 1, Block = new Nethermind.Eez.Prove.V2.Block { Data = new BlockWitness() } });
         _output.OnWrite = frame =>
         {
             if (frame.Rejected is not null)
@@ -394,12 +343,10 @@ public class StreamingTransportTests
             return Task.CompletedTask;
         };
         await Run();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((_output.Frames[1].Rejected.Code, _output.Frames[1].SessionId.IsEmpty, _output.Frames[1].Rejected.ValidatedHash.IsEmpty),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((_output.Frames[1].Rejected.Code, _output.Frames[1].SessionId.IsEmpty, _output.Frames[1].Rejected.ValidatedHash.IsEmpty),
             Is.EqualTo(((int)StatusCode.PermissionDenied, true, true)));
-            Assert.That((_output.Frames[2].RequestId, _output.Frames[2].Validated.Number), Is.EqualTo((2UL, 11UL)));
-        }
+        Assert.That((_output.Frames[2].RequestId, _output.Frames[2].Validated.Number), Is.EqualTo((2UL, 11UL)));
     }
 
     [Test]
@@ -417,11 +364,11 @@ public class StreamingTransportTests
     [TestCase(true, StatusCode.PermissionDenied)]
     public async Task Run_ResumeWithQueuedData_RetiresOldStreamAndKeepsBackendUntilDrain(bool copyNewEpoch, StatusCode code)
     {
-        TaskCompletionSource queued = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource queued = Gate();
         _input.Add(BlockFrame);
         _input.Add(() =>
         {
-            ClientFrame frame = Bound(3, new StreamBlock { Data = new BlockWitness() });
+            ClientFrame frame = Bound(3, new BlockWitness());
             if (copyNewEpoch) frame.Epoch = Resume().Epoch;
             queued.SetResult();
             return frame;
@@ -433,7 +380,7 @@ public class StreamingTransportTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That((_output.Frames.Count, _output.Frames[^1].RequestId, _output.Frames[^1].Rejected.Code, _output.Frames[^1].SessionId.IsEmpty),
-            Is.EqualTo((2, 3UL, (int)code, true)));
+                Is.EqualTo((2, 3UL, (int)code, true)));
             Assert.That((_workerCancellation.IsCancellationRequested, _admission.TryAcquire()), Is.EqualTo((true, (BackendAdmission.BackendLease?)null)));
         }
         _worker.SetResult(Executed());
@@ -447,29 +394,17 @@ public class StreamingTransportTests
     {
         ServerFrame newer = null!;
         _input.Add(BlockFrame);
-        ClientFrame OldFrame(ulong request, object operation)
-        {
-            ClientFrame frame = new() { SessionId = _output.Frames[0].SessionId, Epoch = _output.Frames[0].Epoch, RequestId = request };
-            switch (operation)
-            {
-                case StreamBlock block: frame.Block = block; break;
-                case Finalize finalize: frame.Finalize = finalize; break;
-                case Rewind rewind: frame.Rewind = rewind; break;
-                case Cancel cancel: frame.Cancel = cancel; break;
-            }
-            return frame;
-        }
         _input.Add(() =>
         {
             newer = Resume();
-            return OldFrame(3, dataFirst ? new StreamBlock { Data = new BlockWitness() } : new Cancel());
+            return Frame(_output.Frames[0], 3, dataFirst ? new BlockWitness() : new Cancel());
         });
-        _input.Add(() => OldFrame(4, new Finalize()));
-        _input.Add(() => OldFrame(5, new Rewind()));
-        _input.Add(() => OldFrame(6, new Cancel()));
+        _input.Add(() => Frame(_output.Frames[0], 4, new Finalize()));
+        _input.Add(() => Frame(_output.Frames[0], 5, new Rewind()));
+        _input.Add(() => Frame(_output.Frames[0], 6, new Cancel()));
         _input.Add(() =>
         {
-            ClientFrame frame = OldFrame(7, new StreamBlock { Data = new BlockWitness() });
+            ClientFrame frame = Frame(_output.Frames[0], 7, new BlockWitness());
             frame.Epoch = newer.Epoch;
             return frame;
         });
@@ -493,9 +428,9 @@ public class StreamingTransportTests
     {
         ManualTime time = new();
         _transport = Transport(Execute, time: time);
-        TaskCompletionSource first = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource second = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<ClientFrame?> next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource first = Gate();
+        TaskCompletionSource second = Gate();
+        TaskCompletionSource<ClientFrame?> next = Gate<ClientFrame?>();
         _input.Add(() =>
         {
             ClientFrame frame = Bound(2, new Cancel());
@@ -503,7 +438,7 @@ public class StreamingTransportTests
             return frame;
         });
         _input.AddAsync(() => next.Task);
-        _input.AddAsync(() => new TaskCompletionSource<ClientFrame?>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
+        _input.AddAsync(() => Gate<ClientFrame?>().Task);
         _output.OnWrite = frame =>
         {
             if (frame.RequestId == 2) first.TrySetResult();
@@ -513,16 +448,14 @@ public class StreamingTransportTests
         Task stream = Run();
         await first.Task;
         time.Advance(TimeSpan.FromSeconds(40));
-        next.SetResult(new ClientFrame { SessionId = _output.Frames[0].SessionId, Epoch = _output.Frames[0].Epoch, RequestId = 3, Rewind = new Rewind() });
+        next.SetResult(Frame(_output.Frames[0], 3, new Rewind()));
         await second.Task;
         time.Advance(TimeSpan.FromSeconds(20));
         RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => stream))!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((exception.StatusCode, _executions, _output.Frames.Count), Is.EqualTo((StatusCode.DeadlineExceeded, 0, 3)),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((exception.StatusCode, _executions, _output.Frames.Count), Is.EqualTo((StatusCode.DeadlineExceeded, 0, 3)),
             "new rejected traffic cannot extend a retired connection beyond its first retirement deadline");
-            Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(10));
-        }
+        Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(10));
     }
 
     [TestCase(false, StatusCode.Unimplemented, TestName = "Run_UnsupportedBlobs_DoNotWaitForBusyBackend")]
@@ -533,30 +466,31 @@ public class StreamingTransportTests
         _transport = Transport(Execute, finalize: (_, _) => Task.FromResult(TestProof()));
         _input.Add(() =>
         {
-            SettlementInput settlement = new() { AbiCalldata = context ? Hash(90) : StreamingRegistryTests.BlobBatch() };
-            if (context) settlement.PostingContext = new L1PostingContext();
-            else settlement.Blobs.Add(Hash(60));
-            return Bound(2, new Finalize { FromBlock = 11, ToBlock = 11, TerminalHash = Hash(11), Settlement = settlement });
+            Finalize finalize = FinalizeRange(11, 11, 90);
+            if (context) finalize.Settlement.PostingContext = new L1PostingContext();
+            else
+            {
+                finalize.Settlement.AbiCalldata = StreamingRegistryTests.BlobBatch();
+                finalize.Settlement.Blobs.Add(Hash(60));
+            }
+            return Bound(2, finalize);
         });
         await Run();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((_output.Frames[^1].RequestId, _output.Frames[^1].Rejected.Code, _output.Frames[^1].Rejected.ValidatedThrough, _executions),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((_output.Frames[^1].RequestId, _output.Frames[^1].Rejected.Code, _output.Frames[^1].Rejected.ValidatedThrough, _executions),
             Is.EqualTo((2UL, (int)code, 10UL, 0)), "unsupported profile data never waits on execution or attempts range admission");
-            Assert.That(_admission.TryAcquire(), Is.Null, "profile refusal leaves the current backend owner untouched");
-        }
+        Assert.That(_admission.TryAcquire(), Is.Null, "profile refusal leaves the current backend owner untouched");
     }
 
     [Test]
     public async Task Run_WriterHasBackpressure_DoesNotReadAheadOrStartExecution()
     {
-        TaskCompletionSource writable = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource writable = Gate();
         _output.OnWrite = frame => frame.Ready is not null ? writable.Task : Task.CompletedTask;
         _worker.SetResult(Executed());
         _input.Add(BlockFrame);
         Task stream = Run();
-        Assert.That((_input.Reads, _executions, stream.IsCompleted), Is.EqualTo((1, 0, false)),
-            "one serialized write blocks further frame admission");
+        Assert.That((_input.Reads, _executions, stream.IsCompleted), Is.EqualTo((1, 0, false)), "one serialized write blocks further frame admission");
         writable.SetResult();
         await stream;
         Assert.That(_output.Frames[1].Validated.Number, Is.EqualTo(11), "execution starts after the Ready response drains");
@@ -580,20 +514,12 @@ public class StreamingTransportTests
     {
         _worker.SetResult(Executed());
         _input.Add(BlockFrame);
-        _input.Add(() => Bound(3, new Finalize
-        {
-            FromBlock = 11,
-            ToBlock = 11,
-            TerminalHash = Hash(11),
-            Settlement = new SettlementInput { AbiCalldata = Hash(90) },
-        }));
+        _input.Add(FinalizeFrame);
         await Run();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((_executions, _output.Frames.Count, _output.Frames[^1].Rejected.Code), Is.EqualTo((1, 3, (int)StatusCode.Unimplemented)),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((_executions, _output.Frames.Count, _output.Frames[^1].Rejected.Code), Is.EqualTo((1, 3, (int)StatusCode.Unimplemented)),
             "settlement claims are not signed before independent authorization exists");
-            Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(11), "unsupported finalization preserves useful validated progress");
-        }
+        Assert.That(Resume().Ready.ValidatedThrough, Is.EqualTo(11), "unsupported finalization preserves useful validated progress");
     }
 
     [Test]
@@ -618,7 +544,7 @@ public class StreamingTransportTests
     public async Task Run_ControlChangeDuringProof_PreventsLateResponse(string control)
     {
         _worker.SetResult(Executed());
-        TaskCompletionSource<Proof> proof = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Proof> proof = Gate<Proof>();
         _transport = Transport(Execute, finalize: (_, _) => proof.Task);
         _input.Add(BlockFrame);
         _input.Add(FinalizeFrame);
@@ -628,8 +554,7 @@ public class StreamingTransportTests
             "Rewind" => Bound(4, new Rewind { AncestorHash = Hash(1) }),
             _ => ResumeAndClose(),
         });
-        Task stream = Run();
-        await stream;
+        await Run();
         Assert.That(_admission.TryAcquire(), Is.Null, "an unfinished proof worker owns the shared slot after the control response");
         proof.SetResult(TestProof());
         await _admission.WaitUntilIdle();
@@ -644,24 +569,14 @@ public class StreamingTransportTests
         _transport = Transport(Execute, finalize: (_, _) => Task.FromResult(TestProof()));
         _input.Add(BlockFrame);
         _input.Add(FinalizeFrame);
-        TaskCompletionSource writable = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _output.OnWrite = frame =>
-        {
-            if (frame.Proof is null) return Task.CompletedTask;
-            blocked.SetResult();
-            return writable.Task;
-        };
+        TaskCompletionSource writable = BlockWrites(static frame => frame.Proof is not null, out TaskCompletionSource blocked);
         Task stream = Run();
         await blocked.Task;
         StreamingConnection newer = new(_registry, "composer", 1);
         ServerFrame ready = newer.Dispatch(new ClientFrame { SessionId = _output.Frames[0].SessionId, Resume = new Resume() }).Response!;
         Assert.That(ready.Ready.ValidatedThrough, Is.EqualTo(11), "the new authenticated attachment accepts the retained proof prefix");
         if (cancel)
-        {
-            ServerFrame cancelled = newer.Dispatch(new ClientFrame { SessionId = ready.SessionId, Epoch = ready.Epoch, Cancel = new Cancel() }).Response!;
-            Assert.That(cancelled.Cancelled, Is.Not.Null, "Cancel is accepted before the old proof writer resumes");
-        }
+            Assert.That(newer.Dispatch(Frame(ready, 0, new Cancel())).Response!.Cancelled, Is.Not.Null, "Cancel is accepted before the old proof writer resumes");
         RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => stream))!;
         writable.SetResult();
         await _admission.WaitUntilIdle();
@@ -673,19 +588,16 @@ public class StreamingTransportTests
     public async Task Run_ProofDeadlineExpires_PreservesPrefixAndRetainsSlotUntilDrain()
     {
         ManualTime time = new();
-        TaskCompletionSource<Proof> proof = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Proof> proof = Gate<Proof>();
+        TaskCompletionSource started = Gate();
         _worker.SetResult(Executed());
-        _transport = Transport(Execute, new StreamingTransportLimits(2, 1000, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(1)), time,
-            (_, _) => { started.SetResult(); return proof.Task; });
+        _transport = Transport(Execute, OperationLimits(1), time, (_, _) => { started.SetResult(); return proof.Task; });
         _input.Add(BlockFrame);
         _input.Add(FinalizeFrame);
-        TaskCompletionSource<ClientFrame?> next = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _input.AddAsync(() => next.Task);
-        _output.OnWrite = frame => { if (frame.Rejected is not null) next.SetResult(null); return Task.CompletedTask; };
+        CloseAfterRejection();
         Task stream = Run();
         await started.Task;
-        time.Advance(TimeSpan.FromMinutes(1));
+        time.Advance(Minute);
         await stream;
         Assert.That((_output.Frames[^1].Rejected.Code, _admission.TryAcquire()), Is.EqualTo(((int)StatusCode.DeadlineExceeded, (BackendAdmission.BackendLease?)null)),
             "response deadlines retain ownership of real proof execution");
@@ -711,18 +623,6 @@ public class StreamingTransportTests
             "the exact actionable failure survives v2 and the same validated range can retry");
     }
 
-    private ClientFrame? ResumeAndClose() { Resume(); return null; }
-
-    private ClientFrame FinalizeFrame() => Bound(3, new Finalize
-    {
-        FromBlock = 11,
-        ToBlock = 11,
-        TerminalHash = Hash(11),
-        Settlement = new SettlementInput { AbiCalldata = Hash(90) },
-    });
-
-    private static Proof TestProof() => new() { PublicInputsHash = Hash(80), Proof_ = ByteString.CopyFrom(new byte[65]) };
-
     [Test]
     public async Task Run_UnknownOperation_IsCorrelatedAndStreamRemainsUsable()
     {
@@ -737,7 +637,7 @@ public class StreamingTransportTests
     [Test]
     public async Task Run_MessageOverLimit_RejectsBeforeExecution()
     {
-        _transport = Transport(Execute, new StreamingTransportLimits(2, 100, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)));
+        _transport = Transport(Execute, new StreamingTransportLimits(2, 100, Minute, Minute, Minute));
         _input.Add(() =>
         {
             ClientFrame frame = BlockFrame();
@@ -751,8 +651,8 @@ public class StreamingTransportTests
     [Test]
     public async Task Run_ConnectionLimit_RejectsSecondStreamAndRecoversAfterDetach()
     {
-        _transport = Transport(Execute, new StreamingTransportLimits(1, 1000, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)));
-        TaskCompletionSource writable = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _transport = Transport(Execute, new StreamingTransportLimits(1, 1000, Minute, Minute, Minute));
+        TaskCompletionSource writable = Gate();
         _output.OnWrite = _ => writable.Task;
         Task first = Run();
         RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => _transport.Run(new Reader(), new Writer(), "other", CancellationToken.None)))!;
@@ -779,7 +679,7 @@ public class StreamingTransportTests
     public async Task ReleaseAfter_FailedWorker_ObservesFailureAndCleansUpExactlyOnce()
     {
         BackendAdmission.BackendLease lease = _admission.TryAcquire()!;
-        TaskCompletionSource pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource pending = Gate();
         int cleanups = 0;
         Task drain = lease.ReleaseAfter(pending.Task, () => cleanups++);
         Assert.That(_admission.WaitUntilIdle().IsCompleted, Is.False, "idle waits for the real worker rather than the response deadline");
@@ -795,14 +695,7 @@ public class StreamingTransportTests
     {
         _worker.SetResult(Executed());
         _input.Add(BlockFrame);
-        TaskCompletionSource writable = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _output.OnWrite = frame =>
-        {
-            if (frame.Validated is null) return Task.CompletedTask;
-            blocked.SetResult();
-            return writable.Task;
-        };
+        TaskCompletionSource writable = BlockWrites(static frame => frame.Validated is not null, out TaskCompletionSource blocked);
         Task stream = Run();
         await blocked.Task;
         if (retire) _registry.Dispose();
@@ -817,22 +710,16 @@ public class StreamingTransportTests
     public async Task Run_OperationDeadlineExpires_HoldsSlotUntilRealWorkerDrain()
     {
         ManualTime time = new();
-        _transport = Transport(Execute, new StreamingTransportLimits(2, 1000, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(1)), time);
+        _transport = Transport(Execute, OperationLimits(1), time);
         _input.Add(BlockFrame);
-        TaskCompletionSource<ClientFrame?> next = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _input.AddAsync(() => next.Task);
-        _output.OnWrite = frame =>
-        {
-            if (frame.Rejected is not null) next.SetResult(null);
-            return Task.CompletedTask;
-        };
+        CloseAfterRejection();
         Task stream = Run();
-        time.Advance(TimeSpan.FromMinutes(1));
+        time.Advance(Minute);
         await stream;
         using (Assert.EnterMultipleScope())
         {
             Assert.That((_output.Frames[1].Rejected.Code, _workerCancellation.IsCancellationRequested), Is.EqualTo(((int)StatusCode.DeadlineExceeded, true)),
-            "an operation deadline is reported without validating its block");
+                "an operation deadline is reported without validating its block");
             Assert.That(_admission.TryAcquire(), Is.Null, "the response timeout does not release real execution ownership");
         }
         _worker.SetResult(Executed());
@@ -846,18 +733,22 @@ public class StreamingTransportTests
     {
         ManualTime time = new();
         _transport = Transport(Execute, time: time);
-        if (write) _output.OnWrite = _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
-        else _input.AddAsync(() => new TaskCompletionSource<ClientFrame?>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
+        if (write) _output.OnWrite = _ => Gate().Task;
+        else _input.AddAsync(() => Gate<ClientFrame?>().Task);
         Task stream = Run();
-        time.Advance(TimeSpan.FromMinutes(1));
+        time.Advance(Minute);
         RpcException exception = (await Assert.ThrowsAsync<RpcException>(() => stream))!;
         Assert.That((exception.StatusCode, _executions), Is.EqualTo((StatusCode.DeadlineExceeded, 0)), "each transport wait has a finite deadline");
     }
 
     private Task Run() => _transport.Run(_input, _output, "composer", CancellationToken.None);
 
-    private StreamingTransport Transport(Func<SessionOperation, CancellationToken, Task<ExecutedStreamingBlock>> execute, StreamingTransportLimits? limits = null, TimeProvider? time = null, Func<SessionOperation, CancellationToken, Task<Proof>>? finalize = null) =>
-        new(_registry, _admission, execute, limits ?? new StreamingTransportLimits(2, 1000, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)),
+    private static StreamingTransportLimits OperationLimits(int minutes) =>
+        new(2, 1000, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(minutes));
+
+    private StreamingTransport Transport(Func<SessionOperation, CancellationToken, Task<ExecutedStreamingBlock>> execute, StreamingTransportLimits? limits = null,
+        TimeProvider? time = null, Func<SessionOperation, CancellationToken, Task<Proof>>? finalize = null) =>
+        new(_registry, _admission, execute, limits ?? new StreamingTransportLimits(2, 1000, Minute, Minute, Minute),
             1, NullLogger<StreamingTransport>.Instance, time, finalize);
 
     private Task<ExecutedStreamingBlock> Execute(SessionOperation operation, CancellationToken cancellation)
@@ -867,47 +758,35 @@ public class StreamingTransportTests
         return _worker.Task;
     }
 
-    private ClientFrame BlockFrame() => Bound(2, new StreamBlock
+    private void CloseAfterRejection()
     {
-        Data = new BlockWitness
-        {
-            Number = 11,
-            Hash = Hash(11),
-            ParentHash = Hash(1),
-            Rlp = Hash(11),
-            Witness = new ExecutionWitness(),
-        }
-    });
-
-    private ClientFrame Bound(ulong requestId, object? operation)
-    {
-        ServerFrame attachment = _output.Frames[^1];
-        ClientFrame frame = new() { SessionId = attachment.SessionId, Epoch = attachment.Epoch, RequestId = requestId };
-        switch (operation)
-        {
-            case StreamBlock block: frame.Block = block; break;
-            case Cancel cancel: frame.Cancel = cancel; break;
-            case Rewind rewind: frame.Rewind = rewind; break;
-            case Finalize finalize: frame.Finalize = finalize; break;
-        }
-        return frame;
+        TaskCompletionSource<ClientFrame?> next = Gate<ClientFrame?>();
+        _input.AddAsync(() => next.Task);
+        _output.OnWrite = frame => { if (frame.Rejected is not null) next.SetResult(null); return Task.CompletedTask; };
     }
 
-    private ServerFrame Resume() => new StreamingConnection(_registry, "composer", 1).Dispatch(new ClientFrame
+    private TaskCompletionSource BlockWrites(Func<ServerFrame, bool> blocks, out TaskCompletionSource blocked)
     {
-        SessionId = _output.Frames[0].SessionId,
-        Resume = new Resume(),
-        RequestId = 90,
-    }).Response!;
+        TaskCompletionSource writable = Gate();
+        TaskCompletionSource started = Gate();
+        blocked = started;
+        _output.OnWrite = frame =>
+        {
+            if (!blocks(frame)) return Task.CompletedTask;
+            started.SetResult();
+            return writable.Task;
+        };
+        return writable;
+    }
 
-    private static Begin Anchor() => new() { RollupId = 1, AnchorNumber = 10, AnchorHash = Hash(1), AnchorStateRoot = Hash(2) };
+    private ClientFrame? ResumeAndClose() { Resume(); return null; }
+    private ClientFrame FinalizeFrame() => Bound(3, FinalizeRange(11, 11, 90));
+    private ClientFrame BlockFrame() => Bound(2, BlockData(11, Hash(1)));
+    private ClientFrame Bound(ulong requestId, object? operation) => Frame(_output.Frames[^1], requestId, operation);
+    private ServerFrame Resume() => new StreamingConnection(_registry, "composer", 1)
+        .Dispatch(new ClientFrame { SessionId = _output.Frames[0].SessionId, Resume = new Resume(), RequestId = 90 }).Response!;
+    private static Proof TestProof() => new() { PublicInputsHash = Hash(80), Proof_ = ByteString.CopyFrom(new byte[65]) };
     private static ExecutedStreamingBlock Executed() => new(11, Hash(11), Hash(1), Hash(2), Hash(31));
-    private static ByteString Hash(byte value)
-    {
-        byte[] bytes = new byte[32];
-        bytes.AsSpan().Fill(value);
-        return ByteString.CopyFrom(bytes);
-    }
 
     internal sealed class Reader : IAsyncStreamReader<ClientFrame>
     {
@@ -940,6 +819,7 @@ public class StreamingTransportTests
             Frames.Add(frame.Clone());
         }
     }
+
     internal sealed class ManualTime : TimeProvider
     {
         private readonly object _lock = new();
@@ -960,7 +840,7 @@ public class StreamingTransportTests
         internal void Advance(TimeSpan elapsed)
         {
             ManualTimer[] timers;
-            lock (_lock) { _ticks += elapsed.Ticks; timers = _timers.ToArray(); }
+            lock (_lock) { _ticks += elapsed.Ticks; timers = [.. _timers]; }
             foreach (ManualTimer timer in timers) timer.Fire();
         }
 
@@ -990,5 +870,4 @@ public class StreamingTransportTests
             public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
         }
     }
-
 }

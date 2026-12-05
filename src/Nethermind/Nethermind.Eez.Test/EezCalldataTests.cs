@@ -41,23 +41,19 @@ public class EezCalldataTests
     public void DecodePostAndVerifyBatch_RecordedBatch_ReproducesTheSignedPublicInputsHash()
     {
         JsonElement oracle = StatelessFixtures.ReadJson(Window84, "oracle.json");
-        PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(RecordedBatch());
+        PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(StatelessFixtures.ReadPostBatch(Window84));
         ValueHash256 vkey = new(oracle.GetProperty("proof_system_vkey").GetString()!);
         RollupProofAssignment[] assignments = [new(oracle.GetProperty("rollup_id").GetUInt64(), [0], [vkey], [])];
-
         ValueHash256[] hashes = PublicInputs.Compute([EezCalldata.EntryHash(batch.Entries[0])], [], [], batch.CallData, assignments, 1, Address.Zero);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(batch.ProofSystems, Is.EqualTo(new[] { new Address(oracle.GetProperty("proof_system").GetString()!) }),
-                "precondition: the batch is verified by the recorded proof system");
-            Assert.That(batch.Entries, Has.Length.EqualTo(1), "precondition: the recorded window settles one anchor entry");
-            Assert.That(hashes[0], Is.EqualTo(new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!)),
-                "decoding, entry hashing and public-input hashing reproduce the hash the signer signed on the devnet");
-            Assert.That(batch.Entries[0].RollingHash,
-                Is.EqualTo(RollingHash.SeedL1([new StateCommitment(1, batch.Entries[0].RollupUpdates[0].CurrentRoot)], default)),
-                "an anchor entry's rolling hash is the L1 seed of its state update with no proxy entry");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(batch.ProofSystems, Is.EqualTo(new[] { new Address(oracle.GetProperty("proof_system").GetString()!) }),
+            "precondition: the batch is verified by the recorded proof system");
+        Assert.That(batch.Entries, Has.Length.EqualTo(1), "precondition: the recorded window settles one anchor entry");
+        Assert.That(hashes[0], Is.EqualTo(new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!)),
+            "decoding, entry hashing and public-input hashing reproduce the hash the signer signed on the devnet");
+        Assert.That(batch.Entries[0].RollingHash,
+            Is.EqualTo(RollingHash.SeedL1([new StateCommitment(1, batch.Entries[0].RollupUpdates[0].CurrentRoot)], default)),
+            "an anchor entry's rolling hash is the L1 seed of its state update with no proxy entry");
     }
 
     [TestCase(1 << 25, 128, 0, TestName = "CountBeyondTheData")]
@@ -66,23 +62,22 @@ public class EezCalldataTests
     {
         byte[] data = new byte[1 << 25];
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(28, 4), (uint)count);
-
         Assert.That(() => new AbiReader(data).ReadCount(0, minWords, tokenSize), Throws.TypeOf<EezAbiException>(),
             "upstream rejects a count whose element heads overrun the data or whose tokens exceed its 1 GiB decode memory limit");
     }
 
     [Test]
-    public void DecodePostAndVerifyBatch_AliasedProofs_IsRejectedBeforeItAllocates()
+    public void DecodeAliasedProofs_ScanDecodesBelowTheMemoryLimit_SignerRejectsBeforeItAllocates()
     {
         byte[] calldata = AliasedProofs(1024);
         Assert.That(EezCalldata.DecodePostedBatch(calldata, validate: false).Proofs, Has.Length.EqualTo(1024),
-            "precondition: the upstream scan decodes 32 MiB of proofs from the aliased tail");
-
+            "the upstream scan decodes 32 MiB of aliased proofs below its memory limit");
         long before = GC.GetAllocatedBytesForCurrentThread();
         Assert.Throws<EezAbiException>(() => EezCalldata.DecodePostAndVerifyBatch(calldata));
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
         Assert.That(allocated, Is.LessThan(4L * calldata.Length), "a canonical decode stops once it would hold more than its data");
+        Assert.That(() => EezCalldata.DecodePostedBatch(AliasedProofs(32768), validate: false), Throws.TypeOf<EezAbiException>(),
+            "upstream rejects aliased proofs whose copies exceed its 1 GiB memory limit");
     }
 
     [Test]
@@ -90,33 +85,14 @@ public class EezCalldataTests
     {
         byte[] data = new byte[64];
         data[31] = 1;
+        Assert.That(new AbiReader(data).ReadCount(0, 1, 1 << 30), Is.EqualTo(1), "upstream rejects only memory use above its limit");
         AbiReader reader = new(data);
-
         reader.ReadCount(0, 1, 1 << 29);
         reader.ReadCount(0, 1, 1 << 29);
-        EezAbiException? exception = null;
-        try
-        {
-            reader.ReadCount(0, 1, 1);
-        }
-        catch (EezAbiException e)
-        {
-            exception = e;
-        }
-
-        Assert.That(exception, Is.Not.Null, "upstream charges every token of one decode to the same 1 GiB limit");
-    }
-
-    [Test]
-    public void DecodePostedBatch_AliasedProofsAboveTheMemoryLimit_IsRejected()
-    {
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EezCalldata.DecodePostedBatch(AliasedProofs(1024), validate: false).Proofs, Has.Length.EqualTo(1024),
-                "upstream decodes aliased proofs below its memory limit");
-            Assert.That(() => EezCalldata.DecodePostedBatch(AliasedProofs(32768), validate: false), Throws.TypeOf<EezAbiException>(),
-                "upstream rejects aliased proofs whose copies exceed its 1 GiB memory limit");
-        }
+        bool rejected = false;
+        try { reader.ReadCount(0, 1, 1); }
+        catch (EezAbiException) { rejected = true; }
+        Assert.That(rejected, Is.True, "upstream charges every token of one decode to the same 1 GiB limit");
     }
 
     [Test]
@@ -124,23 +100,11 @@ public class EezCalldataTests
     {
         byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch() with { BindMsgSenderInPublicInput = false });
         calldata[Batch(calldata) + 11 * WordSize] = 0x01;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EezCalldata.DecodePostedBatch(calldata, validate: false).BindMsgSenderInPublicInput, Is.True,
-                "upstream abi_decode reads a bool as true when any bit of its word is set");
-            Assert.That(() => EezCalldata.DecodePostedBatch(calldata, validate: true), Throws.TypeOf<EezAbiException>(),
-                "upstream abi_decode_validate accepts only 0 and 1");
-        }
-    }
-
-    [Test]
-    public void ReadCount_AtTheMemoryLimit_IsAccepted()
-    {
-        byte[] data = new byte[64];
-        data[31] = 1;
-
-        Assert.That(new AbiReader(data).ReadCount(0, 1, 1 << 30), Is.EqualTo(1), "upstream rejects only memory use above its limit");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EezCalldata.DecodePostedBatch(calldata, validate: false).BindMsgSenderInPublicInput, Is.True,
+            "upstream abi_decode reads a bool as true when any bit of its word is set");
+        Assert.That(() => EezCalldata.DecodePostedBatch(calldata, validate: true), Throws.TypeOf<EezAbiException>(),
+            "upstream abi_decode_validate accepts only 0 and 1");
     }
 
     [TestCaseSource(nameof(UpstreamLayouts))]
@@ -148,16 +112,13 @@ public class EezCalldataTests
     {
         byte[] canonical = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch());
         byte[] mutated = mutate(canonical);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: false)), Is.EqualTo(canonical),
-                "the upstream L1 scan decodes through offsets and ignores padding and trailing bytes");
-            Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: true)), Is.EqualTo(canonical),
-                "upstream validation checks value words only, not the layout");
-            Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(mutated), Throws.TypeOf<EezAbiException>(),
-                "the upstream signer accepts only the canonical encoding");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: false)), Is.EqualTo(canonical),
+            "the upstream L1 scan decodes through offsets and ignores padding and trailing bytes");
+        Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: true)), Is.EqualTo(canonical),
+            "upstream validation checks value words only, not the layout");
+        Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(mutated), Throws.TypeOf<EezAbiException>(),
+            "the upstream signer accepts only the canonical encoding");
     }
 
     [TestCaseSource(nameof(UpstreamDirtyValues))]
@@ -165,16 +126,13 @@ public class EezCalldataTests
     {
         byte[] canonical = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch());
         byte[] mutated = mutate(canonical);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: false)), Is.EqualTo(canonical),
-                "upstream abi_decode reads a value from the bits of its type and ignores the rest of the word");
-            Assert.That(() => EezCalldata.DecodePostedBatch(mutated, validate: true), Throws.TypeOf<EezAbiException>(),
-                "upstream abi_decode_validate rejects a value word with unclean unused bits");
-            Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(mutated), Throws.TypeOf<EezAbiException>(),
-                "the upstream signer accepts only the canonical encoding");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostedBatch(mutated, validate: false)), Is.EqualTo(canonical),
+            "upstream abi_decode reads a value from the bits of its type and ignores the rest of the word");
+        Assert.That(() => EezCalldata.DecodePostedBatch(mutated, validate: true), Throws.TypeOf<EezAbiException>(),
+            "upstream abi_decode_validate rejects a value word with unclean unused bits");
+        Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(mutated), Throws.TypeOf<EezAbiException>(),
+            "the upstream signer accepts only the canonical encoding");
     }
 
     [TestCaseSource(nameof(RejectedBatches))]
@@ -188,32 +146,25 @@ public class EezCalldataTests
         ExecutionEntry entry = new([new RollupUpdate(1, Word(0x1111), Word(0x2222), Int256.Int256.Zero)], Word(0x3333), [], [], Word(0x4444), 1, true,
             [0xde, 0xad, 0xbe, 0xef]);
         StaticExecutionEntry staticEntry = new([new ExpectedRoot(1, Word(0x1111))], Word(0x5555), [], Word(0x6666), 1, true, [0xca, 0xfe]);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EezCalldata.EntryHash(entry), Is.EqualTo(new ValueHash256("0x752aa6c5ddc53a6bfdfec261248ee29246f6e831c59d3567d2c22d80dbf93dc1")),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EezCalldata.EntryHash(entry), Is.EqualTo(new ValueHash256("0x752aa6c5ddc53a6bfdfec261248ee29246f6e831c59d3567d2c22d80dbf93dc1")),
             "an entry hash is keccak256 of the abi-encoded entry, leading offset word included");
-            Assert.That(EezCalldata.StaticEntryHash(staticEntry), Is.EqualTo(new ValueHash256("0x1a63bcaad1cc1d18331cee8e48f0074de3a9f1f887255d3dfdf44f62a08036c3")),
-                "a static entry hash is keccak256 of the abi-encoded static entry");
-        }
+        Assert.That(EezCalldata.StaticEntryHash(staticEntry), Is.EqualTo(new ValueHash256("0x1a63bcaad1cc1d18331cee8e48f0074de3a9f1f887255d3dfdf44f62a08036c3")),
+            "a static entry hash is keccak256 of the abi-encoded static entry");
     }
 
     [Test]
     public void EncodeDecode_BatchWithEveryDynamicShape_RoundTrips()
     {
         PostBatch batch = EveryShapeBatch();
-
         byte[] encoded = EezCalldata.EncodePostAndVerifyBatch(batch);
         PostBatch decoded = EezCalldata.DecodePostAndVerifyBatch(encoded);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EezCalldata.EncodePostAndVerifyBatch(decoded), Is.EqualTo(encoded), "decoding then encoding reproduces the calldata");
-            Assert.That(decoded.Entries[0].RollupUpdates[0].EtherDelta, Is.EqualTo(new Int256.Int256(-5)), "a negative ether delta survives as two's complement");
-            Assert.That(decoded.Entries[0].RollupUpdates[1], Is.EqualTo(batch.Entries[0].RollupUpdates[1]), "static tuple arrays step by the tuple size");
-            Assert.That(decoded.ExpectedRoots[1], Is.EqualTo(batch.ExpectedRoots[1]), "static tuple arrays step by the tuple size");
-            Assert.That(decoded.Entries[0].ExpectedCalls[0].Calls, Has.Length.EqualTo(2), "nested dynamic arrays decode in order");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EezCalldata.EncodePostAndVerifyBatch(decoded), Is.EqualTo(encoded), "decoding then encoding reproduces the calldata");
+        Assert.That(decoded.Entries[0].RollupUpdates[0].EtherDelta, Is.EqualTo(new Int256.Int256(-5)), "a negative ether delta survives as two's complement");
+        Assert.That(decoded.Entries[0].RollupUpdates[1], Is.EqualTo(batch.Entries[0].RollupUpdates[1]), "static tuple arrays step by the tuple size");
+        Assert.That(decoded.ExpectedRoots[1], Is.EqualTo(batch.ExpectedRoots[1]), "static tuple arrays step by the tuple size");
+        Assert.That(decoded.Entries[0].ExpectedCalls[0].Calls, Has.Length.EqualTo(2), "nested dynamic arrays decode in order");
     }
 
     [TestCase("00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", "00000000000000007fffffffffffffffffffffffffffffffffffffffffffffff", true,
@@ -230,13 +181,10 @@ public class EezCalldataTests
     {
         byte[] data = Convert.FromHexString(word);
         Int256.Int256 expected = new(new UInt256(Convert.FromHexString(value), isBigEndian: true));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(new AbiReader(data).ReadInt192(0), Is.EqualTo(expected), "upstream reads the low 192 bits and sign-extends bit 191");
-            Assert.That(() => new AbiReader(data, validate: true).ReadInt192(0), valid ? Throws.Nothing : Throws.TypeOf<EezAbiException>().With.Message.Contains("int192"),
-                "upstream validation rejects a word whose top bytes do not sign-extend bit 191");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(new AbiReader(data).ReadInt192(0), Is.EqualTo(expected), "upstream reads the low 192 bits and sign-extends bit 191");
+        Assert.That(() => new AbiReader(data, validate: true).ReadInt192(0), valid ? Throws.Nothing : Throws.TypeOf<EezAbiException>().With.Message.Contains("int192"),
+            "upstream validation rejects a word whose top bytes do not sign-extend bit 191");
     }
 
     [Test]
@@ -247,21 +195,17 @@ public class EezCalldataTests
         L2StaticExecutionEntry staticEntry = new(1, Word(5), [call], Word(6), false, []);
         IncomingCrossChainCall incoming = new([entry], [staticEntry]);
         ExecutionTable table = new([entry, entry], [staticEntry]);
-
         byte[] incomingCalldata = EezCalldata.EncodeExecuteIncomingCrossChainCall(incoming);
         byte[] tableCalldata = EezCalldata.EncodeLoadExecutionTable(table);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(EezCalldata.EncodeExecuteIncomingCrossChainCall(EezCalldata.DecodeExecuteIncomingCrossChainCall(incomingCalldata)), Is.EqualTo(incomingCalldata),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(EezCalldata.EncodeExecuteIncomingCrossChainCall(EezCalldata.DecodeExecuteIncomingCrossChainCall(incomingCalldata)), Is.EqualTo(incomingCalldata),
             "an inbound delivery decodes and re-encodes identically");
-            Assert.That(EezCalldata.EncodeLoadExecutionTable(EezCalldata.DecodeLoadExecutionTable(tableCalldata)), Is.EqualTo(tableCalldata),
-                "an execution table decodes and re-encodes identically");
-            Assert.That(() => EezCalldata.DecodeLoadExecutionTable(incomingCalldata), Throws.TypeOf<EezAbiException>(),
-                "calldata of one entry point is not decoded as another");
-            Assert.That(() => EezCalldata.DecodeLoadExecutionTable([.. tableCalldata, 1]), Throws.TypeOf<EezAbiException>(),
-                "the upstream signer accepts only the canonical encoding of a system call");
-        }
+        Assert.That(EezCalldata.EncodeLoadExecutionTable(EezCalldata.DecodeLoadExecutionTable(tableCalldata)), Is.EqualTo(tableCalldata),
+            "an execution table decodes and re-encodes identically");
+        Assert.That(() => EezCalldata.DecodeLoadExecutionTable(incomingCalldata), Throws.TypeOf<EezAbiException>(),
+            "calldata of one entry point is not decoded as another");
+        Assert.That(() => EezCalldata.DecodeLoadExecutionTable([.. tableCalldata, 1]), Throws.TypeOf<EezAbiException>(),
+            "the upstream signer accepts only the canonical encoding of a system call");
     }
 
     private const int Selector = 4;
@@ -313,17 +257,10 @@ public class EezCalldataTests
             [new ExecutionEntry([new RollupUpdate(1, Word(1), Word(2), new Int256.Int256(-5)), new RollupUpdate(2, Word(0x12), Word(0x13), new Int256.Int256(6))], Word(3), [call],
                 [new ExpectedCall(Word(4), [call, call], Word(5), false, [9])], Word(6), 1, false, new byte[33])],
             [new StaticExecutionEntry([new ExpectedRoot(1, Word(7))], Word(8), [call], Word(9), 1, true, [])],
-            5, 6,
-            [new Address("0x00000000000000000000000000000000000000cc")],
-            [new RollupProofSystems(1, [0, 2])],
-            [7],
-            new byte[65],
-            [[1], [1]],
-            ulong.MaxValue,
-            true);
+            5, 6, [new Address("0x00000000000000000000000000000000000000cc")], [new RollupProofSystems(1, [0, 2])], [7], new byte[65], [[1], [1]],
+            ulong.MaxValue, true);
     }
 
-    /// <summary>A batch whose proofs all alias the 32 KiB tail of the first one.</summary>
     private static byte[] AliasedProofs(int count)
     {
         byte[][] proofs = new byte[count][];
@@ -331,11 +268,7 @@ public class EezCalldataTests
         for (int i = 1; i < count; i++) proofs[i] = [];
         byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch() with { Proofs = proofs });
         int elements = Tail(calldata, Batch(calldata), 9) + WordSize;
-        for (int i = 1; i < count; i++)
-        {
-            calldata.AsSpan(elements, WordSize).CopyTo(calldata.AsSpan(elements + i * WordSize));
-        }
-
+        for (int i = 1; i < count; i++) calldata.AsSpan(elements, WordSize).CopyTo(calldata.AsSpan(elements + i * WordSize));
         return calldata;
     }
 
@@ -373,7 +306,4 @@ public class EezCalldataTests
         BinaryPrimitives.WriteInt32BigEndian(copy.AsSpan(position + WordSize - sizeof(int)), value);
         return copy;
     }
-
-    private static byte[] RecordedBatch() => StatelessFixtures.ReadPostBatch(Window84);
-
 }

@@ -41,32 +41,26 @@ public class UnsafeHeadFollowerTests
         _heads = new FollowerHeads(_engine, _chain, _chain.Genesis!);
         await _heads.AdvanceSafe(_chain.FindHeader(2UL)!);
         _engine.Forkchoices.Clear();
-        _follower = new UnsafeHeadFollower(_sequencer, _chain, _engine, new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), LimboLogs.Instance);
+        _follower = Follower();
     }
 
     [Test]
     public async Task Advance_SequencerAheadOfSafe_InsertsItsBlocksInOrder()
     {
         Block[] ahead = Serve(Branch(_heads.Safe, 2, extraData: 0xaa));
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_engine.Inserted.Select(static b => b.Number), Is.EqualTo(new ulong[] { 3, 4 }), "the missing blocks enter the chain oldest first");
-            Assert.That(_chain.Head!.Hash, Is.EqualTo(ahead[^1].Hash), "the head is the sequencer's");
-            Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[^1].Hash), "the follower's heads record the new head");
-            Assert.That(_engine.Forkchoices[^1].Safe, Is.EqualTo(_heads.Safe.Hash), "the sequencer never moves safe");
-        }
+        await Advance();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_engine.Inserted.Select(static b => b.Number), Is.EqualTo(new ulong[] { 3, 4 }), "the missing blocks enter the chain oldest first");
+        Assert.That(_chain.Head!.Hash, Is.EqualTo(ahead[^1].Hash), "the head is the sequencer's");
+        Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[^1].Hash), "the follower's heads record the new head");
+        Assert.That(_engine.Forkchoices[^1].Safe, Is.EqualTo(_heads.Safe.Hash), "the sequencer never moves safe");
     }
 
     [Test]
     public async Task Advance_BranchBelowSafe_IsIgnored()
     {
         Serve(Branch(_chain.FindHeader(1UL)!, 3, extraData: 0xbb));
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         Assert.That(_engine.Inserted, Is.Empty, "a sequencer cannot move the chain off the safe head");
     }
 
@@ -74,11 +68,9 @@ public class UnsafeHeadFollowerTests
     public async Task Advance_SameHeadAgain_DoesNothing()
     {
         Serve(Branch(_heads.Safe, 1, extraData: 0xcc));
-        await _follower.Advance(_heads, CancellationToken.None);
+        await Advance();
         _engine.Inserted.Clear();
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         Assert.That(_engine.Inserted, Is.Empty, "the sequencer head that is already the head is not fetched again");
     }
 
@@ -87,9 +79,7 @@ public class UnsafeHeadFollowerTests
     {
         Block[] ahead = Serve(Branch(_heads.Safe, 1, extraData: 0xdd));
         _engine.Rejected.Add(ahead[0].Hash!);
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         Assert.That(_chain.Head!.Number, Is.EqualTo(2), "a block the node rejects is the sequencer's fault and does not stop the follower");
     }
 
@@ -99,9 +89,7 @@ public class UnsafeHeadFollowerTests
         Block[] ahead = Branch(_heads.Safe, 1, extraData: 0xee);
         _sequencer.GetLatestBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Hash = Keccak.Compute("claimed"), Number = ahead[0].Number });
         _sequencer.GetRawBlock(Arg.Any<Hash256>(), Arg.Any<CancellationToken>()).Returns(Rlp.Encode(ahead[0]));
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         Assert.That(_engine.Inserted, Is.Empty, "a block that is not the one the sequencer named is refused");
     }
 
@@ -110,9 +98,7 @@ public class UnsafeHeadFollowerTests
     {
         Block forged = Build.A.Block.WithParent(_heads.Safe).WithMixHash(Keccak.Compute("randao")).WithExtraData([0xef]).TestObject;
         Serve([forged]);
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         Assert.That(_engine.Inserted, Is.Empty, "a sequencer block with a header L1 derivation would not rebuild never enters the chain");
     }
 
@@ -125,17 +111,13 @@ public class UnsafeHeadFollowerTests
     public async Task Advance_AfterAHeadReset_RejoinsTheBlocksTheNodeHolds()
     {
         Block[] ahead = Serve(Branch(_heads.Safe, 2, extraData: 0xa1));
-        await _follower.Advance(_heads, CancellationToken.None);
+        await Advance();
         await _heads.Reset(_heads.Safe);
         _sequencer.ClearReceivedCalls();
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_chain.Head!.Hash, Is.EqualTo(ahead[^1].Hash), "the sequencer's head is the head again");
-            Assert.That(RawBlockReads(), Is.Zero, "blocks the node already holds are not fetched again");
-        }
+        await Advance();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_chain.Head!.Hash, Is.EqualTo(ahead[^1].Hash), "the sequencer's head is the head again");
+        Assert.That(RawBlockReads(), Is.Zero, "blocks the node already holds are not fetched again");
     }
 
     [Test]
@@ -143,23 +125,18 @@ public class UnsafeHeadFollowerTests
     {
         Block[] ahead = Serve(Branch(_heads.Safe, UnsafeHeadFollower.MaxDepth + 1, extraData: 0xb1));
         Hash256 safe = _heads.Safe.Hash!, finalized = _heads.Finalized.Hash!;
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_engine.Inserted, Has.Count.EqualTo(UnsafeHeadFollower.MaxBlocksPerAdvance));
             Assert.That(RawBlockReads(), Is.EqualTo(UnsafeHeadFollower.MaxBlocksPerAdvance));
         }
         while (_heads.Head.Number < ahead[^1].Number)
-            await _follower.Advance(_heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[^1].Hash));
-            Assert.That(_heads.Safe.Hash, Is.EqualTo(safe));
-            Assert.That(_heads.Finalized.Hash, Is.EqualTo(finalized));
-        }
+            await Advance();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[^1].Hash));
+        Assert.That(_heads.Safe.Hash, Is.EqualTo(safe));
+        Assert.That(_heads.Finalized.Hash, Is.EqualTo(finalized));
     }
 
     [Test]
@@ -167,30 +144,24 @@ public class UnsafeHeadFollowerTests
     {
         Block[] first = Serve(Branch(_heads.Safe, 2 * UnsafeHeadFollower.MaxBlocksPerAdvance, extraData: 0xb2));
         while (_heads.Head.Hash != first[^1].Hash)
-            await _follower.Advance(_heads, CancellationToken.None);
+            await Advance();
         Block[] replacement = Serve(Branch(_heads.Safe, UnsafeHeadFollower.MaxBlocksPerAdvance + 1, extraData: 0xb3));
         Hash256 safe = _heads.Safe.Hash!, finalized = _heads.Finalized.Hash!;
-
         while (_heads.Head.Hash != replacement[^1].Hash)
-            await _follower.Advance(_heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_chain.Head!.Hash, Is.EqualTo(replacement[^1].Hash));
-            Assert.That(_heads.Safe.Hash, Is.EqualTo(safe));
-            Assert.That(_heads.Finalized.Hash, Is.EqualTo(finalized));
-        }
+            await Advance();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_chain.Head!.Hash, Is.EqualTo(replacement[^1].Hash));
+        Assert.That(_heads.Safe.Hash, Is.EqualTo(safe));
+        Assert.That(_heads.Finalized.Hash, Is.EqualTo(finalized));
     }
 
     [Test]
     public async Task Advance_SequencerReturnsToSafe_DropsOnlyUnsafeBlocks()
     {
         Serve(Branch(_heads.Safe, 2, extraData: 0xb4));
-        await _follower.Advance(_heads, CancellationToken.None);
+        await Advance();
         _sequencer.GetLatestBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = _heads.Safe.Number, Hash = _heads.Safe.Hash! });
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         Assert.That(_heads.Head.Hash, Is.EqualTo(_heads.Safe.Hash));
     }
 
@@ -198,17 +169,11 @@ public class UnsafeHeadFollowerTests
     public async Task Advance_HistoryParentReorganized_ReturnsToSafeBeforeExecution()
     {
         Serve(Branch(_heads.Safe, 1, extraData: 0xb5));
-        IUnsafeBlockPreparation preparation = Substitute.For<IUnsafeBlockPreparation>();
-        preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(new ValueTask<UnsafeBlockPreparationResult>(UnsafeBlockPreparationResult.ParentReorganized));
-        _follower = new UnsafeHeadFollower(_sequencer, _chain, _engine, new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), LimboLogs.Instance, preparation);
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_engine.Inserted, Is.Empty);
-            Assert.That(_heads.Head.Hash, Is.EqualTo(_heads.Safe.Hash));
-        }
+        _follower = Follower(Preparation(UnsafeBlockPreparationResult.ParentReorganized));
+        await Advance();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_engine.Inserted, Is.Empty);
+        Assert.That(_heads.Head.Hash, Is.EqualTo(_heads.Safe.Hash));
     }
 
     [Test]
@@ -217,18 +182,15 @@ public class UnsafeHeadFollowerTests
         Block[] ahead = Serve(Branch(_heads.Safe, 3, extraData: 0xb6));
         IUnsafeBlockPreparation preparation = Substitute.For<IUnsafeBlockPreparation>();
         int calls = 0;
-        preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        Prepare(preparation).Returns(_ =>
         {
             if (++calls == 3) throw new OperationCanceledException();
             return new ValueTask<UnsafeBlockPreparationResult>(UnsafeBlockPreparationResult.Ready);
         });
-        _follower = new UnsafeHeadFollower(_sequencer, _chain, _engine, new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), LimboLogs.Instance, preparation);
-
-        await Assert.ThrowsAsync<OperationCanceledException>(() => _follower.Advance(_heads, CancellationToken.None));
+        _follower = Follower(preparation);
+        await Assert.ThrowsAsync<OperationCanceledException>(Advance);
         Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[1].Hash));
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
+        await Advance();
         Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[2].Hash));
     }
 
@@ -240,9 +202,7 @@ public class UnsafeHeadFollowerTests
         if (numbered)
             _sequencer.GetBlockByNumber(_heads.Head.Number + UnsafeHeadFollower.MaxBlocksPerAdvance, Arg.Any<CancellationToken>())
                 .Returns(new EezL1Block { Number = _heads.Head.Number + UnsafeHeadFollower.MaxBlocksPerAdvance, Hash = null! });
-
-        await Assert.ThrowsAsync<L1SourceIncompleteException>(() => _follower.Advance(_heads, CancellationToken.None));
-
+        await Assert.ThrowsAsync<L1SourceIncompleteException>(Advance);
         Assert.That(_engine.Inserted, Is.Empty);
     }
 
@@ -250,24 +210,17 @@ public class UnsafeHeadFollowerTests
     public async Task Advance_KnownHeadLosesL1History_ReturnsToSafeWithoutCachedAcceptance([Values] bool sourceRetreats)
     {
         Block[] ahead = Serve(Branch(_heads.Safe, sourceRetreats ? 2 : 1, extraData: 0xb7));
-        IUnsafeBlockPreparation preparation = Substitute.For<IUnsafeBlockPreparation>();
-        preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<UnsafeBlockPreparationResult>(UnsafeBlockPreparationResult.Ready));
-        _follower = new UnsafeHeadFollower(_sequencer, _chain, _engine, new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), LimboLogs.Instance, preparation);
-        await _follower.Advance(_heads, CancellationToken.None);
+        IUnsafeBlockPreparation preparation = Preparation(UnsafeBlockPreparationResult.Ready);
+        _follower = Follower(preparation);
+        await Advance();
         Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[^1].Hash));
         _sequencer.GetLatestBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = ahead[0].Number, Hash = ahead[0].Hash! });
         _engine.Inserted.Clear();
-        preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<UnsafeBlockPreparationResult>(UnsafeBlockPreparationResult.SourceNotCanonical));
-
-        await _follower.Advance(_heads, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_heads.Head.Hash, Is.EqualTo(_heads.Safe.Hash));
-            Assert.That(_engine.Inserted, Is.Empty);
-        }
+        Prepare(preparation).Returns(new ValueTask<UnsafeBlockPreparationResult>(UnsafeBlockPreparationResult.SourceNotCanonical));
+        await Advance();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_heads.Head.Hash, Is.EqualTo(_heads.Safe.Hash));
+        Assert.That(_engine.Inserted, Is.Empty);
     }
 
     [Test]
@@ -275,7 +228,7 @@ public class UnsafeHeadFollowerTests
     {
         Block[] ahead = Serve(Branch(_heads.Safe, UnsafeHeadFollower.MaxBlocksPerAdvance, extraData: 0xb8));
         IUnsafeBlockPreparation preparation = Substitute.For<IUnsafeBlockPreparation>();
-        _follower = new UnsafeHeadFollower(_sequencer, _chain, _engine, new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), LimboLogs.Instance, preparation);
+        _follower = Follower(preparation);
         Dictionary<Hash256, byte[]> encoded = ahead.ToDictionary(static block => block.Hash!, static block => Rlp.Encode(block));
         Hash256 safe = _heads.Safe.Hash!, finalized = _heads.Finalized.Hash!;
         for (int poll = 0; poll < 3; poll++)
@@ -291,7 +244,7 @@ public class UnsafeHeadFollowerTests
                 }
                 return Task.FromResult<byte[]?>(encoded[call.ArgAt<Hash256>(0)]);
             });
-            preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            Prepare(preparation).Returns(_ =>
             {
                 if (duringPreparation && reads > UnsafeHeadFollower.MaxBlocksPerAdvance / 4)
                 {
@@ -308,30 +261,23 @@ public class UnsafeHeadFollowerTests
             else
                 await _follower.Advance(_heads, deadline.Token);
         }
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[UnsafeHeadFollower.MaxBlocksPerAdvance / 4 - 1].Hash));
-            Assert.That(_heads.Safe.Hash, Is.EqualTo(safe));
-            Assert.That(_heads.Finalized.Hash, Is.EqualTo(finalized));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_heads.Head.Hash, Is.EqualTo(ahead[UnsafeHeadFollower.MaxBlocksPerAdvance / 4 - 1].Hash));
+        Assert.That(_heads.Safe.Hash, Is.EqualTo(safe));
+        Assert.That(_heads.Finalized.Hash, Is.EqualTo(finalized));
     }
 
     [Test]
     public async Task Advance_RestartBelowStoredCanonicalBlocks_RevalidatesThemBeforeMovingTheHead()
     {
         Block[] ahead = Serve(Branch(_heads.Safe, 2, extraData: 0xb9));
-        await _follower.Advance(_heads, CancellationToken.None);
+        await Advance();
         _engine.Inserted.Clear();
         _sequencer.ClearReceivedCalls();
         FollowerHeads restarted = new(_engine, _chain, _heads.Safe);
-        IUnsafeBlockPreparation preparation = Substitute.For<IUnsafeBlockPreparation>();
-        preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<UnsafeBlockPreparationResult>(UnsafeBlockPreparationResult.Ready));
-        UnsafeHeadFollower follower = new(_sequencer, _chain, _engine,
-            new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), LimboLogs.Instance, preparation);
-
+        IUnsafeBlockPreparation preparation = Preparation(UnsafeBlockPreparationResult.Ready);
+        UnsafeHeadFollower follower = Follower(preparation);
         await follower.Advance(restarted, CancellationToken.None);
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_engine.Inserted.Select(static block => block.Hash), Is.EqualTo(ahead.Select(static block => block.Hash)));
@@ -339,7 +285,22 @@ public class UnsafeHeadFollowerTests
             Assert.That(restarted.Safe.Hash, Is.EqualTo(_heads.Safe.Hash));
             Assert.That(RawBlockReads(), Is.Zero, "stored bodies are reused, but their canonical evidence and Engine validation are not skipped");
         }
-        await preparation.Received(2).Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>());
+        await Prepare(preparation.Received(2));
+    }
+
+    private Task Advance() => _follower.Advance(_heads, CancellationToken.None);
+
+    private UnsafeHeadFollower Follower(IUnsafeBlockPreparation? preparation = null) =>
+        new(_sequencer, _chain, _engine, new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), LimboLogs.Instance, preparation);
+
+    private static ValueTask<UnsafeBlockPreparationResult> Prepare(IUnsafeBlockPreparation preparation) =>
+        preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>());
+
+    private static IUnsafeBlockPreparation Preparation(UnsafeBlockPreparationResult result)
+    {
+        IUnsafeBlockPreparation preparation = Substitute.For<IUnsafeBlockPreparation>();
+        Prepare(preparation).Returns(new ValueTask<UnsafeBlockPreparationResult>(result));
+        return preparation;
     }
 
     private int RawBlockReads() => _sequencer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IEezSequencerApi.GetRawBlock));
@@ -352,20 +313,13 @@ public class UnsafeHeadFollowerTests
             _sequencer.GetRawBlock(block.Hash!, Arg.Any<CancellationToken>()).Returns(Rlp.Encode(block));
             _sequencer.GetBlockByNumber(block.Number, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = block.Number, Hash = block.Hash! });
         }
-
         return blocks;
     }
 
     private static Block[] Branch(BlockHeader parent, int count, byte extraData)
     {
-        List<Block> blocks = [];
-        for (int i = 0; i < count; i++)
-        {
-            Block block = DerivedChain.Child(parent, TestItem.AddressA, [extraData, (byte)i]);
-            blocks.Add(block);
-            parent = block.Header;
-        }
-
-        return [.. blocks];
+        Block[] blocks = new Block[count];
+        for (int i = 0; i < count; i++) parent = (blocks[i] = DerivedChain.Child(parent, TestItem.AddressA, [extraData, (byte)i])).Header;
+        return blocks;
     }
 }

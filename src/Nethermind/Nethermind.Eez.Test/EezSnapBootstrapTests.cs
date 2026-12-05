@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading.Tasks;
 using System.Threading;
 using Autofac;
@@ -50,13 +51,8 @@ public class EezSnapBootstrapTests
         _source = Substitute.For<IEezSequencerApi>();
         _config = new EezConfig
         {
-            SnapBootstrapEnabled = true,
-            FollowerEnabled = true,
-            RegistryAddress = Registry.ToString(),
-            RollupId = 1,
-            RegistryDeployBlock = 2,
-            L1ChainId = 10200,
-            SequencerRpcUrl = "http://127.0.0.1:8545"
+            SnapBootstrapEnabled = true, FollowerEnabled = true, RegistryAddress = Registry.ToString(), RollupId = 1,
+            RegistryDeployBlock = 2, L1ChainId = 10200, SequencerRpcUrl = "http://127.0.0.1:8545"
         };
         _sync = new SyncConfig { SynchronizationEnabled = false, FastSync = true };
         _rules = EezChainRules.NativeRollupX(new RollupXSchedule(1, 1,
@@ -65,15 +61,7 @@ public class EezSnapBootstrapTests
         {
             Parameters = new ChainParameters(),
             Genesis = Build.A.Block.WithTimestamp(100).WithBlobGasUsed(0).TestObject,
-            Allocations = new()
-            {
-                [TestItem.AddressA] = new ChainSpecAllocation
-                {
-                    Balance = 10,
-                    Code = [0x00],
-                    Storage = new() { [UInt256.One] = [0x01] },
-                },
-            },
+            Allocations = new() { [TestItem.AddressA] = new ChainSpecAllocation { Balance = 10, Code = [0x00], Storage = new() { [UInt256.One] = [0x01] } } },
         };
         _container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(new ConfigProvider(_sync, new FlatDbConfig { Enabled = false }), chainSpec))
@@ -90,8 +78,7 @@ public class EezSnapBootstrapTests
         IMainProcessingContext processing = _container.Resolve<IMainProcessingContext>();
         processing.BlockProcessingQueue.Start();
         processing.GenesisLoader.Load();
-        _pivot = Build.A.Block.WithParent(_blocks.Genesis!).WithTimestamp(101)
-            .WithStateRoot(_blocks.Genesis!.StateRoot!).WithWithdrawals([]).TestObject;
+        _pivot = Next(_blocks.Genesis!, 101, _blocks.Genesis!.StateRoot!);
         _sync.PivotNumber = _pivot.Number;
         _sync.PivotHash = _pivot.Hash!.ToString();
         _blocks.SyncPivot = (_pivot.Number, _pivot.Hash!);
@@ -103,10 +90,8 @@ public class EezSnapBootstrapTests
         }
         _source.GetRawBlock(_pivot.Hash!, Arg.Any<CancellationToken>()).Returns(Rlp.Encode(_pivot));
         _l1.GetChainId(Arg.Any<CancellationToken>()).Returns(10200UL);
-        _l1.GetBlockByNumber(1, Arg.Any<CancellationToken>()).Returns(new EezL1Block
-        { Number = 1, Hash = TestItem.KeccakA, Timestamp = 100, MixHash = TestItem.KeccakB });
-        _l1.GetBlockByNumber(2, Arg.Any<CancellationToken>()).Returns(new EezL1Block
-        { Number = 2, Hash = TestItem.KeccakC, Timestamp = 101, MixHash = TestItem.KeccakB });
+        _l1.GetBlockByNumber(1, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 1, Hash = TestItem.KeccakA, Timestamp = 100, MixHash = TestItem.KeccakB });
+        _l1.GetBlockByNumber(2, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 2, Hash = TestItem.KeccakC, Timestamp = 101, MixHash = TestItem.KeccakB });
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 2, Hash = TestItem.KeccakC });
         _settlements = [Settlement(_pivot.Hash!, 0)];
         _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(1),
@@ -122,137 +107,76 @@ public class EezSnapBootstrapTests
     {
         if (interrupted)
             Assert.That(_blocks.TryUpdateMainChain(_pivot.Header, true, true, _pivot), Is.True);
-
-        await _bootstrap.Prepare(CancellationToken.None);
-        await _bootstrap.Prepare(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_blocks.Head!.Hash, Is.EqualTo(_pivot.Hash));
-            Assert.That(_blocks.SafeHash, Is.EqualTo(_pivot.Hash));
-            Assert.That(_blocks.FinalizedHash, Is.EqualTo(_pivot.Hash));
-            Assert.That(_blocks.GetInfo(_pivot.Number, _pivot.Hash!).Info!.WasProcessed, Is.True);
-        }
+        await Prepare();
+        await Prepare();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        AssertHeads(_blocks, _pivot.Hash, _pivot.Hash, _pivot.Hash);
+        Assert.That(_blocks.GetInfo(_pivot.Number, _pivot.Hash!).Info!.WasProcessed, Is.True);
     }
 
     [Test]
     public async Task Prepare_ProcessedDescendant_PreservesHeads()
     {
-        await _bootstrap.Prepare(CancellationToken.None);
-        Block next = Next(_pivot.Header, 102);
-        Store(next);
-        Assert.That(_blocks.TryUpdateMainChain(next.Header, true, true, next), Is.True);
+        await Prepare();
+        Block next = AddMain(Next(_pivot.Header, 102));
         _blocks.ForkChoiceUpdated(next.Hash, next.Hash);
         _blocks.SyncPivot = (next.Number, next.Hash!);
-
-        await _bootstrap.Prepare(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_blocks.Head!.Hash, Is.EqualTo(next.Hash));
-            Assert.That(_blocks.SafeHash, Is.EqualTo(next.Hash));
-            Assert.That(_blocks.FinalizedHash, Is.EqualTo(next.Hash));
-        }
+        await Prepare();
+        AssertHeads(_blocks, next.Hash, next.Hash, next.Hash);
     }
 
     [Test]
     public async Task Prepare_DurableHeadBehindForkchoice_PreservesStoredHeads([Values] bool atPivot)
     {
-        await _bootstrap.Prepare(CancellationToken.None);
-        Block durable = atPivot ? _pivot : Next(_pivot.Header, 102);
-        if (!atPivot)
-        {
-            Store(durable);
-            Assert.That(_blocks.TryUpdateMainChain(durable.Header, true, true, durable), Is.True);
-        }
-        Block finalized = Build.A.Block.WithParent(durable.Header).WithTimestamp(durable.Timestamp + 1)
-            .WithStateRoot(TestItem.KeccakD).WithWithdrawals([]).TestObject;
-        Store(finalized);
-        Assert.That(_blocks.TryUpdateMainChain(finalized.Header, true, true, finalized), Is.True);
-        Block safe = Build.A.Block.WithParent(finalized.Header).WithTimestamp(finalized.Timestamp + 1)
-            .WithStateRoot(TestItem.KeccakE).WithWithdrawals([]).TestObject;
-        Store(safe);
-        Assert.That(_blocks.TryUpdateMainChain(safe.Header, true, true, safe), Is.True);
+        await Prepare();
+        Block durable = atPivot ? _pivot : AddMain(Next(_pivot.Header, 102));
+        Block finalized = AddMain(Next(durable.Header, durable.Timestamp + 1, TestItem.KeccakD));
+        Block safe = AddMain(Next(finalized.Header, finalized.Timestamp + 1, TestItem.KeccakE));
         _blocks.ForkChoiceUpdated(finalized.Hash, safe.Hash);
-
         using ILifetimeScope restarted = RestartAt(durable);
         IBlockTree blocks = restarted.Resolve<IBlockTree>();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blocks.Head!.Hash, Is.EqualTo(durable.Hash));
-            Assert.That(blocks.SafeHash, Is.EqualTo(safe.Hash));
-            Assert.That(blocks.FinalizedHash, Is.EqualTo(finalized.Hash));
+            AssertHeads(blocks, durable.Hash, safe.Hash, finalized.Hash);
             Assert.That(restarted.Resolve<IStateReader>().HasStateForBlock(safe.Header), Is.False);
         }
-
         await restarted.Resolve<EezSnapBootstrap>().Prepare(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(blocks.Head!.Hash, Is.EqualTo(durable.Hash));
-            Assert.That(blocks.SafeHash, Is.EqualTo(safe.Hash));
-            Assert.That(blocks.FinalizedHash, Is.EqualTo(finalized.Hash));
-        }
+        AssertHeads(blocks, durable.Hash, safe.Hash, finalized.Hash);
     }
 
     [Test]
     public async Task Prepare_InvalidForkchoiceAheadOfDurableHead_RefusesWithoutRewriting([Values] ForkchoiceCorruption corruption)
     {
-        await _bootstrap.Prepare(CancellationToken.None);
-        Block durable = Next(_pivot.Header, 102);
-        Store(durable);
-        Assert.That(_blocks.TryUpdateMainChain(durable.Header, true, true, durable), Is.True);
+        await Prepare();
+        Block durable = AddMain(Next(_pivot.Header, 102));
         BlockHeader parent = durable.Header;
         if (corruption == ForkchoiceCorruption.Intermediate)
-        {
-            Block intermediate = Next(parent, 103);
-            Store(intermediate);
-            Assert.That(_blocks.TryUpdateMainChain(intermediate.Header, false, false, intermediate), Is.True);
-            parent = intermediate.Header;
-        }
-        Block ahead = Next(parent, parent.Timestamp + 1);
-        Store(ahead);
-        Assert.That(_blocks.TryUpdateMainChain(ahead.Header, corruption != ForkchoiceCorruption.Unprocessed,
-            corruption != ForkchoiceCorruption.Unprocessed, ahead), Is.True);
+            parent = AddMain(Next(parent, 103), false).Header;
+        Block ahead = AddMain(Next(parent, parent.Timestamp + 1), corruption != ForkchoiceCorruption.Unprocessed);
         if (corruption == ForkchoiceCorruption.Noncanonical)
             Assert.That(_blocks.TryUpdateMainChain(durable.Header, true, true, durable), Is.True);
         Hash256 safe = corruption == ForkchoiceCorruption.Order ? durable.Hash! : ahead.Hash!;
         _blocks.ForkChoiceUpdated(ahead.Hash, safe);
-
         using ILifetimeScope restarted = RestartAt(durable);
-        IBlockTree blocks = restarted.Resolve<IBlockTree>();
         await Assert.ThrowsAsync<EezFollowerException>(() => restarted.Resolve<EezSnapBootstrap>().Prepare(CancellationToken.None));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(blocks.Head!.Hash, Is.EqualTo(durable.Hash));
-            Assert.That(blocks.SafeHash, Is.EqualTo(safe));
-            Assert.That(blocks.FinalizedHash, Is.EqualTo(ahead.Hash));
-        }
+        AssertHeads(restarted.Resolve<IBlockTree>(), durable.Hash, safe, ahead.Hash);
     }
 
     [Test]
     public async Task Prepare_PartialForkchoiceAtPivot_RefusesWithoutRepair([Values] bool onlySafe)
     {
-        await _bootstrap.Prepare(CancellationToken.None);
+        await Prepare();
         Hash256? finalized = onlySafe ? null : _pivot.Hash;
         Hash256? safe = onlySafe ? _pivot.Hash : null;
         _blocks.ForkChoiceUpdated(finalized, safe);
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_blocks.Head!.Hash, Is.EqualTo(_pivot.Hash));
-            Assert.That(_blocks.SafeHash, Is.EqualTo(safe));
-            Assert.That(_blocks.FinalizedHash, Is.EqualTo(finalized));
-        }
+        await Refuses();
+        AssertHeads(_blocks, _pivot.Hash, safe, finalized);
     }
 
     [Test]
     public async Task Prepare_InvalidDescendant_RefusesWithoutRewinding([Values] DescendantCorruption corruption)
     {
-        await _bootstrap.Prepare(CancellationToken.None);
+        await Prepare();
         BlockHeader parent = _pivot.Header;
         if (corruption == DescendantCorruption.Ancestry)
         {
@@ -261,86 +185,61 @@ public class EezSnapBootstrapTests
             Store(fork);
             parent = fork.Header;
         }
-        Block next = Build.A.Block.WithParent(parent).WithTimestamp(102)
-            .WithStateRoot(corruption == DescendantCorruption.State ? TestItem.KeccakD : Keccak.EmptyTreeHash)
-            .WithWithdrawals([]).TestObject;
-        Store(next);
-        Assert.That(_blocks.TryUpdateMainChain(next.Header, true, true, next), Is.True);
+        Block next = AddMain(Next(parent, 102, corruption == DescendantCorruption.State ? TestItem.KeccakD : Keccak.EmptyTreeHash));
         Hash256 forkchoice = corruption == DescendantCorruption.Finality ? _blocks.Genesis!.Hash! : next.Hash!;
         _blocks.ForkChoiceUpdated(forkchoice, forkchoice);
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
+        await Refuses();
         Assert.That(_blocks.Head!.Hash, Is.EqualTo(next.Hash), "refusing invalid restart data must not rewrite the chain");
     }
 
     [Test]
-    public async Task Prepare_UnfinalizedOrSupersededCommitment_LeavesHeadAtGenesis([Values] bool superseded)
+    public async Task Prepare_UntrustedSnapshot_LeavesHeadAtGenesis([Values] UntrustedSnapshot snapshot)
     {
-        if (superseded) _settlements = [_settlements[0], Settlement(TestItem.KeccakD, 1)];
-        else _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 1, Hash = TestItem.KeccakA });
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
-        Assert.That(_blocks.Head!.Number, Is.Zero, "a snapshot needs the last rollup commitment of a finalized L1 block");
-    }
-
-    [Test]
-    public async Task Prepare_WrongL1Identity_LeavesHeadAtGenesis([Values] bool wrongReference)
-    {
-        if (wrongReference) _l1.GetBlockByNumber(1, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 1, Hash = TestItem.KeccakD });
-        else _l1.GetChainId(Arg.Any<CancellationToken>()).Returns(1UL);
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
-        Assert.That(_blocks.Head!.Number, Is.Zero);
-    }
-
-    [Test]
-    public async Task Prepare_ReorganizedFinalizedAnchor_LeavesHeadAtGenesis()
-    {
-        _l1.GetBlockByNumber(2, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 2, Hash = TestItem.KeccakD, Timestamp = 101, MixHash = TestItem.KeccakB });
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
-        Assert.That(_blocks.Head!.Number, Is.Zero);
-    }
-
-    [Test]
-    public async Task Prepare_DifferentSourceBody_LeavesHeadAtGenesis()
-    {
-        _sync.SynchronizationEnabled = true;
-        Block authorized = Next(_blocks.Genesis!, 101);
-        _sync.PivotHash = authorized.Hash!.ToString();
-        _blocks.SyncPivot = (authorized.Number, authorized.Hash!);
-        _settlements = [Settlement(authorized.Hash!, 0)];
-        Block wrong = new(authorized.Header, new BlockBody([Build.A.Transaction.SignedAndResolved().TestObject], [], []));
-        _source.GetRawBlock(authorized.Hash!, Arg.Any<CancellationToken>()).Returns(Rlp.Encode(wrong));
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
-        Assert.That(_blocks.Head!.Number, Is.Zero);
-    }
-
-    [Test]
-    public async Task Prepare_MissingBytecode_LeavesHeadAtGenesis()
-    {
-        IDb code = _container.Resolve<IDbProvider>().CodeDb;
-        code[Keccak.Compute(new byte[] { 0x00 }).Bytes] = null;
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
-        Assert.That(_blocks.Head!.Number, Is.Zero, "a root with missing code cannot become a usable checkpoint");
-    }
-
-    [Test]
-    public async Task Prepare_MissingPivotState_LeavesHeadAtGenesis()
-    {
-        Block missing = Build.A.Block.WithParent(_blocks.Genesis!).WithTimestamp(101)
-            .WithStateRoot(TestItem.KeccakD).WithWithdrawals([]).TestObject;
-        Store(missing);
-        _sync.PivotNumber = missing.Number;
-        _sync.PivotHash = missing.Hash!.ToString();
-        _blocks.SyncPivot = (missing.Number, missing.Hash!);
-        _source.GetRawBlock(missing.Hash!, Arg.Any<CancellationToken>()).Returns(Rlp.Encode(missing));
-        _settlements = [Settlement(missing.Hash!, 0)];
-
-        await Assert.ThrowsAsync<EezFollowerException>(() => _bootstrap.Prepare(CancellationToken.None));
-        Assert.That(_blocks.Head!.Number, Is.Zero);
+        string message = "";
+        switch (snapshot)
+        {
+            case UntrustedSnapshot.Superseded:
+                _settlements = [_settlements[0], Settlement(TestItem.KeccakD, 1)];
+                message = "a snapshot needs the last rollup commitment of a finalized L1 block";
+                break;
+            case UntrustedSnapshot.Unfinalized:
+                _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 1, Hash = TestItem.KeccakA });
+                message = "a snapshot needs the last rollup commitment of a finalized L1 block";
+                break;
+            case UntrustedSnapshot.WrongReference:
+                _l1.GetBlockByNumber(1, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 1, Hash = TestItem.KeccakD });
+                break;
+            case UntrustedSnapshot.WrongChainId:
+                _l1.GetChainId(Arg.Any<CancellationToken>()).Returns(1UL);
+                break;
+            case UntrustedSnapshot.ReorganizedFinalizedAnchor:
+                _l1.GetBlockByNumber(2, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = 2, Hash = TestItem.KeccakD, Timestamp = 101, MixHash = TestItem.KeccakB });
+                break;
+            case UntrustedSnapshot.DifferentSourceBody:
+                _sync.SynchronizationEnabled = true;
+                Block authorized = Next(_blocks.Genesis!, 101);
+                _sync.PivotHash = authorized.Hash!.ToString();
+                _blocks.SyncPivot = (authorized.Number, authorized.Hash!);
+                _settlements = [Settlement(authorized.Hash!, 0)];
+                Block wrong = new(authorized.Header, new BlockBody([Build.A.Transaction.SignedAndResolved().TestObject], [], []));
+                _source.GetRawBlock(authorized.Hash!, Arg.Any<CancellationToken>()).Returns(Rlp.Encode(wrong));
+                break;
+            case UntrustedSnapshot.MissingBytecode:
+                _container.Resolve<IDbProvider>().CodeDb[Keccak.Compute(new byte[] { 0x00 }).Bytes] = null;
+                message = "a root with missing code cannot become a usable checkpoint";
+                break;
+            case UntrustedSnapshot.MissingPivotState:
+                Block missing = Next(_blocks.Genesis!, 101, TestItem.KeccakD);
+                Store(missing);
+                _sync.PivotNumber = missing.Number;
+                _sync.PivotHash = missing.Hash!.ToString();
+                _blocks.SyncPivot = (missing.Number, missing.Hash!);
+                _source.GetRawBlock(missing.Hash!, Arg.Any<CancellationToken>()).Returns(Rlp.Encode(missing));
+                _settlements = [Settlement(missing.Hash!, 0)];
+                break;
+        }
+        await Refuses();
+        Assert.That(_blocks.Head!.Number, Is.Zero, message);
     }
 
     [Test]
@@ -352,7 +251,6 @@ public class EezSnapBootstrapTests
         _sync.StaticSnapPivot = true;
         InitConfig init = new() { ProcessingEnabled = processing, PeerManagerEnabled = true };
         JsonRpcConfig rpc = new() { Enabled = !processing };
-
         Assert.That(() => EezPlugin.EnsureSnapBootstrapConfig(_config, _rules, _sync, init, rpc),
             Throws.TypeOf<InvalidConfigurationException>(), "neither processing nor RPC can run during the download");
     }
@@ -361,18 +259,31 @@ public class EezSnapBootstrapTests
     public void EnsureSnapBootstrapConfig_NativeBootstrapDisabledByDefault_LeavesOtherChainsUnchanged() =>
         Assert.That(new EezConfig().SnapBootstrapEnabled, Is.False);
 
+    public enum ForkchoiceCorruption { Unprocessed, Intermediate, Noncanonical, Order }
+
+    public enum DescendantCorruption { State, Finality, Ancestry }
+
+    public enum UntrustedSnapshot
+    {
+        Superseded, Unfinalized, WrongReference, WrongChainId, ReorganizedFinalizedAnchor, DifferentSourceBody, MissingBytecode, MissingPivotState
+    }
+
+    private Task Prepare() => _bootstrap.Prepare(CancellationToken.None);
+
+    private async Task Refuses() => await Assert.ThrowsAsync<EezFollowerException>(Prepare);
+
+    private static void AssertHeads(IBlockTree blocks, Hash256? head, Hash256? safe, Hash256? finalized)
+    {
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(blocks.Head!.Hash, Is.EqualTo(head));
+        Assert.That(blocks.SafeHash, Is.EqualTo(safe));
+        Assert.That(blocks.FinalizedHash, Is.EqualTo(finalized));
+    }
+
     private ILifetimeScope RestartAt(Block durable) => _container.BeginLifetimeScope(builder => builder
         .AddSingleton<IStateBoundary>(new TestStateBoundary { BestPersistedState = durable.Number })
         .AddSingleton<IBlockTree, BlockTree>()
         .AddSingleton<EezSnapBootstrap>());
-
-    public enum ForkchoiceCorruption
-    {
-        Unprocessed,
-        Intermediate,
-        Noncanonical,
-        Order,
-    }
 
     private void Store(Block block)
     {
@@ -381,15 +292,15 @@ public class EezSnapBootstrapTests
             BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded), Is.EqualTo(AddBlockResult.Added));
     }
 
-    private static Block Next(BlockHeader parent, ulong timestamp) => Build.A.Block.WithParent(parent)
-        .WithTimestamp(timestamp).WithStateRoot(Keccak.EmptyTreeHash).WithWithdrawals([]).TestObject;
-
-    public enum DescendantCorruption
+    private Block AddMain(Block block, bool processed = true)
     {
-        State,
-        Finality,
-        Ancestry,
+        Store(block);
+        Assert.That(_blocks.TryUpdateMainChain(block.Header, processed, processed, block), Is.True);
+        return block;
     }
+
+    private static Block Next(BlockHeader parent, ulong timestamp, Hash256? stateRoot = null) => Build.A.Block.WithParent(parent)
+        .WithTimestamp(timestamp).WithStateRoot(stateRoot ?? Keccak.EmptyTreeHash).WithWithdrawals([]).TestObject;
 
     private static EezL1Log Settlement(Hash256 commitment, ulong index) => new()
     {

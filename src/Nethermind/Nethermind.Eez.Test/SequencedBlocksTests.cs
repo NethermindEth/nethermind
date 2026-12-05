@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Producers;
@@ -33,17 +34,13 @@ public class SequencedBlocksTests
         FollowerHeads heads = new(engine, Substitute.For<IBlockTree>(), parent);
         SequencedBlocks blocks = new(new LiveBlockProducer(Substitute.For<IBlockProducerEnvFactory>(), Substitute.For<IDerivedHeaderRules>(), TestItem.AddressF, 1),
             derived, engine, witnesses, LimboLogs.Instance);
-
         BlockHeader head = await blocks.Sync(parent, sync, heads);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(head, Is.SameAs(block.Header));
-            Assert.That(heads.Head, Is.SameAs(block.Header), "the Sync block is the new head");
-            _ = session.Received(1).ExecuteAsync(parent, sync);
-            session.Received(1).Dispose();
-            _ = engine.Received(1).Insert(block);
-            witnesses.Received(1).Capture(parent, block);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(head, Is.SameAs(block.Header));
+        Assert.That(heads.Head, Is.SameAs(block.Header), "the Sync block is the new head");
+        _ = session.Received(1).ExecuteAsync(parent, sync);
+        session.Received(1).Dispose();
+        _ = engine.Received(1).Insert(block);
+        witnesses.Received(1).Capture(parent, block);
     }
 }

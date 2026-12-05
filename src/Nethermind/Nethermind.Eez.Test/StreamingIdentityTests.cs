@@ -47,7 +47,6 @@ public class StreamingIdentityTests
         Metadata headers = [];
         if (headerLength > 0)
             headers.Add(StreamingIdentity.ValidationIdentityHeader, match ? expected : new byte[headerLength]);
-
         Action validate = () => StreamingIdentity.RequireMatchingValidationIdentity(headers, ByteString.CopyFrom(expected));
         if (expectedStatus is StatusCode.OK)
             Assert.That(validate, Throws.Nothing);

@@ -47,10 +47,8 @@ public class L1BatchScannerTests
     {
         ValueHash256[] claimed = ClaimedChain(_recordedBatch);
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
-
+        SettleClaimed(claimed);
         ScannedBatch[] scanned = await ScanOnly(BlockNumber);
-
         Assert.That(scanned, Has.Length.EqualTo(1), "one batch in the block");
         Assert.That(scanned[0].Settlement, Is.EqualTo(new L1Settlement(0, claimed.Length, claimed[^1], scanned[0].Batch.ClaimedCurrentState!.Value)),
             "every claimed step ran, ending at the recorded window's last block");
@@ -66,8 +64,7 @@ public class L1BatchScannerTests
         if (dirty) posted[4 + 32 + 10 * 32] = 0x01;
         Transaction(TransactionIndex, TransactionHash, posted);
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
-
+        SettleClaimed(claimed);
         if (dirty)
         {
             Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(),
@@ -76,7 +73,6 @@ public class L1BatchScannerTests
         }
 
         ScannedBatch[] scanned = await ScanOnly(BlockNumber);
-
         Assert.That(scanned, Has.Length.EqualTo(1), "the upstream Rollup0 scan ignores bytes after the encoding");
     }
 
@@ -87,14 +83,9 @@ public class L1BatchScannerTests
     {
         byte[] data = new byte[length];
         data[31] = 0x42;
-
         ValueHash256? root = L1BatchScanner.SettledRootOf(new EezL1Log { Data = data });
-
         Assert.That(root.HasValue, Is.EqualTo(read), "L2ExecutionPerformed carries the new root and then the rollup's ether balance");
-        if (read)
-        {
-            Assert.That(root!.Value.Bytes[31], Is.EqualTo(0x42), "the root is the first word");
-        }
+        if (read) Assert.That(root!.Value.Bytes[31], Is.EqualTo(0x42), "the root is the first word");
     }
 
     [Test]
@@ -105,9 +96,7 @@ public class L1BatchScannerTests
                 ? [Settled(TransactionIndex, TransactionHash, 0, Keccak.Compute("root"), call.ArgAt<ulong>(3))]
                 : null);
         Logs(L1BatchScanner.BatchPostedTopic);
-
         L1SettlingBlock[] blocks = await Scanner().FindSettlingBlocks(10, 13, CancellationToken.None);
-
         Assert.That(blocks.Select(static b => b.Number), Is.EqualTo(new ulong[] { 10, 11, 12, 13 }), "every block of the refused range is read, in order");
     }
 
@@ -116,7 +105,6 @@ public class L1BatchScannerTests
     {
         _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, Arg.Any<Hash256?>(), BlockNumber, BlockNumber, Arg.Any<CancellationToken>())
             .Returns((EezL1Log[]?)null);
-
         await Assert.ThrowsAsync<L1SourceIncompleteException>(() => Scanner().FindSettlingBlocks(BlockNumber, BlockNumber, CancellationToken.None),
             "a block that cannot be served is retried later");
     }
@@ -126,23 +114,18 @@ public class L1BatchScannerTests
     {
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash));
         Logs(L1BatchScanner.L2ExecutionPerformedTopic);
-
         L1SettlingBlock[] blocks = await Scanner().FindSettlingBlocks(BlockNumber, BlockNumber, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(blocks, Is.Empty, "a block without our roots settled nothing for us");
-            Assert.That(_l1.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IEezL1Api.GetLogs)), Is.EqualTo(1),
-                "the batches of other rollups are not even listed");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(blocks, Is.Empty, "a block without our roots settled nothing for us");
+        Assert.That(_l1.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IEezL1Api.GetLogs)), Is.EqualTo(1),
+            "the batches of other rollups are not even listed");
     }
 
     [Test]
     public async Task FindSettlingBlocks_LogsFromTwoForksOfABlock_Throws()
     {
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash) with { BlockHash = Keccak.Compute("the other fork") });
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex, TransactionHash, 0, Keccak.Compute("root")));
-
+        SettleOne(TransactionIndex, TransactionHash);
         await Assert.ThrowsAsync<L1SourceIncompleteException>(() => Scanner().FindSettlingBlocks(BlockNumber, BlockNumber, CancellationToken.None),
             "the two reads straddled an L1 reorganization");
     }
@@ -151,8 +134,7 @@ public class L1BatchScannerTests
     public async Task Scan_TransactionDiffersFromItsLog_Throws()
     {
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, Keccak.Compute("replaced by a reorg")));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex, TransactionHash, 0, Keccak.Compute("root")));
-
+        SettleOne(TransactionIndex, TransactionHash);
         await Assert.ThrowsAsync<L1SourceIncompleteException>(() => ScanOnly(BlockNumber), "L1 reorganized between the log and the transaction read");
     }
 
@@ -161,10 +143,9 @@ public class L1BatchScannerTests
     public async Task Scan_PostThatDoesNotDecode_FailsOnlyForOurDirectCall(ulong listed, bool toRegistry, bool halts)
     {
         Hash256 post = Keccak.Compute("router call");
-        Transaction(TransactionIndex + 1, post, [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad], toRegistry ? Registry : new Address("0x00000000000000000000000000000000000000aa"));
+        Transaction(TransactionIndex + 1, post, [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad], toRegistry ? Registry : SyncSettlementFixture.L1Sender);
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex + 1, post, listed));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex + 1, post, 0, Keccak.Compute("root")));
-
+        SettleOne(TransactionIndex + 1, post);
         if (halts)
         {
             Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(),
@@ -173,7 +154,6 @@ public class L1BatchScannerTests
         }
 
         ScannedBatch[] scanned = await ScanOnly(BlockNumber);
-
         Assert.That(scanned, Is.Empty, "a post of another rollup, or one not sent straight to the registry, is no batch to derive");
     }
 
@@ -182,37 +162,25 @@ public class L1BatchScannerTests
     {
         ValueHash256[] claimed = ClaimedChain(_recordedBatch);
         Hash256 other = Keccak.Compute("another post");
-        Transaction(TransactionIndex + 1, other, _recordedBatch, toRegistry ? Registry : new Address("0x00000000000000000000000000000000000000aa"));
+        Transaction(TransactionIndex + 1, other, _recordedBatch, toRegistry ? Registry : SyncSettlementFixture.L1Sender);
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash), BatchPosted(TransactionIndex + 1, other, listed));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
-
+        SettleClaimed(claimed);
         ScannedBatch[] scanned = await ScanOnly(BlockNumber);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { TransactionHash }),
-                "a decodable batch in a post of another rollup, or behind another contract, is not read as our batch");
-            await _l1.Received(fetched ? 1 : 0).GetTransactionByBlockHashAndIndex(BlockHash, TransactionIndex + 1, Arg.Any<CancellationToken>());
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { TransactionHash }),
+            "a decodable batch in a post of another rollup, or behind another contract, is not read as our batch");
+        await _l1.Received(fetched ? 1 : 0).GetTransactionByBlockHashAndIndex(BlockHash, TransactionIndex + 1, Arg.Any<CancellationToken>());
     }
 
-    [Test]
-    public void Scan_OurPostListingOtherRollupsThanItsLog_Halts()
+    [TestCase(false, TestName = "Scan_OurPostListingOtherRollupsThanItsLog_Halts")]
+    [TestCase(true, TestName = "Scan_BatchPostedLogThatDoesNotDecode_Halts")]
+    public void Scan_BatchPostedLogThatDoesNotMatchThePost_Halts(bool undecodable)
     {
-        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash, RollupId, 2));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex, TransactionHash, 0, Keccak.Compute("root")));
-
+        EezL1Log posted = BatchPosted(TransactionIndex, TransactionHash, RollupId, 2);
+        Logs(L1BatchScanner.BatchPostedTopic, undecodable ? posted with { Data = [] } : posted);
+        SettleOne(TransactionIndex, TransactionHash);
         Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(),
-            "the registry emits the batch's own rollup list");
-    }
-
-    [Test]
-    public void Scan_BatchPostedLogThatDoesNotDecode_Halts()
-    {
-        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash) with { Data = [] });
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex, TransactionHash, 0, Keccak.Compute("root")));
-
-        Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(), "an undecodable registry log is terminal upstream");
+            "the registry emits the batch's own rollup list, and an undecodable registry log is terminal upstream");
     }
 
     /// <summary>
@@ -232,12 +200,9 @@ public class L1BatchScannerTests
             [.. claimed[..^1].Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)), Settled(TransactionIndex + 1, wrapper, 0, claimed[^1])]);
 
         ScannedBatch[] scanned = await ScanOnly(BlockNumber);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { TransactionHash }), "only our batch is derived");
-            Assert.That(scanned[0].Settlement.FinalState, Is.EqualTo(claimed[^1]), "the step the wrapper ran still settles our batch");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { TransactionHash }), "only our batch is derived");
+        Assert.That(scanned[0].Settlement.FinalState, Is.EqualTo(claimed[^1]), "the step the wrapper ran still settles our batch");
     }
 
     [Test]
@@ -248,9 +213,7 @@ public class L1BatchScannerTests
               "data":"0x0a0b","blockNumber":"0x4c","blockHash":"0x5687285fd77b207c03e1239a6c7dd182423df7a4a9fc608158cba29ea9a7068d",
               "transactionHash":"0x5a9fa55a5305398ab86ac57741a4a070f50925d7f967b6cd905c7ce9987aa600","transactionIndex":"0x2","logIndex":"0x3","removed":false}]
             """;
-
         EezL1Log log = new EthereumJsonSerializer().Deserialize<EezL1Log[]>(json)!.Single();
-
         Assert.That((log.Address, log.BlockNumber, log.TransactionIndex, log.LogIndex, Convert.ToHexString(log.Data)),
             Is.EqualTo((Registry, 76UL, 2UL, 3UL, "0A0B")), "the node's hex quantities and data decode into the log");
     }
@@ -279,34 +242,25 @@ public class L1BatchScannerTests
         byte[] data = new byte[(3 + rollups.Length) * 32];
         data[63] = 0x40;
         BinaryPrimitives.WriteUInt64BigEndian(data.AsSpan(88), (ulong)rollups.Length);
-        for (int i = 0; i < rollups.Length; i++)
-        {
-            BinaryPrimitives.WriteUInt64BigEndian(data.AsSpan(120 + i * 32), rollups[i]);
-        }
-
+        for (int i = 0; i < rollups.Length; i++) BinaryPrimitives.WriteUInt64BigEndian(data.AsSpan(120 + i * 32), rollups[i]);
         return data;
     }
 
     private static EezL1Log BatchPosted(ulong index, Hash256 transaction, params ulong[] rollups) => new()
     {
-        Address = Registry,
-        Topics = [L1BatchScanner.BatchPostedTopic, Keccak.Zero],
-        Data = BatchPostedData(rollups is [] ? [RollupId] : rollups),
-        BlockNumber = BlockNumber,
-        BlockHash = BlockHash,
-        TransactionHash = transaction,
-        TransactionIndex = index,
+        Address = Registry, Topics = [L1BatchScanner.BatchPostedTopic, Keccak.Zero], Data = BatchPostedData(rollups is [] ? [RollupId] : rollups),
+        BlockNumber = BlockNumber, BlockHash = BlockHash, TransactionHash = transaction, TransactionIndex = index,
     };
 
     private static EezL1Log Settled(ulong index, Hash256 transaction, ulong logIndex, in ValueHash256 root, ulong block = BlockNumber) => new()
     {
-        Address = Registry,
-        Topics = [L1BatchScanner.L2ExecutionPerformedTopic],
-        Data = [.. root.ToByteArray(), .. new byte[32]],
-        BlockNumber = block,
-        BlockHash = BlockHash,
-        TransactionHash = transaction,
-        TransactionIndex = index,
-        LogIndex = logIndex,
+        Address = Registry, Topics = [L1BatchScanner.L2ExecutionPerformedTopic], Data = [.. root.ToByteArray(), .. new byte[32]],
+        BlockNumber = block, BlockHash = BlockHash, TransactionHash = transaction, TransactionIndex = index, LogIndex = logIndex,
     };
+
+    private void SettleClaimed(ValueHash256[] claimed) =>
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
+
+    private void SettleOne(ulong index, Hash256 transaction) =>
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(index, transaction, 0, Keccak.Compute("root")));
 }

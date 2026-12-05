@@ -80,11 +80,7 @@ public class EezModuleTests
     {
         EezConfig config = new()
         {
-            FollowerEnabled = true,
-            L1RpcUrl = "http://127.0.0.1:8545",
-            L1ChainId = 3151908,
-            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
-            RollupId = 1,
+            FollowerEnabled = true, L1RpcUrl = "http://127.0.0.1:8545", L1ChainId = 3151908, RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3", RollupId = 1,
         };
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
@@ -92,46 +88,28 @@ public class EezModuleTests
             .AddSingleton(Substitute.For<IEngineRpcModule>())
             .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
             .Build();
-
         Assert.That(container.Resolve<EezFollower>(), Is.Not.Null, "the follower and everything it drives resolve");
         using IDerivedBlockSession session = container.Resolve<IDerivedBlockExecutor>().BeginSession();
         Assert.That(session, Is.Not.Null, "a derived block session opens its own processing scope with the strict executor");
     }
 
     [Test]
-    public async Task Resolve_PeerSync_IsOptIn([Values] bool enabled)
-    {
-        EezConfig config = OverlayConfig(enabled);
-        await using IContainer container = OverlayContainer(config);
-        IUnsafeHeadSource source = container.Resolve<IUnsafeHeadSource>();
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(container.IsRegistered<EezPeerNetwork>(), Is.EqualTo(enabled));
-            Assert.That(source.GetType(), Is.EqualTo(enabled ? typeof(SequencerPeerHeadSource) : typeof(NullUnsafeHeadSource)));
-            Assert.That(container.Resolve<EezDriver>(), Is.Not.Null);
-        }
-    }
-
-    [Test]
-    public async Task Peer_driver_advances_between_L1_polls_only_when_enabled([Values] bool enabled)
+    public async Task Resolve_PeerSync_IsOptInAndAdvancesTheDriverBetweenL1Polls([Values] bool enabled)
     {
         IEezL2Engine engine = Substitute.For<IEezL2Engine>();
         await using IContainer container = OverlayContainer(OverlayConfig(enabled), engine);
+        IUnsafeHeadSource source = container.Resolve<IUnsafeHeadSource>();
         DateTimeOffset next = container.Resolve<ITimestamper>().UtcNowOffset.AddSeconds(1);
-
         (DateTimeOffset poll, DateTimeOffset wake) = await container.Resolve<EezDriver>().Step(next, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(poll, Is.EqualTo(next));
-            Assert.That(wake, Is.EqualTo(next));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(container.IsRegistered<EezPeerNetwork>(), Is.EqualTo(enabled));
+        Assert.That(source.GetType(), Is.EqualTo(enabled ? typeof(SequencerPeerHeadSource) : typeof(NullUnsafeHeadSource)));
+        Assert.That((poll, wake), Is.EqualTo((next, next)));
         engine.Received(enabled ? 1 : 0).EnsureSoleDriver();
     }
 
     [Test]
-    public async Task Peer_ENR_has_a_signed_overlay_port_and_keeps_the_eth_fork(
-        [Values("match", "hash", "next")] string peerFork)
+    public async Task Peer_ENR_has_a_signed_overlay_port_and_keeps_the_eth_fork([Values("match", "hash", "next")] string peerFork)
     {
         EezConfig config = OverlayConfig(true);
         await using IContainer container = OverlayContainer(config);
@@ -140,8 +118,7 @@ public class EezModuleTests
         tree.SuggestBlock(genesis);
         tree.TryUpdateMainChain(genesis.Header, true, true);
         NodeRecord record = await container.Resolve<INodeRecordProvider>().GetCurrentAsync();
-        byte[] port = record.GetObj<byte[]>("eez")!;
-        RlpReader reader = new(port);
+        RlpReader reader = new(record.GetObj<byte[]>("eez")!);
         int decoded = reader.DecodeInt();
         reader.CheckEnd();
         NodeRecordSigner verifier = new(container.Resolve<IEthereumEcdsa>());
@@ -160,34 +137,32 @@ public class EezModuleTests
         byte[] peerHash = [.. fork.HashBytes];
         if (peerFork == "hash") peerHash[0] ^= 1;
         peerRecord.SetEntry(new EthEntry(peerHash, peerFork == "next" ? fork.Next + 1 : fork.Next));
-        NodeRecordSigner peerSigner = new(container.Resolve<IEthereumEcdsa>(), TestItem.PrivateKeyA);
-        peerSigner.Sign(peerRecord);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(verifier.Verify(peerRecord), Is.True);
-            Assert.That(network.TryAddress(peerRecord, out _), Is.EqualTo(peerFork == "match"));
-        }
+        new NodeRecordSigner(container.Resolve<IEthereumEcdsa>(), TestItem.PrivateKeyA).Sign(peerRecord);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(verifier.Verify(peerRecord), Is.True);
+        Assert.That(network.TryAddress(peerRecord, out _), Is.EqualTo(peerFork == "match"));
     }
 
     private static EezConfig OverlayConfig(bool enabled) => new()
     {
-        FollowerEnabled = true,
-        PeerSyncEnabled = enabled,
-        L1RpcUrl = "http://127.0.0.1:8545",
-        RegistryAddress = TestItem.AddressA.ToString(),
-        SequencerP2PSigner = TestItem.AddressB.ToString(),
-        RollupId = 1
+        FollowerEnabled = true, PeerSyncEnabled = enabled, L1RpcUrl = "http://127.0.0.1:8545", RegistryAddress = TestItem.AddressA.ToString(),
+        SequencerP2PSigner = TestItem.AddressB.ToString(), RollupId = 1
     };
 
-    private static IContainer OverlayContainer(EezConfig config, IEezL2Engine? engine = null)
+    private static IIPResolver Resolver()
     {
         IIPResolver resolver = Substitute.For<IIPResolver>();
         resolver.Resolve(Arg.Any<CancellationToken>()).Returns(new ValueTask<IIPResolver.NethermindIp>(
             new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.Loopback)));
+        return resolver;
+    }
+
+    private static IContainer OverlayContainer(EezConfig config, IEezL2Engine? engine = null)
+    {
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
             .AddSingleton<IEezConfig>(config)
-            .AddSingleton(resolver)
+            .AddSingleton(Resolver())
             .AddSingleton(Substitute.For<IEngineRpcModule>())
             .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0));
         if (engine is not null) builder.AddSingleton(engine);
@@ -198,24 +173,20 @@ public class EezModuleTests
     public void Resolve_SequencerEnabled_BuildsEverythingThatProducesProvesAndPosts()
     {
         using IContainer container = SequencerContainer(Result.Success);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(container.Resolve<EezDriver>().Sequences, Is.True, "the driver runs the sequencer after the follower");
-            Assert.That(container.Resolve<IEezSequencer>(), Is.InstanceOf<Rollup0Sequencer>(), "the Rollup0 spec sequences a Rollup0 chain");
-            Assert.That(container.Resolve<ISyncSlotComposer>(), Is.Not.Null, "the composer, the quorum, the registration reader and the poster resolve");
-            Assert.That(container.Resolve<LiveBlockProducer>(), Is.Not.Null, "the Live block producer opens its producer environment");
-            Assert.That(container.Resolve<AttestationQuorum>().ProofSystems, Has.Length.EqualTo(1), "one attester per configured prover");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(container.Resolve<EezDriver>().Sequences, Is.True, "the driver runs the sequencer after the follower");
+        Assert.That(container.Resolve<EezDriver>().Publishes, Is.False, "a sequencer off the overlay publishes no heads");
+        Assert.That(container.Resolve<IEezSequencer>(), Is.InstanceOf<Rollup0Sequencer>(), "the Rollup0 spec sequences a Rollup0 chain");
+        Assert.That(container.Resolve<ISyncSlotComposer>(), Is.Not.Null, "the composer, the quorum, the registration reader and the poster resolve");
+        Assert.That(container.Resolve<LiveBlockProducer>(), Is.Not.Null, "the Live block producer opens its producer environment");
+        Assert.That(container.Resolve<AttestationQuorum>().ProofSystems, Has.Length.EqualTo(1), "one attester per configured prover");
     }
 
     [Test]
     public void Resolve_PosterKeyTheKeystoreDoesNotOpen_RefusesToStart()
     {
         using IContainer container = SequencerContainer(Result.Fail("wrong password"));
-
         Exception e = Assert.Catch(() => container.Resolve<IPostBatchPoster>())!;
-
         Assert.That(e.GetBaseException(), Is.TypeOf<InvalidConfigurationException>(), "a sequencer that cannot sign its batches must not start");
     }
 
@@ -224,22 +195,11 @@ public class EezModuleTests
     {
         string keyFile = TempFile(TestItem.PrivateKeyB.ToString());
         using IContainer container = SequencerContainer(Result.Success, keyFile);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(container.Resolve<SequencerHeadPublisher>(), Is.Not.Null, "the head key belongs to the configured signer");
-            Assert.That(container.Resolve<IUnsafeHeadSource>(), Is.SameAs(NullUnsafeHeadSource.Instance), "the sequencer makes its own unsafe heads");
-            Assert.That(container.Resolve<EezDriver>().Sequences, Is.True);
-            Assert.That(container.Resolve<EezDriver>().Publishes, Is.True, "the driver enables the head publisher once the follower is caught up");
-        }
-    }
-
-    [Test]
-    public void Resolve_SequencerOffTheOverlay_PublishesNoHeads()
-    {
-        using IContainer container = SequencerContainer(Result.Success);
-
-        Assert.That(container.Resolve<EezDriver>().Publishes, Is.False);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(container.Resolve<SequencerHeadPublisher>(), Is.Not.Null, "the head key belongs to the configured signer");
+        Assert.That(container.Resolve<IUnsafeHeadSource>(), Is.SameAs(NullUnsafeHeadSource.Instance), "the sequencer makes its own unsafe heads");
+        Assert.That(container.Resolve<EezDriver>().Sequences, Is.True);
+        Assert.That(container.Resolve<EezDriver>().Publishes, Is.True, "the driver enables the head publisher once the follower is caught up");
     }
 
     /// <summary>The Rollup0 attesters, as the module builds them, against the attester endpoint executing captured window 84.</summary>
@@ -253,17 +213,12 @@ public class EezModuleTests
             prover: $"{server.Address}={AttesterServer.AttesterKey.Address}={oracle.GetProperty("proof_system").GetString()}");
         IAttester attester = container.Resolve<AttestationQuorum>().Attesters.Single();
         ProveRequest request = new(1, 79, 84, EezCalldata.DecodePostAndVerifyBatch(server.Window.Calldata.Span), server.Anchor, server.Window.Blocks);
-
         byte[] proof = await attester.Prove(request, token);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(((StreamingAttester)attester).Service, Is.EqualTo(ProveService.V1), "Rollup0 attesters speak prove.v1, as upstream");
-            Assert.That(proof.ToHexString(true), Is.EqualTo(oracle.GetProperty("expected_test_signature").GetString()), "the attester signs the window it executed");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(((StreamingAttester)attester).Service, Is.EqualTo(ProveService.V1), "Rollup0 attesters speak prove.v1, as upstream");
+        Assert.That(proof.ToHexString(true), Is.EqualTo(oracle.GetProperty("expected_test_signature").GetString()), "the attester signs the window it executed");
     }
 
-    /// <summary>A file only its owner reads, deleted after the test.</summary>
     private string TempFile(string content)
     {
         string path = Path.GetTempFileName();
@@ -275,26 +230,14 @@ public class EezModuleTests
 
     private IContainer SequencerContainer(Result opened, string? headKeyFile = null, string? prover = null)
     {
-        string passwordFile = TempFile("poster");
         EezConfig config = new()
         {
-            FollowerEnabled = true,
-            SequencerEnabled = true,
-            L1RpcUrl = "http://127.0.0.1:8545",
-            L1ChainId = 3151908,
-            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
-            RegistryDeployBlock = 1,
-            RollupId = 2,
+            FollowerEnabled = true, SequencerEnabled = true, L1RpcUrl = "http://127.0.0.1:8545", L1ChainId = 3151908,
+            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3", RegistryDeployBlock = 1, RollupId = 2,
             Provers = [prover ?? "http://127.0.0.1:50061=0x70997970c51812dc3a010c7d01b50e0d17dc79c8=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"],
-            PosterAddress = TestItem.PrivateKeyA.Address.ToString(),
-            PosterPasswordFile = passwordFile,
-            PeerSyncEnabled = headKeyFile is not null,
-            SequencerHeadKeyFile = headKeyFile,
-            SequencerP2PSigner = TestItem.PrivateKeyB.Address.ToString(),
+            PosterAddress = TestItem.PrivateKeyA.Address.ToString(), PosterPasswordFile = TempFile("poster"), PeerSyncEnabled = headKeyFile is not null,
+            SequencerHeadKeyFile = headKeyFile, SequencerP2PSigner = TestItem.PrivateKeyB.Address.ToString(),
         };
-        IIPResolver resolver = Substitute.For<IIPResolver>();
-        resolver.Resolve(Arg.Any<CancellationToken>()).Returns(new ValueTask<IIPResolver.NethermindIp>(
-            new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.Loopback)));
         IKeyStore keyStore = Substitute.For<IKeyStore>();
         keyStore.GetProtectedKey(TestItem.PrivateKeyA.Address, Arg.Any<SecureString>())
             .Returns((opened ? new ProtectedPrivateKey(TestItem.PrivateKeyA, Path.GetTempPath()) : null, opened));
@@ -303,40 +246,23 @@ public class EezModuleTests
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
             .AddSingleton(keyStore)
-            .AddSingleton(resolver)
+            .AddSingleton(Resolver())
             .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()))
             .Build();
     }
 
     [Test]
-    public void Resolve_TransactionProcessors_AreEezProcessorsOnEveryConstructionPath()
+    public void Resolve_ExecutionServices_AreTheEezImplementations()
     {
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_scope.Resolve<ITransactionProcessor>(), Is.InstanceOf<EezTransactionProcessor>(),
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_scope.Resolve<ITransactionProcessor>(), Is.InstanceOf<EezTransactionProcessor>(),
             "block processing, RPC and prewarming resolve the scoped processor");
-            Assert.That(_scope.Resolve<ITransactionProcessorFactory>(), Is.InstanceOf<EezTransactionProcessorFactory>(),
-                "block-level access list execution builds its processors through the factory");
-        }
-    }
-
-    [Test]
-    public void Resolve_SpecProvider_ServesEezReleaseSpecs()
-    {
-        ISpecProvider specProvider = _scope.Resolve<ISpecProvider>();
-
-        Assert.That(specProvider, Is.InstanceOf<EezSpecProvider>(), "every spec consumer sees the EEZ deposit contract default");
-    }
-
-    [Test]
-    public void Resolve_Validators_AreTheEezRules()
-    {
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_scope.Resolve<IBlockValidator>(), Is.InstanceOf<EezBlockValidator>(), "block import rejects blobs and withdrawals");
-            Assert.That(_scope.ResolveKeyed<ITxValidator>(ITxValidator.SpecChangeTxValidatorKey), Is.InstanceOf<EezSpecChangeTxValidator>(),
-                "pool admission rejects system and blob transactions");
-        }
+        Assert.That(_scope.Resolve<ITransactionProcessorFactory>(), Is.InstanceOf<EezTransactionProcessorFactory>(),
+            "block-level access list execution builds its processors through the factory");
+        Assert.That(_scope.Resolve<ISpecProvider>(), Is.InstanceOf<EezSpecProvider>(), "every spec consumer sees the EEZ deposit contract default");
+        Assert.That(_scope.Resolve<IBlockValidator>(), Is.InstanceOf<EezBlockValidator>(), "block import rejects blobs and withdrawals");
+        Assert.That(_scope.ResolveKeyed<ITxValidator>(ITxValidator.SpecChangeTxValidatorKey), Is.InstanceOf<EezSpecChangeTxValidator>(),
+            "pool admission rejects system and blob transactions");
     }
 
     [Test]
@@ -345,14 +271,10 @@ public class EezModuleTests
         IExecutionRequestsProcessor processor = _scope.Resolve<IExecutionRequestsProcessor>();
         using IDisposable stateScope = _codelessState.BeginScope(IWorldState.PreGenesis);
         Block block = Build.A.Block.WithNumber(1).TestObject;
-
         processor.ProcessExecutionRequests(block, _codelessState, [], Osaka.Instance);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(processor, Is.SameAs(EezEmptyExecutionRequestsProcessor.Instance));
-            Assert.That(block.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash),
-                "codeless predeploys contribute no requests");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(processor, Is.SameAs(EezEmptyExecutionRequestsProcessor.Instance));
+        Assert.That(block.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash),
+            "codeless predeploys contribute no requests");
     }
 }

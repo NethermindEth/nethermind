@@ -46,12 +46,9 @@ public partial class EezL2SystemCallsTests
             state.Get(new StorageCell(EezConstants.L1HistoryAddress, NativeHistoryBlockExecutor.HashSlot(origin)), out UInt256 storedHash);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(storedNumber, Is.EqualTo(records is null ? UInt256.Zero : (UInt256)origin));
-                Assert.That(storedHash, Is.EqualTo(records is null ? UInt256.Zero : chain.At(origin).Hash.ToUInt256()));
-                Assert.That(ReadStorage(state, TestItem.AddressB), Is.EqualTo(chain.At(origin).PrevRandao.ToUInt256()));
-                Assert.That(receipts.Length, Is.EqualTo(records is null ? 1 : 2));
-                Assert.That(receipts[^1].StatusCode, Is.EqualTo(StatusCode.Success));
-                Assert.That(state.GetNonce(Address.SystemUser), Is.Zero);
+                Assert.That((storedNumber, storedHash, ReadStorage(state, TestItem.AddressB), receipts.Length, receipts[^1].StatusCode, state.GetNonce(Address.SystemUser)),
+                    Is.EqualTo((records is null ? UInt256.Zero : (UInt256)origin, records is null ? UInt256.Zero : chain.At(origin).Hash.ToUInt256(),
+                        chain.At(origin).PrevRandao.ToUInt256(), records is null ? 1 : 2, StatusCode.Success, 0UL)));
                 if (selection == "sparse")
                 {
                     state.Get(new StorageCell(EezConstants.L1HistoryAddress, NativeHistoryBlockExecutor.HashSlot(100)), out UInt256 omittedHash);
@@ -77,19 +74,14 @@ public partial class EezL2SystemCallsTests
             {
                 Assert.That(ReadStorage(state, TestItem.AddressB).ToValueHash(), Is.EqualTo(chain.At(origin).PrevRandao),
                     "the application must execute PREVRANDAO with the selected L1 mixHash");
-                Assert.That(receipts.Length, Is.EqualTo(import ? 2 : 1));
-                Assert.That(receipts[^1].StatusCode, Is.EqualTo(StatusCode.Success));
-                Assert.That(state.GetNonce(Address.SystemUser), Is.Zero);
-                Assert.That(state.GetBalance(TestItem.PrivateKeyA.Address), Is.EqualTo(1.Ether - receipts[^1].GasUsed * 2.GWei));
-                Assert.That(header.GasUsed, Is.EqualTo(receipts[^1].GasUsedTotal));
-                Assert.That(header.MixHash!.ValueHash256, Is.EqualTo(chain.At(origin).PrevRandao));
+                Assert.That((receipts.Length, receipts[^1].StatusCode, state.GetNonce(Address.SystemUser), state.GetBalance(TestItem.PrivateKeyA.Address),
+                        header.GasUsed, header.MixHash!.ValueHash256),
+                    Is.EqualTo((import ? 2 : 1, StatusCode.Success, 0UL, 1.Ether - receipts[^1].GasUsed * 2.GWei, receipts[^1].GasUsedTotal, chain.At(origin).PrevRandao)));
                 if (import)
                 {
-                    Assert.That(receipts[0].TxType, Is.EqualTo((TxType)NativeHistoryEnvelope.Type));
-                    Assert.That(receipts[0].StatusCode, Is.EqualTo(StatusCode.Success));
-                    Assert.That(receipts[0].Logs, Is.Empty);
+                    Assert.That((receipts[0].TxType, receipts[0].StatusCode, receipts[0].Logs!.Length, receipts[^1].GasUsedTotal),
+                        Is.EqualTo(((TxType)NativeHistoryEnvelope.Type, StatusCode.Success, 0, receipts[0].GasUsed + receipts[1].GasUsed)));
                     Assert.That(receipts[0].GasUsed, Is.GreaterThan(21_000UL).And.LessThan(EezConstants.L1HistoryTxGasCap));
-                    Assert.That(receipts[^1].GasUsedTotal, Is.EqualTo(receipts[0].GasUsed + receipts[1].GasUsed));
                 }
             }
         });
@@ -122,12 +114,8 @@ public partial class EezL2SystemCallsTests
             state.Commit(Osaka.Instance);
             TxReceipt[] receipts = ExecuteHistory(ProxyHistoryExecutor(scope, state, chain, rules),
                 ProxyHistoryBlock(header, chain, [new(100, chain.At(100).Hash)]));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(receipts[0].StatusCode, Is.EqualTo(StatusCode.Success));
-                Assert.That(ReadStorage(state, TestItem.AddressB), Is.EqualTo(chain.At(100).PrevRandao.ToUInt256()));
-                Assert.That(state.GetNonce(EezConstants.L1HistoryAddress), Is.EqualTo(nonce));
-            }
+            Assert.That((receipts[0].StatusCode, ReadStorage(state, TestItem.AddressB), state.GetNonce(EezConstants.L1HistoryAddress)),
+                Is.EqualTo((StatusCode.Success, chain.At(100).PrevRandao.ToUInt256(), nonce)));
         });
 
     [Test]
@@ -154,18 +142,14 @@ public partial class EezL2SystemCallsTests
             Block block = ProxyHistoryBlock(header, chain, [new(100, chain.At(100).Hash)]);
             header.MixHash = TestItem.KeccakD;
             NativeHistoryBlockExecutor executor = new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state,
-                scope.Resolve<ISpecProvider>(), rules, HistorySchedule, chain)
-            { DeriveOrigin = derived };
-            using BlockReceiptsTracer tracer = new();
-            tracer.StartNewBlockTrace(block);
+                scope.Resolve<ISpecProvider>(), rules, HistorySchedule, chain) { DeriveOrigin = derived };
+            ProcessingOptions options = producing ? ProcessingOptions.ProducingBlock : ProcessingOptions.None;
             if (derived && producing)
             {
-                executor.ProcessTransactions(block, ProcessingOptions.ProducingBlock, tracer);
+                ExecuteHistory(executor, block, options);
                 Assert.That(header.MixHash, Is.EqualTo(new Hash256(chain.At(100).PrevRandao)));
             }
-            else
-                Assert.That(() => executor.ProcessTransactions(block, producing ? ProcessingOptions.ProducingBlock : ProcessingOptions.None, tracer),
-                    Throws.TypeOf<InvalidBlockException>());
+            else Assert.That(() => ExecuteHistory(executor, block, options), Throws.TypeOf<InvalidBlockException>());
         });
 
     [Test]
@@ -216,35 +200,26 @@ public partial class EezL2SystemCallsTests
             Block block = ProxyHistoryBlock(header, chain, null);
             if (field == "genesis") header.Number = 0;
             if (field == "used-gas") header.GasUsed = 1;
-            NativeHistoryBlockExecutor executor = new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state,
-                scope.Resolve<ISpecProvider>(), field == "legacy" ? EezChainRules.Rollup0 : rules, HistorySchedule, chain);
+            NativeHistoryBlockExecutor executor = ProxyHistoryExecutor(scope, state, chain, field == "legacy" ? EezChainRules.Rollup0 : rules);
             Assert.That(() => ExecuteHistory(executor, block), Throws.TypeOf<InvalidBlockException>()
                 .With.Message.EqualTo("Native history requires a fresh native-profile block."));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(ReadStorage(state, TestItem.AddressB), Is.EqualTo(UInt256.Zero));
-                Assert.That(state.GetNonce(TestItem.PrivateKeyA.Address), Is.Zero);
-                Assert.That(header.GasUsed, Is.EqualTo(field == "used-gas" ? 1UL : 0UL));
-            }
+            Assert.That((ReadStorage(state, TestItem.AddressB), state.GetNonce(TestItem.PrivateKeyA.Address), header.GasUsed),
+                Is.EqualTo((UInt256.Zero, 0UL, field == "used-gas" ? 1UL : 0UL)));
         });
 
     private static void AssertHistoryRejected(NativeHistoryBlockExecutor executor, Block block, IWorldState state)
     {
         Exception? error = Assert.Catch(() => ExecuteHistory(executor, block));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(error, Is.TypeOf<InvalidBlockException>().Or.TypeOf<EezSettlementException>());
-            Assert.That(ReadStorage(state, TestItem.AddressB), Is.EqualTo(UInt256.Zero));
-            Assert.That(state.GetNonce(TestItem.PrivateKeyA.Address), Is.Zero);
-            Assert.That(block.GasUsed, Is.Zero);
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(error, Is.TypeOf<InvalidBlockException>().Or.TypeOf<EezSettlementException>());
+        Assert.That((ReadStorage(state, TestItem.AddressB), state.GetNonce(TestItem.PrivateKeyA.Address), block.GasUsed), Is.EqualTo((UInt256.Zero, 0UL, 0UL)));
     }
 
-    private static TxReceipt[] ExecuteHistory(NativeHistoryBlockExecutor executor, Block block)
+    private static TxReceipt[] ExecuteHistory(IBlockProcessor.IBlockTransactionsExecutor executor, Block block, ProcessingOptions options = ProcessingOptions.None)
     {
         using BlockReceiptsTracer tracer = new();
         tracer.StartNewBlockTrace(block);
-        return executor.ProcessTransactions(block, ProcessingOptions.None, tracer);
+        return executor.ProcessTransactions(block, options, tracer);
     }
 
     private static EezChainRules HistoryRules(NativeL1HeaderChain chain) => EezChainRules.NativeRollupX(
@@ -258,26 +233,22 @@ public partial class EezL2SystemCallsTests
         for (int index = 0; index < 3; index++)
         {
             Hash256 randao = index switch { 0 => TestItem.KeccakA, 1 => TestItem.KeccakB, _ => TestItem.KeccakC };
-            BlockHeader l1 = Build.A.BlockHeader.WithNumber(99 + index).WithTimestamp(108UL + (ulong)index * 6)
-                .WithParentHash(parent).WithMixHash(randao).TestObject;
-            byte[] raw = Rlp.Encode(l1);
-            chain.Append([raw], new NativeL1HeaderRules(null, null, null, null, null));
+            chain.Append([Rlp.Encode(Build.A.BlockHeader.WithNumber(99 + index).WithTimestamp(108UL + (ulong)index * 6)
+                .WithParentHash(parent).WithMixHash(randao).TestObject)], new NativeL1HeaderRules(null, null, null, null, null));
             parent = new Hash256(chain.Endpoint.Hash);
         }
         return chain;
     }
 
     private static NativeHistoryBlockExecutor ProxyHistoryExecutor(ILifetimeScope scope, IWorldState state, NativeL1HeaderChain chain, EezChainRules rules) =>
-        new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state, scope.Resolve<ISpecProvider>(), rules,
-            HistorySchedule, chain);
+        new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state, scope.Resolve<ISpecProvider>(), rules, HistorySchedule, chain);
 
     private static Block ProxyHistoryBlock(BlockHeader header, NativeL1HeaderChain chain, NativeHistoryBlock[]? records)
     {
         header.Timestamp = 126;
         header.ParentHash = TestItem.KeccakD;
         header.MixHash = new Hash256(chain.At(records is null ? 99 : records[^1].Number).PrevRandao);
-        Transaction app = Build.A.Transaction.WithChainId(1).WithTo(TestItem.AddressB).WithValue(0).WithGasLimit(100_000)
-            .WithGasPrice(2.GWei).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Transaction app = UserTx(0, TestItem.AddressB, 0);
         return new Block(header, records is null ? [app] : [new NativeHistoryTransaction(NativeHistoryEnvelope.CreateBlocks(1, records)), app], []);
     }
 

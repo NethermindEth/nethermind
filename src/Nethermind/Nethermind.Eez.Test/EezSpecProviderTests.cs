@@ -21,7 +21,6 @@ public class EezSpecProviderTests
     public void GetSpec_DepositContract_FallsBackToMainnetOnlyWhenUnset(IReleaseSpec inner, Address? expected)
     {
         EezSpecProvider specProvider = new(new TestSpecProvider(inner), EezChainRules.Rollup0);
-
         Assert.That(specProvider.GetSpec(new ForkActivation(1)).DepositContractAddress, Is.EqualTo(expected),
             "a genesis without depositContractAddress uses the mainnet contract; a configured one is kept");
     }
@@ -30,25 +29,19 @@ public class EezSpecProviderTests
     public void GetSpec_SameInnerSpec_ReturnsTheSameDecoratedInstance()
     {
         EezSpecProvider specProvider = new(new TestSpecProvider(new OverridableReleaseSpec(Osaka.Instance) { DepositContractAddress = Address.Zero }), EezChainRules.Rollup0);
-
         IReleaseSpec first = specProvider.GetSpec(new ForkActivation(1));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(first, Is.InstanceOf<EezReleaseSpec>(), "precondition: the spec needs the deposit contract default");
-            Assert.That(specProvider.GetSpec(new ForkActivation(2)), Is.SameAs(first), "the hot path must not allocate a decorator per lookup");
-            Assert.That(specProvider.GenesisSpec, Is.SameAs(first), "every lookup of the same fork shares one decorator");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(first, Is.InstanceOf<EezReleaseSpec>(), "precondition: the spec needs the deposit contract default");
+        Assert.That(specProvider.GetSpec(new ForkActivation(2)), Is.SameAs(first), "the hot path must not allocate a decorator per lookup");
+        Assert.That(specProvider.GenesisSpec, Is.SameAs(first), "every lookup of the same fork shares one decorator");
     }
 
     [Test]
     public void RollupXSystemTransactionGas_DoesNotAllocate()
     {
-        RollupXSchedule schedule = new(1, 5, new RollupXL1Reference(1, 1, TestItem.KeccakA, 100, TestItem.KeccakB), 100);
-        EezChainRules rules = EezChainRules.RollupX(schedule);
+        EezChainRules rules = EezChainRules.RollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(1, 1, TestItem.KeccakA, 100, TestItem.KeccakB), 100));
         BlockHeader header = Build.A.BlockHeader.WithGasLimit(30_000_000).WithGasUsed(20_000_000).TestObject;
         Assert.That(rules.SystemTransactionGas(header), Is.EqualTo(10_000_000UL));
-
         long allocated = long.MaxValue;
         for (int window = 0; window < 5; window++)
         {
@@ -58,7 +51,6 @@ public class EezSpecProviderTests
             allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
             Assert.That(total, Is.EqualTo(10_000_000_000UL));
         }
-
         Assert.That(allocated, Is.Zero);
     }
 
@@ -67,7 +59,6 @@ public class EezSpecProviderTests
     {
         IReleaseSpec inner = new OverridableReleaseSpec(Osaka.Instance) { DepositContractAddress = TestItem.AddressA };
         EezSpecProvider specProvider = new(new TestSpecProvider(inner), EezChainRules.Rollup0);
-
         Assert.That(specProvider.GetSpec(new ForkActivation(1)), Is.SameAs(inner),
             "a spec with nothing to override keeps its direct property reads on the processing path");
     }
@@ -79,11 +70,9 @@ public class EezSpecProviderTests
         using JsonDocument genesis = JsonDocument.Parse($"{{\"config\":{{\"feeCollector\":{address}}}}}");
         EezChainRules rules = EezChainRules.FromGenesis(genesis.RootElement);
         EezSpecProvider provider = new(new TestSpecProvider(Osaka.Instance), rules);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(provider.GenesisSpec.FeeCollector, Is.EqualTo(rules.FeeCollector), "genesis and ordinary execution use the same collector");
-            Assert.That(provider.GetSpec(new ForkActivation(1)).FeeCollector, Is.EqualTo(rules.FeeCollector), "all block paths honor the configured collector");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(provider.GenesisSpec.FeeCollector, Is.EqualTo(rules.FeeCollector), "genesis and ordinary execution use the same collector");
+        Assert.That(provider.GetSpec(new ForkActivation(1)).FeeCollector, Is.EqualTo(rules.FeeCollector), "all block paths honor the configured collector");
     }
 
     [TestCase("null", TestName = "NullCollectorRejected")]
@@ -107,13 +96,12 @@ public class EezSpecProviderTests
 
     private static TestCaseData[] DepositContractCases() =>
     [
-        new TestCaseData(new OverridableReleaseSpec(Osaka.Instance) { DepositContractAddress = Address.Zero }, Eip6110Constants.MainnetDepositContractAddress)
-            { TestName = "GethGenesisWithoutDepositContract" },
-        new TestCaseData(new OverridableReleaseSpec(Osaka.Instance) { DepositContractAddress = null }, Eip6110Constants.MainnetDepositContractAddress)
-            { TestName = "ChainSpecWithoutDepositContract" },
-        new TestCaseData(new OverridableReleaseSpec(Osaka.Instance) { DepositContractAddress = TestItem.AddressA }, TestItem.AddressA)
-            { TestName = "ConfiguredDepositContract" },
-        new TestCaseData(new OverridableReleaseSpec(Cancun.Instance) { DepositContractAddress = null }, null)
-            { TestName = "BeforeEip6110" },
+        Deposit(Osaka.Instance, Address.Zero, Eip6110Constants.MainnetDepositContractAddress, "GethGenesisWithoutDepositContract"),
+        Deposit(Osaka.Instance, null, Eip6110Constants.MainnetDepositContractAddress, "ChainSpecWithoutDepositContract"),
+        Deposit(Osaka.Instance, TestItem.AddressA, TestItem.AddressA, "ConfiguredDepositContract"),
+        Deposit(Cancun.Instance, null, null, "BeforeEip6110"),
     ];
+
+    private static TestCaseData Deposit(IReleaseSpec fork, Address? configured, Address? expected, string name) =>
+        new(new OverridableReleaseSpec(fork) { DepositContractAddress = configured }, expected) { TestName = name };
 }

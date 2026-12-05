@@ -59,14 +59,11 @@ public class EezFollowerTests
             .Returns(call => _l1Chain.TryGetValue(call.ArgAt<ulong>(0), out Hash256? hash) ? new EezL1Block { Number = call.ArgAt<ulong>(0), Hash = hash, MixHash = Keccak.Zero } : null);
         _l1.GetLatestBlock(Arg.Any<CancellationToken>()).Returns(_ => L1Block(_l1Chain.Keys.Max()));
         GrowL1(to: 5, fork: "a");
-
         _scanner = Substitute.For<IL1BatchScanner>();
-        _scanner.FindSettlingBlocks(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
-            .Returns(call => call.ArgAt<ulong>(0) <= SettlingL1Block && SettlingL1Block <= call.ArgAt<ulong>(1) ? [Settling(SettlingL1Block)] : []);
+        FindSettlingBlocks().Returns(call => call.ArgAt<ulong>(0) <= SettlingL1Block && SettlingL1Block <= call.ArgAt<ulong>(1) ? [Settling(SettlingL1Block)] : []);
         _scanner.Scan(Arg.Any<L1SettlingBlock>(), Arg.Any<EezL1Block>(), Arg.Any<CancellationToken>()).Returns(call => new[] { Batch(call.ArgAt<L1SettlingBlock>(0)) });
         _reconciler = Substitute.For<IBatchReconciler>();
-        SettleTo(2);
-
+        Reconcile().Returns(call => Settled(call, 2));
         _unsafeHead = Substitute.For<IUnsafeHeadSource>();
         _follower = Follower(_engine);
     }
@@ -74,15 +71,10 @@ public class EezFollowerTests
     [Test]
     public async Task Poll_L1BlockSettlesTheRollup_MovesSafeToItsEnd()
     {
-        await _follower.Boot(CancellationToken.None);
-
-        await _follower.Poll(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2), "safe is the L2 block L1's commitment names after the settling block");
-            Assert.That(_engine.Forkchoices[^1].Safe, Is.EqualTo(L2(2).Hash), "the node's own safe head moved with it");
-        }
+        await BootAndPoll();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2), "safe is the L2 block L1's commitment names after the settling block");
+        Assert.That(_engine.Forkchoices[^1].Safe, Is.EqualTo(L2(2).Hash), "the node's own safe head moved with it");
     }
 
     [Test]
@@ -91,21 +83,17 @@ public class EezFollowerTests
         _follower = Follower(_engine, rules: new RejectingFollowerRules());
         await _follower.Boot(CancellationToken.None);
         Hash256? safe = _follower.Heads.Safe.Hash;
-
         await Assert.ThrowsAsync<EezFollowerException>(() => _follower.Poll(CancellationToken.None));
-
         Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(safe));
     }
 
-    [Test]
-    public async Task Poll_FinalizedL1BlockHoldsASettlement_MovesFinalized()
+    [TestCase(SettlingL1Block, 2UL, "a settlement in a finalized L1 block finalizes its L2 block", TestName = "Poll_FinalizedL1BlockHoldsASettlement_MovesFinalized")]
+    [TestCase(SettlingL1Block - 1, 0UL, "L1 has not finalized the block that settled it", TestName = "Poll_SettlementAboveFinalizedL1_KeepsFinalized")]
+    public async Task Poll_FinalizedL1Block_FinalizesOnlySettlementsAtOrBelowIt(ulong finalizedL1, ulong finalizedL2, string reason)
     {
-        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
-        await _follower.Boot(CancellationToken.None);
-
-        await _follower.Poll(CancellationToken.None);
-
-        Assert.That(_follower.Heads.Finalized.Number, Is.EqualTo(2), "a settlement in a finalized L1 block finalizes its L2 block");
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(finalizedL1));
+        await BootAndPoll();
+        Assert.That(_follower.Heads.Finalized.Number, Is.EqualTo(finalizedL2), reason);
     }
 
     [TestCase(2UL, 2UL, false)]
@@ -119,26 +107,21 @@ public class EezFollowerTests
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(
             retry ? Task.FromException<EezL1Block?>(new HttpRequestException("finalized temporarily unavailable")) : finalized,
             finalized);
-        _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId),
-            Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(call =>
-            [
-                .. new[] { SettledRoot(2, 2), SettledRoot(3, 4) }.Where(log =>
-                    log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
-            ]);
-
+        SettledRootLogs().Returns(call =>
+        [
+            .. new[] { SettledRoot(2, 2), SettledRoot(3, 4) }.Where(log =>
+                log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
+        ]);
         await _follower.Boot(CancellationToken.None);
         if (retry)
         {
             Assert.That(_engine.Forkchoices.Single(), Is.EqualTo((L2(4).Hash, L2(4).Hash, L2(1).Hash)));
             await _follower.Poll(CancellationToken.None);
         }
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
-            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(l2Finalized).Hash));
-            Assert.That(_engine.Forkchoices[^1].Finalized, Is.EqualTo(L2(l2Finalized).Hash));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
+        Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(l2Finalized).Hash));
+        Assert.That(_engine.Forkchoices[^1].Finalized, Is.EqualTo(L2(l2Finalized).Hash));
     }
 
     [Test]
@@ -148,17 +131,11 @@ public class EezFollowerTests
         IEezL2Engine engine = Substitute.For<IEezL2Engine>();
         int attempts = 0;
         engine.UpdateForkchoice(Arg.Any<Hash256>(), Arg.Any<Hash256>(), Arg.Any<Hash256>()).Returns(call =>
-        {
-            if (call.ArgAt<Hash256>(2) == L2(2).Hash && ++attempts == 1)
-            {
-                return Task.FromException(new EezEngineUnavailableException("busy"));
-            }
-
-            return _engine.UpdateForkchoice(call.ArgAt<Hash256>(0), call.ArgAt<Hash256>(1), call.ArgAt<Hash256>(2));
-        });
+            call.ArgAt<Hash256>(2) == L2(2).Hash && ++attempts == 1
+                ? Task.FromException(new EezEngineUnavailableException("busy"))
+                : _engine.UpdateForkchoice(call.ArgAt<Hash256>(0), call.ArgAt<Hash256>(1), call.ArgAt<Hash256>(2)));
         _follower = Follower(engine);
         await _follower.Boot(CancellationToken.None);
-
         FollowerProgress first = await _follower.Poll(CancellationToken.None);
         using (Assert.EnterMultipleScope())
         {
@@ -166,26 +143,11 @@ public class EezFollowerTests
             Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2));
             Assert.That(_follower.Heads.Finalized.Number, Is.Zero);
         }
-
         FollowerProgress second = await _follower.Poll(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(second, Is.EqualTo(FollowerProgress.CaughtUp));
-            Assert.That(_follower.Heads.Finalized.Number, Is.EqualTo(2));
-            Assert.That(attempts, Is.EqualTo(2));
-        }
-    }
-
-    [Test]
-    public async Task Poll_SettlementAboveFinalizedL1_KeepsFinalized()
-    {
-        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block - 1));
-        await _follower.Boot(CancellationToken.None);
-
-        await _follower.Poll(CancellationToken.None);
-
-        Assert.That(_follower.Heads.Finalized.Number, Is.Zero, "L1 has not finalized the block that settled it");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(second, Is.EqualTo(FollowerProgress.CaughtUp));
+        Assert.That(_follower.Heads.Finalized.Number, Is.EqualTo(2));
+        Assert.That(attempts, Is.EqualTo(2));
     }
 
     /// <summary>
@@ -196,22 +158,16 @@ public class EezFollowerTests
     [Test]
     public async Task Poll_L1Reorganized_ResumesFromTheLastSurvivingSettlement()
     {
-        _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
-            .Returns(_ => [SettledRoot(l1Block: 2, l2Block: 1)]);
-        await _follower.Boot(CancellationToken.None);
-        await _follower.Poll(CancellationToken.None);
+        SettledRootLogs().Returns(_ => [SettledRoot(l1Block: 2, l2Block: 1)]);
+        await BootAndPoll();
         Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2), "precondition: L1 block 3 settled L2 block 2");
         GrowL1(to: 5, fork: "b", from: SettlingL1Block);
-        _scanner.FindSettlingBlocks(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns([]);
-
+        FindSettlingBlocks().Returns([]);
         await _follower.Poll(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That((_follower.Heads.Safe.Number, _follower.Heads.Head.Number), Is.EqualTo((1UL, 1UL)), "safe and the head return to the surviving settlement");
-            Assert.That(_scanner.ReceivedCalls().Any(static call => call.GetMethodInfo().Name == nameof(IL1BatchScanner.FindSettlingBlocks)
-                && (ulong)call.GetArguments()[0]! == SettlingL1Block), Is.True, "the scan starts over at the reorganized block");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((_follower.Heads.Safe.Number, _follower.Heads.Head.Number), Is.EqualTo((1UL, 1UL)), "safe and the head return to the surviving settlement");
+        Assert.That(_scanner.ReceivedCalls().Any(static call => call.GetMethodInfo().Name == nameof(IL1BatchScanner.FindSettlingBlocks)
+            && (ulong)call.GetArguments()[0]! == SettlingL1Block), Is.True, "the scan starts over at the reorganized block");
     }
 
     /// <summary>
@@ -224,31 +180,21 @@ public class EezFollowerTests
     {
         _scanner.Scan(Arg.Any<L1SettlingBlock>(), Arg.Any<EezL1Block>(), Arg.Any<CancellationToken>())
             .Returns(call => new[] { Batch(call.ArgAt<L1SettlingBlock>(0)), Batch(call.ArgAt<L1SettlingBlock>(0)) });
-        _reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>())
-            .Returns(call => Settled(call, 1), call => Busy(call), call => Settled(call, 1), call => Settled(call, 2));
+        Reconcile().Returns(call => Settled(call, 1), call => Busy(call), call => Settled(call, 1), call => Settled(call, 2));
         await _follower.Boot(CancellationToken.None);
-
         FollowerProgress progress = await _follower.Poll(CancellationToken.None);
         await _follower.Poll(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(progress, Is.EqualTo(FollowerProgress.Retry), "a failed poll waits before the next one");
-            Assert.That(_cursors.Select(static c => c.Number), Is.EqualTo(new ulong[] { 0, 1, 0, 1 }), "the retried block starts over from the cursor before it");
-            Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2), "the retry settles the block");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(progress, Is.EqualTo(FollowerProgress.Retry), "a failed poll waits before the next one");
+        Assert.That(_cursors.Select(static c => c.Number), Is.EqualTo(new ulong[] { 0, 1, 0, 1 }), "the retried block starts over from the cursor before it");
+        Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2), "the retry settles the block");
     }
 
     [Test]
     public async Task Poll_DivergenceOnABlockL1Reorganized_IsRetried()
     {
-        _reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>()).Returns(_ =>
-        {
-            GrowL1(to: 5, fork: "b", from: SettlingL1Block);
-            return Task.FromException<SettledHead>(new EezFollowerException("diverges"));
-        });
+        DivergeAfterL1Reorg();
         await _follower.Boot(CancellationToken.None);
-
         await Assert.DoesNotThrowAsync(() => _follower.Poll(CancellationToken.None), "a batch L1 reorganized away while it was derived is not a divergence");
     }
 
@@ -260,14 +206,9 @@ public class EezFollowerTests
         await _follower.Boot(CancellationToken.None);
         history.ClearReceivedCalls();
         if (duringDerivation)
-            _reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>())
-                .Returns(_ =>
-                {
-                    GrowL1(to: 5, fork: "b", from: SettlingL1Block);
-                    return Task.FromException<SettledHead>(new EezFollowerException("diverges"));
-                });
+            DivergeAfterL1Reorg();
         else
-            _scanner.FindSettlingBlocks(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            FindSettlingBlocks().Returns(_ =>
             {
                 L1SettlingBlock before = Settling(SettlingL1Block);
                 GrowL1(to: 5, fork: "b", from: SettlingL1Block);
@@ -279,39 +220,30 @@ public class EezFollowerTests
             return Task.CompletedTask;
         });
         FollowerProgress result = await _follower.Poll(CancellationToken.None);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result, Is.EqualTo(FollowerProgress.Retry));
-            Assert.That(history.ReceivedCalls().Count(), Is.EqualTo(1), "a known reorg retires history before the poll continues");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(result, Is.EqualTo(FollowerProgress.Retry));
+        Assert.That(history.ReceivedCalls().Count(), Is.EqualTo(1), "a known reorg retires history before the poll continues");
     }
 
     [Test]
     public async Task Poll_DivergenceOnACanonicalBlock_Throws()
     {
-        _reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<SettledHead>(new EezFollowerException("diverges")));
+        Reconcile().Returns(Task.FromException<SettledHead>(new EezFollowerException("diverges")));
         await _follower.Boot(CancellationToken.None);
-
         await Assert.ThrowsAsync<EezFollowerException>(() => _follower.Poll(CancellationToken.None), "a settlement L1 still holds that the chain cannot reproduce stops the follower");
     }
 
     [Test]
     public async Task Poll_LatestL1BlockUnchanged_ReadsOnlyTheLatest()
     {
-        await _follower.Boot(CancellationToken.None);
-        await _follower.Poll(CancellationToken.None);
+        await BootAndPoll();
         _l1.ClearReceivedCalls();
         _scanner.ClearReceivedCalls();
-
         await _follower.Poll(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_l1.ReceivedCalls().Select(static call => call.GetMethodInfo().Name), Is.EqualTo(new[] { nameof(IEezL1Api.GetLatestBlock) }),
-            "an unchanged L1 head cannot hide a reorganization, new settlements or a new finalized block");
-            Assert.That(_scanner.ReceivedCalls(), Is.Empty, "nothing new on L1 means nothing to scan");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_l1.ReceivedCalls().Select(static call => call.GetMethodInfo().Name), Is.EqualTo(new[] { nameof(IEezL1Api.GetLatestBlock) }),
+        "an unchanged L1 head cannot hide a reorganization, new settlements or a new finalized block");
+        Assert.That(_scanner.ReceivedCalls(), Is.Empty, "nothing new on L1 means nothing to scan");
     }
 
     [Test]
@@ -319,20 +251,14 @@ public class EezFollowerTests
     {
         _config.L1LogScanBlocks = 2;
         await _follower.Boot(CancellationToken.None);
-
-        FollowerProgress progress = await _follower.Poll(CancellationToken.None);
-
-        Assert.That(progress, Is.EqualTo(FollowerProgress.Behind), "a follower catching up polls again without waiting");
+        Assert.That(await _follower.Poll(CancellationToken.None), Is.EqualTo(FollowerProgress.Behind), "a follower catching up polls again without waiting");
     }
 
     [Test]
     public async Task Poll_SequencerUnreachable_StillFollowsL1()
     {
         _unsafeHead.Advance(Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>()).Returns(Task.FromException(new HttpRequestException("refused")));
-        await _follower.Boot(CancellationToken.None);
-
-        await _follower.Poll(CancellationToken.None);
-
+        await BootAndPoll();
         Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2), "a sequencer failure never holds back what L1 settled");
     }
 
@@ -345,21 +271,23 @@ public class EezFollowerTests
         }, "following another L1 would derive a chain that was never settled");
 
     [Test]
-    public async Task Step_FollowerCaughtUp_LetsTheSequencerAct()
+    public async Task Step_FollowerCaughtUp_LetsTheSequencerActAndSignsTheHead()
     {
         IEezSequencer sequencer = Substitute.For<IEezSequencer>();
-        await using EezDriver driver = Driver(sequencer);
+        List<byte[]> published = [];
+        using SequencerHeadPublisher publisher = Publisher(published);
+        await using EezDriver driver = Driver(sequencer, publisher: publisher);
         await _follower.Boot(CancellationToken.None);
-
         await driver.Step(default, CancellationToken.None);
-
         await sequencer.Received(1).Advance(_follower.Heads, Arg.Is<EezL1Block?>(static b => b!.Value.Number == 5), Arg.Any<CancellationToken>());
+        Assert.That(published.Select(static message => HeadCodec().TryDecode(message, out VerifiedSequencerHead? head) ? head.Claim.BlockHash : null),
+            Is.EqualTo(new[] { _follower.Heads.Head.Hash }), "the caught-up sequencer signs the head it holds");
     }
 
     [Test]
     public async Task Step_FailedScan_HoldsSequencerThroughBackoffUntilScanSucceeds()
     {
-        ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(1_000));
+        ManualTimestamper clock = Clock();
         _config.L1PollingIntervalMs = 2_000;
         IEezSequencer sequencer = Substitute.For<IEezSequencer>();
         await using EezDriver driver = Driver(sequencer, clock: clock);
@@ -367,88 +295,51 @@ public class EezFollowerTests
         await driver.Step(default, CancellationToken.None);
         sequencer.ClearReceivedCalls();
         GrowL1(to: 6, fork: "a");
-        _scanner.FindSettlingBlocks(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<L1SettlingBlock[]>(new HttpRequestException("unavailable")));
-
+        FindSettlingBlocks().Returns(Task.FromException<L1SettlingBlock[]>(new HttpRequestException("unavailable")));
         (DateTimeOffset nextPoll, DateTimeOffset wake) = await driver.Step(default, CancellationToken.None);
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_follower.LatestL1!.Value.Number, Is.EqualTo(6));
             Assert.That((nextPoll, wake), Is.EqualTo((clock.UtcNowOffset.AddSeconds(2), clock.UtcNowOffset.AddSeconds(2))));
             Assert.That(sequencer.ReceivedCalls(), Is.Empty);
         }
-
         await driver.Step(nextPoll, CancellationToken.None);
         Assert.That(sequencer.ReceivedCalls(), Is.Empty, "sequencing remains disabled between polls after a failed scan");
-        _scanner.FindSettlingBlocks(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns([]);
+        FindSettlingBlocks().Returns([]);
         clock.Add(TimeSpan.FromSeconds(2));
-
         await driver.Step(nextPoll, CancellationToken.None);
-
         await sequencer.Received(1).Advance(_follower.Heads, Arg.Is<EezL1Block?>(static b => b!.Value.Number == 6), Arg.Any<CancellationToken>());
     }
 
     [Test]
-    public async Task Step_FollowerBehindL1_HoldsTheSequencer()
+    public async Task Step_FollowerBehindL1_HoldsTheSequencerAndSignsNoHead()
     {
         IEezSequencer sequencer = Substitute.For<IEezSequencer>();
+        List<byte[]> published = [];
+        using SequencerHeadPublisher publisher = Publisher(published);
         _config.L1LogScanBlocks = 2;
-        ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(1_000));
-        await using EezDriver driver = Driver(sequencer, clock: clock);
+        ManualTimestamper clock = Clock();
+        await using EezDriver driver = Driver(sequencer, clock: clock, publisher: publisher);
         await _follower.Boot(CancellationToken.None);
-
         (DateTimeOffset nextPoll, DateTimeOffset wake) = await driver.Step(default, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(sequencer.ReceivedCalls(), Is.Empty, "a batch posted from a cursor L1 already moved past would revert");
-            Assert.That((nextPoll, wake), Is.EqualTo((clock.UtcNowOffset, clock.UtcNowOffset)));
-        }
-    }
-
-    [Test]
-    public async Task Step_FollowerBehindL1_SignsNoHead()
-    {
-        List<byte[]> published = [];
-        using SequencerHeadPublisher publisher = Publisher(published);
-        _config.L1LogScanBlocks = 2;
-        await using EezDriver driver = Driver(Substitute.For<IEezSequencer>(), publisher: publisher);
-        await _follower.Boot(CancellationToken.None);
-
-        await driver.Step(default, CancellationToken.None);
-
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(sequencer.ReceivedCalls(), Is.Empty, "a batch posted from a cursor L1 already moved past would revert");
+        Assert.That((nextPoll, wake), Is.EqualTo((clock.UtcNowOffset, clock.UtcNowOffset)));
         Assert.That(published, Is.Empty, "a head signed while L1 is still ahead would be stale");
-    }
-
-    [Test]
-    public async Task Step_FollowerCaughtUp_SignsTheHead()
-    {
-        List<byte[]> published = [];
-        using SequencerHeadPublisher publisher = Publisher(published);
-        await using EezDriver driver = Driver(Substitute.For<IEezSequencer>(), publisher: publisher);
-        await _follower.Boot(CancellationToken.None);
-
-        await driver.Step(default, CancellationToken.None);
-
-        Assert.That(published.Select(static message => HeadCodec().TryDecode(message, out VerifiedSequencerHead? head) ? head.Claim.BlockHash : null),
-            Is.EqualTo(new[] { _follower.Heads.Head.Hash }), "the caught-up sequencer signs the head it holds");
     }
 
     [TestCase(300, 300, TestName = "SequencerDueFirst")]
     [TestCase(5_000, 2_000, TestName = "PollDueFirst")]
     public async Task Step_CaughtUp_WakesForWhicheverIsDueFirst(int sequencerDueMs, int wakeMs)
     {
-        ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(1_000));
+        ManualTimestamper clock = Clock();
         DateTimeOffset now = clock.UtcNowOffset;
         _config.L1PollingIntervalMs = 2_000;
         IEezSequencer sequencer = Substitute.For<IEezSequencer>();
         sequencer.Advance(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block?>(), Arg.Any<CancellationToken>()).Returns(now + TimeSpan.FromMilliseconds(sequencerDueMs));
         await using EezDriver driver = Driver(sequencer, clock: clock);
         await _follower.Boot(CancellationToken.None);
-
         (DateTimeOffset nextPoll, DateTimeOffset wake) = await driver.Step(default, CancellationToken.None);
-
         Assert.That((nextPoll, wake), Is.EqualTo((now + TimeSpan.FromSeconds(2), now + TimeSpan.FromMilliseconds(wakeMs))),
             "L1 is polled on its interval and a slot is composed on time, not at the next poll");
     }
@@ -456,16 +347,13 @@ public class EezFollowerTests
     [Test]
     public async Task Step_BeforeTheNextPoll_LeavesL1Alone()
     {
-        ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(1_000));
         IEezSequencer sequencer = Substitute.For<IEezSequencer>();
-        await using EezDriver driver = Driver(sequencer, clock: clock);
+        await using EezDriver driver = Driver(sequencer, clock: Clock());
         await _follower.Boot(CancellationToken.None);
         (DateTimeOffset nextPoll, _) = await driver.Step(default, CancellationToken.None);
         _l1.ClearReceivedCalls();
         sequencer.ClearReceivedCalls();
-
         await driver.Step(nextPoll, CancellationToken.None);
-
         await _l1.DidNotReceiveWithAnyArgs().GetLatestBlock(default);
         await sequencer.Received(1).Advance(_follower.Heads, Arg.Any<EezL1Block?>(), Arg.Any<CancellationToken>());
     }
@@ -478,7 +366,6 @@ public class EezFollowerTests
             .Returns(Task.FromException<DateTimeOffset>(new L1SourceIncompleteException(5, "not served")));
         await using EezDriver driver = Driver(sequencer);
         await _follower.Boot(CancellationToken.None);
-
         await Assert.DoesNotThrowAsync(() => driver.Step(default, CancellationToken.None), "an L1 read that fails now is retried, not a reason to stop the node");
     }
 
@@ -488,9 +375,7 @@ public class EezFollowerTests
         _l1.GetChainId(Arg.Any<CancellationToken>()).Returns(L1ChainId + 1);
         IProcessExitSource processExit = Substitute.For<IProcessExitSource>();
         await using EezDriver driver = Driver(null, processExit);
-
         await driver.Start();
-
         processExit.Received(1).Exit(ExitCodes.InvalidBlock);
     }
 
@@ -499,63 +384,74 @@ public class EezFollowerTests
     {
         EezDriver driver = Driver(null);
         await driver.DisposeAsync();
-
         await Assert.DoesNotThrowAsync(async () => await driver.DisposeAsync(), "the stopper and the container may both release the driver");
     }
 
     [Test]
     public async Task Boot_RecoveryIncomplete_PublishesNoForkchoiceUntilRetrySucceeds()
     {
-        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(2).Hash!, safeBlockBlockHash: L2(4).Hash!);
-        _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId),
-            Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns([SettledRoot(SettlingL1Block, 4)]);
-        IFollowerStateRecovery recovery = Substitute.For<IFollowerStateRecovery>();
-        recovery.Restore(L2(4), Arg.Any<CancellationToken>()).Returns(Task.FromException(new EezEngineUnavailableException("recovering")));
-        _engine.Forkchoices.Clear();
-        _follower = Follower(_engine, recovery: recovery);
-
+        IFollowerStateRecovery recovery = RecoverySettledAtFour(_ => Task.FromException(new EezEngineUnavailableException("recovering")));
         bool first = await _follower.TryBoot(CancellationToken.None);
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first, Is.False);
             Assert.That(_engine.Forkchoices, Is.Empty, "an unavailable checkpoint must not lower persisted safe/finalized heads");
         }
         recovery.Restore(L2(4), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
-
         Assert.That(await _follower.TryBoot(CancellationToken.None), Is.True);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
-            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(2).Hash));
-            Assert.That(_engine.Forkchoices.Count, Is.EqualTo(1));
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
+        Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(2).Hash));
+        Assert.That(_engine.Forkchoices.Count, Is.EqualTo(1));
     }
 
     [Test]
     public async Task Boot_L1ReorganizesDuringRecovery_DoesNotPublishTheOldSettlement()
     {
-        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(2).Hash!, safeBlockBlockHash: L2(4).Hash!);
-        _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId),
-            Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns([SettledRoot(SettlingL1Block, 4)]);
-        IFollowerStateRecovery recovery = Substitute.For<IFollowerStateRecovery>();
-        recovery.Restore(L2(4), Arg.Any<CancellationToken>()).Returns(_ =>
+        RecoverySettledAtFour(_ =>
         {
             GrowL1(5, "replacement", SettlingL1Block);
             return Task.CompletedTask;
         });
+        bool booted = await _follower.TryBoot(CancellationToken.None);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(booted, Is.False);
+        Assert.That(_engine.Forkchoices, Is.Empty, "checkpoint recovery cannot publish a settlement reorganized out of L1");
+    }
+
+    private async Task BootAndPoll()
+    {
+        await _follower.Boot(CancellationToken.None);
+        await _follower.Poll(CancellationToken.None);
+    }
+
+    private IFollowerStateRecovery RecoverySettledAtFour(Func<CallInfo, Task> restore)
+    {
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(2).Hash!, safeBlockBlockHash: L2(4).Hash!);
+        SettledRootLogs().Returns([SettledRoot(SettlingL1Block, 4)]);
+        IFollowerStateRecovery recovery = Substitute.For<IFollowerStateRecovery>();
+        recovery.Restore(L2(4), Arg.Any<CancellationToken>()).Returns(restore);
         _engine.Forkchoices.Clear();
         _follower = Follower(_engine, recovery: recovery);
-
-        bool booted = await _follower.TryBoot(CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(booted, Is.False);
-            Assert.That(_engine.Forkchoices, Is.Empty, "checkpoint recovery cannot publish a settlement reorganized out of L1");
-        }
+        return recovery;
     }
+
+    private void DivergeAfterL1Reorg() => Reconcile().Returns(_ =>
+    {
+        GrowL1(to: 5, fork: "b", from: SettlingL1Block);
+        return Task.FromException<SettledHead>(new EezFollowerException("diverges"));
+    });
+
+    private Task<SettledHead> Reconcile() =>
+        _reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>());
+
+    private Task<L1SettlingBlock[]> FindSettlingBlocks() =>
+        _scanner.FindSettlingBlocks(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>());
+
+    private Task<EezL1Log[]?> SettledRootLogs() => _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId),
+        Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>());
+
+    private static ManualTimestamper Clock() => new(DateTime.UnixEpoch.AddSeconds(1_000));
 
     private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null, IEezFollowerRules? rules = null)
     {
@@ -598,15 +494,9 @@ public class EezFollowerTests
         return Task.FromException<SettledHead>(new EezEngineUnavailableException("busy"));
     }
 
-    private void SettleTo(ulong l2Block) =>
-        _reconciler.Reconcile(Arg.Any<ScannedBatch>(), Arg.Any<L1Anchor>(), Arg.Any<SettledHead>(), Arg.Any<FollowerHeads>(), Arg.Any<CancellationToken>()).Returns(call => Settled(call, l2Block));
-
     private void GrowL1(ulong to, string fork, ulong from = 0)
     {
-        for (ulong number = from; number <= to; number++)
-        {
-            _l1Chain[number] = Keccak.Compute($"L1 block {number} on fork {fork}");
-        }
+        for (ulong number = from; number <= to; number++) _l1Chain[number] = Keccak.Compute($"L1 block {number} on fork {fork}");
     }
 
     private EezL1Block L1Block(ulong number) => new() { Number = number, Hash = _l1Chain[number], MixHash = Keccak.Zero };
@@ -615,11 +505,9 @@ public class EezFollowerTests
 
     private L1SettlingBlock Settling(ulong number) => new(number, _l1Chain[number], [], []);
 
-    private static ScannedBatch Batch(L1SettlingBlock block)
-    {
-        L1Batch batch = new(block.Number, block.Hash, Keccak.Compute("batch"), 1, true, Keccak.Zero.ValueHash256, [Keccak.OfAnEmptyString.ValueHash256], default);
-        return new ScannedBatch(batch, new L1Settlement(0, 1, Keccak.OfAnEmptyString.ValueHash256, Keccak.Zero.ValueHash256));
-    }
+    private static ScannedBatch Batch(L1SettlingBlock block) => new(
+        new L1Batch(block.Number, block.Hash, Keccak.Compute("batch"), 1, true, Keccak.Zero.ValueHash256, [Keccak.OfAnEmptyString.ValueHash256], default),
+        new L1Settlement(0, 1, Keccak.OfAnEmptyString.ValueHash256, Keccak.Zero.ValueHash256));
 
     private EezL1Log SettledRoot(ulong l1Block, ulong l2Block) => new()
     {

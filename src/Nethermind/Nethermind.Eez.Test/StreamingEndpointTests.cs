@@ -18,7 +18,6 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Attester;
@@ -59,36 +58,22 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         ServerFrame current = await Begin(call);
         foreach (BlockWitness block in _server.Window.Blocks)
         {
-            await call.RequestStream.WriteAsync(new ClientFrame
-            {
-                SessionId = current.SessionId,
-                Epoch = current.Epoch,
-                RequestId = block.Number,
-                Block = new StreamBlock { Data = block }
-            });
+            await call.RequestStream.WriteAsync(new ClientFrame { SessionId = current.SessionId, Epoch = current.Epoch, RequestId = block.Number, Block = new StreamBlock { Data = block } });
             Assert.That(await call.ResponseStream.MoveNext(), Is.True, "each accepted block has a correlated response");
             current = call.ResponseStream.Current;
             Assert.That(current.Validated?.Hash, Is.EqualTo(block.Hash), "production DI resolves the actual block executor");
         }
+        Nethermind.Eez.Prove.V2.L1PostingContext? posting = live ? new()
+        {
+            ParentHash = _server.Window.L1ParentHash,
+            TargetTimestamp = StatelessFixtures.ReadJson(fixture, "live-context-vector.json").GetProperty("target_timestamp").GetUInt64(),
+        } : null;
         await call.RequestStream.WriteAsync(new ClientFrame
         {
-            SessionId = current.SessionId,
-            Epoch = current.Epoch,
-            RequestId = 999,
-            Finalize = new Finalize
+            SessionId = current.SessionId, Epoch = current.Epoch, RequestId = 999, Finalize = new Finalize
             {
-                FromBlock = (ulong)from,
-                ToBlock = (ulong)to,
-                TerminalHash = _server.Window.Blocks[^1].Hash,
-                Settlement = new SettlementInput
-                {
-                    AbiCalldata = _server.Window.Calldata,
-                    PostingContext = live ? new Nethermind.Eez.Prove.V2.L1PostingContext
-                    {
-                        ParentHash = _server.Window.L1ParentHash,
-                        TargetTimestamp = StatelessFixtures.ReadJson(fixture, "live-context-vector.json").GetProperty("target_timestamp").GetUInt64(),
-                    } : null,
-                }
+                FromBlock = (ulong)from, ToBlock = (ulong)to, TerminalHash = _server.Window.Blocks[^1].Hash,
+                Settlement = new SettlementInput { AbiCalldata = _server.Window.Calldata, PostingContext = posting },
             }
         });
         await call.RequestStream.CompleteAsync();
@@ -195,7 +180,6 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
             await call.RequestStream.CompleteAsync();
         }
         catch (RpcException) { }
-
         RpcException exception = (await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync))!;
         Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.Unimplemented), "the attester serves only ProveStream, as upstream does");
     }
@@ -253,9 +237,7 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         private async Task Start(string fixture)
         {
             ISpecProvider specs = StatelessFixtures.ReadSpecProvider(fixture, "chain-config.json");
-            JsonElement oracle = StatelessFixtures.ReadJson(fixture, "oracle.json");
-            EezSettlementContext context = new(1, specs.ChainId, new Address(oracle.GetProperty("proof_system").GetString()!),
-                new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!), 2);
+            EezSettlementContext context = SettlementFixtures.Context(fixture, 2);
             AttesterOptions options = new(new IPEndPoint(IPAddress.Loopback, 0), "", 1, context.VerificationKey, AttesterServer.AttesterKey.Address, context.ProofSystem,
                 "", "", 2, context.GasLimit, _limits, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30), _tls ? Tls.DirectoryPath : null);
             EezAttestationSigner signer = new(AttesterServer.AttesterKey);
@@ -285,11 +267,7 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         public async ValueTask DisposeAsync()
         {
             try { if (_app is not null) await Program.StopAndDrain(_app, Admission); }
-            finally
-            {
-                _runtime?.Dispose();
-                Tls.Dispose();
-            }
+            finally { _runtime?.Dispose(); Tls.Dispose(); }
         }
     }
 }

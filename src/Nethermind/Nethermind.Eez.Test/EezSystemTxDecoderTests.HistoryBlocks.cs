@@ -2,8 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.Json;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -16,7 +23,8 @@ public partial class EezSystemTxDecoderTests
     [Test]
     public void CreateBlocks_CountBoundaries_EnforcesOneTo64([Values(0, 1, 64, 65)] int count)
     {
-        NativeHistoryBlock[] blocks = HistoryBlocks(count);
+        NativeHistoryBlock[] blocks = new NativeHistoryBlock[count];
+        for (int index = 0; index < count; index++) blocks[index] = new((ulong)index + 1, RepeatedHash(1));
         if (count is 0 or 65)
             Assert.That(() => NativeHistoryEnvelope.CreateBlocks(901, blocks), Throws.InstanceOf<RlpReaderException>());
         else
@@ -33,12 +41,8 @@ public partial class EezSystemTxDecoderTests
         byte[] encoded = created.Encode();
         NativeHistoryEnvelope decoded = NativeHistoryEnvelope.Decode(encoded);
         Array.Clear(encoded);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(created.Blocks.ToArray(), Is.EqualTo(expected), "caller mutation cannot change owned records");
-            Assert.That(decoded.Blocks.ToArray(), Is.EqualTo(expected), "decoding retains gaps and repeated hashes without inventing records");
-            Assert.That(decoded.ChainId, Is.EqualTo(chainId));
-        }
+        Assert.That((created.Blocks.ToArray(), decoded.Blocks.ToArray(), decoded.ChainId), Is.EqualTo((expected, expected, chainId)),
+            "caller mutation cannot change owned records; decoding retains gaps and repeated hashes without inventing records");
     }
 
     [Test]
@@ -121,10 +125,97 @@ public partial class EezSystemTxDecoderTests
         Assert.That(() => NativeHistoryEnvelope.Decode(encoded), Throws.InstanceOf<RlpReaderException>(), field);
     }
 
-    private static NativeHistoryBlock[] HistoryBlocks(int count)
+    private static IEnumerable<TestCaseData> HistoryVectors()
     {
-        NativeHistoryBlock[] blocks = new NativeHistoryBlock[count];
-        for (int index = 0; index < count; index++) blocks[index] = new((ulong)index + 1, RepeatedHash(1));
-        return blocks;
+        foreach (JsonElement vector in NativeProfileVectors())
+            if (vector.TryGetProperty("prefix", out JsonElement prefix) && prefix.GetString() == "0x46")
+                yield return new TestCaseData(vector).SetName($"HistoryEnvelope_Upstream_v7_{vector.GetProperty("id").GetString()}");
     }
+
+    [TestCaseSource(nameof(HistoryVectors))]
+    public void Decode_UpstreamVector_RetainsExactFieldsAndBytes(JsonElement vector)
+    {
+        byte[] bytes = Bytes.FromHexString(vector.GetProperty("expectedBytes").GetString()!);
+        NativeHistoryEnvelope decoded = NativeHistoryEnvelope.Decode(bytes);
+        JsonElement hashes = vector.GetProperty("fields")[2];
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(decoded.ChainId, Is.EqualTo(901));
+        Assert.That(decoded.Blocks.Length, Is.EqualTo(hashes.GetArrayLength()));
+        for (int index = 0; index < hashes.GetArrayLength(); index++)
+            Assert.That(decoded.Blocks[index], Is.EqualTo(new NativeHistoryBlock(
+                Convert.ToUInt64(hashes[index][0].GetString()![2..], 16), new ValueHash256(hashes[index][1].GetString()!))));
+        Assert.That(decoded.Encode(), Is.EqualTo(bytes));
+        Assert.That(ValueKeccak.Compute(decoded.Encode()), Is.EqualTo(new ValueHash256(vector.GetProperty("expectedKeccak256").GetString()!)));
+    }
+
+    private static readonly string[] ChangedHistoryFields = ["type", "chain", "source", "sender", "target", "value", "nonce", "gas", "data", "fee"];
+
+    [Test]
+    public void HistoryTransaction_DecodesAndReencodesTheExactOwnedEnvelope([Values] bool wrapped)
+    {
+        NativeHistoryEnvelope envelope = HistoryEnvelope();
+        EezNativeHistoryTxDecoder decoder = new();
+        Transaction? decoded = null;
+        byte[] wire = envelope.Encode();
+        RlpReader reader = new(wire);
+        reader.ReadRaw(1);
+        decoder.Decode(ref decoded, wire, ref reader, default);
+        NativeHistoryTransaction history = (NativeHistoryTransaction)decoded!;
+        byte[] output = new byte[decoder.GetLength(history, wrapped ? RlpBehaviors.None : RlpBehaviors.SkipTypedWrapping)];
+        RlpWriter writer = RlpWriter.ContentWriter(output);
+        decoder.Encode(history, ref writer, wrapped ? RlpBehaviors.None : RlpBehaviors.SkipTypedWrapping);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(history.Data.IsEmpty, Is.True, "wire input contains hashes, not derived execution calldata");
+        Assert.That((history.Hash, history.GetEezSourceHash(), history.HasWireFields, reader.BytesRead, output),
+            Is.EqualTo((Keccak.Compute(wire), (Hash256?)null, true, wire.Length, wrapped ? Rlp.Encode(wire) : wire)));
+        Assert.That(() => decoder.GetLength(history, RlpBehaviors.None, forSigning: true), Throws.TypeOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void HistoryTransaction_ExecutionViewPreservesOriginalFieldsAndHash()
+    {
+        NativeHistoryEnvelope envelope = HistoryEnvelope();
+        NativeHistoryTransaction wire = new(envelope) { Hash = TestItem.KeccakC };
+        NativeHistoryTransaction execution = wire.ForExecution();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((wire.Data.IsEmpty, wire.HasWireFields, execution.Hash, execution.Data.ToArray(), execution.IsExecutionView),
+            Is.EqualTo((true, true, wire.Hash, NativeHistoryCall.EncodeBlocks(envelope), true)));
+        Assert.That(() => new EezNativeHistoryTxDecoder().GetLength(execution, RlpBehaviors.None), Throws.TypeOf<RlpReaderException>(),
+            "derived execution calldata must never replace the captured wire envelope");
+    }
+
+    [Test]
+    public void HistoryTransaction_ChangedImplicitFieldsCannotBeEncoded([ValueSource(nameof(ChangedHistoryFields))] string field)
+    {
+        NativeHistoryTransaction transaction = new(HistoryEnvelope());
+        switch (field)
+        {
+            case "type": transaction.Type = EezConstants.NativeSystemTxType; break;
+            case "chain": transaction.ChainId = 2; break;
+            case "source": transaction.ExtensionData = TestItem.KeccakB; break;
+            case "sender": transaction.SenderAddress = TestItem.AddressA; break;
+            case "target": transaction.To = TestItem.AddressA; break;
+            case "value": transaction.Value = 1; break;
+            case "nonce": transaction.Nonce = 1; break;
+            case "gas": transaction.GasLimit--; break;
+            case "data": transaction.Data = new byte[] { 1 }; break;
+            case "fee": transaction.GasPrice = 1; break;
+        }
+        Assert.That(() => new EezNativeHistoryTxDecoder().GetLength(transaction, RlpBehaviors.None), Throws.TypeOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void HistoryTransaction_ExplicitBlocks_CalldataMatchesUnchangedUpstreamOracle()
+    {
+        JsonElement call = SourceVector("history-advance-calldata");
+        string[] pair = call.GetProperty("arguments")[0].GetString()![2..^2].Split(',');
+        NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(901,
+            [new(ulong.Parse(pair[0], CultureInfo.InvariantCulture), new ValueHash256(pair[1]))]);
+        byte[] actual = NativeHistoryCall.EncodeBlocks(envelope);
+        Assert.That((actual, ValueKeccak.Compute(actual)),
+            Is.EqualTo((Bytes.FromHexString(call.GetProperty("expectedBytes").GetString()!), new ValueHash256(call.GetProperty("expectedKeccak256").GetString()!))));
+    }
+
+    private static NativeHistoryEnvelope HistoryEnvelope() =>
+        NativeHistoryEnvelope.CreateBlocks(1, [new(99, TestItem.KeccakA.ValueHash256), new(107, TestItem.KeccakB.ValueHash256)]);
 }

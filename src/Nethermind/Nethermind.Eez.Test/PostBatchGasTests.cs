@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -25,19 +26,11 @@ public class PostBatchGasTests
     public void DaBytesPerBlock_SlotFilledToTheBudget_FitsOneBatch(int proofSystems, uint blocksPerSlot, int transactionSize)
     {
         int budget = PostBatchGas.DaBytesPerBlock(PostBatchGas.DefaultLimit, RollupId, TestItem.AddressF, proofSystems, blocksPerSlot);
-        DaBlock[] slot = new DaBlock[blocksPerSlot];
-        for (int i = 0; i < slot.Length; i++)
-        {
-            slot[i] = new DaBlock(TestItem.AddressF, [], Fill(budget, transactionSize));
-        }
-
+        DaBlock[] slot = [.. Enumerable.Range(0, (int)blocksPerSlot).Select(_ => new DaBlock(TestItem.AddressF, [], Fill(budget, transactionSize)))];
         PostBatch batch = AnchorBatch.Build(RollupId, Keccak.Compute("settled").ValueHash256, Keccak.Compute("last").ValueHash256, slot, ProofSystems(proofSystems));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(PostBatchGas.Needed(batch, proofSystems), Is.LessThanOrEqualTo(PostBatchGas.DefaultLimit), "a full slot settles in one batch");
-            Assert.That(budget, Is.GreaterThan(50_000 / (int)blocksPerSlot), "the budget still leaves each block room for real transactions");
-        }
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(PostBatchGas.Needed(batch, proofSystems), Is.LessThanOrEqualTo(PostBatchGas.DefaultLimit), "a full slot settles in one batch");
+        Assert.That(budget, Is.GreaterThan(50_000 / (int)blocksPerSlot), "the budget still leaves each block room for real transactions");
     }
 
     [Test]

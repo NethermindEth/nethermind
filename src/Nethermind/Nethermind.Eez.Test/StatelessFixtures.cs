@@ -68,11 +68,7 @@ internal static class StatelessFixtures
     {
         JsonElement items = root.GetProperty(property);
         ArrayPoolList<byte[]> list = [with(items.GetArrayLength())];
-        foreach (JsonElement item in items.EnumerateArray())
-        {
-            list.Add(Bytes.FromHexString(item.GetString()!));
-        }
-
+        foreach (JsonElement item in items.EnumerateArray()) list.Add(Bytes.FromHexString(item.GetString()!));
         return list;
     }
 }
