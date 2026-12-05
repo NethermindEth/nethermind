@@ -29,6 +29,13 @@ public ref partial struct EvmStack
         return bitmap is not null && JumpDestinationAnalyzer.IsJumpDestination(bitmap, destination);
     }
 
+    /// <summary>The bitmap <see cref="IsJumpDestination"/> tests, for a handler that branches on the bit itself.</summary>
+    /// <remarks>
+    /// Inlined, the test's early return leaves its result in a bool that the handler then tests again; reading the
+    /// bitmap directly lets each failed test branch straight to the handler's exit.
+    /// </remarks>
+    internal readonly long[]? JumpDestinationBitmap => _jumpDestinations;
+
     /// <summary>Whether jump destinations are analyzed only when the code jumps to them.</summary>
     /// <remarks>
     /// The host bitmap covers the whole code, so the fused PUSH2+JUMP needs no gate and, like the unfused jump,

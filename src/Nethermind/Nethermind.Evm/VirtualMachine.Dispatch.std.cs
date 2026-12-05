@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Threading;
 using InlineIL;
 using Nethermind.Core;
@@ -662,12 +663,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
 
-            VirtualMachine<TGasPolicy> vm = state.Vm;
-
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
             {
                 Instruction instruction = (Instruction)Unsafe.Add(ref stack.Code, pc);
-                vm.StartInstructionTrace(instruction, TGasPolicy.GetRemainingGas(in state.Gas), (int)pc, in stack,
+                state.Vm.StartInstructionTrace(instruction, TGasPolicy.GetRemainingGas(in state.Gas), (int)pc, in stack,
                     GasPolicy.JumpIGasCost.GasCost, stackInputs: 2);
             }
 
@@ -677,33 +676,93 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmExceptionType exceptionType;
             if (carriesExecutionGas)
             {
-                LoadFixedGas(out TGasPolicy localGas, gas);
-                exceptionType = EvmInstructions.InstructionJumpIfCore(ref stack, ref localGas, ref pc, ref opCodeCount);
-                if (exceptionType == EvmExceptionType.OutOfGas) ReportFixedGasHalt(ref state.Gas, FusedJumpHaltGas<GasPolicy.JumpIGasCost>(gas), exceptionType);
-                gas = GetExecutionGas(ref localGas);
+                // The JUMPI body spelled out with a branch at each outcome: run as one body, its outcomes merge into
+                // a status that the handler then tests again, case by case, on the way to its successor. Each charge
+                // runs on a local policy holding only the carried gas, as for any fixed-gas body, and its result goes
+                // straight back to the gas argument; a failed charge reports the gas it found.
+                LoadFixedGas(out TGasPolicy jumpGas, gas);
+                if (!TGasPolicy.UpdateGas<GasPolicy.JumpIGasCost>(ref jumpGas))
+                {
+                    exceptionType = EvmExceptionType.OutOfGas;
+                    ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                    gas = GetExecutionGas(ref jumpGas);
+                    goto Exit;
+                }
+                gas = GetExecutionGas(ref jumpGas);
+
+                // The condition sits directly below the destination, so one depth check covers both.
+                if (!stack.EnsureDepth(2))
+                {
+                    exceptionType = EvmExceptionType.StackUnderflow;
+                    goto Exit;
+                }
+
+                ref byte condition = ref stack.Pop2BytesByRefUnchecked();
+                if (EvmStack.IsSlotZero(ref condition))
+                {
+                    exceptionType = EvmExceptionType.None;
+                    goto NotTaken;
+                }
+
+                // EvmInstructions.JumpDestination and the bitmap test of JumpDestinationAnalyzer.IsJumpDestination,
+                // branching to the exit from each test instead of through a sentinel and a bool.
+                ref ulong destinationParts = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref condition, EvmStack.WordSize));
+                ulong destinationLow = destinationParts;
+                int destination = (int)(uint)destinationLow;
+                int bitmapIndex = destination >> 6;
+                long[]? bitmap = stack.JumpDestinationBitmap;
+                if ((Vector256.IsHardwareAccelerated
+                        ? (Vector256.LoadUnsafe(ref destinationParts) & Vector256.Create(0xFFFF_FFFF_0000_0000UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue)) != Vector256<ulong>.Zero
+                        : (Unsafe.Add(ref destinationParts, 1) | Unsafe.Add(ref destinationParts, 2) | Unsafe.Add(ref destinationParts, 3) | (destinationLow >> 32)) != 0)
+                    || bitmap is null
+                    || (uint)bitmapIndex >= (uint)bitmap.Length
+                    || (bitmap[bitmapIndex] & (1L << destination)) == 0)
+                {
+                    exceptionType = EvmExceptionType.InvalidJumpDestination;
+                    goto Exit;
+                }
+
+                // Steps past the landed-on JUMPDEST, counting it before charging it as the dispatch loop would. The
+                // successor's lookup reads the code there next, so the shared body's prefetch of it is left out.
+                if (DispatchFlags.CountOpcodes)
+                    opCodeCount++;
+                pc = (nint)destination + 1;
+                LoadFixedGas(out TGasPolicy jumpDestGas, gas);
+                if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
+                {
+                    exceptionType = EvmExceptionType.OutOfGas;
+                    ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                    gas = GetExecutionGas(ref jumpDestGas);
+                    goto Exit;
+                }
+
+                exceptionType = EvmExceptionType.None;
+                gas = GetExecutionGas(ref jumpDestGas);
+                goto Taken;
             }
-            else
-            {
-                OpcodeResult result = TTracingInst.IsActive
-                    ? EvmInstructions.InstructionJumpIf(ref stack, ref state.Gas, vm, pc)
-                    : EvmInstructions.InstructionJumpIfAndSkipJumpDest(ref stack, ref state.Gas, vm, pc);
-                pc = result.ProgramCounter;
-                exceptionType = result.Exception;
-            }
+
+            OpcodeResult result = TTracingInst.IsActive
+                ? EvmInstructions.InstructionJumpIf(ref stack, ref state.Gas, state.Vm, pc)
+                : EvmInstructions.InstructionJumpIfAndSkipJumpDest(ref stack, ref state.Gas, state.Vm, pc);
+            pc = result.ProgramCounter;
+            exceptionType = result.Exception;
 
             if (exceptionType != EvmExceptionType.None)
                 goto Exit;
 
-            Debug.Assert(vm.ReturnData is null,
+            Debug.Assert(state.Vm.ReturnData is null,
                 "A handler that stages ReturnData must report a non-None status, or dispatch will continue past the halt");
 
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
-                vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in state.Gas));
+                state.Vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in state.Gas));
 
             // Each outcome resolves its own successor and transfers from its own site, so the predictor gets
             // a taken entry and a fall-through entry to learn separately. Sharing one lookup would let the
             // JIT fold the two transfers back into a single indirect branch.
-            if (pc != fallthroughPc)
+            if (pc == fallthroughPc)
+                goto NotTaken;
+
+        Taken:
             {
                 if (!ReadsPastCodeEnd<TTracingInst>() && (nuint)pc >= (nuint)stack.CodeLength)
                     goto Exit;
@@ -731,7 +790,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TypeRef.Type<nint>()));
                 IL.Emit.Ret();
             }
-            else
+
+        NotTaken:
             {
                 if (!ReadsPastCodeEnd<TTracingInst>() && (nuint)fallthroughPc >= (nuint)stack.CodeLength)
                     goto Exit;
