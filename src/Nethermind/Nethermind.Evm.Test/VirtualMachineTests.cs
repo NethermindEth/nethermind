@@ -322,6 +322,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         yield return ("CALL (ReportsOwnUnderflow)", [(byte)Instruction.CALL], "stack underflow (0 <=> 7)");
         yield return ("STATICCALL (ReportsOwnUnderflow)", [(byte)Instruction.STATICCALL], "stack underflow (0 <=> 6)");
         yield return ("ADD (FailCheckedOpcode)", Prepare.EvmCode.PushData(1).Op(Instruction.ADD).Done, "stack underflow (1 <=> 2)");
+        yield return ("CALLDATALOAD (FailCheckedOpcode)", [(byte)Instruction.CALLDATALOAD], "stack underflow (0 <=> 1)");
     }
 
     [Test]
@@ -824,6 +825,29 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(tracer.Error, Is.Null, "the jump lands on a valid destination");
             Assert.That(tracer.PollCount, Is.EqualTo(2), "the fused destination completes the 1024-opcode interval");
             Assert.That(Machine.OpCodeCount, Is.EqualTo(1025), "the counter includes the jump, its destination and STOP");
+        }
+    }
+
+    [Test]
+    public void Cancellation_is_polled_only_at_entry_for_plain_push2_and_untaken_fused_jumpi([Values] bool untakenJumpI)
+    {
+        // 1024 JUMPDESTs followed by either plain PUSH2+POP or untaken PUSH1 0 + PUSH2 + JUMPI + STOP:
+        // neither path takes a jump, so cancellation must not poll past the entry check.
+        byte[] suffix = untakenJumpI
+            ? [(byte)Instruction.PUSH1, 0x00, (byte)Instruction.PUSH2, 0x00, 0x00, (byte)Instruction.JUMPI, (byte)Instruction.STOP]
+            : [(byte)Instruction.PUSH2, 0x00, 0x01, (byte)Instruction.POP, (byte)Instruction.STOP];
+        byte[] code = new byte[1024 + suffix.Length];
+        code.AsSpan(0, 1024).Fill((byte)Instruction.JUMPDEST);
+        suffix.CopyTo(code.AsSpan(1024));
+
+        CountingCancellationTracer tracer = new();
+        Execute(tracer, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Error, Is.Null);
+            Assert.That(tracer.PollCount, Is.EqualTo(1), "fall-through PUSH2 paths must not poll cancellation");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(untakenJumpI ? 1028 : 1027));
         }
     }
 

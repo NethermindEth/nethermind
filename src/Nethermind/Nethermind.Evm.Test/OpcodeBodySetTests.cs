@@ -119,6 +119,8 @@ public class OpcodeBodySetTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].HasUntracedFastPath, Is.True);
+            Assert.That(set.Bodies[(int)Instruction.CALLDATALOAD].UsesVm, Is.False);
             Assert.That(set.Bodies[(int)Instruction.MLOAD].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.MSTORE].HasUntracedFastPath, Is.True);
             Assert.That(set.Bodies[(int)Instruction.MSTORE8].HasUntracedFastPath, Is.True);

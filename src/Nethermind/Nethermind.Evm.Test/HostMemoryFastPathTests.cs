@@ -262,6 +262,90 @@ public class HostMemoryFastPathTests
         }
     }
 
+    private delegate bool TryExecuteFastProbe(ref EvmStack stack, ref EthereumGasPolicy gas, ref DispatchState state);
+
+    private static readonly TryExecuteFastProbe CallDataLoadFastProbe = CreateCallDataLoadFastProbe();
+
+    private static TryExecuteFastProbe CreateCallDataLoadFastProbe()
+    {
+        Type opcodeType = typeof(VirtualMachine<EthereumGasPolicy>)
+            .GetNestedType("CallDataLoadOpcode`2", BindingFlags.NonPublic)!
+            .MakeGenericType(typeof(EthereumGasPolicy), typeof(OffFlag), typeof(OnFlag));
+        MethodInfo method = opcodeType.GetMethod("TryExecuteFast", BindingFlags.Public | BindingFlags.Static)!;
+        return method.CreateDelegate<TryExecuteFastProbe>();
+    }
+
+    private static IEnumerable<TestCaseData> CallDataLoadFallbackCases()
+    {
+        byte[] sixtyEight = Enumerable.Range(1, 68).Select(static b => (byte)b).ToArray();
+        yield return new TestCaseData("Whole word at offset 0", WordA, (UInt256?)UInt256.Zero, AmpleGas, true).SetName("{m}(whole word at 0)");
+        yield return new TestCaseData("Whole word at offset 4", sixtyEight, (UInt256?)new UInt256(4), AmpleGas, true).SetName("{m}(whole word at 4)");
+        yield return new TestCaseData("Whole word at offset 36", sixtyEight, (UInt256?)new UInt256(36), AmpleGas, true).SetName("{m}(whole word at 36)");
+        yield return new TestCaseData("Offset equal to length", WordA, (UInt256?)new UInt256(32), AmpleGas, true).SetName("{m}(offset equals length)");
+        yield return new TestCaseData("Offset past end", new byte[] { 0xaa, 0xbb }, (UInt256?)new UInt256(5), AmpleGas, true).SetName("{m}(offset past end)");
+        yield return new TestCaseData("Offset with high limb", WordA, (UInt256?)new UInt256(0UL, 1UL, 0UL, 0UL), AmpleGas, true).SetName("{m}(offset with high limb)");
+        yield return new TestCaseData("Partial word 4-byte selector", new byte[] { 0xde, 0xad, 0xbe, 0xef }, (UInt256?)UInt256.Zero, AmpleGas, false).SetName("{m}(partial 4-byte selector)");
+        yield return new TestCaseData("Partial word at tail", WordA, (UInt256?)new UInt256(1), AmpleGas, false).SetName("{m}(partial word at tail)");
+        yield return new TestCaseData("Empty stack", WordA, (UInt256?)null, AmpleGas, false).SetName("{m}(empty stack)");
+        yield return new TestCaseData("Short of gas", WordA, (UInt256?)UInt256.Zero, (ulong)(GasCostOf.VeryLow - 1), false).SetName("{m}(short of gas)");
+    }
+
+    /// <summary>Pins which CALLDATALOAD inputs finish inline in <c>TryExecuteFast</c> versus falling back to the plain handler.</summary>
+    [TestCaseSource(nameof(CallDataLoadFallbackCases))]
+    public unsafe void CallDataLoad_fast_path_falls_back_only_outside_its_common_case(
+        string _, byte[] input, UInt256? offset, ulong gas, bool expectFastHit)
+    {
+        byte[] stackBytes = GC.AllocateArray<byte>(EvmStack.WordSize * 4, pinned: true);
+        int alignment = (int)((nuint)Unsafe.AsPointer(ref stackBytes[0]) & (EvmStack.WordSize - 1));
+        int stackStart = alignment == 0 ? 0 : EvmStack.WordSize - alignment;
+        CodeInfo codeInfo = new(new byte[] { CALLDATALOAD });
+        EvmStack stack = new(0, NullTxTracer.Instance, ref stackBytes[stackStart], codeInfo.ExecutionCodeSpan, codeInfo);
+        stack.HoistInputData(input);
+        if (offset.HasValue)
+        {
+            UInt256 value = offset.Value;
+            stack.PushUInt256<OffFlag>(in value);
+        }
+
+        byte[] stackBefore = stackBytes.ToArray();
+        nint headBefore = stack.Head;
+        EthereumGasPolicy gasPolicy = EthereumGasPolicy.FromULong(gas);
+        DispatchState state = default;
+
+        bool fastHit = CallDataLoadFastProbe(ref stack, ref gasPolicy, ref state);
+
+        byte[] code;
+        ulong runGas;
+        if (offset.HasValue)
+        {
+            byte[] offsetBytes = new byte[32];
+            offset.Value.ToBigEndian(offsetBytes);
+            code = [PUSH32, .. offsetBytes, CALLDATALOAD, STOP];
+            runGas = gas + GasCostOf.VeryLow;
+        }
+        else
+        {
+            code = [CALLDATALOAD];
+            runGas = gas;
+        }
+
+        Harness harness = new();
+        Outcome plain = harness.Run(code, runGas, Table.PlainNoTrace, Setup.Fresh, input);
+        Outcome fast = harness.Run(code, runGas, Table.NoTrace, Setup.Fresh, input);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fastHit, Is.EqualTo(expectFastHit));
+            if (!fastHit)
+            {
+                Assert.That(stack.Head, Is.EqualTo(headBefore));
+                Assert.That(stackBytes, Is.EqualTo(stackBefore));
+                Assert.That(gasPolicy.Value, Is.EqualTo(gas));
+            }
+            Assert.That(fast, Is.EqualTo(plain));
+        }
+    }
+
     [Test]
     public unsafe void Dispatch_tables_have_256_entries_and_install_fast_paths()
     {
@@ -281,7 +365,7 @@ public class HostMemoryFastPathTests
             Assert.That(plainNoTraceCancelable.Length, Is.EqualTo(expectedTableLength));
             Assert.That(traced.Length, Is.EqualTo(expectedTableLength));
 
-            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY])
+            foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD])
             {
                 Assert.That((nint)noTrace[opcode], Is.Not.EqualTo((nint)plainNoTrace[opcode]), $"NoTrace fast path for {(Instruction)opcode}");
                 Assert.That((nint)noTraceCancelable[opcode], Is.Not.EqualTo((nint)plainNoTraceCancelable[opcode]), $"NoTraceCancelable fast path for {(Instruction)opcode}");

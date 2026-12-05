@@ -14,24 +14,28 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 [Parallelizable(ParallelScope.Self)]
-[TestFixture(false)]
-[TestFixture(true)]
-public class CallDataLoadTests(bool tracing) : VirtualMachineTestsBase
+[TestFixture(false, false)]
+[TestFixture(false, true)]
+[TestFixture(true, true)]
+public class CallDataLoadTests(bool traceInstructions, bool traceActions) : VirtualMachineTestsBase
 {
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.CancunBlockTimestamp;
 
-    protected override TestAllTracerWithOutput CreateTracer() => new StackPushTracer(tracing);
+    protected override TestAllTracerWithOutput CreateTracer() => new StackPushTracer(traceInstructions, traceActions);
 
-    private sealed class StackPushTracer(bool tracing) : TestAllTracerWithOutput
+    private sealed class StackPushTracer(bool traceInstructions, bool traceActions) : TestAllTracerWithOutput
     {
-        public override bool IsTracingActions => tracing;
-        public override bool IsTracingInstructions => tracing;
+        public override bool IsTracingActions => traceActions;
+        public override bool IsTracingInstructions => traceInstructions;
         public List<byte[]> Pushes { get; } = [];
+        public List<string> ActionErrorDetails { get; } = [];
         public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) => Pushes.Add(stackItem.ToArray());
+        public override void ReportActionErrorDetails(string error) => ActionErrorDetails.Add(error);
     }
 
     private static readonly byte[] ThirtyTwoSequential = BuildSequential(32);
+    private static readonly byte[] SixtyEightSequential = BuildSequential(68);
     private static readonly byte[] FiveBytes = [0x11, 0x22, 0x33, 0x44, 0x55];
     private static readonly byte[] TwoBytes = [0xAA, 0xBB];
 
@@ -71,7 +75,7 @@ public class CallDataLoadTests(bool tracing) : VirtualMachineTestsBase
         _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(Activation)), tracer);
 
         AssertStorage((UInt256)0, (ReadOnlySpan<byte>)expected);
-        if (tracing)
+        if (traceInstructions)
         {
             byte[] expectedPush = offset >= (UInt256)calldata.Length ? [0] : expected;
             Assert.That(((StackPushTracer)tracer).Pushes[1], Is.EqualTo(expectedPush));
@@ -88,6 +92,10 @@ public class CallDataLoadTests(bool tracing) : VirtualMachineTestsBase
         yield return new TestCaseData(ThirtyTwoSequential, new UInt256(0UL, 0UL, 0UL, 1UL), new byte[32]);
         yield return new TestCaseData(ThirtyTwoSequential, (UInt256)0, ThirtyTwoSequential)
             .SetName("offset_zero_full_32_bytes");
+        yield return new TestCaseData(SixtyEightSequential, (UInt256)4, SixtyEightSequential.AsSpan(4, 32).ToArray())
+            .SetName("offset_4_full_32_bytes");
+        yield return new TestCaseData(SixtyEightSequential, (UInt256)36, SixtyEightSequential.AsSpan(36, 32).ToArray())
+            .SetName("offset_36_full_32_bytes");
         yield return new TestCaseData(new byte[32], UInt256.Zero, new byte[32])
             .SetName("in_range_zero_word_preserves_full_trace_width");
 
@@ -174,6 +182,41 @@ public class CallDataLoadTests(bool tracing) : VirtualMachineTestsBase
             .Done;
 
         TestAllTracerWithOutput tracer = Execute(code);
-        Assert.That(tracer.Error, Is.EqualTo(EvmExceptionType.StackUnderflow.ToString()));
+        StackPushTracer stackPushTracer = (StackPushTracer)tracer;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Error, Is.EqualTo(EvmExceptionType.StackUnderflow.ToString()));
+            if (traceActions)
+            {
+                Assert.That(tracer.ReportedActionErrors, Is.EqualTo(new[] { EvmExceptionType.StackUnderflow }));
+                Assert.That(stackPushTracer.ActionErrorDetails, Is.EqualTo(new[] { "stack underflow (0 <=> 1)" }));
+            }
+            else
+            {
+                Assert.That(tracer.ReportedActionErrors, Is.Empty);
+                Assert.That(stackPushTracer.ActionErrorDetails, Is.Empty);
+            }
+        }
+    }
+
+    [Test]
+    public void CallDataLoad_out_of_gas_halts_exceptionally()
+    {
+        byte[] code = Prepare.EvmCode
+            .PushData((byte)0x00)
+            .Op(Instruction.CALLDATALOAD)
+            .Done;
+
+        // Intrinsic gas (21000 + 32 non-zero calldata bytes * 16) + PUSH1 (3 gas) + 2 gas remaining, 1 short of CALLDATALOAD (3 gas).
+        ulong gasLimit = GasCostOf.Transaction + (ulong)ThirtyTwoSequential.Length * GasCostOf.TxDataNonZeroEip2028 + GasCostOf.VeryLow + GasCostOf.VeryLow - 1;
+        (Block block, Transaction tx) = PrepareTx(Activation, gasLimit, code, ThirtyTwoSequential, value: 0);
+        TestAllTracerWithOutput tracer = CreateTracer();
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(Activation)), tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Error, Is.EqualTo(EvmExceptionType.OutOfGas.ToString()));
+            Assert.That(tracer.GasSpent, Is.EqualTo(gasLimit));
+        }
     }
 }

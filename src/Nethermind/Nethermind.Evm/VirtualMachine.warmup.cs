@@ -153,6 +153,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         codeToDeploy.Add((byte)Instruction.POP);
     }
 
+    private static readonly byte[] WarmUpInputData = [1, 2];
+
     private static void WarmUpOpcodeHandlers<TTracingInst, TCancelable>(
         VirtualMachine<TGasPolicy> vm,
         IWorldState state,
@@ -175,8 +177,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             for (int i = 0; i <= byte.MaxValue; i++)
             {
                 CodeInfo codeInfo = codeInfos[i];
+                // 2-byte input makes CALLDATALOAD(1) hit a partial word, warming both the fast and plain handlers.
                 using ExecutionEnvironment env = ExecutionEnvironment.Rent(
-                    codeInfo, address, address, address, 0, 0, default);
+                    codeInfo, address, address, address, 0, 0, WarmUpInputData);
                 using StackAccessTracker accessTracker = new();
                 using VmState<TGasPolicy> vmState = VmState<TGasPolicy>.RentTopLevel(
                     TGasPolicy.FromULong(ulong.MaxValue), ExecutionType.TRANSACTION, env, accessTracker, state.TakeSnapshot());

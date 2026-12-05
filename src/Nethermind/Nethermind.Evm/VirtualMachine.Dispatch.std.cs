@@ -280,10 +280,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>Untraced PUSH2 counting its fused opcodes in the chain's counter.</summary>
         /// <remarks>The machine goes by reference, so only a fused EIP-7979 <c>CALLSUB</c> loads it.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static EvmExceptionType ExecuteUntracedPush2<TOpcode>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, ref nint pc, ref nint opCodeCount) =>
+        private static EvmExceptionType ExecuteUntracedPush2<TOpcode>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state, ref nint pc, ref nint opCodeCount, out bool tookJump) =>
             typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)
-                ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount)
-                : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount);
+                ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount, out tookJump)
+                : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount, out tookJump);
 
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -354,17 +354,81 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (!TTracingInst.IsActive
                 && (typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) || typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)))
             {
+                bool tookJump;
                 if (carriesExecutionGas)
                 {
                     LoadFixedGas(out TGasPolicy localGas, gas);
-                    exceptionType = ExecuteUntracedPush2<TOpcode>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount);
-                    if (exceptionType == EvmExceptionType.OutOfGas) ReportFixedGasHalt(ref state.Gas, FusedPush2HaltGas(gas, ref stack.Code, pc), exceptionType);
+                    exceptionType = ExecuteUntracedPush2<TOpcode>(ref stack, ref localGas, ref state, ref pc, ref opCodeCount, out tookJump);
+                    if (exceptionType != EvmExceptionType.None)
+                    {
+                        if (exceptionType == EvmExceptionType.OutOfGas) ReportFixedGasHalt(ref state.Gas, FusedPush2HaltGas(gas, ref stack.Code, pc), exceptionType);
+                        gas = GetExecutionGas(ref localGas);
+                        goto Exit;
+                    }
                     gas = GetExecutionGas(ref localGas);
                 }
                 else
                 {
-                    exceptionType = ExecuteUntracedPush2<TOpcode>(ref stack, ref state.Gas, ref state, ref pc, ref opCodeCount);
+                    exceptionType = ExecuteUntracedPush2<TOpcode>(ref stack, ref state.Gas, ref state, ref pc, ref opCodeCount, out tookJump);
+                    if (exceptionType != EvmExceptionType.None)
+                        goto Exit;
                 }
+
+                if (!TContinuable.IsActive)
+                    goto Exit;
+
+                Debug.Assert(state.Vm.ReturnData is null,
+                    "A handler that stages ReturnData must report a non-None status, or dispatch will continue past the halt");
+
+                // Each outcome resolves its own successor and transfers from its own site, so the predictor gets
+                // a taken-jump entry and a fall-through/plain-PUSH2 entry to learn separately (matching ExecuteJumpIfOpcode).
+                if (tookJump)
+                {
+                    if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
+                        goto Exit;
+
+                    nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                    IL.EnsureLocal(in taken);
+
+                    IL.Emit.Ldarg(nameof(stack));
+                    IL.Emit.Ldarg(nameof(gas));
+                    IL.Emit.Ldarg(nameof(state));
+                    IL.Emit.Ldarg(nameof(pc));
+                    IL.Emit.Ldarg(nameof(opCodeCount));
+                    IL.Push(taken);
+                    IL.Emit.Tail();
+                    IL.Emit.Calli(new StandAloneMethodSig(
+                        CallingConventions.Standard,
+                        TypeRef.Type<EvmExceptionType>(),
+                        TypeRef.Type<EvmStack>().MakeByRefType(),
+                        TypeRef.Type<ulong>(),
+                        TypeRef.Type<DispatchState>().MakeByRefType(),
+                        TypeRef.Type<nint>(),
+                        TypeRef.Type<nint>()));
+                    IL.Emit.Ret();
+                    throw IL.Unreachable();
+                }
+
+                nint fallthrough = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                IL.EnsureLocal(in fallthrough);
+
+                IL.Emit.Ldarg(nameof(stack));
+                IL.Emit.Ldarg(nameof(gas));
+                IL.Emit.Ldarg(nameof(state));
+                IL.Emit.Ldarg(nameof(pc));
+                IL.Emit.Ldarg(nameof(opCodeCount));
+                IL.Push(fallthrough);
+                IL.Emit.Tail();
+                IL.Emit.Calli(new StandAloneMethodSig(
+                    CallingConventions.Standard,
+                    TypeRef.Type<EvmExceptionType>(),
+                    TypeRef.Type<EvmStack>().MakeByRefType(),
+                    TypeRef.Type<ulong>(),
+                    TypeRef.Type<DispatchState>().MakeByRefType(),
+                    TypeRef.Type<nint>(),
+                    TypeRef.Type<nint>()));
+                IL.Emit.Ret();
+                throw IL.Unreachable();
             }
             else if (!TTracingInst.IsActive && typeof(TOpcode) == typeof(JumpOpcode<OffFlag>))
             {

@@ -263,10 +263,12 @@ public class Eip7979Tests(bool traceInstructions, bool traceActions) : VirtualMa
     }
 
     [Test]
-    public void Cancellation_is_polled_during_callsub_recursion()
+    public void Cancellation_is_polled_during_callsub_recursion([Values] bool push2)
     {
-        // CALLDEST PUSH1 0 CALLSUB recurses with no JUMP, passing the poll interval before the return stack overflows.
-        byte[] code = [(byte)Instruction.CALLDEST, (byte)Instruction.PUSH1, 0, (byte)Instruction.CALLSUB];
+        // CALLDEST PUSHn 0 CALLSUB recurses with no JUMP, passing the poll interval before the return stack overflows.
+        byte[] code = push2
+            ? [(byte)Instruction.CALLDEST, (byte)Instruction.PUSH2, 0, 0, (byte)Instruction.CALLSUB]
+            : [(byte)Instruction.CALLDEST, (byte)Instruction.PUSH1, 0, (byte)Instruction.CALLSUB];
         (Block block, Transaction transaction) = PrepareTx(Activation, GasLimit, code);
         CancellingTracer tracer = new(traceInstructions, traceActions);
 
