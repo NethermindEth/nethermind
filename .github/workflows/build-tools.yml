@@ -7,7 +7,7 @@ on:
     branches: [master]
   push:
     branches: [master]
-  # Nightly: the NativeAOT publish of Nevm.Spike takes about 15 minutes, too slow for every pull request
+  # Nightly: the NativeAOT publishes of Nevm.Spike and Nevm.Native take about 15 minutes each, too slow for every pull request
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
@@ -113,3 +113,40 @@ jobs:
       - name: Smoke-run NativeAOT Nevm.Spike
         working-directory: tools
         run: ./artifacts/publish/Nevm.Spike/release_linux-x64/Nevm.Spike 1
+
+  nevm-native:
+    name: Nevm C library (${{ matrix.rid }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-latest
+            smoke: true
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+            smoke: true
+          - rid: osx-x64
+            os: macos-15-intel
+          - rid: osx-arm64
+            os: macos-latest
+          - rid: win-x64
+            os: windows-latest
+          - rid: win-arm64
+            os: windows-11-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Publish Nevm.Native with NativeAOT
+        run: dotnet publish src/Nethermind/Nevm.Native -c release -r ${{ matrix.rid }} -p:PublishAot=true
+
+      - name: Run the C smoke test
+        if: matrix.smoke
+        run: make -C tools/Nevm/bindings/c run RID=${{ matrix.rid }}

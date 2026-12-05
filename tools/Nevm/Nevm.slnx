@@ -17,6 +17,7 @@
     <Project Path="../../src/Nethermind/Nethermind.Specs/Nethermind.Specs.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
     <Project Path="../../src/Nethermind/Nevm/Nevm.csproj" />
+    <Project Path="../../src/Nethermind/Nevm.Native/Nevm.Native.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Nevm.Samples.CustomPrecompile/Nevm.Samples.CustomPrecompile.csproj" />

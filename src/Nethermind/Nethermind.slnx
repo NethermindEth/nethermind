@@ -205,4 +205,5 @@
   <Project Path="Nethermind.Xdc/Nethermind.Xdc.csproj" />
   <Project Path="Nethermind.Zkvm.Abstractions/Nethermind.Zkvm.Abstractions.csproj" />
   <Project Path="Nevm/Nevm.csproj" />
+  <Project Path="Nevm.Native/Nevm.Native.csproj" />
 </Solution>
