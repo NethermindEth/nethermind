@@ -64,9 +64,15 @@ public partial class EezSystemTransactionForRpcTests
     {
         Transaction tx = new()
         {
-            Type = EezConstants.NativeSystemTxType, ChainId = 901, Hash = TestItem.KeccakA, ExtensionData = TestItem.KeccakB, SenderAddress = Address.SystemUser,
-            To = history ? EezConstants.L1HistoryAddress : EezConstants.RollupXEezl2Address, GasLimit = history ? EezConstants.L1HistoryTxGasCap : 123_456UL,
-            Value = history ? UInt256.Zero : (UInt256)7, Data = new byte[] { 1, 2 },
+            Type = EezConstants.NativeSystemTxType,
+            ChainId = 901,
+            Hash = TestItem.KeccakA,
+            ExtensionData = TestItem.KeccakB,
+            SenderAddress = Address.SystemUser,
+            To = history ? EezConstants.L1HistoryAddress : EezConstants.RollupXEezl2Address,
+            GasLimit = history ? EezConstants.L1HistoryTxGasCap : 123_456UL,
+            Value = history ? UInt256.Zero : (UInt256)7,
+            Data = new byte[] { 1, 2 },
         };
         using JsonDocument json = SerializeRpc(TransactionForRpc.FromTransaction(tx, new TransactionForRpcContext(901)));
         JsonElement root = json.RootElement;
@@ -85,8 +91,13 @@ public partial class EezSystemTransactionForRpcTests
     {
         Transaction tx = new()
         {
-            Type = EezConstants.NativeSystemTxType, ChainId = 901, SenderAddress = Address.SystemUser, To = EezConstants.RollupXEezl2Address,
-            ExtensionData = TestItem.KeccakB, GasLimit = 123456, Hash = TestItem.KeccakC
+            Type = EezConstants.NativeSystemTxType,
+            ChainId = 901,
+            SenderAddress = Address.SystemUser,
+            To = EezConstants.RollupXEezl2Address,
+            ExtensionData = TestItem.KeccakB,
+            GasLimit = 123456,
+            Hash = TestItem.KeccakC
         };
         EezSystemTransactionForRpc rpc = new EezNativeSystemTransactionForRpc(tx, new TransactionForRpcContext(901));
         using JsonDocument json = SerializeRpc(rpc);
@@ -113,8 +124,12 @@ public partial class EezSystemTransactionForRpcTests
     {
         EezNativeSystemTransactionForRpc rpc = new()
         {
-            ChainId = 901, SourceHash = TestItem.KeccakA, From = Address.SystemUser, To = EezConstants.RollupXEezl2Address,
-            Value = 7, Gas = EezChainRules.RollupXSystemTxGasCap
+            ChainId = 901,
+            SourceHash = TestItem.KeccakA,
+            From = Address.SystemUser,
+            To = EezConstants.RollupXEezl2Address,
+            Value = 7,
+            Gas = EezChainRules.RollupXSystemTxGasCap
         };
         Assert.That((rpc.ToTransaction(validateUserInput).IsError, rpc.ShouldSetBaseFee()), Is.EqualTo((true, false)));
     }

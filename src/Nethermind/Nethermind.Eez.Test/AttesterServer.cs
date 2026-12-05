@@ -74,11 +74,14 @@ internal sealed class AttesterServer(WebApplication app, GrpcChannel channel, At
                 {
                     ClientFrame.KindOneofCase.Begin => new ServerFrame { SessionId = ByteString.CopyFromUtf8("session"), Ready = new Ready() },
                     ClientFrame.KindOneofCase.Block => new ServerFrame { Validated = new Validated { Number = frame.Block.Data.Number, Hash = frame.Block.Data.Hash } },
-                    _ => new ServerFrame { Proof = new Proof
+                    _ => new ServerFrame
                     {
-                        PublicInputsHash = ByteString.CopyFrom(publicInputs.Bytes),
-                        Proof_ = ByteString.CopyFrom(new EezAttestationSigner(AttesterKey).Sign(publicInputs)),
-                    } },
+                        Proof = new Proof
+                        {
+                            PublicInputsHash = ByteString.CopyFrom(publicInputs.Bytes),
+                            Proof_ = ByteString.CopyFrom(new EezAttestationSigner(AttesterKey).Sign(publicInputs)),
+                        }
+                    },
                 };
                 response.RequestId = frame.RequestId;
                 await responses.WriteAsync(response);

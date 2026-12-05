@@ -248,14 +248,25 @@ public class L1BatchScannerTests
 
     private static EezL1Log BatchPosted(ulong index, Hash256 transaction, params ulong[] rollups) => new()
     {
-        Address = Registry, Topics = [L1BatchScanner.BatchPostedTopic, Keccak.Zero], Data = BatchPostedData(rollups is [] ? [RollupId] : rollups),
-        BlockNumber = BlockNumber, BlockHash = BlockHash, TransactionHash = transaction, TransactionIndex = index,
+        Address = Registry,
+        Topics = [L1BatchScanner.BatchPostedTopic, Keccak.Zero],
+        Data = BatchPostedData(rollups is [] ? [RollupId] : rollups),
+        BlockNumber = BlockNumber,
+        BlockHash = BlockHash,
+        TransactionHash = transaction,
+        TransactionIndex = index,
     };
 
     private static EezL1Log Settled(ulong index, Hash256 transaction, ulong logIndex, in ValueHash256 root, ulong block = BlockNumber) => new()
     {
-        Address = Registry, Topics = [L1BatchScanner.L2ExecutionPerformedTopic], Data = [.. root.ToByteArray(), .. new byte[32]],
-        BlockNumber = block, BlockHash = BlockHash, TransactionHash = transaction, TransactionIndex = index, LogIndex = logIndex,
+        Address = Registry,
+        Topics = [L1BatchScanner.L2ExecutionPerformedTopic],
+        Data = [.. root.ToByteArray(), .. new byte[32]],
+        BlockNumber = block,
+        BlockHash = BlockHash,
+        TransactionHash = transaction,
+        TransactionIndex = index,
+        LogIndex = logIndex,
     };
 
     private void SettleClaimed(ValueHash256[] claimed) =>

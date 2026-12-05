@@ -255,7 +255,10 @@ public class Rollup0SlotComposerTests
 
     private static Witness EmptyWitness() => new()
     {
-        State = new ArrayPoolList<byte[]>(0), Codes = new ArrayPoolList<byte[]>(0), Keys = new ArrayPoolList<byte[]>(0), Headers = new ArrayPoolList<byte[]>(0),
+        State = new ArrayPoolList<byte[]>(0),
+        Codes = new ArrayPoolList<byte[]>(0),
+        Keys = new ArrayPoolList<byte[]>(0),
+        Headers = new ArrayPoolList<byte[]>(0),
     };
 
     private Task<BlockHeader> Live() => _blocks.Live(_heads.Head, _heads, CancellationToken.None);

@@ -232,8 +232,12 @@ public class EezPluginTests
 
     private static EezConfig FollowerConfig() => new()
     {
-        FollowerEnabled = true, L1RpcUrl = "http://127.0.0.1:8545", L1ChainId = 3151908, RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
-        RegistryDeployBlock = 1, RollupId = 1,
+        FollowerEnabled = true,
+        L1RpcUrl = "http://127.0.0.1:8545",
+        L1ChainId = 3151908,
+        RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+        RegistryDeployBlock = 1,
+        RollupId = 1,
     };
 
     private static TestCaseData[] IncompleteFollowerConfigs()

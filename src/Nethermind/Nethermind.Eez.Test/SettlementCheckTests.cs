@@ -60,7 +60,7 @@ public class SettlementCheckTests
         PostBatch mined = EezCalldata.DecodePostAndVerifyBatch(StatelessFixtures.ReadPostBatch(Window));
         Assert.That(mined.ProofSystems, Does.Contain(proofSystem), "precondition: the reference signer is one of the batch's proof systems");
         byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(mined with
-            { ProofSystems = [proofSystem], RollupIdsWithProofSystems = [new RollupProofSystems(rollupId, [0])], Proofs = [] });
+        { ProofSystems = [proofSystem], RollupIdsWithProofSystems = [new RollupProofSystems(rollupId, [0])], Proofs = [] });
         JsonElement[] entries = [.. StatelessFixtures.ReadJson(Window, "blocks.json").EnumerateArray()];
         EezStatelessBlock[] blocks = entries.Select(static e => e.GetProperty("number").GetUInt64())
             .Select(static n => StatelessFixtures.ReadBlock(Window, $"block-{n}.rlp.hex", $"witness-{n}.json")).ToArray();

@@ -132,7 +132,11 @@ public partial class EezTxTypeTests
 
     private static Transaction NativeEnvelope() => new()
     {
-        Type = EezConstants.NativeSystemTxType, ChainId = ChainId, SenderAddress = Address.SystemUser, ExtensionData = TestItem.KeccakC,
-        To = EezConstants.RollupXEezl2Address, GasLimit = EezChainRules.RollupXSystemTxGasCap,
+        Type = EezConstants.NativeSystemTxType,
+        ChainId = ChainId,
+        SenderAddress = Address.SystemUser,
+        ExtensionData = TestItem.KeccakC,
+        To = EezConstants.RollupXEezl2Address,
+        GasLimit = EezChainRules.RollupXSystemTxGasCap,
     };
 }

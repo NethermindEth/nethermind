@@ -172,7 +172,18 @@ public class BatchDerivationTests
 
     private static object Inputs(BlockHeader header) => new
     {
-        header.ParentHash, header.Number, header.Beneficiary, ExtraData = Convert.ToHexString(header.ExtraData), header.Timestamp, header.GasLimit,
-        header.MixHash, header.Nonce, header.Difficulty, header.UnclesHash, header.ParentBeaconBlockRoot, header.BaseFeePerGas, header.ExcessBlobGas,
+        header.ParentHash,
+        header.Number,
+        header.Beneficiary,
+        ExtraData = Convert.ToHexString(header.ExtraData),
+        header.Timestamp,
+        header.GasLimit,
+        header.MixHash,
+        header.Nonce,
+        header.Difficulty,
+        header.UnclesHash,
+        header.ParentBeaconBlockRoot,
+        header.BaseFeePerGas,
+        header.ExcessBlobGas,
     };
 }

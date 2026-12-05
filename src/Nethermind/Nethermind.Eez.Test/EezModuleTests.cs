@@ -80,7 +80,11 @@ public class EezModuleTests
     {
         EezConfig config = new()
         {
-            FollowerEnabled = true, L1RpcUrl = "http://127.0.0.1:8545", L1ChainId = 3151908, RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3", RollupId = 1,
+            FollowerEnabled = true,
+            L1RpcUrl = "http://127.0.0.1:8545",
+            L1ChainId = 3151908,
+            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            RollupId = 1,
         };
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
@@ -145,8 +149,12 @@ public class EezModuleTests
 
     private static EezConfig OverlayConfig(bool enabled) => new()
     {
-        FollowerEnabled = true, PeerSyncEnabled = enabled, L1RpcUrl = "http://127.0.0.1:8545", RegistryAddress = TestItem.AddressA.ToString(),
-        SequencerP2PSigner = TestItem.AddressB.ToString(), RollupId = 1
+        FollowerEnabled = true,
+        PeerSyncEnabled = enabled,
+        L1RpcUrl = "http://127.0.0.1:8545",
+        RegistryAddress = TestItem.AddressA.ToString(),
+        SequencerP2PSigner = TestItem.AddressB.ToString(),
+        RollupId = 1
     };
 
     private static IIPResolver Resolver()
@@ -232,11 +240,19 @@ public class EezModuleTests
     {
         EezConfig config = new()
         {
-            FollowerEnabled = true, SequencerEnabled = true, L1RpcUrl = "http://127.0.0.1:8545", L1ChainId = 3151908,
-            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3", RegistryDeployBlock = 1, RollupId = 2,
+            FollowerEnabled = true,
+            SequencerEnabled = true,
+            L1RpcUrl = "http://127.0.0.1:8545",
+            L1ChainId = 3151908,
+            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            RegistryDeployBlock = 1,
+            RollupId = 2,
             Provers = [prover ?? "http://127.0.0.1:50061=0x70997970c51812dc3a010c7d01b50e0d17dc79c8=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"],
-            PosterAddress = TestItem.PrivateKeyA.Address.ToString(), PosterPasswordFile = TempFile("poster"), PeerSyncEnabled = headKeyFile is not null,
-            SequencerHeadKeyFile = headKeyFile, SequencerP2PSigner = TestItem.PrivateKeyB.Address.ToString(),
+            PosterAddress = TestItem.PrivateKeyA.Address.ToString(),
+            PosterPasswordFile = TempFile("poster"),
+            PeerSyncEnabled = headKeyFile is not null,
+            SequencerHeadKeyFile = headKeyFile,
+            SequencerP2PSigner = TestItem.PrivateKeyB.Address.ToString(),
         };
         IKeyStore keyStore = Substitute.For<IKeyStore>();
         keyStore.GetProtectedKey(TestItem.PrivateKeyA.Address, Arg.Any<SecureString>())

@@ -369,8 +369,12 @@ public partial class SequencerHeadTests
 
     private static EezConfig GossipConfig() => new()
     {
-        FollowerEnabled = true, PeerSyncEnabled = true, RegistryAddress = Registry.ToString(), SequencerP2PSigner = Signer.ToString(),
-        RollupId = 1, L1RpcUrl = "http://127.0.0.1:8545"
+        FollowerEnabled = true,
+        PeerSyncEnabled = true,
+        RegistryAddress = Registry.ToString(),
+        SequencerP2PSigner = Signer.ToString(),
+        RollupId = 1,
+        L1RpcUrl = "http://127.0.0.1:8545"
     };
 
     private static async Task OverWire(Func<EezPeerNetwork, WireHeadSender, CancellationToken, Task> exchange)

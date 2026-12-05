@@ -136,8 +136,12 @@ public class EezSequencerApiTests
     {
         EezConfig config = new()
         {
-            FollowerEnabled = true, SequencerRpcUrl = "http://sequencer.test/", L1RpcUrl = "http://l1.test/", RegistryAddress = Address.Zero.ToString(),
-            RegistryDeployBlock = 1, RollupId = 1,
+            FollowerEnabled = true,
+            SequencerRpcUrl = "http://sequencer.test/",
+            L1RpcUrl = "http://l1.test/",
+            RegistryAddress = Address.Zero.ToString(),
+            RegistryDeployBlock = 1,
+            RollupId = 1,
         };
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new TestNethermindModule())

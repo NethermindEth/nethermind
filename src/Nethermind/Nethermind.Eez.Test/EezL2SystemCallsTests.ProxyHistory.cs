@@ -142,7 +142,8 @@ public partial class EezL2SystemCallsTests
             Block block = ProxyHistoryBlock(header, chain, [new(100, chain.At(100).Hash)]);
             header.MixHash = TestItem.KeccakD;
             NativeHistoryBlockExecutor executor = new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state,
-                scope.Resolve<ISpecProvider>(), rules, HistorySchedule, chain) { DeriveOrigin = derived };
+                scope.Resolve<ISpecProvider>(), rules, HistorySchedule, chain)
+            { DeriveOrigin = derived };
             ProcessingOptions options = producing ? ProcessingOptions.ProducingBlock : ProcessingOptions.None;
             if (derived && producing)
             {

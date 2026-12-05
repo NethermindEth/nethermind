@@ -204,8 +204,12 @@ public class BatchReconcilerTests
                 [new(1, TestItem.KeccakA.ValueHash256), new(2, TestItem.KeccakB.ValueHash256)]));
             Transaction native = new()
             {
-                Type = EezConstants.NativeSystemTxType, ChainId = DerivedChain.Context.ChainId, SenderAddress = Address.SystemUser,
-                To = EezConstants.RollupXEezl2Address, ExtensionData = TestItem.KeccakC, GasLimit = EezChainRules.RollupXSystemTxGasCap,
+                Type = EezConstants.NativeSystemTxType,
+                ChainId = DerivedChain.Context.ChainId,
+                SenderAddress = Address.SystemUser,
+                To = EezConstants.RollupXEezl2Address,
+                ExtensionData = TestItem.KeccakC,
+                GasLimit = EezChainRules.RollupXSystemTxGasCap,
                 Data = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([], []))
             };
             byte[] historyBytes = SyncSettlementFixture.Encode(history);

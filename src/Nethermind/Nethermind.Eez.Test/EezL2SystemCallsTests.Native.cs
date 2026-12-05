@@ -256,8 +256,14 @@ public partial class EezL2SystemCallsTests
     {
         Transaction tx = new()
         {
-            Type = EezConstants.NativeSystemTxType, ChainId = 1, ExtensionData = TestItem.KeccakC, SenderAddress = Address.SystemUser,
-            To = EezConstants.RollupXEezl2Address, Value = value, GasLimit = gas, Data = data.IsEmpty ? Selector(EezCalldata.ExecuteIncomingCrossChainCallSelector) : data,
+            Type = EezConstants.NativeSystemTxType,
+            ChainId = 1,
+            ExtensionData = TestItem.KeccakC,
+            SenderAddress = Address.SystemUser,
+            To = EezConstants.RollupXEezl2Address,
+            Value = value,
+            GasLimit = gas,
+            Data = data.IsEmpty ? Selector(EezCalldata.ExecuteIncomingCrossChainCallSelector) : data,
         };
         EezNativeSystemTxDecoder decoder = new(EezConstants.RollupXEezl2Address);
         byte[] encoded = new byte[decoder.GetLength(tx, RlpBehaviors.SkipTypedWrapping)];

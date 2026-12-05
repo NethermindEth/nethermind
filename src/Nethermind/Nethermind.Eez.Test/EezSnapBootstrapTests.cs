@@ -51,8 +51,13 @@ public class EezSnapBootstrapTests
         _source = Substitute.For<IEezSequencerApi>();
         _config = new EezConfig
         {
-            SnapBootstrapEnabled = true, FollowerEnabled = true, RegistryAddress = Registry.ToString(), RollupId = 1,
-            RegistryDeployBlock = 2, L1ChainId = 10200, SequencerRpcUrl = "http://127.0.0.1:8545"
+            SnapBootstrapEnabled = true,
+            FollowerEnabled = true,
+            RegistryAddress = Registry.ToString(),
+            RollupId = 1,
+            RegistryDeployBlock = 2,
+            L1ChainId = 10200,
+            SequencerRpcUrl = "http://127.0.0.1:8545"
         };
         _sync = new SyncConfig { SynchronizationEnabled = false, FastSync = true };
         _rules = EezChainRules.NativeRollupX(new RollupXSchedule(1, 1,

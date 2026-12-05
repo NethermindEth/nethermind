@@ -123,7 +123,7 @@ public partial class SequencerHeadTests
         Assert.That(block, Is.Not.Null);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(memory.Disposed, Is.True);
-        Assert.That(block.Transactions[0].Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3, 4 }));
+        Assert.That(block!.Transactions[0].Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3, 4 }));
     }
 
     private sealed class PoisonedBodyMemory(byte[] bytes) : IMemoryOwner<byte>

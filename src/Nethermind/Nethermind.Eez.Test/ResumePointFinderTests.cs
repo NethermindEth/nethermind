@@ -150,9 +150,14 @@ public class ResumePointFinderTests
 
     private static EezL1Log Settled(ulong l1Block, ulong transactionIndex, ulong logIndex, Hash256 root) => new()
     {
-        Address = Registry, Topics = [L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId)], Data = [.. root.Bytes, .. new byte[32]],
-        BlockNumber = l1Block, BlockHash = L1Hash(l1Block), TransactionHash = Keccak.Compute($"tx {l1Block} {transactionIndex}"),
-        TransactionIndex = transactionIndex, LogIndex = logIndex,
+        Address = Registry,
+        Topics = [L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId)],
+        Data = [.. root.Bytes, .. new byte[32]],
+        BlockNumber = l1Block,
+        BlockHash = L1Hash(l1Block),
+        TransactionHash = Keccak.Compute($"tx {l1Block} {transactionIndex}"),
+        TransactionIndex = transactionIndex,
+        LogIndex = logIndex,
     };
 
     private void SettlementsIn(Func<CallInfo, EezL1Log[]?> logs) =>

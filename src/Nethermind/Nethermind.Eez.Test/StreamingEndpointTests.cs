@@ -70,9 +70,14 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         } : null;
         await call.RequestStream.WriteAsync(new ClientFrame
         {
-            SessionId = current.SessionId, Epoch = current.Epoch, RequestId = 999, Finalize = new Finalize
+            SessionId = current.SessionId,
+            Epoch = current.Epoch,
+            RequestId = 999,
+            Finalize = new Finalize
             {
-                FromBlock = (ulong)from, ToBlock = (ulong)to, TerminalHash = _server.Window.Blocks[^1].Hash,
+                FromBlock = (ulong)from,
+                ToBlock = (ulong)to,
+                TerminalHash = _server.Window.Blocks[^1].Hash,
                 Settlement = new SettlementInput { AbiCalldata = _server.Window.Calldata, PostingContext = posting },
             }
         });

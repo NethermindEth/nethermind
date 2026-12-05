@@ -242,7 +242,10 @@ public partial class SequencerHeadTests
     {
         Transaction transaction = new()
         {
-            Type = TxType.FrameTx, ChainId = 1337, SenderAddress = TestItem.AddressA, FrameSignatures = [],
+            Type = TxType.FrameTx,
+            ChainId = 1337,
+            SenderAddress = TestItem.AddressA,
+            FrameSignatures = [],
             Frames = [new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressB, 100000, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty)],
         };
         byte[] encoded = TxDecoder.Instance.Encode(transaction);

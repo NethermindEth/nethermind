@@ -55,7 +55,10 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
             new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!), 2);
         _predecessor = new Begin
         {
-            RollupId = 1, AnchorNumber = parent.Number, AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes), AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes)
+            RollupId = 1,
+            AnchorNumber = parent.Number,
+            AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes),
+            AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes)
         };
         _finalizer = new Rollup0ConditionalFinalizer(new AttestationPipeline(specs, _context, LimboLogs.Instance), new EezAttestationSigner(AttesterServer.AttesterKey));
         _executor = new StreamingBlockExecutor(specs, EezChainRules.Rollup0, LimboLogs.Instance);
