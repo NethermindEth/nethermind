@@ -250,7 +250,5 @@ internal sealed class RecordedWindow(ByteString calldata, List<BlockWitness> blo
 {
     public ByteString Calldata { get; set; } = calldata;
 
-    public ByteString L1ParentHash { get; set; } = ByteString.Empty;
-
     public List<BlockWitness> Blocks { get; } = blocks;
 }
