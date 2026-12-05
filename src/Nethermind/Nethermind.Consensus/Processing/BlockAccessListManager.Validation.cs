@@ -388,6 +388,8 @@ public partial class BlockAccessListManager
         Eip7251Constants.ConsolidationRequestPredeployAddress,
         Eip8282Constants.BuilderDepositRequestPredeployAddress,
         Eip8282Constants.BuilderExitRequestPredeployAddress,
+        Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+        Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
     ];
 
     private static bool IsSystemContract(Address address)
@@ -434,6 +436,12 @@ public partial class BlockAccessListManager
             // EIP-8282 predeploy addresses are fixed; the spec has no override for them.
             if (!HasCanonicalCode(Eip8282Constants.BuilderDepositRequestPredeployAddress, Eip8282Constants.BuilderDepositCodeHash)) calls++;
             if (!HasCanonicalCode(Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitCodeHash)) calls++;
+        }
+
+        if (spec.PqRegistrationRequestsEnabled)
+        {
+            if (!HasCanonicalCode(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqValidatorRegistrationCodeHash)) calls++;
+            if (!HasCanonicalCode(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationCodeHash)) calls++;
         }
 
         return calls * (Eip8037Constants.SystemCallBaseGasLimit / GasCostOf.ColdSLoad);

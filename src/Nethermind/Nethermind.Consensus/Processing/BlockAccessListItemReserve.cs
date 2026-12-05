@@ -16,7 +16,7 @@ namespace Nethermind.Consensus.Processing;
 /// block stays within <c>block_gas_limit / ITEM_COST</c>.
 /// </summary>
 /// <remarks>
-/// Withdrawals and the request-queue system calls (EIP-7002, EIP-7251, EIP-8282) spend no block gas. Withdrawals add
+/// Withdrawals and the request-queue system calls (EIP-7002, EIP-7251, EIP-8282, EIP-8483) spend no block gas. Withdrawals add
 /// one item per new recipient. Each queue adds its address and four header words, plus the slots of records queued
 /// before the block, up to its per-block maximum.
 /// </remarks>
@@ -36,6 +36,10 @@ public static class BlockAccessListItemReserve
     internal const int BuilderDepositRequestSlots = 6;
     internal const int MaxBuilderExitRequestsPerBlock = 16;
     internal const int BuilderExitRequestSlots = 3;
+    internal const int MaxPqValidatorRegistrationRequestsPerBlock = 1024;
+    internal const int PqValidatorRegistrationRequestSlots = 5;
+    internal const int MaxPqBuilderRegistrationRequestsPerBlock = 1024;
+    internal const int PqBuilderRegistrationRequestSlots = 4;
 
     /// <summary>Items the end-of-block steps of <paramref name="block"/> can add to <paramref name="blockAccessList"/>.</summary>
     /// <param name="block">The block being built; only its withdrawals are read.</param>
@@ -66,6 +70,14 @@ public static class BlockAccessListItemReserve
                 Eip8282Constants.BuilderDepositCodeHash, MaxBuilderDepositRequestsPerBlock, BuilderDepositRequestSlots);
             reserve += Queue(state, blockAccessList, Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282Constants.BuilderExitRequestPredeployAddress,
                 Eip8282Constants.BuilderExitCodeHash, MaxBuilderExitRequestsPerBlock, BuilderExitRequestSlots);
+        }
+
+        if (spec.PqRegistrationRequestsEnabled)
+        {
+            reserve += Queue(state, blockAccessList, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+                Eip8483Constants.PqValidatorRegistrationCodeHash, MaxPqValidatorRegistrationRequestsPerBlock, PqValidatorRegistrationRequestSlots);
+            reserve += Queue(state, blockAccessList, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
+                Eip8483Constants.PqBuilderRegistrationCodeHash, MaxPqBuilderRegistrationRequestsPerBlock, PqBuilderRegistrationRequestSlots);
         }
 
         return reserve;

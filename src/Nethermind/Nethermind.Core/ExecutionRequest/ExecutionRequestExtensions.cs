@@ -21,7 +21,7 @@ public static partial class ExecutionRequestExtensions
     public const int ConsolidationRequestsBytesSize = Address.Size + PublicKeySize /*source_pubkey: Bytes48*/ + PublicKeySize /*target_pubkey: Bytes48*/;
     public const int BuilderDepositRequestsBytesSize = PublicKeySize + WithdrawalCredentialsSize + AmountSize + SignatureSize;
     public const int BuilderExitRequestsBytesSize = Address.Size + PublicKeySize;
-    public const int MaxRequestsCount = 5;
+    public const int MaxRequestsCount = 7;
     /// <summary>
     /// Number of request types representable before EIP-8282 (deposit, withdrawal, consolidation).
     /// </summary>

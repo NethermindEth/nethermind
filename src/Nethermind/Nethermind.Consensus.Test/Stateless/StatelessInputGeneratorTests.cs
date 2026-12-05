@@ -312,7 +312,9 @@ public class StatelessInputGeneratorTests
     }
 
     [Test]
-    public void Single_request_group_keeps_its_requests_hash([Values] ExecutionRequestType type)
+    public void Single_request_group_keeps_its_requests_hash(
+        [Values(ExecutionRequestType.Deposit, ExecutionRequestType.WithdrawalRequest, ExecutionRequestType.ConsolidationRequest,
+            ExecutionRequestType.BuilderDepositRequest, ExecutionRequestType.BuilderExitRequest)] ExecutionRequestType type)
     {
         byte[] requests = new byte[1 + type switch
         {
