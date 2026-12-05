@@ -6,7 +6,9 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 
@@ -46,10 +48,11 @@ internal sealed class RollupXPoolSelection(int first, int limit, int used)
 
 /// <summary>
 /// Executes an ordinary block's pool transactions as the upstream payload builder picks them: one that does not fit the
-/// DA budget, does not fit the gas the block has left, or is invalid on the state is left out and costs nothing.
+/// DA budget, does not fit the gas the block has left, or is invalid on the state is left out and costs nothing. With
+/// EIP-8037 the gas a transaction needs is checked against both the regular and the state dimension of the block.
 /// </summary>
 /// <remarks>rX:crates/eez-node-common/src/payload_builder.rs:171, rX:crates/eez-node-common/src/payload.rs:323.</remarks>
-internal sealed class RollupXPoolTransactionsExecutor(ITransactionProcessorAdapter processor, IWorldState state, RollupXPoolSelection pool)
+internal sealed class RollupXPoolTransactionsExecutor(ITransactionProcessorAdapter processor, IWorldState state, RollupXPoolSelection pool, ISpecProvider specProvider)
     : BlockProcessor.BlockValidationTransactionsExecutor(processor, state), IBlockProcessor.IBlockTransactionsExecutor
 {
     protected override void ProcessTransaction(Block block, Transaction transaction, int index, BlockReceiptsTracer tracer, ProcessingOptions options)
@@ -61,7 +64,7 @@ internal sealed class RollupXPoolTransactionsExecutor(ITransactionProcessorAdapt
         }
 
         int bytes = RollupXSequencingDa.TransactionBytes(transaction);
-        if (!pool.Fits(bytes) || transaction.GasLimit > block.Header.GasLimit - block.Header.GasUsed)
+        if (!pool.Fits(bytes) || !FitsGas(block.Header.GasLimit, transaction, specProvider.GetSpec(block.Header), tracer.CumulativeExecutionGasUsed, tracer.BlockStateGasUsed))
         {
             pool.Skip(index);
             return;
@@ -77,4 +80,10 @@ internal sealed class RollupXPoolTransactionsExecutor(ITransactionProcessorAdapt
             pool.Skip(index);
         }
     }
+
+    /// <summary>Whether <paramref name="transaction"/>'s gas limit fits what the block has left in every gas dimension.</summary>
+    /// <remarks>rX:crates/eez-node-common/src/payload_builder.rs:173.</remarks>
+    internal static bool FitsGas(ulong blockGasLimit, Transaction transaction, IReleaseSpec spec, ulong executionUsed, ulong stateUsed) =>
+        Eip8037BlockGasInclusionCheck.TryGetBlockGasReservations(transaction, spec, out ulong execution, out ulong stateGas)
+        && Eip8037BlockGasInclusionCheck.Validate(blockGasLimit, executionUsed, stateUsed, execution, stateGas) == Eip8037BlockGasInclusionCheck.Outcome.Ok;
 }
