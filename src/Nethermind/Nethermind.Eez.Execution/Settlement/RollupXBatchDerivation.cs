@@ -65,10 +65,7 @@ public sealed class RollupXBatchDerivation(EezSettlementContext context, EezChai
             int next = 0;
             foreach (OperationsRun run in operations.Runs())
             {
-                for (uint i = 0; i < run.Blocks; i++)
-                {
-                    blocks[next++] = Block(run, inputs);
-                }
+                for (uint i = 0; i < run.Blocks; i++) blocks[next++] = Block(run, inputs);
             }
 
             DerivedBlock terminal = blocks[^1];
@@ -79,10 +76,7 @@ public sealed class RollupXBatchDerivation(EezSettlementContext context, EezChai
         private DerivedBlock Terminal(in DerivationInputs inputs, byte[][] effects)
         {
             OperationsRun last = default;
-            foreach (OperationsRun run in operations.Runs())
-            {
-                last = run;
-            }
+            foreach (OperationsRun run in operations.Runs()) last = run;
 
             return new DerivedBlock(last.Beneficiary, last.ExtraData.ToArray(), effects) { PrevRandao = inputs.PrevRandao };
         }
@@ -90,10 +84,7 @@ public sealed class RollupXBatchDerivation(EezSettlementContext context, EezChai
         private static DerivedBlock Block(in OperationsRun run, in DerivationInputs inputs)
         {
             byte[][] ordinary = new byte[run.Transactions.Length][];
-            for (int i = 0; i < ordinary.Length; i++)
-            {
-                ordinary[i] = run.Transactions[i].ToArray();
-            }
+            for (int i = 0; i < ordinary.Length; i++) ordinary[i] = run.Transactions[i].ToArray();
 
             return new DerivedBlock(run.Beneficiary, run.ExtraData.ToArray(), ordinary) { PrevRandao = inputs.PrevRandao };
         }

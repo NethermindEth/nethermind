@@ -45,10 +45,7 @@ public sealed class QuorumRegistrationReader(IEezL1Api l1, Address registry, ulo
         {
             Address manager = _manager ??= await Manager(timeout.Token);
             Task<ValueHash256>[] keys = new Task<ValueHash256>[attesters.Count];
-            for (int i = 0; i < keys.Length; i++)
-            {
-                keys[i] = Key(manager, attesters[i], timeout.Token);
-            }
+            for (int i = 0; i < keys.Length; i++) keys[i] = Key(manager, attesters[i], timeout.Token);
 
             Task<byte[]> threshold = Word(manager, ThresholdSelector, timeout.Token);
             Task<ValueHash256[]> registered = Task.WhenAll(keys);

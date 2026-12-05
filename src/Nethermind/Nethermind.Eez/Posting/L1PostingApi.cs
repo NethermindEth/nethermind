@@ -80,10 +80,7 @@ public sealed record BundleRequest(
     public static BundleRequest Create(IReadOnlyList<byte[]> transactions, ulong block, BundleTarget target)
     {
         string[] encoded = new string[transactions.Count];
-        for (int i = 0; i < encoded.Length; i++)
-        {
-            encoded[i] = transactions[i].ToHexString(true);
-        }
+        for (int i = 0; i < encoded.Length; i++) encoded[i] = transactions[i].ToHexString(true);
 
         ulong? pin = target.IsPinned ? target.Timestamp : null;
         return new BundleRequest(encoded, block.ToHexString(true), pin, pin);

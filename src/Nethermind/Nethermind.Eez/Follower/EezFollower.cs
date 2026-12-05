@@ -233,10 +233,7 @@ public sealed class EezFollower(
         }
 
         _restoreFinalized = false;
-        for (int i = 0; i < eligible; i++)
-        {
-            _settled.Dequeue();
-        }
+        for (int i = 0; i < eligible; i++) _settled.Dequeue();
     }
 
     /// <summary>Continues from the last settlement L1 and the local chain agree on, or from genesis when there is none.</summary>

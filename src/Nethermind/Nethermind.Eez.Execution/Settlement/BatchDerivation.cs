@@ -94,10 +94,7 @@ public static class BatchDerivation
         }
 
         (ExecutionEntry, byte[])[] paired = new (ExecutionEntry, byte[])[outboundTake];
-        for (int k = 0; k < outboundTake; k++)
-        {
-            paired[k] = (outbound[outboundSkip + k], users[outboundSkip + k]);
-        }
+        for (int k = 0; k < outboundTake; k++) paired[k] = (outbound[outboundSkip + k], users[outboundSkip + k]);
 
         List<ExecutionEntry> deliveries = inbound.GetRange(inboundSkip, inboundTake);
         byte[][] effects;

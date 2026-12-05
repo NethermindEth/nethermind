@@ -24,10 +24,7 @@ public static class AnchorBatch
         RollupUpdate update = new(rollupId, settled, last, Int256.Int256.Zero);
         ExecutionEntry anchor = new([update], default, [], [], RollingHash.SeedL1(update, default), rollupId, true, []);
         ulong[] indexes = new ulong[proofSystems.Length];
-        for (int i = 0; i < indexes.Length; i++)
-        {
-            indexes[i] = (ulong)i;
-        }
+        for (int i = 0; i < indexes.Length; i++) indexes[i] = (ulong)i;
 
         return new PostBatch([], [anchor], [], 1, 0, proofSystems, [new RollupProofSystems(rollupId, indexes)], [],
             DaPayloadCodec.Encode(rollupId, span, []), [], 0, false);

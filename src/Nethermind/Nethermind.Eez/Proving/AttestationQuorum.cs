@@ -24,10 +24,7 @@ public sealed record QuorumRegistration(int Threshold, ValueHash256[] Verificati
         get
         {
             int registered = 0;
-            foreach (ValueHash256 key in VerificationKeys)
-            {
-                if (key != default) registered++;
-            }
+            foreach (ValueHash256 key in VerificationKeys) if (key != default) registered++;
 
             return registered;
         }
@@ -63,10 +60,7 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
     /// <summary>Releases the attesters' connections; the quorum owns its attesters.</summary>
     public void Dispose()
     {
-        foreach (IAttester attester in _attesters)
-        {
-            if (attester is IDisposable disposable) disposable.Dispose();
-        }
+        foreach (IAttester attester in _attesters) if (attester is IDisposable disposable) disposable.Dispose();
     }
 
     public async Task<Attestation[]> Attest(ProveRequest request, QuorumRegistration registration, BundleTarget target, CancellationToken token)
@@ -240,10 +234,7 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
                 if (failure.Refused is not { } effect) continue;
 
                 int refusals = 0;
-                foreach (ProveException other in Failures)
-                {
-                    if (other.Refused == effect) refusals++;
-                }
+                foreach (ProveException other in Failures) if (other.Refused == effect) refusals++;
                 if (refusals > mostRefusals) (most, mostRefusals) = (effect, refusals);
             }
 

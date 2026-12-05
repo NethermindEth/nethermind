@@ -132,10 +132,7 @@ public sealed class WitnessStore([KeyFilter(WitnessStore.DbName)] IDb db) : IWit
         ArrayPoolList<byte[]> items = [with(8)];
         try
         {
-            while (values.HasNext)
-            {
-                items.Add(values.DecodeByteArray());
-            }
+            while (values.HasNext) items.Add(values.DecodeByteArray());
             reader.ExitSequence(in values, length);
             return items;
         }

@@ -43,10 +43,7 @@ public static class EezCalldata
         AbiReader reader = new(data, validate);
         int at = reader.ReadOffset(Word, 0);
         ulong[] ids = new ulong[reader.ReadCount(at, 1, Word)];
-        for (int i = 0; i < ids.Length; i++)
-        {
-            ids[i] = reader.ReadUInt64(at + Word + i * Word);
-        }
+        for (int i = 0; i < ids.Length; i++) ids[i] = reader.ReadUInt64(at + Word + i * Word);
 
         return ids;
     }

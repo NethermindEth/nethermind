@@ -141,10 +141,7 @@ internal ref struct AbiReader(ReadOnlySpan<byte> data, bool validate = false, bo
         ReadOnlySpan<byte> word = WordAt(position);
         EnsureClean(word[..(Word - size)], 0x00, position, type);
         ulong value = 0;
-        foreach (byte b in word[(Word - size)..])
-        {
-            value = (value << 8) | b;
-        }
+        foreach (byte b in word[(Word - size)..]) value = (value << 8) | b;
 
         return value;
     }

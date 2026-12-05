@@ -94,10 +94,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
                 }
             }
 
-            while (batch < batchLogs.Count && batchLogs[batch].BlockNumber < first.BlockNumber)
-            {
-                batch++;
-            }
+            while (batch < batchLogs.Count && batchLogs[batch].BlockNumber < first.BlockNumber) batch++;
 
             int blockStart = batch;
             for (; batch < batchLogs.Count && batchLogs[batch].BlockNumber == first.BlockNumber; batch++)
@@ -168,10 +165,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
 
         L1Settlement[] settlements = SettlementAttribution.Attribute(batches, block.Roots);
         ScannedBatch[] result = new ScannedBatch[batches.Count];
-        for (int i = 0; i < result.Length; i++)
-        {
-            result[i] = new ScannedBatch(batches[i], settlements[i]);
-        }
+        for (int i = 0; i < result.Length; i++) result[i] = new ScannedBatch(batches[i], settlements[i]);
 
         return result;
     }
@@ -260,10 +254,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         {
             Hash256 hash = block.BatchLogs[transactions[traced[i]].First].TransactionHash;
             int found = 0;
-            while (found < results.Length && results[found].TxHash != hash)
-            {
-                found++;
-            }
+            while (found < results.Length && results[found].TxHash != hash) found++;
 
             frames[i] = found == results.Length ? throw TraceFailed(block, $"no result for transaction {hash}")
                 : results[found] is { Result: { Type: not null } frame } ? frame
@@ -317,16 +308,10 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
             ?? throw new EezFollowerException($"L1 block {head.BlockNumber} transaction {head.TransactionHash}: the trace nests a committed post.");
         ReadOnlySpan<EezL1Log> logs = CollectionsMarshal.AsSpan(scanned);
         int first = 0;
-        while (logs[first].TransactionIndex != head.TransactionIndex)
-        {
-            first++;
-        }
+        while (logs[first].TransactionIndex != head.TransactionIndex) first++;
 
         int end = first;
-        while (end < logs.Length && logs[end].TransactionIndex == head.TransactionIndex)
-        {
-            end++;
-        }
+        while (end < logs.Length && logs[end].TransactionIndex == head.TransactionIndex) end++;
 
         logs = logs[first..end];
         EnsureCallCount(calls.Length, transaction.End - transaction.First, committed, logs.Length, head);
@@ -401,10 +386,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     {
         RollupProofSystems[] listed = batch.RollupIdsWithProofSystems;
         bool same = listed.Length == posted.Length;
-        for (int i = 0; same && i < listed.Length; i++)
-        {
-            same = listed[i].RollupId == posted[i];
-        }
+        for (int i = 0; same && i < listed.Length; i++) same = listed[i].RollupId == posted[i];
 
         if (!same)
         {

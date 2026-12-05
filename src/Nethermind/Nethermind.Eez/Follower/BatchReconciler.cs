@@ -83,14 +83,8 @@ public sealed class BatchReconciler(
         Dictionary<ulong, Hash256> replayed = [];
         using (IDerivedBlockSession session = executor.BeginSession())
         {
-            if (resumed)
-            {
-                await Resume(session, from, parent, derived[^1], settlement, heads, replayed, token);
-            }
-            else
-            {
-                await Replay(session, from, parent, derived, settlement, heads, replayed, token);
-            }
+            if (resumed) await Resume(session, from, parent, derived[^1], settlement, heads, replayed, token);
+            else await Replay(session, from, parent, derived, settlement, heads, replayed, token);
         }
 
         ulong to = resumed ? from : anchor.Number + blockCount;

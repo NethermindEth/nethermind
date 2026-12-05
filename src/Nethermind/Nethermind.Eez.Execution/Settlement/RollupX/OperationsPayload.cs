@@ -156,10 +156,7 @@ public sealed class OperationsPayload
         for (int i = 0; i < runs.Count; i++)
         {
             OperationsRun run = runs[i];
-            foreach (ReadOnlyMemory<byte> transaction in run.Transactions)
-            {
-                output.Bytes(transaction.Span);
-            }
+            foreach (ReadOnlyMemory<byte> transaction in run.Transactions) output.Bytes(transaction.Span);
         }
     }
 

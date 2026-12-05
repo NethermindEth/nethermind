@@ -94,10 +94,7 @@ public sealed class OptimisticLedger
     {
         lock (_lock)
         {
-            foreach (ulong height in _batches.Keys)
-            {
-                if (height > cursor) return true;
-            }
+            foreach (ulong height in _batches.Keys) if (height > cursor) return true;
 
             return false;
         }

@@ -71,10 +71,7 @@ internal static class RollupXAnchorBatch
     private static T[] Sequence<T>(int count) where T : struct, INumberBase<T>
     {
         T[] values = new T[count];
-        for (int i = 0; i < values.Length; i++)
-        {
-            values[i] = T.CreateTruncating(i);
-        }
+        for (int i = 0; i < values.Length; i++) values[i] = T.CreateTruncating(i);
 
         return values;
     }

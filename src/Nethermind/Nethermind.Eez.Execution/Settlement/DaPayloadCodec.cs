@@ -37,10 +37,7 @@ public static class DaPayloadCodec
         DaSpan span = DecodeSpan(reader.Bytes("operations", padded: true));
 
         List<DaAction> actions = [];
-        while (reader.Remaining != 0)
-        {
-            actions.Add(DecodeAction(ref reader));
-        }
+        while (reader.Remaining != 0) actions.Add(DecodeAction(ref reader));
 
         return new DaPayload(rollupId, span, actions.ToArray());
     }
@@ -130,10 +127,7 @@ public static class DaPayloadCodec
         }
 
         ReadOnlyMemory<byte>[] transactions = new ReadOnlyMemory<byte>[lengths.Length];
-        for (int i = 0; i < transactions.Length; i++)
-        {
-            transactions[i] = reader.Take("transaction", lengths[i]);
-        }
+        for (int i = 0; i < transactions.Length; i++) transactions[i] = reader.Take("transaction", lengths[i]);
 
         return new DaSpan(counts, beneficiaries, extraData, transactions);
     }
@@ -177,18 +171,12 @@ public static class DaPayloadCodec
 
         List<byte> span = [SpanVersion];
         DaWriter.Varint(span, (uint)blocks.Count);
-        foreach (DaBlock block in blocks)
-        {
-            DaWriter.Varint(span, (uint)block.Transactions.Count);
-        }
+        foreach (DaBlock block in blocks) DaWriter.Varint(span, (uint)block.Transactions.Count);
 
         for (int start = 0; start < blocks.Count;)
         {
             int end = start + 1;
-            while (end < blocks.Count && blocks[end].Beneficiary == blocks[start].Beneficiary)
-            {
-                end++;
-            }
+            while (end < blocks.Count && blocks[end].Beneficiary == blocks[start].Beneficiary) end++;
 
             DaWriter.Varint(span, (uint)(end - start));
             span.AddRange(blocks[start].Beneficiary.Bytes);
@@ -204,10 +192,7 @@ public static class DaPayloadCodec
             }
 
             int end = start + 1;
-            while (end < blocks.Count && blocks[end].ExtraData.AsSpan().SequenceEqual(extraData))
-            {
-                end++;
-            }
+            while (end < blocks.Count && blocks[end].ExtraData.AsSpan().SequenceEqual(extraData)) end++;
 
             DaWriter.Varint(span, (uint)(end - start));
             span.Add((byte)extraData.Length);
@@ -217,18 +202,12 @@ public static class DaPayloadCodec
 
         foreach (DaBlock block in blocks)
         {
-            foreach (byte[] transaction in block.Transactions)
-            {
-                DaWriter.Varint(span, (uint)transaction.Length);
-            }
+            foreach (byte[] transaction in block.Transactions) DaWriter.Varint(span, (uint)transaction.Length);
         }
 
         foreach (DaBlock block in blocks)
         {
-            foreach (byte[] transaction in block.Transactions)
-            {
-                span.AddRange(transaction);
-            }
+            foreach (byte[] transaction in block.Transactions) span.AddRange(transaction);
         }
 
         return span;

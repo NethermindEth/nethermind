@@ -30,10 +30,7 @@ public static class PublicInputs
 
         ValueHash256 shared = SharedInput(entryHashes, staticEntryHashes, blobHashes, callData, customDataHashes, boundSender);
         ValueHash256[] hashes = new ValueHash256[proofSystemCount];
-        for (int k = 0; k < hashes.Length; k++)
-        {
-            hashes[k] = ProofSystemHash(shared, assignments, (ulong)k);
-        }
+        for (int k = 0; k < hashes.Length; k++) hashes[k] = ProofSystemHash(shared, assignments, (ulong)k);
 
         return hashes;
     }
@@ -114,10 +111,7 @@ public static class PublicInputs
     {
         AbiWord.Write(buffer[..32], (ulong)AbiWord.Size);
         AbiWord.Write(buffer[32..64], (ulong)hashes.Length);
-        for (int i = 0; i < hashes.Length; i++)
-        {
-            hashes[i].Bytes.CopyTo(buffer[(64 + i * HashSize)..]);
-        }
+        for (int i = 0; i < hashes.Length; i++) hashes[i].Bytes.CopyTo(buffer[(64 + i * HashSize)..]);
 
         return EncodedLength(hashes);
     }

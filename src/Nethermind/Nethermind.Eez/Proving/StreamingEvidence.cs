@@ -141,10 +141,7 @@ internal static class StreamingEvidence
         Add(wire.Codes, witness.Codes);
         Add(wire.Keys, witness.Keys);
         Add(wire.Headers, witness.Headers);
-        foreach (ReadOnlyMemory<byte> header in l1Headers)
-        {
-            wire.L1HeadersRlp.Add(ByteString.CopyFrom(header.Span));
-        }
+        foreach (ReadOnlyMemory<byte> header in l1Headers) wire.L1HeadersRlp.Add(ByteString.CopyFrom(header.Span));
 
         return new BlockWitness
         {
@@ -175,9 +172,6 @@ internal static class StreamingEvidence
 
     private static void Add(Google.Protobuf.Collections.RepeatedField<ByteString> target, IReadOnlyList<byte[]> items)
     {
-        for (int i = 0; i < items.Count; i++)
-        {
-            target.Add(UnsafeByteOperations.UnsafeWrap(items[i]));
-        }
+        for (int i = 0; i < items.Count; i++) target.Add(UnsafeByteOperations.UnsafeWrap(items[i]));
     }
 }

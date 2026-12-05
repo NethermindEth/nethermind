@@ -58,10 +58,7 @@ public static class PostBatchProfile
     internal static void RequireImmediateCounts(PostBatch batch)
     {
         int leading = 0;
-        while (leading < batch.Entries.Length && batch.Entries[leading].ProxyEntryHash == default)
-        {
-            leading++;
-        }
+        while (leading < batch.Entries.Length && batch.Entries[leading].ProxyEntryHash == default) leading++;
 
         Require(batch.ImmediateStaticEntryCount.IsZero, "the immediate static entry count must be zero");
         Require(batch.ImmediateEntryCount == (UInt256)leading, "the immediate entry count must be the leading run of entries without a proxy entry hash");
@@ -70,10 +67,7 @@ public static class PostBatchProfile
     internal static ValueHash256[] EntryHashes(PostBatch batch)
     {
         ValueHash256[] hashes = new ValueHash256[batch.Entries.Length];
-        for (int i = 0; i < hashes.Length; i++)
-        {
-            hashes[i] = EezCalldata.EntryHash(batch.Entries[i]);
-        }
+        for (int i = 0; i < hashes.Length; i++) hashes[i] = EezCalldata.EntryHash(batch.Entries[i]);
 
         return hashes;
     }

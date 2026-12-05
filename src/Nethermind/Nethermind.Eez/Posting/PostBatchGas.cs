@@ -53,10 +53,7 @@ public static class PostBatchGas
 
         byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = standIns });
         int nonzero = 0;
-        foreach (byte b in calldata)
-        {
-            nonzero += b == 0 ? 0 : 1;
-        }
+        foreach (byte b in calldata) nonzero += b == 0 ? 0 : 1;
 
         ulong zero = (ulong)(calldata.Length - nonzero);
         ulong standard = TransactionBase + BasePin + EntryPin * (ulong)batch.Entries.Length + 4 * zero + 16 * (ulong)nonzero

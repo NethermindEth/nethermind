@@ -85,10 +85,7 @@ internal static class EezAbi
     public static int DynamicArraySize<T>(T[] items, Func<T, int> size)
     {
         int total = Word + items.Length * Word;
-        foreach (T item in items)
-        {
-            total += size(item);
-        }
+        foreach (T item in items) total += size(item);
 
         return total;
     }
@@ -173,10 +170,7 @@ internal static class EezAbi
         writer.Write(rollup.RollupId);
         writer.WriteOffset(RollupProofSystemsHead);
         writer.Write((ulong)rollup.ProofSystemIndexes.Length);
-        foreach (ulong index in rollup.ProofSystemIndexes)
-        {
-            writer.Write(index);
-        }
+        foreach (ulong index in rollup.ProofSystemIndexes) writer.Write(index);
     }
 
     public static void Write(ref AbiWriter writer, PostBatch batch)
@@ -205,17 +199,11 @@ internal static class EezAbi
         WriteDynamicArray(ref writer, batch.Entries, Size, Write);
         WriteDynamicArray(ref writer, batch.StaticEntries, Size, Write);
         writer.Write((ulong)batch.ProofSystems.Length);
-        foreach (Address proofSystem in batch.ProofSystems)
-        {
-            writer.Write(proofSystem);
-        }
+        foreach (Address proofSystem in batch.ProofSystems) writer.Write(proofSystem);
 
         WriteDynamicArray(ref writer, batch.RollupIdsWithProofSystems, Size, Write);
         writer.Write((ulong)batch.BlobIndices.Length);
-        foreach (UInt256 blobIndex in batch.BlobIndices)
-        {
-            writer.Write(blobIndex);
-        }
+        foreach (UInt256 blobIndex in batch.BlobIndices) writer.Write(blobIndex);
 
         writer.WriteBytes(batch.CallData);
         WriteDynamicArray(ref writer, batch.Proofs, Size, static (ref AbiWriter w, byte[] proof) => w.WriteBytes(proof));
@@ -261,10 +249,7 @@ internal static class EezAbi
             offset += size(item);
         }
 
-        foreach (T item in items)
-        {
-            write(ref writer, item);
-        }
+        foreach (T item in items) write(ref writer, item);
     }
 
     private static void WriteExpectedRoots(ref AbiWriter writer, ExpectedRoot[] roots)
@@ -329,10 +314,7 @@ internal static class EezAbi
         int count = reader.ReadCount(at, 1, tokenSize);
         int elements = at + Word;
         T[] items = new T[count];
-        for (int i = 0; i < count; i++)
-        {
-            items[i] = read(ref reader, reader.ReadOffset(elements + i * Word, elements));
-        }
+        for (int i = 0; i < count; i++) items[i] = read(ref reader, reader.ReadOffset(elements + i * Word, elements));
 
         return items;
     }
@@ -342,10 +324,7 @@ internal static class EezAbi
         int at = reader.ReadOffset(position, tupleStart);
         int count = reader.ReadCount(at, words, words * Word);
         T[] items = new T[count];
-        for (int i = 0; i < count; i++)
-        {
-            items[i] = read(ref reader, at + Word + i * words * Word);
-        }
+        for (int i = 0; i < count; i++) items[i] = read(ref reader, at + Word + i * words * Word);
 
         return items;
     }

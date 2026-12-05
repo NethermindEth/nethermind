@@ -50,10 +50,7 @@ public sealed class EezDriver(
     {
         try
         {
-            while (!await follower.TryBoot(token))
-            {
-                await Task.Delay(config.L1PollingIntervalMs, token);
-            }
+            while (!await follower.TryBoot(token)) await Task.Delay(config.L1PollingIntervalMs, token);
 
             DateTimeOffset nextPoll = default;
             while (true)

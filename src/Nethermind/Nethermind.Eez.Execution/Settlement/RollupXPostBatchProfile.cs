@@ -82,10 +82,7 @@ public static class RollupXPostBatchProfile
         }
 
         ValueHash256[] blobHashes = new ValueHash256[blobVersionedHashes.Count];
-        for (int i = 0; i < blobHashes.Length; i++)
-        {
-            blobHashes[i] = blobVersionedHashes[i];
-        }
+        for (int i = 0; i < blobHashes.Length; i++) blobHashes[i] = blobVersionedHashes[i];
 
         RollupProofAssignment[] assignments = [new(rollupId, [0], [verificationKey], customData.ToArray())];
         return PublicInputs.Compute(PostBatchProfile.EntryHashes(batch), staticEntryHashes, blobHashes, [], assignments, 1, Address.Zero)[0];
@@ -95,10 +92,7 @@ public static class RollupXPostBatchProfile
     {
         if (indices.Length != blobCount) return false;
 
-        for (int i = 0; i < indices.Length; i++)
-        {
-            if (indices[i] != (ulong)i) return false;
-        }
+        for (int i = 0; i < indices.Length; i++) if (indices[i] != (ulong)i) return false;
 
         return true;
     }

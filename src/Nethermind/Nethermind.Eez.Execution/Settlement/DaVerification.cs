@@ -112,15 +112,9 @@ public static class DaVerification
     private static int[] OmittedPositions(AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound)
     {
         int[] positions = new int[outbound.Length + inbound.Length];
-        for (int i = 0; i < outbound.Length; i++)
-        {
-            positions[i] = outbound[i].LoadTransactionIndex;
-        }
+        for (int i = 0; i < outbound.Length; i++) positions[i] = outbound[i].LoadTransactionIndex;
 
-        for (int i = 0; i < inbound.Length; i++)
-        {
-            positions[outbound.Length + i] = inbound[i].TransactionIndex;
-        }
+        for (int i = 0; i < inbound.Length; i++) positions[outbound.Length + i] = inbound[i].TransactionIndex;
 
         return positions;
     }
@@ -187,10 +181,7 @@ public static class DaVerification
         }
 
         ExecutionEntry[] inboundEntries = new ExecutionEntry[inbound.Length];
-        for (int i = 0; i < inbound.Length; i++)
-        {
-            inboundEntries[i] = inbound[i].Observation.DerivedDaEntry;
-        }
+        for (int i = 0; i < inbound.Length; i++) inboundEntries[i] = inbound[i].Observation.DerivedDaEntry;
 
         byte[][] rebuilt;
         try

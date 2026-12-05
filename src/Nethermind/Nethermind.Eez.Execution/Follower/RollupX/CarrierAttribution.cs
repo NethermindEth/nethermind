@@ -117,10 +117,7 @@ public static class CarrierAttribution
     private static (int First, int Last)? Locate(Carrier[] carriers, IReadOnlyList<ValueHash256> observed)
     {
         int?[] starts = new int?[carriers.Length + 1];
-        for (int i = 0; i < starts.Length; i++)
-        {
-            starts[i] = i;
-        }
+        for (int i = 0; i < starts.Length; i++) starts[i] = i;
 
         foreach (ValueHash256 root in observed)
         {
@@ -170,10 +167,7 @@ public static class CarrierAttribution
         }
 
         List<int> starts = [];
-        for (int i = 1; i < roots.Length; i++)
-        {
-            if (claim.Persists[i] || roots[i] != roots[i - 1]) starts.Add(i - 1);
-        }
+        for (int i = 1; i < roots.Length; i++) if (claim.Persists[i] || roots[i] != roots[i - 1]) starts.Add(i - 1);
 
         Carrier[] carriers = new Carrier[1 + starts.Count];
         carriers[0] = new Carrier(0, roots[0], 0, starts.Count > 0 ? effectEnds[starts[0]] : effects, false);
