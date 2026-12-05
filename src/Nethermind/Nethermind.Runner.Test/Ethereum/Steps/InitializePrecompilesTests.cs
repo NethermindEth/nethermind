@@ -57,7 +57,7 @@ public class InitializePrecompilesTests
     public void Default_table_has_one_probe_per_library() =>
         Assert.That(DefaultProbeLibraries, Is.EquivalentTo(ExpectedProbeOutputs.Keys));
 
-    // For each library, the last fork that does not need it and the first that does; blst also with BLS12-381 alone.
+    // For each library, the last fork that does not need it and the first that does.
     private static IEnumerable<TestCaseData> ProbeGating()
     {
         static TestCaseData Case(string library, IReleaseSpec spec, bool isNeeded) =>
@@ -68,9 +68,7 @@ public class InitializePrecompilesTests
         yield return Case("GMP", Byzantium.Instance, true);
         yield return Case("MCL", SpuriousDragon.Instance, false);
         yield return Case("MCL", Byzantium.Instance, true);
-        yield return Case("blst", Shanghai.Instance, false);
-        yield return Case("blst", Cancun.Instance, true);
-        yield return Case("blst", new ReleaseSpec { Name = "BLS12-381 without point evaluation", IsEip2537Enabled = true }, true);
+        yield return Case("blst", Frontier.Instance, true);
         yield return Case("secp256r1", Prague.Instance, false);
         yield return Case("secp256r1", Osaka.Instance, true);
     }
