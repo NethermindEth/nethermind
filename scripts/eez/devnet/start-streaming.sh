@@ -2,6 +2,18 @@
 set -euo pipefail
 umask 077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+: "${EEZ_PROOF_SIGNER_KEY:?}" "${EEZ_ATTESTER_ADDRESS:?}" "${EEZ_PROOF_SYSTEM:?}" "${EEZ_VKEY:?}" "${EEZ_ROLLUP_ID:?}"
+export EEZ_KEYSTORE_DIRECTORY=/data/keystore EEZ_KEYSTORE_PASSWORD_FILE=/data/password EEZ_SKIP_CONSENSUS_LAYER_CALLS=true
+export EEZ_L2_BLOCK_TIME_SECS="${EEZ_L2_BLOCK_TIME_SECS:-2}"
+mkdir -p "$EEZ_KEYSTORE_DIRECTORY"
+[[ -f "$EEZ_KEYSTORE_PASSWORD_FILE" ]] || printf '%s\n' 'ci-only-public-devnet-key' > "$EEZ_KEYSTORE_PASSWORD_FILE"
+imported="$(printf '%s' "$EEZ_PROOF_SIGNER_KEY" | "$HERE/nethermind-eez-attester" keystore-import \
+    --keystore-directory "$EEZ_KEYSTORE_DIRECTORY" --password-file "$EEZ_KEYSTORE_PASSWORD_FILE" | tail -n 1)"
+if [[ "${imported,,}" != "${EEZ_ATTESTER_ADDRESS,,}" ]]; then
+    echo "imported attester does not match the deployed proof system signer" >&2
+    exit 1
+fi
+unset EEZ_PROOF_SIGNER_KEY
 profile="${EEZ_CI_PROFILE:?}"
 expected=(--listen-addr=0.0.0.0:50061 --chain-config=/out/l2-genesis.json)
 if [[ "$profile" == rollupx ]]; then expected+=(--l1-chain-config=/genesis/genesis.json); fi
@@ -15,7 +27,7 @@ if [[ "$profile" == rollupx ]]; then
     prover_args=(--l1-chain-config=/genesis/genesis.json "${prover_args[@]}")
     : "${EEZ_REGISTRY_ADDRESS:?}" "${EEZ_ROLLUP_MANAGER_ADDRESS:?}"
 fi
-stream="${EEZ_KEYSTORE_DIRECTORY:?}/streaming"
+stream="$EEZ_KEYSTORE_DIRECTORY/streaming"
 mkdir -p "$stream"
 tls="${EEZ_PROOF_SIGNER_TLS_DIR:-}"
 if [[ -n "$tls" && "$profile" != rollupx ]]; then echo "unexpected upstream prover TLS profile" >&2; exit 1; fi

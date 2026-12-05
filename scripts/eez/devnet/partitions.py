@@ -106,7 +106,7 @@ def defer_native_settlement(commands, selected):
         raise ValueError("upstream native settlement scenario boundary changed")
     call = matches[0].group(0)
     readiness = ('readiness_started=$SECONDS\n'
-                 'deadline=$((SECONDS + ${EEZ_CI_READY_TIMEOUT_SECS:-900}))\n' + readiness)
+                 'deadline=$((SECONDS + 900))\n' + readiness)
     return replace_once(commands, call, call + "\n" + readiness)
 
 

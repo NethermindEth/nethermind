@@ -23,7 +23,7 @@ parallel, each on its own runner:
 Every observation compares the complete settled prefix, raw transactions and receipts with the upstream
 node. A changed upstream boundary or a new upstream test without an observation fails the job.
 
-The `conformance` job runs `StreamingConformanceTests` against the vectors of the selected upstream sources.
+The `conformance` job runs `Nethermind.Eez.Test` with the test vectors of the selected upstream sources.
 
 ## Run it manually
 

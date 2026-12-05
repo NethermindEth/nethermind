@@ -18,16 +18,14 @@ set -a
 # shellcheck source=/dev/null
 source "$deployment/deployments.env"
 set +a
-endpoint() {
-    local value
-    value="$(kurtosis port print "$KURTOSIS_ENCLAVE" "$1" rpc)"
-    if [[ "$value" != http://* && "$value" != https://* ]]; then value="http://$value"; fi
-    printf '%s' "$value"
+http_url() {
+    if [[ "$1" == http://* || "$1" == https://* ]]; then printf '%s' "$1"; else printf 'http://%s' "$1"; fi
 }
 verify() {
     local service="$1" name="$2" minimum="$3" height="$4"
     local url ready=0
-    url="$(endpoint "$service")"
+    url="$(kurtosis port print "$KURTOSIS_ENCLAVE" "$service" rpc)"
+    url="$(http_url "$url")"
     for ((attempt=0; attempt<60; attempt++)); do
         if cast block 0 --rpc-url "$url" >/dev/null 2>&1; then ready=1; break; fi
         sleep 2
@@ -50,9 +48,23 @@ verify() {
         --profile "$EEZ_PROFILE" --phase "$observation_phase" --minimum-native "$minimum" --minimum-height "$height" \
         --output "$EEZ_CI_RESULT_DIR/$name.json" "${genesis_args[@]}"
 }
+wait_for_log() {
+    local service="$1" pattern="$2" deadline=$((SECONDS + 180)) logs
+    while :; do
+        logs="$(timeout 10s kurtosis service logs --all "$KURTOSIS_ENCLAVE" "$service" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true)"
+        if grep -qE "$pattern" <<< "$logs"; then return 0; fi
+        (( SECONDS < deadline )) || { echo "relay readiness missing for $service" >&2; return 1; }
+        sleep 5
+    done
+}
 if [[ "$phase" == genesis ]]; then
     verify nethermind-l2 initial-genesis 0 1
-    if [[ "${EEZ_PROFILE:?}" == rollup0 ]]; then bash "$HERE/relay.sh"; fi
+    if [[ "${EEZ_PROFILE:?}" == rollup0 ]]; then
+        wait_for_log mev-relay-api 'validator registrations call processed.*numRegistrations(New)?=[1-9][0-9]*'
+        kurtosis service stop "$KURTOSIS_ENCLAVE" mev-relay-housekeeper
+        kurtosis service start "$KURTOSIS_ENCLAVE" mev-relay-housekeeper
+        wait_for_log "${KURTOSIS_BUILDER_SERVICE:?}" 'Updated validator registrations.*len=[1-9][0-9]*'
+    fi
 elif [[ "$phase" == recovery ]]; then
     verify nethermind-l2 before-restart 1 1
     height="$(jq -r '.height' "$EEZ_CI_RESULT_DIR/before-restart.json")"
@@ -66,10 +78,8 @@ elif [[ "$phase" == recovery ]]; then
         --args-file "$EEZ_CI_RESULT_DIR/late-package/args.json"
     verify nethermind-l2-late fresh-follower 1 "$height"
     if [[ "${EEZ_PROFILE:?}" == rollup0 ]]; then
-        export EEZ_CONTROL_ENDPOINT="$EEZ_DEVNET_PROOF_SIGNER_GRPC"
-        if [[ "$EEZ_CONTROL_ENDPOINT" != http://* && "$EEZ_CONTROL_ENDPOINT" != https://* ]]; then
-            EEZ_CONTROL_ENDPOINT="http://$EEZ_CONTROL_ENDPOINT"
-        fi
+        EEZ_CONTROL_ENDPOINT="$(http_url "$EEZ_DEVNET_PROOF_SIGNER_GRPC")"
+        export EEZ_CONTROL_ENDPOINT
         python3 "$HERE/controls.py"
         (
             cd "$EEZ_UPSTREAM"
@@ -91,7 +101,7 @@ else
         l1_genesis="$(mktemp -d)"
         kurtosis files download "$KURTOSIS_ENCLAVE" el_cl_genesis_data "$l1_genesis" >/dev/null
         beacon="$(kurtosis port print "$KURTOSIS_ENCLAVE" cl-1-lighthouse-reth http)"
-        if [[ "$beacon" != http://* && "$beacon" != https://* ]]; then beacon="http://$beacon"; fi
+        beacon="$(http_url "$beacon")"
         python3 "$HERE/capture.py" --l1 "$EEZ_DEVNET_L1_RPC" --l2 "$EEZ_DEVNET_L2_RPC" --beacon "$beacon" \
             --registry-call "$(cast calldata 'rollups(uint64)' "$EEZ_ROLLUP_ID")" \
             --batch-topic "$(cast keccak 'BatchPosted(bytes32,uint64[])')" \

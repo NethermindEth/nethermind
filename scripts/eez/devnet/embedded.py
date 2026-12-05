@@ -226,13 +226,13 @@ def adapt(suite, source):
         after('        .expect("composer never finalized an L1-settled batch");',
               '\n        let finalized = tag_number(&rpc, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n        candidate.verify_finalized(&rpc, finalized, "before-restart").await.unwrap();\n        candidate.stop();')
         after('        panic!("boot did not raise finalized to L1\'s finalized root {root}: {err:#}")\n    });',
-              '\n    candidate.restart().await.unwrap();\n    let restored = tag_number(&rpc, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n    candidate.verify_restored_finality(&rpc, restored, &format!("{root:#x}")).await.unwrap();')
+              '\n    candidate.restart().await.unwrap();\n    let restored = tag_number(&rpc, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n    candidate.verify_exact_finality(&rpc, restored, &format!("{root:#x}"), "after-restart").await.unwrap();')
         after('    .expect("safe is not the block L1 stores after the reorg");',
               '\n    candidate.verify_exact_finality(&rpc, restored, &format!("{root:#x}"), "after-reorg").await.unwrap();')
         after('    .expect("composer A saved no boot checkpoint");',
               '\n    let mut candidate = nethermind::Candidate::start("behind-finality", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();\n    candidate.verify(&composer_a.l2_rpc_url(), 1, "before-restart").await.unwrap();\n    candidate.stop();')
         after('        "safe is not L1\'s commitment"\n    );',
-              '\n    candidate.restart().await.unwrap();\n    let restored = tag_number(&rpc_a, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n    candidate.verify_restored_finality(&rpc_a, restored, &format!("{root:#x}")).await.unwrap();')
+              '\n    candidate.restart().await.unwrap();\n    let restored = tag_number(&rpc_a, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n    candidate.verify_exact_finality(&rpc_a, restored, &format!("{root:#x}"), "after-restart").await.unwrap();')
         after("    let states_before = chain.executed_states().await.unwrap();", "\n    let mut candidate = nethermind::Candidate::start(\"durability\", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();")
         after('        .expect("composer did not retain its newly settled safe block");', '\n        candidate.verify(&node.l2_rpc_url(), settled_before_restart.0, "before-restart").await.unwrap();\n        candidate.restart().await.unwrap();')
         after('    .expect("restarted composer did not restore the exact pre-crash safe prefix");', '\n    candidate.verify(&restarted.l2_rpc_url(), settled_before_restart.0, "after-restart").await.unwrap();')

@@ -230,13 +230,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
         json!(["latest", false]),
     )
     .await?;
-    let advanced_number = u64::from_str_radix(
-        advanced["number"]
-            .as_str()
-            .context("consumer head missing")?
-            .trim_start_matches("0x"),
-        16,
-    )?;
+    let advanced_number = quantity(&advanced["number"])?;
     ensure!(
         advanced_number > pivot_number,
         "consumer must execute native traffic after the downloaded pivot"

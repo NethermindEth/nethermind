@@ -11,10 +11,6 @@ SYSTEM = "0xfffffffffffffffffffffffffffffffffffffffe"
 EXECUTION_PROFILES = {"rollup0": ((0x45,), "rollup0-native"), "rollupx": ((0x45, 0x46), "rollupx-native")}
 
 
-class RpcError(RuntimeError):
-    pass
-
-
 class Rpc:
     def __init__(self, url, deadline):
         self.url = url
@@ -35,7 +31,7 @@ class Rpc:
         if value.get("jsonrpc") != "2.0" or value.get("id") != self.sequence:
             raise ValueError("invalid RPC response identity")
         if "error" in value:
-            raise RpcError(method + ": " + json.dumps(value["error"]))
+            raise RuntimeError(method + ": " + json.dumps(value["error"]))
         if "result" not in value:
             raise ValueError("missing RPC result")
         return value["result"]
@@ -164,9 +160,8 @@ def main():
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--l1-chain-id", type=int, required=True)
     parser.add_argument("--l2-chain-id", type=int, required=True)
-    parser.add_argument("--minimum-native", type=int, default=1)
-    parser.add_argument("--minimum-height", type=int, default=1)
-    parser.add_argument("--max-blocks", type=int, default=8192)
+    parser.add_argument("--minimum-native", type=int, required=True)
+    parser.add_argument("--minimum-height", type=int, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--genesis-evidence", type=Path)
     parser.add_argument("--genesis-only", action="store_true")
@@ -192,7 +187,7 @@ def main():
         if endpoint is None or own is None or int(endpoint["number"], 16) < args.minimum_height:
             time.sleep(2)
             continue
-        result = verify_prefix(reference, candidate, commitment, args.genesis, args.max_blocks, args.profile)
+        result = verify_prefix(reference, candidate, commitment, args.genesis, 8192, args.profile)
         equal(l1.call("eth_getBlockByNumber", snapshot["number"], False)["hash"], snapshot["hash"], "canonical L1 recheck")
         source_now = reference.call("eth_getBlockByNumber", hex(result["height"]), False)
         if source_now is None or source_now["hash"].lower() != commitment.lower():

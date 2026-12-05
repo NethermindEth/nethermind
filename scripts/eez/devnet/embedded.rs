@@ -303,10 +303,6 @@ impl Candidate {
         .await
     }
 
-    pub async fn verify_restored_finality(&self, reference: &str, minimum: u64, hash: &str) -> Result<()> {
-        self.verify_exact_finality(reference, minimum, hash, "after-restart").await
-    }
-
     pub async fn verify_exact_finality(&self, reference: &str, minimum: u64, hash: &str, phase: &str) -> Result<()> {
         self.observe(
             reference,
