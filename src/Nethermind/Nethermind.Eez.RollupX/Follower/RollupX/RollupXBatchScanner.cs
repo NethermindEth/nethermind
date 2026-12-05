@@ -122,31 +122,27 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
         return batches;
     }
 
-    /// <exception cref="EezFollowerException">The <c>BatchPosted</c> log lists our rollup and the transaction does not decode as its batch.</exception>
+    /// <returns>The batch, or <see langword="null"/> when the <c>BatchPosted</c> log does not list our rollup; such a post is not decoded.</returns>
+    /// <exception cref="EezFollowerException">The log does not decode, or our post does not decode as the batch it lists.</exception>
     private PostBatch? Decode(EezL1Transaction transaction, EezL1Log log)
     {
         ulong[] posted = L1BatchScanner.PostedRollupIds(log, validate: false);
-        bool ours = Array.IndexOf(posted, rollupId) >= 0;
+        if (Array.IndexOf(posted, rollupId) < 0)
+        {
+            return null;
+        }
+
         PostBatch decoded;
         try
         {
             decoded = EezCalldata.DecodePostedBatch(transaction.Input, validate: false);
-        }
-        catch (EezAbiException e) when (!ours)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Skipping batch {log.TransactionHash} in L1 block {log.BlockNumber}, which is not a postAndVerifyBatch call: {e.Message}");
-            return null;
         }
         catch (EezAbiException e)
         {
             throw new EezFollowerException($"Batch {log.TransactionHash} in L1 block {log.BlockNumber} posts rollup {rollupId} with calldata that does not decode: {e.Message}", e);
         }
 
-        if (ours)
-        {
-            L1BatchScanner.EnsurePostedRollups(decoded, posted, log);
-        }
-
+        L1BatchScanner.EnsurePostedRollups(decoded, posted, log);
         return decoded;
     }
 

@@ -90,6 +90,7 @@ public class RollupXBatchScannerTests
 
     [TestCase(true, new[] { RollupId }, true, TestName = "Scan_OurPostThatDoesNotDecode_Halts")]
     [TestCase(true, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDoesNotDecode_IsSkipped")]
+    [TestCase(false, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDecodes_IsNotKept")]
     [TestCase(false, new[] { RollupId, 2UL }, true, TestName = "Scan_OurPostListingOtherRollupsThanItsLog_Halts")]
     public async Task Scan_SecondPost_FollowsTheUpstreamScan(bool undecodable, ulong[] listed, bool halts)
     {

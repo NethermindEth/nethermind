@@ -178,6 +178,26 @@ public class L1BatchScannerTests
         Assert.That(scanned, Is.Empty, "a post of another rollup, or one not sent straight to the registry, is no batch to derive");
     }
 
+    [TestCase(2UL, true, false, TestName = "Scan_ForeignPost_IsNeitherFetchedNorDecoded")]
+    [TestCase(RollupId, false, true, TestName = "Scan_OurPostThroughAnotherContract_IsNotDecoded")]
+    public async Task Scan_PostThatIsNotOurDirectCall_IsNotTurnedIntoABatch(ulong listed, bool toRegistry, bool fetched)
+    {
+        ValueHash256[] claimed = ClaimedChain(_recordedBatch);
+        Hash256 other = Keccak.Compute("another post");
+        Transaction(TransactionIndex + 1, other, _recordedBatch, toRegistry ? Registry : new Address("0x00000000000000000000000000000000000000aa"));
+        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash), BatchPosted(TransactionIndex + 1, other, listed));
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
+
+        ScannedBatch[] scanned = await ScanOnly(BlockNumber);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { TransactionHash }),
+                "a decodable batch in a post of another rollup, or behind another contract, is not read as our batch");
+            await _l1.Received(fetched ? 1 : 0).GetTransactionByBlockHashAndIndex(BlockHash, TransactionIndex + 1, Arg.Any<CancellationToken>());
+        }
+    }
+
     [Test]
     public void Scan_OurPostListingOtherRollupsThanItsLog_Halts()
     {

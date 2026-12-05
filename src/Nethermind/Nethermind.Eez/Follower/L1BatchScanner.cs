@@ -131,14 +131,21 @@ public sealed class L1BatchScanner(IEezL1Api l1, Address registry, ulong rollupI
     }
 
     /// <summary>
-    /// The batch a <c>BatchPosted</c> log was emitted for, or <see langword="null"/> when its transaction is not a direct
-    /// <c>postAndVerifyBatch</c> call. Such a transaction is skipped even when our rollup settled in it: anyone can wrap a
-    /// batch of their own with an <c>executeL2Txs</c> for our rollup, so failing on it would let them stop every follower.
-    /// Its roots stay in the window of the batch that queued them.
+    /// The batch a <c>BatchPosted</c> log was emitted for, or <see langword="null"/> when the log does not list our rollup
+    /// or its transaction is not a direct <c>postAndVerifyBatch</c> call. A post of another rollup is neither fetched nor
+    /// decoded. A wrapped post is skipped even when our rollup settled in it: anyone can wrap a batch of their own with an
+    /// <c>executeL2Txs</c> for our rollup, so failing on it would let them stop every follower. Its roots stay in the
+    /// window of the batch that queued them.
     /// </summary>
-    /// <exception cref="EezFollowerException">A direct call to the registry that our rollup's <c>BatchPosted</c> log lists does not decode.</exception>
+    /// <exception cref="EezFollowerException">The log does not decode, or our direct post does not decode as the batch it lists.</exception>
     private async Task<L1Batch?> Batch(EezL1Log log, CancellationToken token)
     {
+        ulong[] posted = PostedRollupIds(log, validate: true);
+        if (Array.IndexOf(posted, rollupId) < 0)
+        {
+            return null;
+        }
+
         EezL1Transaction transaction = await l1.GetTransactionByBlockHashAndIndex(log.BlockHash, log.TransactionIndex, token)
             ?? throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockHash} has no transaction {log.TransactionIndex}.");
         if (transaction.Hash != log.TransactionHash)
@@ -146,29 +153,24 @@ public sealed class L1BatchScanner(IEezL1Api l1, Address registry, ulong rollupI
             throw new L1SourceIncompleteException(log.BlockNumber, $"Transaction {log.TransactionIndex} of L1 block {log.BlockHash} is not {log.TransactionHash}: L1 reorganized during the scan.");
         }
 
-        ulong[] posted = PostedRollupIds(log, validate: true);
-        bool ourDirectPost = Array.IndexOf(posted, rollupId) >= 0 && transaction.To == registry && transaction.Input.Length >= sizeof(uint)
-            && BinaryPrimitives.ReadUInt32BigEndian(transaction.Input) == EezCalldata.PostAndVerifyBatchSelector;
+        if (transaction.To != registry || transaction.Input.Length < sizeof(uint)
+            || BinaryPrimitives.ReadUInt32BigEndian(transaction.Input) != EezCalldata.PostAndVerifyBatchSelector)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Skipping batch {log.TransactionHash} in L1 block {log.BlockNumber}, which is not a direct postAndVerifyBatch call.");
+            return null;
+        }
+
         PostBatch decoded;
         try
         {
             decoded = EezCalldata.DecodePostedBatch(transaction.Input, validate: true);
-        }
-        catch (EezAbiException e) when (!ourDirectPost)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Skipping batch {log.TransactionHash} in L1 block {log.BlockNumber}, which is not a postAndVerifyBatch call: {e.Message}");
-            return null;
         }
         catch (EezAbiException e)
         {
             throw new EezFollowerException($"Batch {log.TransactionHash} in L1 block {log.BlockNumber} posts rollup {rollupId} with calldata that does not decode: {e.Message}", e);
         }
 
-        if (ourDirectPost)
-        {
-            EnsurePostedRollups(decoded, posted, log);
-        }
-
+        EnsurePostedRollups(decoded, posted, log);
         return L1Batch.Of(decoded, decoded.CallData, rollupId, log.BlockNumber, log.BlockHash, log.TransactionHash, log.TransactionIndex);
     }
 
