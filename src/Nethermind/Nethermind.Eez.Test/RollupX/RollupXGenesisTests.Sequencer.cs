@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -13,6 +14,7 @@ using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Eez.Sequencer;
 using Nethermind.State.Proofs;
+using Nethermind.TxPool.Filters;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -103,6 +105,16 @@ public partial class RollupXGenesisTests
             Assert.That(da.BlockLimit(seventh.Header, 16, 1), Is.EqualTo(first + RollupXSequencingDa.EmptyBlockBytes - RollupXSequencingDa.BlockBytes(seventh)),
                 "an earlier block of the interval is charged its own bytes instead of an empty reservation (sequencing.rs:193)");
         }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void Resolve_RollupXSequencer_FiltersThePoolBySequencingData()
+    {
+        using NativeFollowerFixture follower = new(sequencer: true);
+
+        Assert.That(follower.Resolve<IEnumerable<IIncomingTxFilter>>(), Has.Some.InstanceOf<RollupXTransactionDaFilter>(),
+            "the pool admits only what an ordinary block can carry (rX:crates/eez-node-common/src/pool.rs:171)");
     }
 
     private static Transaction PoolTransaction(ulong nonce, ulong gasLimit, ulong value = 0) =>

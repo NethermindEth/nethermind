@@ -482,10 +482,10 @@ public partial class RollupXGenesisTests
 
     private sealed class NativeFollowerFixture : IDisposable
     {
-        public NativeFollowerFixture(Action<ContainerBuilder>? configure = null, ulong l1ChainId = 1337)
+        public NativeFollowerFixture(Action<ContainerBuilder>? configure = null, ulong l1ChainId = 1337, bool sequencer = false)
         {
             Rules = FollowerRules(Source, l1ChainId);
-            Container = NativeFollowerContainer(Source, Rules, configure: configure);
+            Container = NativeFollowerContainer(Source, Rules, configure: configure, sequencer: sequencer);
         }
 
         public NativeHistoryTestSource Source { get; } = CreateHistorySource();
@@ -548,12 +548,14 @@ public partial class RollupXGenesisTests
         return EezChainRules.NativeRollupX(schedule, Address.FromNumber(123));
     }
 
-    private static IContainer NativeFollowerContainer(NativeHistoryTestSource source, EezChainRules rules, string? l1Config = null, Action<ContainerBuilder>? configure = null)
+    private static IContainer NativeFollowerContainer(NativeHistoryTestSource source, EezChainRules rules, string? l1Config = null, Action<ContainerBuilder>? configure = null,
+        bool sequencer = false)
     {
         EezConfig config = new()
         {
             Enabled = true,
             FollowerEnabled = true,
+            SequencerEnabled = sequencer,
             L1RpcUrl = "http://l1.test/",
             L1BeaconUrl = "http://beacon.test/",
             L1ChainId = rules.Schedule!.L1Reference.ChainId,

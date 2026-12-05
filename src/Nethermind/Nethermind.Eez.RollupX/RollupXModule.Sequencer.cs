@@ -19,6 +19,7 @@ using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Init.Modules;
 using Nethermind.Logging;
+using Nethermind.TxPool.Filters;
 
 namespace Nethermind.Eez;
 
@@ -44,9 +45,11 @@ internal sealed partial class RollupXModule
             .AddSingleton<SequencerSettlement>()
             .AddSingleton<IRollupXWindows>(ctx => new RollupXWindows(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(),
                 ctx.Resolve<NativeL1Rules>(), RecordedWitness(ctx.Resolve<IWitnessRecorder>()), config.RollupId, config.L1ChainId, rules.Schedule!.SyncIntervalBlocks, ctx.Resolve<ILogManager>()))
+            .AddSingleton<RollupXSequencingDa>(ctx => new RollupXSequencingDa(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeL1Rules>(), timing.K, timing.L2BlockSeconds,
+                RollupXWindows.MaxBlobsPerTransaction))
+            .AddSingleton<IIncomingTxFilter, RollupXTransactionDaFilter>()
             .AddSingleton<IRollupXBlocks>(ctx => new RollupXBlocks(ctx.Resolve<SequencedBlocks>(), ctx.Resolve<NativeDerivedBlockExecutor>(),
-                ctx.Resolve<IBlockProducerTxSourceFactory>().Create(),
-                new RollupXSequencingDa(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeL1Rules>(), timing.K, timing.L2BlockSeconds, RollupXWindows.MaxBlobsPerTransaction),
+                ctx.Resolve<IBlockProducerTxSourceFactory>().Create(), ctx.Resolve<RollupXSequencingDa>(),
                 ctx.Resolve<IDerivedHeaderRules>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(), rules, ctx.Resolve<ISpecProvider>().ChainId, beneficiary))
             .AddSingleton<IRollupXSlotSettlement>(ctx => new RollupXSlotSettlement(ctx.Resolve<IRollupXWindows>(), ctx.Resolve<AttestationQuorum>(),
                 ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<SequencerSettlement>(), rules.Schedule!.SyncIntervalBlocks, maxBlocks, ctx.Resolve<ILogManager>()))

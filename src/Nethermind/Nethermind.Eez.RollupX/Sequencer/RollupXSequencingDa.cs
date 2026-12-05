@@ -55,6 +55,22 @@ internal sealed class RollupXSequencingDa(IBlockTree blockTree, NativeL1Rules l1
             : limit;
     }
 
+    /// <returns>
+    /// The most bytes one block may take in a fresh Sync interval after <paramref name="head"/>, with every other block of
+    /// the interval empty: what one ordinary transaction may take with its block.
+    /// </returns>
+    /// <exception cref="EezSequencerException">The blob allowance cannot carry an empty interval.</exception>
+    /// <remarks>rX:crates/eez-composer/src/composer.rs:2126, rX:crates/eez-composer/src/composer/sequencing.rs:131,244.</remarks>
+    public int TransactionLimit(BlockHeader head)
+    {
+        ulong others = syncInterval - 1;
+        ulong capacity = Allowance(head.Timestamp + blockSeconds + others * blockSeconds, 0) * BlobStream.DataBytesPerBlob;
+        int limit = ItemLimit(capacity, others * EmptyBlockBytes + (ulong)HistoryReserveBytes, syncInterval);
+        return limit < EmptyBlockBytes
+            ? throw new EezSequencerException("The blob allowance cannot carry an empty interval.")
+            : limit;
+    }
+
     /// <returns>The bytes of <paramref name="block"/>'s transactions and metadata.</returns>
     public static int BlockBytes(Block block)
     {
