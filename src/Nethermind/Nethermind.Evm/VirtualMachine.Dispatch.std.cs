@@ -113,14 +113,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             "Dispatch must run over CodeInfo's own bytes, which carry the padding it may read into.");
 
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
-        Debug.Assert(!TablesHaveFastPaths<TTracingInst>() || handlers.Length == 2 * FallbackHandlersOffset,
-            "A table with fast paths must carry the plain handlers its fallbacks read.");
+        Debug.Assert(handlers.Length == OpcodeTableSize,
+            "Every dispatch table must carry one entry per opcode byte.");
 
         // Safety: the opcode table remains pinned for the complete tail-call chain. Every bytecode read is
         // preceded by a program-counter bounds check, or lands in the padding that follows
-        // CodeInfo.ExecutionCodeSpan, and a byte is a valid index into its first 256 entries.
-        // A table that holds a fast path carries the plain handlers its fallbacks read in the 256 entries
-        // from FallbackHandlersOffset; a 256-entry table must hold none.
+        // CodeInfo.ExecutionCodeSpan, and a byte is a valid index into the 256-entry table.
         fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* opcodeHandlers = &handlers[0])
         {
             if (!TCancelable.IsActive)
@@ -312,9 +310,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     goto FastPathComplete;
                 }
 
-                // A tail call, so the fast case stays frameless. The plain handler starts the opcode over from the
-                // unchanged arguments, and it and this handler both dispatch their successor through the same table.
-                nint fallback = (nint)(state.OpcodeHandlers + FallbackHandlersOffset)[Unsafe.Add(ref stack.Code, pc)];
+                // A direct tail call to the named plain handler adds no call or table lookup to the fast handler.
+                // The plain handler starts the opcode over from the unchanged arguments and dispatches its successor through the same table.
+                nint fallback = GetFastPathFallback<TOpcode, TTracingInst, TCancelable>();
+                Debug.Assert(fallback != 0, "Every HasUntracedFastPath body must map to a plain fallback handler.");
                 IL.EnsureLocal(in fallback);
 
                 IL.Emit.Ldarg(nameof(stack));

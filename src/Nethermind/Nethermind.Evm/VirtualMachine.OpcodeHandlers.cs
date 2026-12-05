@@ -88,15 +88,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         return (nint)lookup[(byte)opcode] != (nint)lookup[NeverAssigned];
     }
 
-    /// <summary>Where an untraced table's plain handlers begin, one per opcode, for its fast paths to fall back on.</summary>
-    /// <remarks>
-    /// The entries below it dispatch; the entry at this offset plus an opcode runs that opcode without its fast path
-    /// (<see cref="IOpcodeBody.HasUntracedFastPath"/>). Traced tables have no fast paths and end at this offset.
-    /// </remarks>
-    internal const int FallbackHandlersOffset = byte.MaxValue + 1;
+    /// <summary>Number of entries in a dispatch table, one per opcode byte.</summary>
+    internal const int OpcodeTableSize = byte.MaxValue + 1;
 
     /// <summary>
-    /// Whether the dispatch tables for <typeparamref name="TTracingInst"/> hold fast paths and so carry the fallback half:
+    /// Whether the dispatch tables for <typeparamref name="TTracingInst"/> install untraced fast-path handlers:
     /// untraced tables under <see cref="GasPolicy.EthereumGasPolicy"/>, where <see cref="IOpcodeBody.HasUntracedFastPath"/> can be true.
     /// </summary>
     private static bool TablesHaveFastPaths<TTracingInst>() where TTracingInst : struct, IFlag =>
@@ -105,11 +101,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
         GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false)
         where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag =>
+        GenerateOpcodeHandlersCore<TTracingInst, TCancelable>(spec, opcodeHooks, useFastPaths: true);
+
+    /// <summary>Builds the untraced dispatch table without fast paths, for differential tests comparing fast and plain handlers.</summary>
+    internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
+        GeneratePlainOpcodeHandlers<TCancelable>(IReleaseSpec spec)
+        where TCancelable : struct, IFlag =>
+        GenerateOpcodeHandlersCore<OffFlag, TCancelable>(spec, opcodeHooks: false, useFastPaths: false);
+
+    private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
+        GenerateOpcodeHandlersCore<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks, bool useFastPaths)
+        where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
-        bool fastPaths = TablesHaveFastPaths<TTracingInst>();
+        bool fastPaths = useFastPaths && TablesHaveFastPaths<TTracingInst>();
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup =
-            new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[fastPaths ? 2 * FallbackHandlersOffset : FallbackHandlersOffset];
+            new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[OpcodeTableSize];
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> badInstruction =
             TerminatingOpcodeHandler<BadInstructionOpcode, TTracingInst, TCancelable>();
 
@@ -219,9 +227,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.SLOTNUM] = OpcodeHandler<SlotNumOpcode<TTracingInst>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.POP] = OpcodeHandler<PopOpcode, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MLOAD] = fastPaths
+            ? OpcodeHandler<MLoadOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<MLoadOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MSTORE] = fastPaths
+            ? OpcodeHandler<MStoreOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<MStoreOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MSTORE8] = fastPaths
+            ? OpcodeHandler<MStore8Opcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<MStore8Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.JUMP] = OpcodeHandler<JumpOpcode<TTracingInst>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.JUMPI] = JumpIfOpcodeHandler<TTracingInst, TCancelable>();
@@ -242,7 +256,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.TSTORE] = OpcodeHandler<TStoreOpcode<TTracingInst>, TTracingInst, TCancelable>();
         }
         if (spec.MCopyIncluded)
-            lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.MCOPY] = fastPaths
+                ? OpcodeHandler<MCopyOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>()
+                : OpcodeHandler<MCopyOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
         if (spec.IncludePush0Instruction)
             lookup[(int)Instruction.PUSH0] = OpcodeHandler<Push0Opcode<TTracingInst>, TTracingInst, TCancelable>();
 
@@ -341,19 +357,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.PAY] = GetPayHandler<TTracingInst, TCancelable>(spec);
 
         lookup[(int)Instruction.INVALID] = TerminatingOpcodeHandler<InvalidOpcode, TTracingInst, TCancelable>();
-
-        if (fastPaths)
-        {
-            // The plain table is copied into the fallback half before the fast paths replace its entries.
-            for (int i = 0; i < FallbackHandlersOffset; i++)
-                lookup[FallbackHandlersOffset + i] = lookup[i];
-
-            lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
-            if (spec.MCopyIncluded)
-                lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
-        }
 
         ConfigureBuildHandlers<TTracingInst, TCancelable>(lookup, spec);
 

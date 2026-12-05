@@ -178,7 +178,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     {
         Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
         foreach (MethodInfo method in vmType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public))
-            Assert.That(method.Name, Is.Not.AnyOf("OpcodeHandler", "TerminatingOpcodeHandler", "JumpIfOpcodeHandler", "GetCallHandler", "GetCreateHandler"));
+            Assert.That(method.Name, Is.Not.AnyOf("OpcodeHandler", "RawOpcodeHandler", "TerminatingOpcodeHandler", "JumpIfOpcodeHandler", "GetCallHandler", "GetCreateHandler"));
     }
 
     [Test]
