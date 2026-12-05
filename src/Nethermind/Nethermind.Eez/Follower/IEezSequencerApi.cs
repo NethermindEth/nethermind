@@ -13,6 +13,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Follower;
 
+/// <summary>The sequencer reads the follower makes to take its latest blocks as the unsafe head.</summary>
 public interface IEezSequencerApi
 {
     Task<EezL1Block?> GetLatestBlock(CancellationToken token);
@@ -23,6 +24,7 @@ public interface IEezSequencerApi
     Task<byte[]?> GetRawBlock(Hash256 hash, CancellationToken token);
 }
 
+/// <remarks>Does not own <paramref name="rpcClient"/>; the plugin manages its lifetime.</remarks>
 public sealed class EezSequencerApi(IJsonRpcClient rpcClient) : IEezSequencerApi
 {
     private const int TransactionReadConcurrency = 8;

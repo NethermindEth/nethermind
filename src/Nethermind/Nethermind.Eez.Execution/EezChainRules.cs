@@ -49,6 +49,7 @@ public sealed class EezChainRules
     internal static EezChainRules NativeRollupX(RollupXSchedule schedule, Address feeCollector, uint historyOffset = 0) =>
         RollupXExecutionProfile.Instance.CreateNative(schedule, feeCollector, historyOffset);
 
+    /// <exception cref="InvalidDataException">The genesis is malformed or selects an unsupported profile.</exception>
     public static EezChainRules FromGenesis(JsonElement genesis)
     {
         JsonElement config = ReadConfig(genesis);
@@ -67,6 +68,7 @@ public sealed class EezChainRules
         return FromGenesis(document.RootElement);
     }
 
+    /// <summary>Loads the genesis rules if the supplied profile matches the genesis ID.</summary>
     public static EezChainRules? LoadProfile(string path, EezExecutionProfile profile)
     {
         using JsonDocument document = ReadGenesisFile(path);
@@ -99,6 +101,7 @@ public sealed class EezChainRules
     /// <summary>RollupX's block grid; <c>null</c> under rollup0, whose timing is not part of consensus.</summary>
     public RollupXSchedule? Schedule { get; }
 
+    /// <summary>The fixed genesis recipient of ordinary transaction base fees; null preserves burn behavior.</summary>
     public Address? FeeCollector { get; }
 
     internal EezExecutionProfile Profile { get; }
@@ -122,6 +125,7 @@ public sealed class EezChainRules
     internal Address[] ProtocolBalanceAccounts => _policy.ProtocolBalanceAccounts;
     internal bool FinalizesProtocolBalances => _policy.FinalizesProtocolBalances;
 
+    /// <summary>The EIP-1559 denominator the chain uses instead of the fork's, if any.</summary>
     public ulong? BaseFeeMaxChangeDenominator => _policy.BaseFeeMaxChangeDenominator;
 
     /// <summary>Whether a block calls the EIP-4788 beacon roots contract; RollupX headers carry a zero root and skip the call.</summary>
@@ -143,6 +147,7 @@ public sealed class EezChainRules
     public ulong? SystemTransactionGas(BlockHeader header) =>
         _policy.UsesPositionGas ? Math.Min(header.GasLimit - Math.Min(header.GasUsed, header.GasLimit), RollupXSystemTxGasCap) : null;
 
+    /// <summary>Whether <paramref name="gasLimit"/> is one a system transaction of this chain can carry.</summary>
     public bool IsSystemTransactionGas(ulong gasLimit) =>
         _policy.UsesPositionGas || UsesNativeSystemTransactions ? gasLimit <= RollupXSystemTxGasCap : gasLimit == EezConstants.SystemTxGasLimit;
 

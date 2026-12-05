@@ -31,6 +31,7 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
     internal const byte Revert = 9;
     internal const byte Finish = 10;
 
+    /// <exception cref="EezSettlementException">The stream is malformed, names another rollup or has non-zero padding.</exception>
     public static NativeStream Decode(ReadOnlyMemory<byte> stream, ulong rollupId)
     {
         DaReader reader = new(stream);
@@ -210,6 +211,7 @@ public sealed record NativeStream(ReadOnlyMemory<byte> Operations, StreamMessage
     }
 }
 
+/// <summary>One message of the EEZ blob stream between the leading <c>ChainOperation</c> and <c>CloseBlobStream</c>.</summary>
 public abstract record StreamMessage
 {
     /// <summary>Opens a cross-chain transaction that originates on <paramref name="ChainId"/>.</summary>

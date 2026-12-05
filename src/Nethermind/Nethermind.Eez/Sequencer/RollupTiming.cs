@@ -43,6 +43,7 @@ public readonly record struct RollupTiming(uint L1BlockTimeMs, uint L2BlockTimeM
     /// <summary>How long after the anchor L1 block the slot is composed: the end of its Live region.</summary>
     public TimeSpan ProofWindowOpen => TimeSpan.FromMilliseconds(L1BlockTimeMs - (FutureCount + 1UL) * L2BlockTimeMs);
 
+    /// <returns>Why the timing cannot compose slots, or <see langword="null"/> when it can.</returns>
     public string? FindViolation()
     {
         if (L1BlockTimeMs == 0 || L2BlockTimeMs == 0 || ProofTimeMs == 0)
@@ -140,6 +141,7 @@ public enum SlotCompositionKind
     Slot,
 }
 
+/// <summary>The blocks one slot composition produces before its Sync block.</summary>
 public readonly record struct SlotComposition(SlotCompositionKind Kind, ulong Live, ulong Future)
 {
     public static SlotComposition Idle => default;
@@ -148,5 +150,6 @@ public readonly record struct SlotComposition(SlotCompositionKind Kind, ulong Li
 
     public static SlotComposition Slot(ulong live, ulong future) => new(SlotCompositionKind.Slot, live, future);
 
+    /// <summary>Every block produced, the Sync block included.</summary>
     public ulong Blocks => Kind == SlotCompositionKind.Idle ? 0 : Live + Future + 1;
 }

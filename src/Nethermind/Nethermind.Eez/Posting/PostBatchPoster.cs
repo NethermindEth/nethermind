@@ -21,6 +21,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Posting;
 
+/// <summary>A signed <c>postAndVerifyBatch</c> transaction, ready to submit.</summary>
 public sealed record SignedPostBatch(byte[] Raw, Hash256 Hash, ulong Nonce, UInt256 Tip, UInt256 MaxFee);
 
 public enum PostOutcome
@@ -35,8 +36,10 @@ public enum PostOutcome
     SlotSkipped,
 }
 
+/// <summary>What became of a batch, and the L1 block it landed in or missed.</summary>
 public readonly record struct PostResult(PostOutcome Outcome, ulong L1Block);
 
+/// <summary>Signs, submits and follows the batches the sequencer posts to L1.</summary>
 public interface IPostBatchPoster
 {
     /// <summary>Signs with the poster's confirmed nonce, so a batch that failed in the mempool is replaced, not queued behind.</summary>
@@ -274,4 +277,5 @@ public sealed class PostBatchPoster(
 public sealed record PostingSettings(ulong ChainId, Address Registry, ulong RollupId, Address Poster, UInt256 PriorityFee, ulong GasLimit, bool HasBuilder,
     bool BundlesOnly = false);
 
+/// <summary>L1 refused a batch transaction outright.</summary>
 public sealed class PostException(string message) : Exception(message);

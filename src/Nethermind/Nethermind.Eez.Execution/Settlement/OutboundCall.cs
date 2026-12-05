@@ -112,6 +112,7 @@ public readonly record struct OutboundEvent(int TransactionIndex, int LogIndex, 
     private const int Word = AbiWord.Size;
     private const int Head = 4 * Word;
 
+    /// <summary>Every EEZL2 log with the event's signature, in transaction and log order.</summary>
     public static OutboundEvent[] Observe(IReadOnlyList<TxReceipt> receipts) => Observe(receipts, EezConstants.Eezl2Address);
 
     internal static OutboundEvent[] Observe(IReadOnlyList<TxReceipt> receipts, Address manager)

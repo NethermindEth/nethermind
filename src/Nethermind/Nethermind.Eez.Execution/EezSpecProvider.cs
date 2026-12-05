@@ -8,6 +8,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution;
 
+/// <summary>Serves a release spec as an <see cref="EezReleaseSpec"/> where the chain's rules change it, and unchanged otherwise.</summary>
 public sealed class EezSpecProvider(ISpecProvider inner, EezChainRules rules) : IForkAwareSpecProvider
 {
     private readonly ConcurrentDictionary<IReleaseSpec, IReleaseSpec> _wrapped = new(ReferenceEqualityComparer.Instance);

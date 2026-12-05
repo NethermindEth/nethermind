@@ -9,10 +9,12 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
+/// <summary>The public inputs hash each proof system verifies for a batch, as the EEZ contract derives it.</summary>
 public static class PublicInputs
 {
     private const int HashSize = 32;
 
+    /// <returns>One hash per proof system, in the order of the batch's proof systems.</returns>
     public static ValueHash256[] Compute(
         ReadOnlySpan<ValueHash256> entryHashes,
         ReadOnlySpan<ValueHash256> staticEntryHashes,

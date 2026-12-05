@@ -14,12 +14,14 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Follower;
 
+/// <summary>Where the follower takes the unsafe head from, ahead of what L1 settled.</summary>
 public interface IUnsafeHeadSource
 {
     /// <summary>Moves the head to the latest blocks the source offers that build on <see cref="FollowerHeads.Safe"/>.</summary>
     Task Advance(FollowerHeads heads, CancellationToken token);
 }
 
+/// <summary>The unsafe block's relationship to current canonical L1 history.</summary>
 public enum UnsafeBlockPreparationResult
 {
     Ready,
@@ -60,6 +62,9 @@ public sealed class UnsafeHeadFollower(
     ILogManager logManager,
     IUnsafeBlockPreparation? preparation = null) : IUnsafeHeadSource
 {
+    /// <summary>
+    /// The most candidate ancestors inspected before requiring a new source snapshot.
+    /// </summary>
     public const int MaxDepth = 1024;
 
     internal const int MaxBlocksPerAdvance = 32;

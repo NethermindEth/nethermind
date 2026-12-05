@@ -12,6 +12,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.Eez.Sequencer;
 
+/// <summary>Produces the sequencer's blocks and commits them as the head.</summary>
 public interface ISequencedBlocks
 {
     /// <exception cref="EezSequencerException">The node cannot produce a block on <paramref name="parent"/>.</exception>

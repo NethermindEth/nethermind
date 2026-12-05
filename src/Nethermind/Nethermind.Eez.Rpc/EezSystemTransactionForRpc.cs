@@ -87,6 +87,7 @@ public class EezSystemTransactionForRpc : TransactionForRpc, IFromTransaction<Ee
         new(tx, extraData);
 }
 
+/// <summary>Output-only native transaction fields and fixed Ethereum RPC placeholders.</summary>
 public sealed class EezNativeSystemTransactionForRpc : EezSystemTransactionForRpc, IFromTransaction<EezNativeSystemTransactionForRpc>
 {
     private static readonly AuthorizationListForRpc EmptyAuthorizations = new();

@@ -65,6 +65,8 @@ public sealed class SettlementCheck
         return executed;
     }
 
+    /// <returns>The public inputs hash the attesters sign.</returns>
+    /// <exception cref="EezSettlementException">The batch claims something the executed window does not show.</exception>
     public ValueHash256 Verify(byte[] postBatchCalldata, IReadOnlyList<EezStatelessBlockResult> executed, L1PostingTarget? target = null) =>
         EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, target, _nativeRollup0);
 

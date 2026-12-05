@@ -6,6 +6,7 @@ using Nethermind.Core;
 
 namespace Nethermind.Eez.Proving;
 
+/// <summary>One attester as configured: where it listens, the key it signs with and the proof system that verifies it.</summary>
 public sealed record ProverEndpoint(Uri Url, Address Attester, Address ProofSystem)
 {
     /// <summary>Parses <c>url=attester=proofSystem</c>, splitting from the right since a URL may hold <c>=</c>.</summary>

@@ -15,6 +15,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Proving;
 
+/// <summary>The execution witnesses of the blocks the sequencer committed, kept until L1 finalizes their settlement.</summary>
 public interface IWitnessStore
 {
     void Put(BlockHeader header, Witness witness);

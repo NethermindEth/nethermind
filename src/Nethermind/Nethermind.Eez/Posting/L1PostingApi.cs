@@ -28,6 +28,7 @@ public readonly struct EezL1Receipt
     public ulong Status { get; init; }
 }
 
+/// <summary>The L1 calls that post a batch: the poster's nonce, the submission, and what became of it.</summary>
 public interface IL1PostingApi
 {
     /// <returns>How many of <paramref name="sender"/>'s transactions L1 has included, pending ones aside.</returns>
@@ -43,6 +44,7 @@ public interface IL1PostingApi
     Task<EezL1Receipt?> GetReceipt(Hash256 transaction, CancellationToken token);
 }
 
+/// <remarks>Does not own the clients; the plugin manages their lifetimes.</remarks>
 public sealed class L1PostingApi(IJsonRpcClient l1, IJsonRpcClient builder, IJsonSerializer serializer) : IL1PostingApi
 {
     public Task<ulong?> GetNonce(Address sender, CancellationToken token) =>
@@ -77,6 +79,7 @@ public sealed record BundleRequest(
     [property: JsonPropertyName("minTimestamp"), JsonConverter(typeof(NullableRawULongConverter)), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ulong? MinTimestamp,
     [property: JsonPropertyName("maxTimestamp"), JsonConverter(typeof(NullableRawULongConverter)), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ulong? MaxTimestamp)
 {
+    /// <summary>A bundle for <paramref name="block"/>, pinned to the target's timestamp when the target has one.</summary>
     public static BundleRequest Create(IReadOnlyList<byte[]> transactions, ulong block, BundleTarget target)
     {
         string[] encoded = new string[transactions.Count];

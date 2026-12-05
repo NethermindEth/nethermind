@@ -6,6 +6,7 @@ using Nethermind.Core;
 
 namespace Nethermind.Eez.Proving;
 
+/// <summary>The witnesses the sequencer proves its blocks with.</summary>
 public interface IWitnessRecorder
 {
     void Capture(BlockHeader parent, Block block);

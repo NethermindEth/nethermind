@@ -22,6 +22,8 @@ public static class EezCalldata
     private const int SelectorSize = sizeof(uint);
     private const int TableHead = 2 * Word;
 
+    /// <summary>Reads a complete canonical batch call, including its function selector.</summary>
+    /// <exception cref="EezAbiException">The calldata does not decode, or is not the canonical encoding of what it decodes to.</exception>
     public static PostBatch DecodePostAndVerifyBatch(ReadOnlySpan<byte> calldata)
     {
         AbiReader reader = new(Parameters(calldata, PostAndVerifyBatchSelector), canonical: true);
@@ -38,6 +40,8 @@ public static class EezCalldata
         return EezAbi.ReadPostBatch(ref reader, reader.ReadOffset(0, 0));
     }
 
+    /// <summary>Reads the <c>rollupIds</c> of a <c>BatchPosted(bytes32,uint64[])</c> log's data.</summary>
+    /// <exception cref="EezAbiException">The data does not decode, or a validated id is not clean.</exception>
     public static ulong[] DecodeBatchPostedRollupIds(ReadOnlySpan<byte> data, bool validate)
     {
         AbiReader reader = new(data, validate);
@@ -48,6 +52,7 @@ public static class EezCalldata
         return ids;
     }
 
+    /// <summary>Encodes a batch call with its selector and canonical ABI field order.</summary>
     public static byte[] EncodePostAndVerifyBatch(PostBatch batch)
     {
         byte[] calldata = new byte[SelectorSize + Word + EezAbi.Size(batch)];
@@ -58,6 +63,8 @@ public static class EezCalldata
         return calldata;
     }
 
+    /// <summary>Reads a complete canonical incoming-call delivery, including its function selector.</summary>
+    /// <exception cref="EezAbiException">The calldata does not decode, or is not the canonical encoding of what it decodes to.</exception>
     public static IncomingCrossChainCall DecodeExecuteIncomingCrossChainCall(ReadOnlySpan<byte> calldata)
     {
         (L2ExecutionEntry[] entries, L2StaticExecutionEntry[] staticEntries) = DecodeTable(calldata, ExecuteIncomingCrossChainCallSelector);
@@ -66,9 +73,12 @@ public static class EezCalldata
         return call;
     }
 
+    /// <summary>Encodes an incoming-call delivery with its selector and canonical ABI field order.</summary>
     public static byte[] EncodeExecuteIncomingCrossChainCall(IncomingCrossChainCall call) =>
         EncodeTable(ExecuteIncomingCrossChainCallSelector, call.Entries, call.StaticEntries);
 
+    /// <summary>Reads a complete canonical execution-table call, including its function selector.</summary>
+    /// <exception cref="EezAbiException">The calldata does not decode, or is not the canonical encoding of what it decodes to.</exception>
     public static ExecutionTable DecodeLoadExecutionTable(ReadOnlySpan<byte> calldata)
     {
         (L2ExecutionEntry[] entries, L2StaticExecutionEntry[] staticEntries) = DecodeTable(calldata, LoadExecutionTableSelector);
@@ -77,6 +87,7 @@ public static class EezCalldata
         return table;
     }
 
+    /// <summary>Encodes an execution table with its selector and canonical ABI field order.</summary>
     public static byte[] EncodeLoadExecutionTable(ExecutionTable table) => EncodeTable(LoadExecutionTableSelector, table.Entries, table.StaticEntries);
 
     private static (L2ExecutionEntry[] Entries, L2StaticExecutionEntry[] StaticEntries) DecodeTable(ReadOnlySpan<byte> calldata, uint selector)
@@ -104,6 +115,7 @@ public static class EezCalldata
     /// <summary><c>keccak256(abi.encode(entry))</c>, the commitment the public inputs hash binds per entry.</summary>
     public static ValueHash256 EntryHash(ExecutionEntry entry) => ValueKeccak.Compute(EncodeEntry(entry));
 
+    /// <summary><c>abi.encode(entry)</c>.</summary>
     public static byte[] EncodeEntry(ExecutionEntry entry)
     {
         byte[] encoded = new byte[Word + EezAbi.Size(entry)];
@@ -113,6 +125,7 @@ public static class EezCalldata
         return encoded;
     }
 
+    /// <summary><c>keccak256(abi.encode(entry))</c> for a static entry.</summary>
     public static ValueHash256 StaticEntryHash(StaticExecutionEntry entry)
     {
         byte[] encoded = new byte[Word + EezAbi.Size(entry)];

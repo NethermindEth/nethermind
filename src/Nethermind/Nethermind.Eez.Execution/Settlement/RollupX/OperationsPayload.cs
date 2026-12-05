@@ -57,12 +57,14 @@ public sealed class OperationsPayload
         _transactions = transactions;
     }
 
+    /// <summary>The execution-table construction version authenticated by the operations prefix.</summary>
     public OperationsVersion Version { get; }
 
     public uint BlockCount { get; }
 
     public int TransactionCount => _transactions.Length;
 
+    /// <exception cref="EezSettlementException">The operations are malformed or not canonical.</exception>
     public static OperationsPayload Decode(ReadOnlyMemory<byte> operations) => Decode(operations, TxDecoder.Instance);
 
     internal static OperationsPayload Decode(ReadOnlyMemory<byte> operations, TxDecoder transactionDecoder)
@@ -120,6 +122,7 @@ public sealed class OperationsPayload
         }
     }
 
+    /// <exception cref="EezSettlementException">The runs are empty, a run with transactions spans several blocks, or a field exceeds its limit.</exception>
     public static byte[] Encode(IReadOnlyList<OperationsRun> runs, OperationsVersion version = OperationsVersion.V0)
     {
         List<byte> bytes = [];

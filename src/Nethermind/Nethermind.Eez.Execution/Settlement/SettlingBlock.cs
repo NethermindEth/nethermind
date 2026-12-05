@@ -9,6 +9,7 @@ using Nethermind.Evm;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
+/// <summary>What the transactions of a window's blocks show about the effects the batch may claim.</summary>
 public sealed class SettlingBlock
 {
     private SettlingBlock(bool[] systemTransactions, InboundCandidate[] inboundCandidates, OutboundEvent[] outboundEvents, int[] effectTransactions)
@@ -25,8 +26,11 @@ public sealed class SettlingBlock
 
     public OutboundEvent[] OutboundEvents { get; }
 
+    /// <summary>The transactions that end an effect, one per effect entry the batch may claim.</summary>
     public int[] EffectTransactions { get; }
 
+    /// <param name="receipts">The block's receipts, one per transaction.</param>
+    /// <exception cref="EezSettlementException">A system transaction is malformed or reverted.</exception>
     public static SettlingBlock Inspect(Block block, IReadOnlyList<TxReceipt> receipts, ulong rollupId, bool nativeRollup0 = false)
     {
         Transaction[] transactions = block.Transactions;

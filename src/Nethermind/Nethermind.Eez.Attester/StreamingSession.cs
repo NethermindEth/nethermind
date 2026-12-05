@@ -409,7 +409,10 @@ internal sealed class StreamingSession
     private int FindAncestor(ByteString hash)
     {
         if (hash == _anchor.AnchorHash) return -1;
-        for (int i = 0; i < _blocks.Count; i++) if (_blocks[i].Data.Hash == hash) return i;
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            if (_blocks[i].Data.Hash == hash) return i;
+        }
         return -2;
     }
 

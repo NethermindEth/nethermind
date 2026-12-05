@@ -14,6 +14,7 @@ using Nethermind.Merge.Plugin.Data;
 
 namespace Nethermind.Eez.Follower;
 
+/// <summary>The engine calls the follower makes on its own node: insert a block, then move the heads.</summary>
 public interface IEezL2Engine
 {
     /// <exception cref="EezFollowerException">The node finds the block invalid.</exception>

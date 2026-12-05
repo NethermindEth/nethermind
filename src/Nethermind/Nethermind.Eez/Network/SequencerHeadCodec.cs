@@ -208,7 +208,10 @@ internal sealed class SequencerHeadCodec
         ReadOnlySpan<byte> uncles = ReadItem(ref reader);
         RlpReader uncleList = new(uncles);
         RlpReader uncleReader = uncleList.EnterSequence(out int unclesLength);
-        while (uncleReader.HasNext) if (!ValidateHeaderShape(ReadItem(ref uncleReader))) return false;
+        while (uncleReader.HasNext)
+        {
+            if (!ValidateHeaderShape(ReadItem(ref uncleReader))) return false;
+        }
         uncleList.ExitSequence(in uncleReader, unclesLength);
         uncleList.CheckEnd();
         if (!IsCanonical(block.Transactions, transactions, _transactions)) return false;

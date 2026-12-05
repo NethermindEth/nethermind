@@ -18,6 +18,7 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 
 namespace Nethermind.Eez.Follower.RollupX;
 
+/// <summary>Reads the blobs L1 transactions carried.</summary>
 public interface IL1BlobSource
 {
     /// <returns>Every blob of the slot of <paramref name="block"/>, by the versioned hash of the commitment recomputed from its bytes.</returns>
@@ -168,6 +169,7 @@ public sealed class BeaconBlobSource(HttpClient http) : IL1BlobSource
 
 }
 
+/// <summary>Matches blobs to the versioned hashes a transaction carries.</summary>
 public static class BlobSelection
 {
     private const int CommitmentSize = 48;

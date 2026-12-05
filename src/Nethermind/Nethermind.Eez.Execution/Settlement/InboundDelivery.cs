@@ -84,6 +84,7 @@ public static class InboundDelivery
         return next < candidates.Length ? throw Unclaimed(candidates[next]) : authorized.ToArray();
     }
 
+    /// <exception cref="EezSettlementException">The L1 entry does not claim exactly the observed delivery.</exception>
     public static void Authorize(ExecutionEntry entry, RollupUpdate update, InboundObservation observation, ulong rollupId)
     {
         Require(entry.DestinationRollupId == rollupId, $"the entry must target rollup {rollupId}");

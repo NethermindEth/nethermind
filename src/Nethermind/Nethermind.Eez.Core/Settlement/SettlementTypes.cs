@@ -60,6 +60,7 @@ public sealed record StaticExecutionEntry(
 
 public sealed record RollupProofSystems(ulong RollupId, ulong[] ProofSystemIndexes);
 
+/// <summary>The argument of <c>EEZ.postAndVerifyBatch</c>.</summary>
 public sealed record PostBatch(
     ExpectedRoot[] ExpectedRoots,
     ExecutionEntry[] Entries,
@@ -106,6 +107,8 @@ public sealed record ExecutionTable(L2ExecutionEntry[] Entries, L2StaticExecutio
 /// </summary>
 public sealed record RollupProofAssignment(ulong RollupId, ulong[] ProofSystemIndexes, ValueHash256[] VerificationKeys, byte[] CustomData);
 
+/// <summary>A rollup's state an execution entry starts from, as the L1 rolling-hash seed commits to it.</summary>
 public readonly record struct StateCommitment(ulong RollupId, ValueHash256 CurrentRoot);
 
+/// <summary>ABI data that does not decode, or that is not the canonical encoding of what it decodes to.</summary>
 public sealed class EezAbiException(string message) : Exception(message);

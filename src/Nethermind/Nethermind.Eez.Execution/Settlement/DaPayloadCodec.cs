@@ -24,6 +24,7 @@ public static class DaPayloadCodec
     public const byte SpanVersion = 0x00;
     public const int MaxExtraData = 32;
 
+    /// <exception cref="EezSettlementException">The stream or its span is malformed.</exception>
     public static DaPayload Decode(ReadOnlyMemory<byte> payload)
     {
         if (payload.Length == 0) throw Invalid("the payload is empty");
@@ -42,6 +43,7 @@ public static class DaPayloadCodec
         return new DaPayload(rollupId, span, actions.ToArray());
     }
 
+    /// <exception cref="EezSettlementException">The span is empty or a field exceeds its limit.</exception>
     public static byte[] Encode(ulong rollupId, IReadOnlyList<DaBlock> blocks,
         IReadOnlyList<DaAction> actions)
     {
@@ -225,8 +227,10 @@ public sealed record DaSpan(int[] TransactionCounts, Address[] Beneficiaries, Re
     public int BlockCount => TransactionCounts.Length;
 }
 
+/// <summary>One block as a composer publishes it: its beneficiary, its extra data and its transactions not derived from L1.</summary>
 public readonly record struct DaBlock(Address Beneficiary, byte[] ExtraData, IReadOnlyList<byte[]> Transactions);
 
+/// <summary>The DA stream of one batch: the rollup it belongs to, its block span and one action per effect entry.</summary>
 public sealed record DaPayload(ulong RollupId, DaSpan Span, DaAction[] Actions);
 
 /// <summary>
@@ -314,6 +318,7 @@ internal struct DaReader(ReadOnlyMemory<byte> data)
 
     public ReadOnlyMemory<byte> Bytes(string field, bool padded) => Take(field, Varint(field, padded));
 
+    /// <summary>A <c>uint32</c> in one to five bytes; unless <paramref name="padded"/>, only its shortest form.</summary>
     public int Varint(string field, bool padded)
     {
         uint value = UInt32Varint(field, padded);

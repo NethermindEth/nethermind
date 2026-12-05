@@ -30,6 +30,7 @@ public static class AnchorBatch
             DaPayloadCodec.Encode(rollupId, span, []), [], 0, false);
     }
 
+    /// <summary>The span as the batch's DA carries it: each block's beneficiary, extra data and every transaction.</summary>
     public static DaBlock[] Da(IReadOnlyList<Block> span)
     {
         DaBlock[] da = new DaBlock[span.Count];

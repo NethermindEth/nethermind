@@ -13,6 +13,7 @@ namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
 internal static class RollupXAnchorBatch
 {
+    /// <summary>The batch without proofs, moving the rollup from <paramref name="settled"/> to the Sync block <paramref name="last"/>.</summary>
     public static PostBatch Build(ulong rollupId, in ValueHash256 settled, in ValueHash256 last, int blobCount, Address[] proofSystems,
         ulong blockNumber = RollupXPostBatchProfile.CurrentBlock)
     {
@@ -23,6 +24,7 @@ internal static class RollupXAnchorBatch
             [new RollupProofSystems(rollupId, Sequence<ulong>(proofSystems.Length))], Sequence<UInt256>(blobCount), [], [], blockNumber, false);
     }
 
+    /// <summary>The native stream carrying <paramref name="span"/>, the blocks after the settled one through the Sync block.</summary>
     public static byte[] Stream(ulong rollupId, IReadOnlyList<Block> span, OperationsVersion version = OperationsVersion.V1) =>
         Stream(rollupId, Runs(span), version);
 

@@ -97,6 +97,7 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
         return new EezStatelessBlockResult(result.ProcessedBlock!, result.Parent!, result.Receipts, transactionCheckpoints);
     }
 
+    /// <summary>An environment that executes blocks under the chain's EEZ rules over <paramref name="witness"/>.</summary>
     public StatelessBlockProcessingEnv CreateEnvironment(Witness witness,
         BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? transactionProcessed = null,
         Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? transactionsExecutorDecorator = null) =>

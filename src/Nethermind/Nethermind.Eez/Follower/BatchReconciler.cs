@@ -16,6 +16,7 @@ using Nethermind.State;
 
 namespace Nethermind.Eez.Follower;
 
+/// <summary>Brings the local chain in line with what L1 settled.</summary>
 public interface IBatchReconciler
 {
     /// <returns>Where L1's commitment now stands: the new cursor.</returns>

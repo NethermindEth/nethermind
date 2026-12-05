@@ -202,6 +202,7 @@ internal sealed class RollupXComposer(
         }
     }
 
+    /// <summary>Waits for the batch being settled to stop, which cancelling the driver ends.</summary>
     public async ValueTask DisposeAsync()
     {
         await _settling;

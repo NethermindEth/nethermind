@@ -183,6 +183,8 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     {
         private IReadOnlyDictionary<Hash256, byte[]>? _byHash;
 
+        /// <returns>The blobs <paramref name="versionedHashes"/> commit to, in their order.</returns>
+        /// <exception cref="L1SourceIncompleteException">The slot does not serve every blob of the transaction.</exception>
         public async Task<byte[][]> Select(Hash256[] versionedHashes, CancellationToken token)
         {
             _byHash ??= await source.GetSlotBlobs(header, token);

@@ -67,6 +67,7 @@ public sealed class EezFollower(
 
     internal FollowerHeads Heads => _heads;
 
+    /// <summary>The latest L1 block the last poll saw, or <see langword="null"/> before the first.</summary>
     public EezL1Block? LatestL1 { get; private set; }
 
     /// <returns>Whether the follower booted; a transient failure is logged and left to the next attempt.</returns>

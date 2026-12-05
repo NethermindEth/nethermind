@@ -47,6 +47,7 @@ public sealed record BlobSettlement(ShardBlobNetworkWrapper Sidecar, Hash256[] B
     public L1PostingTarget Target => new(Posting.TargetTimestamp, new Hash256(Posting.ParentHash.Span));
 }
 
+/// <summary>One attester the composer asks to sign a window.</summary>
 public interface IAttester
 {
     Address ProofSystem { get; }
@@ -59,6 +60,7 @@ public interface IAttester
 
 public sealed record ProvedBlock(ulong Number, Hash256 Hash, Hash256 ParentHash, byte[] Rlp, Witness Witness);
 
+/// <summary>A proof of one attester, for the proof system it signs for.</summary>
 public readonly record struct Attestation(Address ProofSystem, byte[] Proof);
 
 public enum ProveFailureKind
@@ -76,6 +78,7 @@ public enum ProveFailureKind
 /// <summary>The effect an attester refuses: an outbound user transaction of the settling block, or an inbound entry of the batch.</summary>
 public readonly record struct RefusedEffect(bool Outbound, uint Index, ValueHash256 Hash);
 
+/// <summary>An attester did not return a valid proof.</summary>
 public sealed class ProveException(ProveFailureKind kind, string message, RefusedEffect? refused = null) : Exception(message)
 {
     public ProveFailureKind Kind { get; } = kind;

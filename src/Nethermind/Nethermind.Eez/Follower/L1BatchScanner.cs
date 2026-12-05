@@ -18,11 +18,13 @@ using Nethermind.Logging;
 
 namespace Nethermind.Eez.Follower;
 
+/// <summary>A batch mined on L1 and what L1 settled of it.</summary>
 public readonly record struct ScannedBatch(L1Batch Batch, L1Settlement Settlement);
 
 /// <summary>An L1 block that settled our rollup: its batch logs, in transaction order, and the roots it emitted for us.</summary>
 public sealed record L1SettlingBlock(ulong Number, Hash256 Hash, EezL1Log[] BatchLogs, SettledRoot[] Roots);
 
+/// <summary>Finds what L1 settled for our rollup.</summary>
 public interface IL1BatchScanner
 {
     /// <exception cref="L1SourceIncompleteException">The reads disagree or the node cannot serve them yet; retry the range.</exception>
@@ -62,6 +64,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     public static ValueHash256? SettledRootOf(EezL1Log log) =>
         log.Data is { Length: 2 * Hash256.Size } data ? new ValueHash256(data.AsSpan(0, Hash256.Size)) : default(ValueHash256?);
 
+    /// <summary>The indexed <c>rollupId</c> topic of our rollup's <c>L2ExecutionPerformed</c> logs.</summary>
     public static Hash256 RollupTopic(ulong rollupId) => new(new UInt256(rollupId).ToBigEndian());
 
     public Task<L1SettlingBlock[]> FindSettlingBlocks(ulong fromBlock, ulong toBlock, CancellationToken token) =>
@@ -370,6 +373,8 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
     /// <param name="CallStarts">The block log index each call's logs start at; 0 for a direct post, which owns its whole transaction.</param>
     private readonly record struct PostingTransaction(int First, int End, Hash256[] BlobHashes, L1PostCall[]? Calls, ulong[]? CallStarts);
 
+    /// <summary>The rollups a <c>BatchPosted</c> log lists.</summary>
+    /// <exception cref="EezFollowerException">The log data does not decode.</exception>
     public static ulong[] PostedRollupIds(in EezL1Log log, bool validate)
     {
         try
@@ -382,6 +387,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, IEezL1TraceApi trace, Address r
         }
     }
 
+    /// <exception cref="EezFollowerException">The batch does not list exactly the rollups its <c>BatchPosted</c> log lists.</exception>
     public static void EnsurePostedRollups(PostBatch batch, ulong[] posted, in EezL1Log log)
     {
         RollupProofSystems[] listed = batch.RollupIdsWithProofSystems;

@@ -34,6 +34,7 @@ public static class DerivedHeader
     /// <summary>The withdrawals every derived block carries: none, as an empty list once the fork has them.</summary>
     public static Withdrawal[]? Withdrawals(IReleaseSpec spec) => spec.WithdrawalsEnabled ? [] : null;
 
+    /// <exception cref="EezSettlementException">The header differs from the one derivation builds.</exception>
     public static void Ensure(Block block, BlockHeader parent, IReleaseSpec spec, EezSettlementContext context)
     {
         if (Mismatch(block, parent, spec, context) is { } field)
@@ -42,6 +43,7 @@ public static class DerivedHeader
         }
     }
 
+    /// <returns>The first header field that differs from the one derivation builds, or <see langword="null"/> when none does.</returns>
     public static string? Mismatch(Block block, BlockHeader parent, IReleaseSpec spec, EezSettlementContext context)
     {
         BlockHeader header = block.Header;
@@ -56,23 +58,9 @@ public static class DerivedHeader
             : null;
     }
 
+    /// <summary>The timestamp derivation gives the child of <paramref name="parent"/>.</summary>
     public static ulong Timestamp(BlockHeader parent, EezSettlementContext context) =>
         parent.Timestamp > ulong.MaxValue - context.BlockTimeSeconds ? ulong.MaxValue : parent.Timestamp + context.BlockTimeSeconds;
-}
-
-public sealed class Rollup0HeaderRules(ISpecProvider specProvider, EezSettlementContext context) : IDerivedHeaderRules
-{
-    public (BlockHeader Header, IReleaseSpec Spec) Build(BlockHeader parent, Address beneficiary, byte[] extraData, Hash256 prevRandao)
-    {
-        IReleaseSpec spec = specProvider.GetSpec(parent.Number + 1, DerivedHeader.Timestamp(parent, context));
-        return (DerivedHeader.Build(parent, spec, context, beneficiary, extraData), spec);
-    }
-
-    public Withdrawal[]? Withdrawals(IReleaseSpec spec) => DerivedHeader.Withdrawals(spec);
-
-    public string? Mismatch(Block block, BlockHeader parent) => DerivedHeader.Mismatch(block, parent, specProvider.GetSpec(block.Header), context);
-
-    public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null) => Keccak.Zero;
 }
 
 /// <summary>

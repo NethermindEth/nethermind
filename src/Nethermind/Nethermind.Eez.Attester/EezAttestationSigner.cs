@@ -51,6 +51,7 @@ internal static class AttestationKeyStore
         return key.Address == attester ? key : throw new InvalidOperationException("attestation key does not match the expected attester address");
     }
 
+    /// <summary>Encrypts a raw private key into the keystore, for bringing up devnets from their fixed keys.</summary>
     public static Address Import(string directory, string passwordFile, string privateKeyHex, ILogManager logManager)
     {
         PrivateKey key = new(privateKeyHex.Trim());

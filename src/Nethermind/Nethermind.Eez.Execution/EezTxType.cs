@@ -10,8 +10,10 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Execution;
 
+/// <summary>Constructs the decoder and validators for unsigned EEZ system transactions.</summary>
 public static class EezTxType
 {
+    /// <summary>Decodes the EEZ typed envelope and fixes its unsigned system fields.</summary>
     public static ITxDecoder CreateDecoder() => new EezSystemTxDecoder<Transaction>();
 
     internal static ITxDecoder CreateDecoder(EezChainRules rules) =>

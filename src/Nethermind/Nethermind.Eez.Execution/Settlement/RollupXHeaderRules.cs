@@ -21,6 +21,7 @@ public sealed class RollupXHeaderRules(ISpecProvider specProvider, EezChainRules
     private readonly RollupXSchedule _schedule = rules.Schedule
         ?? throw new ArgumentException("RollupX header rules need a RollupX chain.", nameof(rules));
 
+    /// <param name="prevRandao">Always zero under rollup0; see <see cref="Seed"/>.</param>
     public (BlockHeader Header, IReleaseSpec Spec) Build(BlockHeader parent, Address beneficiary, byte[] extraData, Hash256 prevRandao)
     {
         ulong number = parent.Number + 1;
@@ -54,6 +55,7 @@ public sealed class RollupXHeaderRules(ISpecProvider specProvider, EezChainRules
             : null;
     }
 
+    /// <exception cref="EezSettlementException">The endpoint cannot anchor the chain from <paramref name="settling"/>.</exception>
     public Hash256 Seed(BlockHeader endpoint, L1Anchor? settling, Hash256? previousSeed = null)
     {
         Hash256 current = endpoint.MixHash ?? throw new EezSettlementException($"Block {endpoint.Number} carries no prevRandao.");

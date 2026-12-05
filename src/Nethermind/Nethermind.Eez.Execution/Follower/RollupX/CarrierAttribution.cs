@@ -167,7 +167,10 @@ public static class CarrierAttribution
         }
 
         List<int> starts = [];
-        for (int i = 1; i < roots.Length; i++) if (claim.Persists[i] || roots[i] != roots[i - 1]) starts.Add(i - 1);
+        for (int i = 1; i < roots.Length; i++)
+        {
+            if (claim.Persists[i] || roots[i] != roots[i - 1]) starts.Add(i - 1);
+        }
 
         Carrier[] carriers = new Carrier[1 + starts.Count];
         carriers[0] = new Carrier(0, roots[0], 0, starts.Count > 0 ? effectEnds[starts[0]] : effects, false);

@@ -44,6 +44,7 @@ internal static class AttesterCommandLine
     public static readonly Option<string?> RegistryAddress = Flag("--registry-address", "EEZ_REGISTRY_ADDRESS", "RollupX: L1 EEZ registry");
     public static readonly Option<string?> ManagerAddress = Flag("--manager-address", "EEZ_ROLLUP_MANAGER_ADDRESS", "RollupX: L1 rollup manager");
 
+    /// <exception cref="FormatException">A setting is missing or invalid.</exception>
     public static AttesterOptions Parse(ParseResult result, EezChainRules? rules = null)
     {
         Address expectedSystemAddress = rules?.SystemAddress ?? EezConstants.SystemAddress;

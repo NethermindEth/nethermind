@@ -209,6 +209,7 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
             return call.RequestStream.WriteAsync(frame, token);
         }
 
+        /// <summary>The answer to the oldest frame not answered yet.</summary>
         public async Task<ServerFrame> Read(ServerFrame.KindOneofCase expected, CancellationToken token)
         {
             ulong request = ++_read;
@@ -370,6 +371,7 @@ internal sealed class StreamingAttester(GrpcChannel channel, ProveService servic
 
     internal ProveService Service => service;
 
+    /// <summary>The attesters of the configured <c>url=attester=proofSystem</c> entries, all on <paramref name="service"/>.</summary>
     public static StreamingAttester[] For(string[] provers, ProveService service)
     {
         StreamingAttester[] attesters = new StreamingAttester[provers.Length];

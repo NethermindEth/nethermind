@@ -11,6 +11,7 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
+/// <summary>One L2 block as derivation rebuilds it from a batch's DA: its header inputs and its transactions.</summary>
 public sealed record DerivedBlock(Address Beneficiary, byte[] ExtraData, byte[][] Transactions)
 {
     /// <summary>The seed L1 settlements put in effect for the block; zero on a rollup without one.</summary>
@@ -130,40 +131,13 @@ public static class BatchDerivation
     }
 }
 
-public sealed class Rollup0BatchDerivation(EezSettlementContext context) : IBatchDerivation
-{
-    private readonly bool _native;
-
-    public Rollup0BatchDerivation(EezSettlementContext context, EezChainRules rules) : this(context) =>
-        _native = rules.UsesRollup0NativeTransactions;
-
-    public DecodedBatch Decode(ReadOnlyMemory<byte> daStream)
-    {
-        DaPayload payload = DaPayloadCodec.Decode(daStream);
-        return payload.RollupId == context.RollupId && payload.Span.BlockCount != 0
-            ? new Decoded(payload, context, _native)
-            : throw new EezSettlementException(EezSettlementFailure.InvalidDaPayload,
-                $"the DA is for rollup {payload.RollupId} and covers {payload.Span.BlockCount} blocks");
-    }
-
-    private sealed class Decoded(DaPayload payload, EezSettlementContext context, bool native) : DecodedBatch
-    {
-        public override ulong BlockCount => (ulong)payload.Span.BlockCount;
-
-        public override DerivedBlock[] Derive(ProducingSlice applied, in DerivationInputs inputs)
-        {
-            if (native && applied.Take != 0 && inputs.AnchorSelector != ulong.MaxValue)
-                throw new EezSettlementException("Native Rollup0 effects cannot settle outside a live L1 block.");
-            return BatchDerivation.Derive(payload, applied, inputs.SystemNonce, context.ChainId, context.RollupId, native, inputs.Settling.ParentHash);
-        }
-    }
-}
-
+/// <summary>Decodes a settled batch's DA stream into what derivation rebuilds blocks from.</summary>
 public interface IBatchDerivation
 {
     DecodedBatch Decode(ReadOnlyMemory<byte> daStream);
 }
 
+/// <summary>A batch's DA, decoded: the blocks it covers and how they are rebuilt.</summary>
 public abstract class DecodedBatch
 {
     /// <summary>How many consecutive L2 blocks the batch covers, its Sync block last.</summary>

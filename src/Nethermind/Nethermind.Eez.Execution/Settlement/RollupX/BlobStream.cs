@@ -19,6 +19,7 @@ public static class BlobStream
     public const int BytesPerBlob = FieldElementsPerBlob * BytesPerFieldElement;
     public const int DataBytesPerBlob = FieldElementsPerBlob * DataBytesPerFieldElement;
 
+    /// <exception cref="EezSettlementException">A blob has the wrong size or a field element with a non-zero top byte.</exception>
     public static byte[] Unpack(IReadOnlyList<byte[]> blobs)
     {
         byte[] stream = new byte[blobs.Count * DataBytesPerBlob];

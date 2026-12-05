@@ -47,6 +47,7 @@ public sealed record L1Batch(ulong BlockNumber, Hash256 BlockHash, Hash256 Trans
     }
 }
 
+/// <summary>An <c>L2ExecutionPerformed</c> L1 emitted for our rollup: one settled step.</summary>
 public readonly record struct SettledRoot(ulong BlockNumber, Hash256 BlockHash, ulong TransactionIndex, ulong LogIndex, ValueHash256 Root);
 
 /// <summary>

@@ -118,9 +118,11 @@ public static class SyncBlock
         return bytes;
     }
 
+    /// <summary>The unsigned native system transaction every role reconstructs identically.</summary>
     public static byte[] Encode(ulong chainId, ulong nonce, in UInt256 value, byte[] calldata) =>
         Encode(chainId, nonce, value, calldata, EezConstants.Eezl2Address);
 
+    /// <param name="eezl2">The EEZL2 manager the transaction calls.</param>
     public static byte[] Encode(ulong chainId, ulong nonce, in UInt256 value, byte[] calldata, Address eezl2)
     {
         Transaction transaction = new()

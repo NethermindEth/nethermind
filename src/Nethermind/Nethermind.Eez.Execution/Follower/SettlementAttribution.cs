@@ -46,7 +46,10 @@ public static class SettlementAttribution
 
             (ulong Transaction, ulong Log) windowEnd = WindowEnd(batches, batch);
             List<ValueHash256> observed = [];
-            foreach (SettledRoot root in blockRoots) if (InWindow(batch, windowEnd, root)) observed.Add(root.Root);
+            foreach (SettledRoot root in blockRoots)
+            {
+                if (InWindow(batch, windowEnd, root)) observed.Add(root.Root);
+            }
 
             settlements[i] = Match(batch, observed);
         }

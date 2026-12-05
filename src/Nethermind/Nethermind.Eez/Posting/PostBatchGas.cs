@@ -42,6 +42,7 @@ public static class PostBatchGas
     /// <summary>The zero padding ABI encoding can add after the DA bytes.</summary>
     private const int AbiPadding = 32;
 
+    /// <summary>The larger of the standard and the EIP-7623 floor gas of <paramref name="batch"/> carrying one proof per proof system.</summary>
     public static ulong Needed(PostBatch batch, int proofSystems)
     {
         byte[][] standIns = new byte[proofSystems][];

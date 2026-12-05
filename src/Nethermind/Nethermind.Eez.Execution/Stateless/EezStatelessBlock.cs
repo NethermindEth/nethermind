@@ -7,6 +7,7 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Eez.Execution.Stateless;
 
+/// <summary>One block of a window: its consensus RLP and the witness of the state it executes on.</summary>
 public sealed record EezStatelessBlock(byte[] Rlp, Witness Witness);
 
 public sealed record EezStatelessBlockResult(
