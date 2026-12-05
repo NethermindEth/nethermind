@@ -45,7 +45,7 @@ internal sealed class EezExecutionRules(EezChainRules rules, bool decorateSpecs)
         {
             if (_registeredRules is not null)
             {
-                if (_registeredRules.SystemTransactionType != rules.SystemTransactionType || _registeredRules.Eezl2Address != rules.Eezl2Address)
+                if (_registeredRules.Eezl2Address != rules.Eezl2Address)
                     throw new InvalidOperationException("Only one EEZ transaction format can be registered per process.");
                 return;
             }
@@ -59,11 +59,8 @@ internal sealed class EezExecutionRules(EezChainRules rules, bool decorateSpecs)
 
     internal static void RegisterRpcTransactionTypes(EezChainRules rules)
     {
-        if (rules.UsesNativeSystemTransactions)
-            TransactionForRpc.RegisterTransactionType<EezNativeSystemTransactionForRpc>();
+        TransactionForRpc.RegisterTransactionType<EezNativeSystemTransactionForRpc>();
         if (rules.UsesNativeContract)
             TransactionForRpc.RegisterTransactionType<EezNativeHistoryTransactionForRpc>();
-        else if (!rules.UsesNativeSystemTransactions)
-            TransactionForRpc.RegisterTransactionType<EezSystemTransactionForRpc>();
     }
 }

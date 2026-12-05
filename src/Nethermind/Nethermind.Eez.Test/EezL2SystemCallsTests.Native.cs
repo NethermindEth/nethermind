@@ -106,7 +106,7 @@ public partial class EezL2SystemCallsTests
                 Is.EqualTo((false, 0UL))));
 
     [Test]
-    public void Execute_NativeNonProtocolFields_RejectBeforeChangingState([Values("chain", "source", "sender", "nonce", "fees", "signature", "target", "type", "blobfee")] string field) =>
+    public void Execute_NativeNonProtocolFields_RejectBeforeChangingState([Values("chain", "source", "sender", "nonce", "fees", "signature", "target", "blobfee")] string field) =>
         WithProcessor(NativeRules(), (state, processor, header) =>
         {
             Transaction tx = NativeTransaction(0, EezChainRules.RollupXSystemTxGasCap);
@@ -114,17 +114,16 @@ public partial class EezL2SystemCallsTests
             {
                 case "chain": tx.ChainId = 2; break;
                 case "source": tx.ExtensionData = null; break;
-                case "sender": tx.SenderAddress = EezConstants.SystemAddress; break;
+                case "sender": tx.SenderAddress = TestItem.AddressA; break;
                 case "nonce": tx.Nonce = 1; break;
                 case "fees": tx.GasPrice = 1; break;
                 case "signature": tx.Signature = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject.Signature; break;
                 case "target": tx.To = TestItem.AddressA; break;
-                case "type": tx.Type = EezConstants.SystemTxType; break;
                 case "blobfee": tx.MaxFeePerBlobGas = UInt256.Zero; break;
             }
             using (Assert.EnterMultipleScope())
             {
-                if (field is "target" or "type")
+                if (field == "target")
                     Assert.That(() => processor.Execute(tx, new CallOutputTracer()), Throws.TypeOf<EezSettlementException>());
                 else
                     Assert.That(processor.Execute(tx, new CallOutputTracer()).TransactionExecuted, Is.False);
@@ -194,7 +193,7 @@ public partial class EezL2SystemCallsTests
     {
         EezChainRules rules = NativeRules().WithoutConsensusLayerCalls();
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That((rules.SystemTransactionType, rules.BurnedAtBlockStart.Length, rules.FeeCollector), Is.EqualTo((EezConstants.NativeSystemTxType, 0, TestItem.AddressD)));
+        Assert.That((rules.SystemAddress, rules.FinalizesProtocolBalances, rules.FeeCollector), Is.EqualTo((Address.SystemUser, true, TestItem.AddressD)));
         Assert.That(rules.ProtocolBalanceAccounts, Is.EquivalentTo(new[] { Address.SystemUser, EezConstants.RollupXEezl2Address }));
     }
 

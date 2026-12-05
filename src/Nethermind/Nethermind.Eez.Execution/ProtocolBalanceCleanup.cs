@@ -20,9 +20,8 @@ public sealed class ProtocolBalanceCleanup(
 {
     public TxReceipt[] ProcessTransactions(Block block, ProcessingOptions processingOptions, BlockReceiptsTracer receiptsTracer, CancellationToken token = default)
     {
-        if (!rules.FinalizesProtocolBalances) Clear(block.Header);
         TxReceipt[] receipts = inner.ProcessTransactions(block, processingOptions, receiptsTracer, token);
-        if (rules.FinalizesProtocolBalances && block.Number != 0) Clear(block.Header);
+        if (block.Number != 0) Clear(block.Header);
         return receipts;
     }
 

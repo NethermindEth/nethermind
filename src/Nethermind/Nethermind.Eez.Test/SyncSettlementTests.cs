@@ -35,11 +35,6 @@ public class SyncSettlementTests
     public void RestoreDecoder() => _decoders.Dispose();
 
     [Test]
-    public void Encode_SystemTransaction_IsTheCanonicalWireFormat() =>
-        Assert.That(SyncBlock.Encode(1, 0, UInt256.Zero, [1, 2, 3, 4], EezConstants.RollupXEezl2Address),
-            Is.EqualTo(Bytes.FromHexString("0x76dd0180944b2760f84b83d6b3829e30a7573b0172b6d6402c808401020304")));
-
-    [Test]
     public void BuildTransactions_MixedEffects_LoadsEachOutboundBeforeItsUserThenDeliversInbound()
     {
         SyncSettlementFixture fixture = new();

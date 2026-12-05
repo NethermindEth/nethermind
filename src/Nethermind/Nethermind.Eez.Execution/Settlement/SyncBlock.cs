@@ -9,7 +9,6 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
-using Nethermind.Serialization.Rlp.TxDecoders;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
@@ -70,7 +69,6 @@ public static class SyncBlock
     }
 
     private static readonly EezNativeSystemTxDecoder NativeDecoder = new(EezConstants.Eezl2Address);
-    private static readonly EezSystemTxDecoder<Transaction> SystemDecoder = new();
 
     private static ulong NativeBudget(TxReceipt[]? receipts, ulong gasLimit, int index)
     {
@@ -97,32 +95,14 @@ public static class SyncBlock
         return EncodeNative(transaction);
     }
 
-    internal static byte[] EncodeNative(Transaction transaction, EezNativeSystemTxDecoder? decoder = null) =>
-        Encode(transaction, decoder ?? NativeDecoder);
-
-    private static byte[] Encode(Transaction transaction, BaseTxDecoder decoder)
+    internal static byte[] EncodeNative(Transaction transaction, EezNativeSystemTxDecoder? decoder = null)
     {
+        decoder ??= NativeDecoder;
         const RlpBehaviors behavior = RlpBehaviors.SkipTypedWrapping;
         byte[] bytes = new byte[decoder.GetLength(transaction, behavior)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
         decoder.Encode(transaction, ref writer, behavior);
         return bytes;
-    }
-
-    /// <summary>The unsigned 0x76 system transaction every role reconstructs identically.</summary>
-    /// <param name="eezl2">The EEZL2 manager the transaction calls.</param>
-    public static byte[] Encode(ulong chainId, ulong nonce, in UInt256 value, byte[] calldata, Address eezl2)
-    {
-        Transaction transaction = new()
-        {
-            Type = EezConstants.SystemTxType,
-            ChainId = chainId,
-            Nonce = nonce,
-            To = eezl2,
-            Value = value,
-            Data = calldata,
-        };
-        return Encode(transaction, SystemDecoder);
     }
 
     private static void EnsureLowerable(ExecutionEntry entry, string direction)

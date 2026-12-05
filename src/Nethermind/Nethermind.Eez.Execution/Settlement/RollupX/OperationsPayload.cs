@@ -292,7 +292,7 @@ public sealed class OperationsPayload
     private static void EnsureOrdinary(ReadOnlyMemory<byte> encoded, int index, TxDecoder transactionDecoder)
     {
         byte type = encoded.Span[0];
-        if (type == (byte)EezConstants.SystemTxType || type == (byte)TxType.Blob)
+        if (type == (byte)TxType.Blob)
         {
             throw DaReader.Invalid($"transaction {index} has type {type}, which cannot travel as an ordinary transaction");
         }

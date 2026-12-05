@@ -328,6 +328,19 @@ public partial class RollupXBatchDerivationTests
         foreach (byte[] user in users) Assert.That(transactions.Count(raw => raw.AsSpan().SequenceEqual(user)), Is.EqualTo(1), "each original signed source transaction executes once");
     }
 
+    [TestCase(0, false, TestName = "NativeL1Tables_NoUpdateLeft_Rejects")]
+    [TestCase(1, false, TestName = "NativeL1Tables_UnusedUpdate_Rejects")]
+    [TestCase(0, true, TestName = "NativeL1Tables_PendingEvents_Rejects")]
+    public void NativeL1Tables_UpdatesNotCovered_Rejects(int updates, bool pending)
+    {
+        NativeL1Tables l1 = new(new RollupUpdate[updates], RollupId, default);
+        if (pending) l1.PendingEvents.Add(default);
+        if (updates == 0 && !pending)
+            Assert.That(() => l1.NextUpdate, Throws.TypeOf<EezSettlementException>());
+        else
+            Assert.That(l1.Complete, Throws.TypeOf<EezSettlementException>());
+    }
+
     [TestCaseSource(nameof(LiveBatches))]
     public void Materialize_RecordedNativeBatch_MatchesCompleteCanonicalL1Tables(string name)
     {

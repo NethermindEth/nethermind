@@ -48,6 +48,11 @@ public partial class RollupXObservationCallTests
     }
 
     [Test]
+    public void VerifyClaim_UnknownMode_Rejects() =>
+        Assert.That(() => _calls.VerifyClaim(DeliveryClaim(0) with { Mode = (ObservationMode)byte.MaxValue }, TestItem.AddressE, default),
+            Throws.TypeOf<EezSettlementException>().With.Message.Contains("Unknown FIFO observation mode"));
+
+    [Test]
     public void VerifyClaim_Delivery_UsesTargetRevertInsteadOfSuccessfulManagerResult([Values] bool changedOutcome)
     {
         DeployDelivery([0x60, 0x45, 0x5f, 0x52, 0x60, 32, 0x5f, 0xfd]);

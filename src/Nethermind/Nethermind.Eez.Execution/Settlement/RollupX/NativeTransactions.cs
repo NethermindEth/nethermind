@@ -66,7 +66,7 @@ internal sealed class NativeTransactions
         }
 
         byte[] canonical = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
-        if (!canonical.AsSpan().SequenceEqual(encoded.Span) || transaction.Type is TxType.Blob || transaction.Type == EezConstants.SystemTxType
+        if (!canonical.AsSpan().SequenceEqual(encoded.Span) || transaction.Type is TxType.Blob
             || transaction.ChainId is { } id && id != chainId)
         {
             throw NativeCallTree.Invalid($"user transaction is not canonical for chain {chainId}");

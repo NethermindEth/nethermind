@@ -409,7 +409,7 @@ public partial class RollupXGenesisTests
 
         public ValueTask<DerivedBlock[]> Derive(BlockHeader parent, byte[] operations, ulong settling, StreamMessage[]? messages = null, int produce = 0) =>
             Resolve<IBatchDerivation>().Decode(NativeStream.Encode(1, operations, messages ?? [])).DeriveAsync(new ProducingSlice(0, produce),
-                new DerivationInputs(0, parent.MixHash!, parent, Settling(settling), false) { ExecutionParent = parent }, CancellationToken.None);
+                new DerivationInputs(parent.MixHash!, parent, Settling(settling), false) { ExecutionParent = parent }, CancellationToken.None);
 
         public void Dispose()
         {

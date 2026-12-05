@@ -8,11 +8,9 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
-using Nethermind.State;
 
 namespace Nethermind.Eez.Follower;
 
@@ -35,7 +33,6 @@ public readonly record struct SettledHead(BlockHeader Endpoint, Hash256 Seed);
 /// </summary>
 public sealed class BatchReconciler(
     IBlockTree blockTree,
-    IStateReader stateReader,
     IDerivedBlockExecutor executor,
     IEezL2Engine engine,
     IBatchDerivation derivation,
@@ -78,7 +75,7 @@ public sealed class BatchReconciler(
         BlockHeader parent = Canonical(from - 1);
         ulong candidateParent = resumed ? CandidateParentOfResumed(from, blockCount) : anchor.Number;
         DerivedBlock[] derived = await Derive(batch, settlement, parent,
-            new DerivationInputs(0, SeedAt(from, cursor), Canonical(candidateParent), settling, resumed)
+            new DerivationInputs(SeedAt(from, cursor), Canonical(candidateParent), settling, resumed)
             { ExecutionParent = parent, AnchorSelector = scanned.Batch.AnchorSelector }, token);
 
         Dictionary<ulong, Hash256> replayed = [];
@@ -136,10 +133,9 @@ public sealed class BatchReconciler(
 
     private async ValueTask<DerivedBlock[]> Derive(DecodedBatch batch, L1Settlement settlement, BlockHeader parent, DerivationInputs inputs, CancellationToken token)
     {
-        ulong systemNonce = stateReader.TryGetAccount(parent, EezConstants.SystemAddress, out AccountStruct account) ? (ulong)account.Nonce : 0;
         try
         {
-            return await batch.DeriveAsync(settlement.Effects, inputs with { SystemNonce = systemNonce }, token);
+            return await batch.DeriveAsync(settlement.Effects, inputs, token);
         }
         catch (EezSettlementException e)
         {

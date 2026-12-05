@@ -191,7 +191,7 @@ public class AttesterTests
         Address address = selection switch
         {
             "matching" => rules.SystemAddress,
-            "other" => EezConstants.SystemAddress,
+            "other" => TestItem.AddressA,
             _ => Address.Zero,
         };
         if (selection != "default") args = [.. args, "--l2-system-address=" + address];

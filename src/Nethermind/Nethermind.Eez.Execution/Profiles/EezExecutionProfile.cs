@@ -47,12 +47,11 @@ public abstract class EezExecutionProfile
     protected internal abstract EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config);
 
     /// <summary>Binds common execution policy values to this profile.</summary>
-    protected EezChainRules CreateRules(Address eezl2Address, Address? feeCollector, TxType systemTransactionType,
+    protected EezChainRules CreateRules(Address eezl2Address, Address? feeCollector,
         Address[] protocolBalanceAccounts, ulong? baseFeeMaxChangeDenominator, bool callsConsensusContracts,
-        bool finalizesProtocolBalances, bool checkDisabledConsensusFields) =>
+        bool checkDisabledConsensusFields) =>
         new(this, new(protocolBalanceAccounts, baseFeeMaxChangeDenominator, callsConsensusContracts,
-            finalizesProtocolBalances, checkDisabledConsensusFields), eezl2Address, feeCollector: feeCollector,
-            systemTransactionType: systemTransactionType);
+            checkDisabledConsensusFields), eezl2Address, feeCollector: feeCollector);
 
     /// <summary>Registers transaction codecs before the node or prover uses the rules.</summary>
     protected internal virtual void RegisterTransactionDecoders(EezChainRules rules, TxDecoder<Transaction> decoder) =>
@@ -64,4 +63,4 @@ public abstract class EezExecutionProfile
 }
 
 internal readonly record struct EezExecutionPolicy(Address[] ProtocolBalanceAccounts, ulong? BaseFeeMaxChangeDenominator,
-    bool CallsConsensusContracts, bool FinalizesProtocolBalances, bool CheckDisabledConsensusFields);
+    bool CallsConsensusContracts, bool CheckDisabledConsensusFields);

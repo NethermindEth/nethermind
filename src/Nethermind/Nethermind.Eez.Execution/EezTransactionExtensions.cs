@@ -12,16 +12,16 @@ public static class EezTransactionExtensions
     internal static Hash256? GetEezSourceHash(this Transaction transaction) => transaction.ExtensionData as Hash256;
 
     public static bool IsEezSystemTransaction(this Transaction tx) =>
-        tx.Type is EezConstants.SystemTxType or EezConstants.NativeSystemTxType || (byte)tx.Type == NativeHistoryEnvelope.Type;
+        tx.Type == EezConstants.NativeSystemTxType || (byte)tx.Type == NativeHistoryEnvelope.Type;
 
     /// <remarks>
     /// The decoder always produces them; a transaction built any other way (RPC, block production, tests)
     /// must not reach execution with a different sender, target, budget or price.
     /// </remarks>
     public static bool HasSystemTransactionFields(this Transaction tx, EezChainRules rules) =>
-        (tx.Type == rules.SystemTransactionType || rules.UsesNativeContract && tx is NativeHistoryTransaction && (byte)tx.Type == NativeHistoryEnvelope.Type)
+        (tx.Type == EezConstants.NativeSystemTxType || rules.UsesNativeContract && tx is NativeHistoryTransaction && (byte)tx.Type == NativeHistoryEnvelope.Type)
         && tx.SenderAddress == rules.SystemAddress
-        && (rules.UsesNativeSystemTransactions ? HasNativeEnvelopeFields(tx, rules) : tx.To == rules.Eezl2Address)
+        && HasNativeEnvelopeFields(tx, rules)
         && rules.IsSystemTransactionGas(tx.GasLimit)
         && tx.GasPrice.IsZero
         && tx.DecodedMaxFeePerGas.IsZero

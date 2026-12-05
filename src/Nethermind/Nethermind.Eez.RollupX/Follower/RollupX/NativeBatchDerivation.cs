@@ -111,7 +111,7 @@ internal sealed class NativeBatchDerivation(EezSettlementContext context, EezCha
             {
                 byte[] raw = ordinary[index];
                 if (raw.Length == 0) throw NativeL1Header.Invalid("empty native DA transaction");
-                if (raw[0] == (byte)EezConstants.NativeSystemTxType || raw[0] == (byte)EezConstants.SystemTxType)
+                if (raw[0] == (byte)EezConstants.NativeSystemTxType)
                     throw NativeL1Header.Invalid("cross-chain system transaction in ordinary DA");
                 if (raw[0] != NativeHistoryEnvelope.Type) continue;
                 if (index != 0) throw NativeL1Header.Invalid("history transaction is not transaction zero");

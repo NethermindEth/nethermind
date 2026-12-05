@@ -37,24 +37,6 @@ public class EezSpecProviderTests
     }
 
     [Test]
-    public void RollupXSystemTransactionGas_DoesNotAllocate()
-    {
-        EezChainRules rules = EezChainRules.NativeRollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(1, 1, TestItem.KeccakA, 100, TestItem.KeccakB), 100), Address.FromNumber(123));
-        BlockHeader header = Build.A.BlockHeader.WithGasLimit(30_000_000).WithGasUsed(20_000_000).TestObject;
-        Assert.That(rules.SystemTransactionGas(header), Is.EqualTo(10_000_000UL));
-        long allocated = long.MaxValue;
-        for (int window = 0; window < 5; window++)
-        {
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            ulong total = 0;
-            for (int i = 0; i < 1_000; i++) total += rules.SystemTransactionGas(header);
-            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
-            Assert.That(total, Is.EqualTo(10_000_000_000UL));
-        }
-        Assert.That(allocated, Is.Zero);
-    }
-
-    [Test]
     public void GetSpec_SpecNamingADepositContract_IsServedUndecorated()
     {
         IReleaseSpec inner = new OverridableReleaseSpec(Osaka.Instance) { DepositContractAddress = TestItem.AddressA };

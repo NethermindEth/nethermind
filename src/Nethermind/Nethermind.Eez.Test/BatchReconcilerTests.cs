@@ -17,8 +17,6 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Eez.Follower;
 using Nethermind.Logging;
-using Nethermind.State;
-using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
@@ -42,7 +40,7 @@ public class BatchReconcilerTests
         _genesis = _chain.Genesis!;
         _engine = new ChainEngine(_chain);
         _heads = new FollowerHeads(_engine, _chain, _genesis);
-        _reconciler = new BatchReconciler(_chain, Substitute.For<IStateReader>(), new FakeExecutor(), _engine,
+        _reconciler = new BatchReconciler(_chain, new FakeExecutor(), _engine,
             new Rollup0BatchDerivation(DerivedChain.Context), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), DerivedChain.Context,
             LimboLogs.Instance);
     }
@@ -185,7 +183,7 @@ public class BatchReconcilerTests
     {
         if (!nativeEffects)
         {
-            _reconciler = new BatchReconciler(_chain, Substitute.For<IStateReader>(), new FakeExecutor(), _engine,
+            _reconciler = new BatchReconciler(_chain, new FakeExecutor(), _engine,
                 new WithoutNativeEffects(new Rollup0BatchDerivation(DerivedChain.Context)), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context),
                 DerivedChain.Context, LimboLogs.Instance);
         }
@@ -231,7 +229,7 @@ public class BatchReconcilerTests
             Assert.That(_chain.Head!.Hash, Is.EqualTo(canonical.Hash), "precondition: canonical height has a different richer history prefix");
             NativeResumeExecutor executor = new();
             Block expected = NativeResumeExecutor.Build(_genesis, new DerivedBlock(Beneficiary, [], [historyBytes, suffix, suffix]) { PrevRandao = TestItem.KeccakA });
-            BatchReconciler reconciler = new(_chain, Substitute.For<IStateReader>(), executor, _engine,
+            BatchReconciler reconciler = new(_chain, executor, _engine,
                 new NativeResumeDerivation(suffix), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context),
                 DerivedChain.Context, LimboLogs.Instance);
             ScannedBatch batch = Batch([new DaBlock(Beneficiary, [], [])], expected.Hash!, accepted.Hash!, start: 1);

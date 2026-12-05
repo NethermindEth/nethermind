@@ -38,7 +38,7 @@ public partial class RollupXGenesisTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(snapshot.SourceDigest, Is.EqualTo(digest));
-            Assert.That(snapshot.Rules.UsesNativeSystemTransactions, Is.True);
+            Assert.That(snapshot.Rules.UsesNativeContract, Is.True);
             Assert.That(snapshot.Specs.ChainId, Is.EqualTo(696990));
             Assert.That(snapshot.Rules.FeeCollector, Is.EqualTo(new Address("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0078")));
             Assert.That(snapshot.Rules.Schedule!.GenesisTimestamp, Is.EqualTo(12));
@@ -107,11 +107,7 @@ public partial class RollupXGenesisTests
     {
         using JsonDocument document = JsonDocument.Parse(NativeGenesisBytes(NativeGenesisDocument()));
         EezChainRules rules = EezChainRules.FromGenesis(document.RootElement);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(rules.UsesNativeContract, Is.True);
-            Assert.That(rules.SystemTransactionType, Is.EqualTo(EezConstants.NativeSystemTxType));
-        }
+        Assert.That(rules.UsesNativeContract, Is.True);
     }
 
     [Test]

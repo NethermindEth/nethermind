@@ -84,7 +84,7 @@ public partial class RollupXGenesisTests
         Assert.That(rules, Is.SameAs(EezChainRules.Rollup0));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(rules.BurnedAtBlockStart, Is.Empty, "rollup0 burns nothing");
+            Assert.That(rules.ProtocolBalanceAccounts, Is.Empty, "rollup0 burns nothing");
             Assert.That(rules.BaseFeeMaxChangeDenominator, Is.Null, "rollup0 keeps the fork's EIP-1559 denominator");
         }
     }

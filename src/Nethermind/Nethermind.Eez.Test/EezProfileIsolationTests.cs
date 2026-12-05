@@ -117,8 +117,8 @@ public class EezProfileIsolationTests
     {
         public override string Id => "custom";
         protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) =>
-            CreateRules(EezConstants.Eezl2Address, null, EezConstants.SystemTxType, [], null, callsConsensusContracts: true,
-                finalizesProtocolBalances: false, checkDisabledConsensusFields: false);
+            CreateRules(EezConstants.Eezl2Address, null, [], null, callsConsensusContracts: true,
+                checkDisabledConsensusFields: false);
         protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
             ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
             (tx, header, uncles) => new EezBlockValidator(tx, header, uncles, specs, logs, rules);

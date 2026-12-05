@@ -165,7 +165,7 @@ public class BatchDerivationTests
     {
         EezSettlementContext context = new(SyncSettlementFixture.RollupId, SyncSettlementFixture.ChainId, Address.Zero, default, 2);
         DecodedBatch decoded = new Rollup0BatchDerivation(context).Decode(_fixture.Payload());
-        DerivationInputs inputs = new(0, Keccak.Zero, Build.A.BlockHeader.TestObject,
+        DerivationInputs inputs = new(Keccak.Zero, Build.A.BlockHeader.TestObject,
             new L1Anchor(1, Keccak.Zero, 0, Keccak.Zero) { ParentHash = SyncSettlementFixture.L1Parent }, false)
         { AnchorSelector = anchorSelector };
         if (anchorSelector == ulong.MaxValue)

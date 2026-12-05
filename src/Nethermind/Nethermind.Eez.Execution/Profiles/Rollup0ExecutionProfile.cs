@@ -16,7 +16,7 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
 {
     internal static readonly Rollup0ExecutionProfile Instance = new();
     private static readonly EezExecutionPolicy Policy = new([], null, CallsConsensusContracts: true,
-        FinalizesProtocolBalances: false, CheckDisabledConsensusFields: true);
+        CheckDisabledConsensusFields: true);
 
     public const string ProfileId = "rollup0";
     public override string Id => ProfileId;
@@ -24,7 +24,7 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
     private Rollup0ExecutionProfile() { }
 
     internal EezChainRules Create(Address? feeCollector = null) =>
-        new(this, Policy, EezConstants.Eezl2Address, feeCollector: feeCollector, systemTransactionType: EezConstants.NativeSystemTxType);
+        new(this, Policy, EezConstants.Eezl2Address, feeCollector: feeCollector);
 
     protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)
     {

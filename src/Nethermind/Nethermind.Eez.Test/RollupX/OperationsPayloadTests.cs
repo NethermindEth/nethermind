@@ -209,7 +209,7 @@ public class OperationsPayloadTests
         Assert.Throws<EezSettlementException>(() => OperationsPayload.Decode(wire));
     }
 
-    [TestCase(0x76, TestName = "NativeSystemTransaction")]
+    [TestCase(0x45, TestName = "NativeSystemTransaction")]
     [TestCase(0x03, TestName = "BlobTransaction")]
     public void Decode_UnsupportedTransactionType_Throws(byte type)
     {

@@ -222,18 +222,14 @@ public partial class SequencerHeadTests
             "the 0x04 transactions of the profile ride on the overlay");
     }
 
-    [TestCase(0x45, "0x4200000000000000000000000000000000000007", true, TestName = "Accepts a 0x45 system transaction to EEZL2")]
-    [TestCase(0x45, "0x4B2760F84B83d6b3829E30A7573B0172B6d6402C", false, TestName = "Rejects a 0x45 system transaction to the other profile destination")]
-    [TestCase(0x76, "0x4200000000000000000000000000000000000007", false, TestName = "Rejects a 0x76 system transaction")]
-    public void Takes_only_the_native_system_transaction_to_EEZL2(byte type, string destination, bool accepted)
+    [TestCase("0x4200000000000000000000000000000000000007", true, TestName = "Accepts a 0x45 system transaction to EEZL2")]
+    [TestCase("0x4B2760F84B83d6b3829E30A7573B0172B6d6402C", false, TestName = "Rejects a 0x45 system transaction to the other profile destination")]
+    public void Takes_only_the_native_system_transaction_to_EEZL2(string destination, bool accepted)
     {
         Address to = new(destination);
-        Transaction transaction = type == (byte)EezConstants.NativeSystemTxType
-            ? new Transaction { Type = EezConstants.NativeSystemTxType, ChainId = 1337, ExtensionData = TestItem.KeccakA, SenderAddress = Address.SystemUser, To = to, GasLimit = 100_000, Data = new byte[] { 1 } }
-            : SystemTransactions.Create(chainId: 1337, data: [1]);
+        Transaction transaction = new() { Type = EezConstants.NativeSystemTxType, ChainId = 1337, ExtensionData = TestItem.KeccakA, SenderAddress = Address.SystemUser, To = to, GasLimit = 100_000, Data = new byte[] { 1 } };
         TxDecoder encoder = TxDecoder.Create();
         encoder.RegisterDecoder(new EezNativeSystemTxDecoder(to));
-        encoder.RegisterDecoder(EezTxType.CreateDecoder());
         Assert.That(_codec.TryDecode(EncodeTransactionBlock(TxTrie.CalculateRoot([transaction], encoder), encoder.Encode(transaction)), out _), Is.EqualTo(accepted));
     }
 

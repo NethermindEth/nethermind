@@ -24,16 +24,13 @@ public sealed class EezChainRules
     private readonly EezExecutionPolicy _policy;
 
     internal EezChainRules(EezExecutionProfile profile, EezExecutionPolicy policy, Address eezl2Address,
-        RollupXSchedule? schedule = null, Address? feeCollector = null,
-        TxType systemTransactionType = EezConstants.SystemTxType, uint nativeHistoryOffset = 0)
+        RollupXSchedule? schedule = null, Address? feeCollector = null, uint nativeHistoryOffset = 0)
     {
         Profile = profile;
         _policy = policy;
         Eezl2Address = eezl2Address;
         Schedule = schedule;
         FeeCollector = feeCollector;
-        SystemTransactionType = systemTransactionType;
-        SystemAddress = systemTransactionType == EezConstants.NativeSystemTxType ? Address.SystemUser : EezConstants.SystemAddress;
         NativeHistoryOffset = nativeHistoryOffset;
         IsRollupX = profile is RollupXExecutionProfile;
         RejectsConsensusLayerFields = policy.CheckDisabledConsensusFields && !policy.CallsConsensusContracts;
@@ -105,22 +102,19 @@ public sealed class EezChainRules
     internal EezExecutionProfile Profile { get; }
     internal TxDecoder TransactionDecoder { get; }
     internal BlockDecoder BlockDecoder { get; }
-    internal TxType SystemTransactionType { get; }
     internal uint NativeHistoryOffset { get; }
-    internal bool UsesNativeContract => UsesNativeSystemTransactions && IsRollupX;
-    internal bool UsesNativeSystemTransactions => SystemTransactionType == EezConstants.NativeSystemTxType;
-    internal Address SystemAddress { get; }
+    internal bool UsesNativeContract => IsRollupX;
+    internal Address SystemAddress => Address.SystemUser;
     internal bool RejectsConsensusLayerFields { get; }
 
     public bool IsRollupX { get; }
 
     /// <summary>
-    /// The accounts whose balance RollupX zeroes before the first transaction of every block, after the EIP-2935
-    /// history update: ether left on the execution manager or sent to the system address does not carry over.
+    /// The accounts whose balance RollupX zeroes when a cross-chain group completes and at the end of every block:
+    /// ether left on the execution manager or sent to the system address does not carry over.
     /// </summary>
-    public Address[] BurnedAtBlockStart => FinalizesProtocolBalances ? [] : ProtocolBalanceAccounts;
     internal Address[] ProtocolBalanceAccounts => _policy.ProtocolBalanceAccounts;
-    internal bool FinalizesProtocolBalances => _policy.FinalizesProtocolBalances;
+    internal bool FinalizesProtocolBalances => ProtocolBalanceAccounts.Length != 0;
 
     /// <summary>The EIP-1559 denominator the chain uses instead of the fork's, if any.</summary>
     public ulong? BaseFeeMaxChangeDenominator => _policy.BaseFeeMaxChangeDenominator;
@@ -130,14 +124,7 @@ public sealed class EezChainRules
 
     internal EezChainRules WithoutConsensusLayerCalls() =>
         new(Profile, _policy with { CallsConsensusContracts = false }, Eezl2Address, Schedule, FeeCollector,
-            SystemTransactionType, NativeHistoryOffset);
-
-    /// <summary>
-    /// The gas a RollupX system transaction executes with, given the gas the block has used before it: what is left,
-    /// up to the cap.
-    /// </summary>
-    public ulong SystemTransactionGas(BlockHeader header) =>
-        Math.Min(header.GasLimit - Math.Min(header.GasUsed, header.GasLimit), RollupXSystemTxGasCap);
+            NativeHistoryOffset);
 
     /// <summary>Whether <paramref name="gasLimit"/> is one a system transaction of this chain can carry.</summary>
     public bool IsSystemTransactionGas(ulong gasLimit) =>

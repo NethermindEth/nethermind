@@ -20,12 +20,8 @@ namespace Nethermind.Eez.Rpc;
 /// RPC view of an EEZ system transaction, with the fixed gas, zero price and zero signature fields that
 /// Ethereum RPC consumers expect. Output only: system transactions are derived by the protocol, never submitted.
 /// </summary>
-public class EezSystemTransactionForRpc : TransactionForRpc, IFromTransaction<EezSystemTransactionForRpc>
+public abstract class EezSystemTransactionForRpc : TransactionForRpc
 {
-    public static TxType TxType => EezConstants.SystemTxType;
-
-    public override TxType? Type => TxType;
-
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public ulong? ChainId { get; set; }
 
@@ -59,10 +55,9 @@ public class EezSystemTransactionForRpc : TransactionForRpc, IFromTransaction<Ee
     [JsonConverter(typeof(NullableUInt256Converter))]
     public UInt256? S { get; set; }
 
-    [JsonConstructor]
-    public EezSystemTransactionForRpc() { }
+    protected EezSystemTransactionForRpc() { }
 
-    public EezSystemTransactionForRpc(Transaction transaction, in TransactionForRpcContext extraData)
+    protected EezSystemTransactionForRpc(Transaction transaction, in TransactionForRpcContext extraData)
         : base(transaction, extraData)
     {
         ChainId = transaction.ChainId;
@@ -82,9 +77,6 @@ public class EezSystemTransactionForRpc : TransactionForRpc, IFromTransaction<Ee
         Result<Transaction>.Fail("EEZ system transactions are derived by the protocol and cannot be submitted or simulated.");
 
     public override bool ShouldSetBaseFee() => false;
-
-    public static EezSystemTransactionForRpc FromTransaction(Transaction tx, in TransactionForRpcContext extraData) =>
-        new(tx, extraData);
 }
 
 /// <summary>Output-only native transaction fields and fixed Ethereum RPC placeholders.</summary>
@@ -92,7 +84,7 @@ public sealed class EezNativeSystemTransactionForRpc : EezSystemTransactionForRp
 {
     private static readonly AuthorizationListForRpc EmptyAuthorizations = new();
 
-    public new static TxType TxType => EezConstants.NativeSystemTxType;
+    public static TxType TxType => EezConstants.NativeSystemTxType;
     public override TxType? Type => TxType;
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
@@ -116,13 +108,13 @@ public sealed class EezNativeSystemTransactionForRpc : EezSystemTransactionForRp
     public EezNativeSystemTransactionForRpc(Transaction transaction, in TransactionForRpcContext extraData)
         : base(transaction, in extraData) => SourceHash = transaction.GetEezSourceHash();
 
-    public new static EezNativeSystemTransactionForRpc FromTransaction(Transaction tx, in TransactionForRpcContext extraData) =>
+    public static EezNativeSystemTransactionForRpc FromTransaction(Transaction tx, in TransactionForRpcContext extraData) =>
         new(tx, in extraData);
 }
 
 public sealed class EezNativeHistoryTransactionForRpc : EezSystemTransactionForRpc, IFromTransaction<EezNativeHistoryTransactionForRpc>
 {
-    public new static TxType TxType => (TxType)NativeHistoryEnvelope.Type;
+    public static TxType TxType => (TxType)NativeHistoryEnvelope.Type;
     public override TxType? Type => TxType;
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public UInt256 YParity => UInt256.Zero;
@@ -143,6 +135,6 @@ public sealed class EezNativeHistoryTransactionForRpc : EezSystemTransactionForR
             Blocks[index] = new HistoryBlock(blocks[index].Number, blocks[index].Hash);
     }
 
-    public new static EezNativeHistoryTransactionForRpc FromTransaction(Transaction transaction, in TransactionForRpcContext context) =>
+    public static EezNativeHistoryTransactionForRpc FromTransaction(Transaction transaction, in TransactionForRpcContext context) =>
         new(transaction, in context);
 }

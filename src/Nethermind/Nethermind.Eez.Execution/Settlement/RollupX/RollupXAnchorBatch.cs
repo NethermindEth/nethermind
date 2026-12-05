@@ -47,7 +47,7 @@ internal static class RollupXAnchorBatch
     }
 
     private static bool EndsPayload(Transaction transaction) =>
-        transaction.Type is EezConstants.NativeSystemTxType or EezConstants.SystemTxType;
+        transaction.Type == EezConstants.NativeSystemTxType;
 
     /// <remarks>Each block carries its transactions up to the first cross-chain system one, so the history import travels.</remarks>
     public static OperationsRun[] Runs(IReadOnlyList<Block> span)

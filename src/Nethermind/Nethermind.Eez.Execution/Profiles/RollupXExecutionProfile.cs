@@ -17,7 +17,7 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
     internal static readonly RollupXExecutionProfile Instance = new();
     private static readonly EezExecutionPolicy Policy = new([EezConstants.RollupXEezl2Address, Address.SystemUser],
         EezChainRules.RollupXBaseFeeMaxChangeDenominator, CallsConsensusContracts: false,
-        FinalizesProtocolBalances: true, CheckDisabledConsensusFields: false);
+        CheckDisabledConsensusFields: false);
 
     public const string ProfileId = "rollupx";
     public override string Id => ProfileId;
@@ -29,8 +29,7 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
         if (feeCollector == Address.Zero || feeCollector == Address.SystemUser || feeCollector == EezConstants.RollupXEezl2Address)
             throw new ArgumentException("Native fee collector uses a reserved address.", nameof(feeCollector));
 
-        return new(this, Policy, EezConstants.RollupXEezl2Address, schedule, feeCollector,
-            EezConstants.NativeSystemTxType, historyOffset);
+        return new(this, Policy, EezConstants.RollupXEezl2Address, schedule, feeCollector, historyOffset);
     }
 
     protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) =>

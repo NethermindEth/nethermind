@@ -20,7 +20,7 @@ public class EezSpecChangeTxValidatorTests
     [Test]
     public void Validate_SystemTransaction_IsRejectedOnEveryPoolPath()
     {
-        Transaction tx = SystemTransactions.Create(ChainId);
+        Transaction tx = SystemTransactions.Native(ChainId);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(_validator.IsWellFormed(tx, Osaka.Instance).Error, Is.EqualTo(EezSpecChangeTxValidator.SystemTransactionNotAllowed),
             "an unsigned system transaction can be forged by anyone, so the pool must never admit one");

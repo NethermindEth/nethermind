@@ -86,8 +86,17 @@ public class RollupXCheckpointPlanTests
         Assert.That(failure.Failure, Is.EqualTo(EezSettlementFailure.InternalInvariant), "a terminal hash cannot authorize an unvalidated transaction suffix");
     }
 
-    private static Block Terminal(string layout) => Build.A.Block.WithTransactions(layout.Select(type => type == 'N'
-        ? Build.A.Transaction.WithType(EezConstants.SystemTxType).TestObject : Build.A.Transaction.TestObject).ToArray()).TestObject;
+    private static Block Terminal(string layout) => Build.A.Block.WithTransactions(layout.Select(static type => type == 'N'
+        ? new Transaction
+        {
+            Type = EezConstants.NativeSystemTxType,
+            ChainId = 1,
+            To = EezConstants.RollupXEezl2Address,
+            SenderAddress = Address.SystemUser,
+            GasLimit = EezChainRules.RollupXSystemTxGasCap,
+            ExtensionData = TestItem.KeccakA,
+        }
+        : Build.A.Transaction.TestObject).ToArray()).TestObject;
 
     private static EezTransactionCheckpoint[] Checkpoints() =>
     [

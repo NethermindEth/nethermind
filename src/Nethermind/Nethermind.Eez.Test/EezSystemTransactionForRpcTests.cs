@@ -5,7 +5,6 @@ using System;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Rpc;
@@ -19,32 +18,9 @@ namespace Nethermind.Eez.Test;
 
 public partial class EezSystemTransactionForRpcTests
 {
-    [OneTimeSetUp]
-    public void RegisterRpcType() => TransactionForRpc.RegisterTransactionType<EezSystemTransactionForRpc>();
-
-    [Test]
-    public void Serialize_SystemTransaction_HasTheFixedGasPriceAndSignaturePlaceholders()
-    {
-        Transaction tx = SystemTransactions.Create(chainId: 1, nonce: 3, value: 5, data: [1, 2]);
-        tx.Hash = tx.CalculateHash();
-        using JsonDocument json = SerializeRpc(TransactionForRpc.FromTransaction(tx, new TransactionForRpcContext(1)));
-        Assert.That(json.RootElement.TryGetProperty("yParity", out _), Is.False, "an unsigned transaction has no y parity");
-        AssertRpcFields(json.RootElement,
-            ("type", "0x76", "RPC consumers identify the system transaction type"),
-            ("hash", tx.Hash!.ToString(), "the hash is the keccak of the wire bytes"),
-            ("chainId", "0x1", "the chain id is a body field"),
-            ("nonce", "0x3", "the nonce is a body field"),
-            ("gas", "0x1000000", "the RollupX system gas cap is shown as the gas limit"),
-            ("gasPrice", "0x0", "system transactions pay no gas price"),
-            ("from", EezConstants.SystemAddress.ToString(), "the fixed sender is exposed as from"),
-            ("v", "0x0", "the missing signature is shown as a zero v"),
-            ("r", "0x0", "the missing signature is shown as a zero r"),
-            ("s", "0x0", "the missing signature is shown as a zero s"));
-    }
-
     [Test]
     public void ToTransaction_SystemTransaction_IsRefused() =>
-        Assert.That(new EezSystemTransactionForRpc { To = EezConstants.Eezl2Address, Value = UInt256.One }.ToTransaction().IsError, Is.True,
+        Assert.That(new EezNativeSystemTransactionForRpc { To = EezConstants.Eezl2Address, Value = UInt256.One }.ToTransaction().IsError, Is.True,
             "eth_call, eth_estimateGas and eth_sendTransaction must not build a system transaction from user input");
 
     private static JsonDocument SerializeRpc(TransactionForRpc rpc) => JsonDocument.Parse(new EthereumJsonSerializer().Serialize(rpc));

@@ -107,7 +107,7 @@ public static class BatchDerivation
         for (int i = 0; i < count; i++)
         {
             ReadOnlySpan<byte> transaction = span.Transactions[first + i].Span;
-            if (transaction is [(byte)EezConstants.NativeSystemTxType or (byte)EezConstants.SystemTxType or NativeHistoryEnvelope.Type, ..])
+            if (transaction is [(byte)EezConstants.NativeSystemTxType or NativeHistoryEnvelope.Type, ..])
                 throw new EezSettlementException("Rollup0 DA cannot publish a system transaction as a user transaction.");
             transactions[i] = transaction.ToArray();
         }
@@ -140,7 +140,6 @@ public abstract class DecodedBatch
 }
 
 /// <summary>What a batch's blocks derive from besides its DA.</summary>
-/// <param name="SystemNonce">The system account's nonce at the parent of the first rebuilt block.</param>
 /// <param name="PrevRandao">The seed in effect after the previous settled endpoint, carried by every rebuilt block.</param>
 /// <param name="CandidateParent">
 /// The block the batch's whole range builds on, below the first rebuilt block when a competing batch made its first steps.
@@ -149,7 +148,7 @@ public abstract class DecodedBatch
 /// <param name="Resumed">
 /// A competing batch already committed the Sync block, so only the transactions this batch appends to it are rebuilt.
 /// </param>
-public readonly record struct DerivationInputs(ulong SystemNonce, Hash256 PrevRandao, BlockHeader CandidateParent, L1Anchor Settling, bool Resumed)
+public readonly record struct DerivationInputs(Hash256 PrevRandao, BlockHeader CandidateParent, L1Anchor Settling, bool Resumed)
 {
     public BlockHeader? ExecutionParent { get; init; }
     public ulong AnchorSelector { get; init; } = ulong.MaxValue;

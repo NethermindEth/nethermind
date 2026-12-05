@@ -11,7 +11,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
-using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -25,67 +24,13 @@ namespace Nethermind.Eez.Test;
 
 public partial class EezSystemTxDecoderTests
 {
-    /// <summary>Canonical encoding of chain id 1, nonce 0, target RollupX EEZL2, value 0, input <c>0x01020304</c>.</summary>
-    private static readonly byte[] CanonicalVector = Bytes.FromHexString("0x76dd0180944b2760f84b83d6b3829e30a7573b0172b6d6402c808401020304");
-
-    private const int CanonicalTargetByte = 10;
-
-    [Test]
-    public void Encode_CanonicalTransaction_ProducesTheCanonicalBytesAndHash()
-    {
-        Transaction tx = SystemTransactions.Create(chainId: 1, data: [1, 2, 3, 4]);
-        using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping), Is.EqualTo(CanonicalVector),
-            "the wire bytes must match the canonical encoding byte for byte");
-        Assert.That(tx.CalculateHash(), Is.EqualTo(Keccak.Compute(CanonicalVector)), "the hash covers the type byte and the body");
-    }
-
-    [Test]
-    public void Decode_CanonicalBytes_GivesProtocolFieldsAndReencodesIdentically()
-    {
-        Transaction tx = Decode(CanonicalVector);
-        using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(tx.IsEezSystemTransaction(), Is.True, "the reserved type byte selects the system transaction codec");
-        Assert.That(tx.HasSystemTransactionFields(EezChainRules.RollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(10200, 1, TestItem.KeccakA, 0, TestItem.KeccakB), 0))),
-            Is.True, "decoding supplies the fixed sender, target, budget and price");
-        Assert.That(tx.Signature, Is.Null, "a system transaction is unsigned");
-        Assert.That((tx.ChainId, tx.Nonce, tx.Value, tx.Data.ToArray()), Is.EqualTo((1UL, 0UL, UInt256.Zero, new byte[] { 1, 2, 3, 4 })),
-            "the body fields are chain id, nonce, target, value and input in that order");
-        Assert.That(TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping), Is.EqualTo(CanonicalVector),
-            "re-encoding a decoded transaction reproduces the wire bytes");
-    }
+    private static readonly byte[] NativeCanonicalVector =
+        Bytes.FromHexString("45f84201a042424242424242424242424242424242424242424242424242424242424242428401000000944b2760f84b83d6b3829e30a7573b0172b6d6402c808401020304");
 
     [Test]
     public void TxTrie_WithSystemTransaction_CommitsToTheWireBytes() =>
-        Assert.That(TxTrie.CalculateRoot([Decode(CanonicalVector)]), Is.EqualTo(TxTrie.CalculateRoot([CanonicalVector])),
+        Assert.That(TxTrie.CalculateRoot([Decode(NativeCanonicalVector)]), Is.EqualTo(TxTrie.CalculateRoot([NativeCanonicalVector])),
             "the transactions root must be computed over the wire bytes");
-
-    private static IEnumerable<TestCaseData> InvalidSystemEncodings()
-    {
-        byte[][] truncated = new byte[CanonicalVector.Length - 1][];
-        for (int length = 1; length < CanonicalVector.Length; length++) truncated[length - 1] = CanonicalVector[..length];
-        byte[] wrongTarget = (byte[])CanonicalVector.Clone();
-        wrongTarget[CanonicalTargetByte] ^= 1;
-        yield return Invalid("TruncatedCanonicalBytes", "", "a prefix is not a transaction", truncated);
-        yield return Invalid("CanonicalBytesWithTrailingByte", "", "bytes after the body make the encoding non-canonical", [[.. CanonicalVector, 0x00]]);
-        yield return Invalid("CanonicalBytesWithFlippedTarget", "must target", "the reserved sender may only call the EEZL2 predeploy", [wrongTarget]);
-        yield return Invalid("ContractCreation", "", "the wire format has no contract creation", [SystemBody(Rlp.Encode(Array.Empty<byte>()))]);
-        yield return Invalid("WithSignatureFields", "trailing fields", "the wire format has no signature", [SystemBody(Rlp.Encode(EezConstants.RollupXEezl2Address.Bytes),
-            Rlp.Encode(1UL), Rlp.Encode(TestItem.KeccakA.BytesToArray()), Rlp.Encode(TestItem.KeccakB.BytesToArray()))]);
-
-        static TestCaseData Invalid(string name, string message, string because, byte[][] encodings) =>
-            new TestCaseData(encodings, message, because).SetName($"Decode_{name}_IsRejected");
-
-        static byte[] SystemBody(byte[] target, params byte[][] trailing) => Bytes.Concat((byte)EezConstants.SystemTxType,
-            RlpTestHelper.EncodeSequence([Rlp.Encode(1UL), Rlp.Encode(0UL), target, Rlp.Encode(UInt256.Zero), Rlp.Encode(Array.Empty<byte>()), .. trailing]));
-    }
-
-    [TestCaseSource(nameof(InvalidSystemEncodings))]
-    public void Decode_InvalidEncoding_IsRejected(byte[][] encodings, string message, string because)
-    {
-        foreach (byte[] encoded in encodings)
-            Assert.That(() => Decode(encoded), Throws.InstanceOf<RlpReaderException>().With.Message.Contains(message), $"{because} ({encoded.Length} bytes)");
-    }
 
     private static IEnumerable<TestCaseData> NativeVectors() => UpstreamVectors.Cases(ProfileVectors, NativeVectorCases, Array.Empty<byte>(), Keccak.Zero);
 
@@ -111,7 +56,7 @@ public partial class EezSystemTxDecoderTests
     [Test]
     public void NativeDecode_SixFields_RoundTripsTheCanonicalCrossChainEnvelope()
     {
-        byte[] encoded = Bytes.FromHexString("45f84201a042424242424242424242424242424242424242424242424242424242424242428401000000944b2760f84b83d6b3829e30a7573b0172b6d6402c808401020304");
+        byte[] encoded = NativeCanonicalVector;
         Transaction tx = DecodeNative(encoded);
         Assert.That((new NativeDecoder().Encode(tx, RlpBehaviors.SkipTypedWrapping), tx.ChainId, tx.GasLimit, tx.To, tx.Value, tx.Data.ToArray()),
             Is.EqualTo((encoded, 1UL, EezChainRules.RollupXSystemTxGasCap, EezConstants.RollupXEezl2Address, UInt256.Zero, new byte[] { 1, 2, 3, 4 })));

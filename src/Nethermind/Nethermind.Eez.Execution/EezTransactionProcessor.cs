@@ -39,17 +39,8 @@ public sealed class EezTransactionProcessor(
     private BlockHeader? _groupHeader;
     private NativeExecutionGroup _group;
 
-    /// <remarks>
-    /// Legacy envelopes carry no gas and receive the position's budget here. Native envelopes encode
-    /// that budget; their exact value is checked without changing the received transaction.
-    /// </remarks>
     protected override TransactionResult Execute(Transaction tx, ITxTracer tracer, ExecutionOptions opts)
     {
-        if (tx.Type == EezConstants.SystemTxType && !rules.UsesNativeSystemTransactions)
-        {
-            tx.GasLimit = rules.SystemTransactionGas(VirtualMachine.BlockExecutionContext.Header);
-        }
-
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
         NativeExecutionGroup next = default;
         if (rules.UsesNativeContract)
@@ -88,7 +79,7 @@ public sealed class EezTransactionProcessor(
     protected override TransactionResult ValidateStatic(Transaction tx, BlockHeader header, IReleaseSpec spec, ExecutionOptions opts,
         in IntrinsicGas<EthereumGasPolicy> intrinsicGas) =>
         tx.IsEezSystemTransaction() && (!tx.HasSystemTransactionFields(rules) ||
-            rules.UsesNativeSystemTransactions && (tx.ChainId != SpecProvider.ChainId || !rules.HasNativePositionGas(tx, header)))
+            tx.ChainId != SpecProvider.ChainId || !rules.HasNativePositionGas(tx, header))
             ? TransactionResult.ErrorType.MalformedTransaction.WithDetail("EEZ system transaction with non-protocol sender, target, gas or fee fields")
             : base.ValidateStatic(tx, header, spec, opts, in intrinsicGas);
 
@@ -125,7 +116,7 @@ public sealed class EezTransactionProcessor(
         in TransactionSubstate substate, ulong spentGas, in UInt256 premiumPerGas, in UInt256 effectiveGasPrice,
         in UInt256 blobBaseFee, int statusCode)
     {
-        if (rules.UsesNativeSystemTransactions && spec.FeeCollector is { } nativeCollector)
+        if (spec.FeeCollector is { } nativeCollector)
         {
             ValidateNativeFeeCredit(tx, header, spec, in substate, spentGas, in premiumPerGas, in effectiveGasPrice, in blobBaseFee, statusCode, nativeCollector);
         }

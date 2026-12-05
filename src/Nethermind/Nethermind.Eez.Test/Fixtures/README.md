@@ -17,7 +17,7 @@ isolated Kurtosis devnet of `eez-association/eez-rollup0` at
 CI run [38268479669](https://github.com/eez-association/eez-rollup0/actions/runs/38268479669).
 
 The mixed workload completed 24 cross-chain operations in 13 accepted batches. The effect fixture has an
-anchor and three effects. Its blocks used the former `0x76` system transactions, which Rollup0 no longer
+anchor and three effects. Its blocks used the former `0x76` system transactions, which no EEZ profile
 decodes, so only its calldata and chain configuration are kept. The anchor-only fixture contains ordinary L2 transactions. Every oracle comes
 from an independent read-back: blocks from `debug_getRawBlock`, witnesses from `debug_executionWitness`,
 calldata and proofs from successful mined L1 transactions, and the public inputs hash from the signer's

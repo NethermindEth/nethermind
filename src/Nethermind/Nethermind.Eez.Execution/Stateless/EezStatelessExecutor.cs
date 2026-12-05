@@ -180,7 +180,7 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
     {
         TxValidator txValidator = new(chainId);
         ITxValidator systemValidator = EezTxType.CreateValidator(chainId, rules);
-        txValidator.RegisterValidator(rules.SystemTransactionType, systemValidator);
+        txValidator.RegisterValidator(EezConstants.NativeSystemTxType, systemValidator);
         if (rules.UsesNativeContract)
             txValidator.RegisterValidator((TxType)NativeHistoryEnvelope.Type, systemValidator);
         return txValidator;

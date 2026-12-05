@@ -28,6 +28,7 @@ public class RollupXHeaderValidatorTests
     {
         _inner = Substitute.For<IHeaderValidator>();
         _inner.Validate(default!, default!, default, out _).ReturnsForAnyArgs(true);
+        _inner.Validate(default!, default!, default, out _, default).ReturnsForAnyArgs(true);
         _inner.ValidateOrphaned(default!, out _).ReturnsForAnyArgs(true);
         _validator = new RollupXHeaderValidator(_inner, Rules);
         _parent = Header();
@@ -41,6 +42,7 @@ public class RollupXHeaderValidatorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_validator.Validate(header, _parent, false, out string? error), Is.True, error);
+            Assert.That(_validator.Validate(header, _parent, false, out error, validateHash: true), Is.True, error);
             Assert.That(_validator.ValidateOrphaned(header, out error), Is.True, error);
         }
         _inner.ReceivedWithAnyArgs(1).Validate(default!, default!, default, out _);
@@ -72,8 +74,11 @@ public class RollupXHeaderValidatorTests
         {
             Assert.That(_validator.Validate(header, _parent, false, out string? error), Is.False);
             Assert.That(error, Does.Contain(reason));
+            Assert.That(_validator.Validate(header, _parent, false, out error, validateHash: true), Is.False);
+            Assert.That(error, Does.Contain(reason));
         }
         _inner.DidNotReceiveWithAnyArgs().Validate(default!, default!, default, out _);
+        _inner.DidNotReceiveWithAnyArgs().Validate(default!, default!, default, out _, default);
     }
 
     [Test]

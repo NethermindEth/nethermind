@@ -8,6 +8,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
@@ -16,7 +17,7 @@ namespace Nethermind.Eez.Test;
 public class EezReceiptTests
 {
     [Test]
-    public void Encode_SystemTransactionReceipt_IsTypedWithTheSystemTransactionType([Values((byte)EezConstants.SystemTxType, (byte)EezConstants.NativeSystemTxType)] byte type)
+    public void Encode_SystemTransactionReceipt_IsTypedWithTheSystemTransactionType([Values((byte)EezConstants.NativeSystemTxType, NativeHistoryEnvelope.Type)] byte type)
     {
         ReceiptMessageDecoder decoder = new();
         byte[] Encode(TxType txType) => decoder.EncodeNew(Build.A.Receipt.WithTxType(txType).WithStatusCode(1).WithGasUsedTotal(42_000)
