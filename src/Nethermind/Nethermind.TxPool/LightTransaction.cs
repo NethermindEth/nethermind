@@ -164,6 +164,9 @@ public class LightTransaction : Transaction
     internal MempoolTransaction? PendingInsert { get; set; }
 
     /// <inheritdoc/>
+    internal override bool IsLightRecord => true;
+
+    /// <inheritdoc/>
     public override ulong? PersistedExpiryDeadline { get; }
 
     /// <inheritdoc/>

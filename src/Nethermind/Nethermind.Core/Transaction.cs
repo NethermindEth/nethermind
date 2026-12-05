@@ -292,6 +292,10 @@ namespace Nethermind.Core
         /// in-memory transaction, which derives it from the frames, and after a reload: it is not encoded.</summary>
         public virtual Address? PersistedPaymaster => null;
 
+        /// <summary>Whether this is a pool record that keeps only some fields of a transaction, without its payload, so
+        /// that rules needing the payload, such as intrinsic gas, cannot judge it.</summary>
+        internal virtual bool IsLightRecord => false;
+
         /// <summary>
         /// Nonce keys selected by a frame transaction, sharing the sequence number held by <see cref="Nonce"/>.
         /// https://eips.ethereum.org/EIPS/eip-8250

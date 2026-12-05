@@ -615,6 +615,26 @@ public class TxValidatorTests
         Assert.That(result.Error, Is.EqualTo(sidecarVersion == headVersion ? null : TxErrorMessages.InvalidProofVersion));
     }
 
+    // A light record has no payload to price, so the intrinsic-gas rule must refuse it rather than judge it from empty data.
+    [Test]
+    public void Intrinsic_gas_validation_rejects_a_light_record()
+    {
+        MempoolTransaction tx = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
+            .WithMaxFeePerGas(1)
+            .WithMaxPriorityFeePerGas(1)
+            .WithChainId(TestBlockchainIds.ChainId)
+            .SignedAndResolved()
+            .MempoolTestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IntrinsicGasTxValidator.Instance.IsWellFormed(new LightTransaction(tx), Osaka.Instance).Error,
+                Is.EqualTo(TxErrorMessages.InvalidTransactionForm));
+            Assert.That(IntrinsicGasTxValidator.Instance.IsWellFormed(tx.Transaction, Osaka.Instance).Error, Is.Null);
+        }
+    }
+
     // A frame transaction has no envelope gas limit and no `to`, so GasLimit holds the sum of frame budgets
     // and IsContractCreation is spuriously true; the envelope intrinsic-gas and contract-size rules cannot apply.
     [Test]

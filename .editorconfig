@@ -165,6 +165,11 @@ dotnet_diagnostic.IDE0130.severity = none
 [src/Nethermind/Nethermind.Evm/Instructions/*.cs]
 dotnet_diagnostic.IDE0130.severity = none
 
+# IDE0130: The stateless transaction validators keep the namespaces they had in Nethermind.Consensus and
+# Nethermind.TxPool while living in Nethermind.Evm, so the EVM package can validate without those assemblies.
+[src/Nethermind/Nethermind.Evm/TxValidation/*.cs]
+dotnet_diagnostic.IDE0130.severity = none
+
 # IDE0130: BlockParameter declares a nested JSON converter under Nethermind.JsonRpc.Data.
 [src/Nethermind/Nethermind.Blockchain/Find/BlockParameter.cs]
 dotnet_diagnostic.IDE0130.severity = none
