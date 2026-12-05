@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
@@ -96,13 +97,17 @@ namespace Nethermind.State
         {
             int position = _changes.Count - 1;
             _protectedPosition = position;
-            if (_logger.IsTrace) _logger.Trace($"Storage snapshot {position}");
+            if (_logger.IsTrace) Trace(position);
             if (newTransactionStart && position != Resettable.EmptyPosition)
             {
                 _transactionChangesSnapshots.Push(position);
             }
 
             return position;
+
+            // Keeps the interpolated string handler out of the inlinable snapshot path.
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void Trace(int snapshot) => _logger.Trace($"Storage snapshot {snapshot}");
         }
 
         /// <summary>
@@ -112,12 +117,12 @@ namespace Nethermind.State
         /// <exception cref="InvalidOperationException">Throws exception if snapshot is invalid</exception>
         public void Restore(int snapshot)
         {
-            if (_logger.IsTrace) _logger.Trace($"Restoring storage snapshot {snapshot}");
+            if (_logger.IsTrace) TraceRestore(snapshot);
 
             int currentPosition = _changes.Count - 1;
             if (snapshot > currentPosition)
             {
-                throw new InvalidOperationException($"{GetType().Name} tried to restore snapshot {snapshot} beyond current position {currentPosition}");
+                ThrowCannotRestore(snapshot, currentPosition);
             }
 
             _protectedPosition = snapshot;
@@ -168,7 +173,15 @@ namespace Nethermind.State
             {
                 _transactionChangesSnapshots.Pop();
             }
+
+            // Keeps the interpolated string handler out of the inlinable restore path.
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void TraceRestore(int snapshot) => _logger.Trace($"Restoring storage snapshot {snapshot}");
         }
+
+        [DoesNotReturn, StackTraceHidden]
+        private void ThrowCannotRestore(int snapshot, int currentPosition) =>
+            throw new InvalidOperationException($"{GetType().Name} tried to restore snapshot {snapshot} beyond current position {currentPosition}");
 
         private static void ThrowInvalidHead(in StorageCell cell, int position) =>
             throw new InvalidOperationException($"Expected the journal head for {cell} at position {position}.");
