@@ -45,6 +45,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private const long OpcodeRefreshLimit = 500_000;
 
     private static long _txCount;
+    private static long _actionTxCount;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -57,6 +58,20 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             return false;
 
         if (_logger.IsDebug) _logger.Debug("Refreshing EVM instruction cache");
+        return true;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Separate counter from <see cref="_txCount"/> so action-only RPC traffic that starts after the main
+    /// refresh window still re-captures promoted tier-1 entry points on its own schedule.
+    /// </remarks>
+    private partial bool ShouldRefreshActionOpcodes()
+    {
+        if (_actionTxCount >= OpcodeRefreshLimit || Interlocked.Increment(ref _actionTxCount) % OpcodeRefreshInterval != 0)
+            return false;
+
+        if (_logger.IsDebug) _logger.Debug("Refreshing action-tracing EVM instruction cache");
         return true;
     }
 

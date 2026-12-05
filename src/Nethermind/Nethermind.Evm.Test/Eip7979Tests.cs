@@ -30,10 +30,11 @@ namespace Nethermind.Evm.Test;
 /// <summary>
 /// Tests for EIP-7979: call and return opcodes (CALLSUB, CALLDEST, RETURNSUB).
 /// </summary>
-/// <remarks>Runs untraced and traced, since only the untraced table fuses the landed-on marker into the jump.</remarks>
-[TestFixture(false)]
-[TestFixture(true)]
-public class Eip7979Tests(bool traceInstructions) : VirtualMachineTestsBase
+/// <remarks>Runs plain untraced, action-only traced, and instruction-traced, since both untraced modes fuse the landed-on marker into the jump.</remarks>
+[TestFixture(false, false)]
+[TestFixture(false, true)]
+[TestFixture(true, true)]
+public class Eip7979Tests(bool traceInstructions, bool traceActions) : VirtualMachineTestsBase
 {
     private const ulong GasLimit = 100_000;
 
@@ -76,7 +77,7 @@ public class Eip7979Tests(bool traceInstructions) : VirtualMachineTestsBase
     private TestAllTracerWithOutput Run(byte[] code, ForkActivation? activation = null, ulong gasLimit = GasLimit)
     {
         (Block block, Transaction transaction) = PrepareTx(activation ?? Activation, gasLimit, code);
-        TestAllTracerWithOutput tracer = traceInstructions ? new TestAllTracerWithOutput() : new UntracedInstructionsTracer();
+        TestAllTracerWithOutput tracer = traceInstructions ? new TestAllTracerWithOutput() : new UntracedInstructionsTracer(traceActions);
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
         return tracer;
     }
@@ -95,7 +96,11 @@ public class Eip7979Tests(bool traceInstructions) : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Failure));
-            Assert.That(result.ReportedActionErrors, Is.EqualTo(new[] { error }));
+            Assert.That(result.Error, Is.EqualTo(error.ToString()));
+            if (result.IsTracingActions)
+                Assert.That(result.ReportedActionErrors, Is.EqualTo(new[] { error }));
+            else
+                Assert.That(result.ReportedActionErrors, Is.Empty);
             Assert.That(result.GasSpent, Is.EqualTo(gasLimit), "an exceptional halt consumes all gas");
         }
     }
@@ -241,7 +246,10 @@ public class Eip7979Tests(bool traceInstructions) : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-            Assert.That(result.ReportedActionErrors, Is.EqualTo(new[] { EvmExceptionType.ReturnStackUnderflow }));
+            if (result.IsTracingActions)
+                Assert.That(result.ReportedActionErrors, Is.EqualTo(new[] { EvmExceptionType.ReturnStackUnderflow }));
+            else
+                Assert.That(result.ReportedActionErrors, Is.Empty);
             Assert.That(result.ReturnValue, Is.EqualTo(new byte[32]), "the failed child call pushes 0");
         }
     }
@@ -260,7 +268,7 @@ public class Eip7979Tests(bool traceInstructions) : VirtualMachineTestsBase
         // CALLDEST PUSH1 0 CALLSUB recurses with no JUMP, passing the poll interval before the return stack overflows.
         byte[] code = [(byte)Instruction.CALLDEST, (byte)Instruction.PUSH1, 0, (byte)Instruction.CALLSUB];
         (Block block, Transaction transaction) = PrepareTx(Activation, GasLimit, code);
-        CancellingTracer tracer = new(traceInstructions);
+        CancellingTracer tracer = new(traceInstructions, traceActions);
 
         Assert.Throws<OperationCanceledException>(() =>
             _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer));
@@ -272,7 +280,7 @@ public class Eip7979Tests(bool traceInstructions) : VirtualMachineTestsBase
     public void Executes_with_exact_gas_on_a_cancelable_table(string hex, ulong executionGas)
     {
         (Block block, Transaction transaction) = PrepareTx(Activation, GasLimit, FromEipVector(hex));
-        CancellingTracer tracer = new(traceInstructions, cancelAtPoll: int.MaxValue);
+        CancellingTracer tracer = new(traceInstructions, traceActions, cancelAtPoll: int.MaxValue);
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
 
         AssertSuccess(tracer, executionGas);
@@ -376,15 +384,17 @@ public class Eip7979Tests(bool traceInstructions) : VirtualMachineTestsBase
         }
     }
 
-    private sealed class UntracedInstructionsTracer : TestAllTracerWithOutput
+    private sealed class UntracedInstructionsTracer(bool traceActions) : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => traceActions;
         public override bool IsTracingInstructions => false;
     }
 
-    private sealed class CancellingTracer(bool traceInstructions, int cancelAtPoll = 2) : TestAllTracerWithOutput, ITxTracer
+    private sealed class CancellingTracer(bool traceInstructions, bool traceActions, int cancelAtPoll = 2) : TestAllTracerWithOutput, ITxTracer
     {
         public int PollCount { get; private set; }
 
+        public override bool IsTracingActions => traceActions;
         public override bool IsTracingInstructions => traceInstructions;
 
         bool ITxTracer.IsCancelable => true;

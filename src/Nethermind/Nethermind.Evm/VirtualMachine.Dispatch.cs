@@ -32,6 +32,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool IsActive => true;
     }
 
+    /// <summary>Untraced instruction execution that still emits action-level stack-underflow error details.</summary>
+    private struct ActionTracingFlag : IFlag
+    {
+        public static bool IsActive => false;
+    }
+
     /// <summary>The execution gas a handler carries in its scalar argument, read back from <paramref name="gas"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong GetExecutionGas(ref TGasPolicy gas) => TGasPolicy.GetRemainingGas(in gas);
@@ -95,6 +101,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>Whether the dispatch table should be rebuilt before the coming transaction.</summary>
     private partial bool ShouldRefreshOpcodes();
 
+    /// <summary>Whether the lazy action-tracing tables should be cleared before the coming action-only transaction.</summary>
+    private partial bool ShouldRefreshActionOpcodes();
+
     /// <summary>Resolves the dispatch table the coming transaction runs on.</summary>
     /// <remarks>
     /// Once per transaction rather than once per frame: the tracing and cancellation flags hold for the
@@ -123,13 +132,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         SpecFlags.Validate(spec);
         OpcodeTable table = GetOpcodeTable();
 
-        // Traced tables are left alone: a tracing run is short, and rebuilding one would cost more than
-        // the promoted code it could pick up.
-        if (!TTracingInst.IsActive && ShouldRefreshOpcodes())
-            table.RefreshNonTraced(spec);
+        // Instruction-traced tables are left alone: such runs are short, and rebuilding them would cost more
+        // than the promoted code they could pick up.
+        if (DispatchFlags.ConstTracing && !TTracingInst.IsActive && _tracerFlags.IsTracingActions)
+        {
+            if (ShouldRefreshActionOpcodes())
+                table.RefreshActions();
 
+            _opcodeHandlers = table.GetHandlers<ActionTracingFlag, TCancelable>(spec);
+        }
+        else
+        {
+            if (!TTracingInst.IsActive && ShouldRefreshOpcodes())
+                table.RefreshNonTraced(spec);
+
+            _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
+        }
         _executionHandlers = table.GetExecutionHandlers(spec);
-        _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
         PrepareFrameCodeRunner<TTracingInst>(spec);
         if (TTracingInst.IsActive && _txTracer is IInstructionTracingFilter filter)
         {
@@ -168,6 +187,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTrace;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceCancelable;
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? Actions;
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? ActionsCancelable;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? Traced;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? TracedCancelable;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? Silent;
@@ -193,6 +214,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? table =
                 ref typeof(TTracingInst) == typeof(SilentInstructionFlag)
                     ? ref (TCancelable.IsActive ? ref SilentCancelable : ref Silent)
+                    : ref typeof(TTracingInst) == typeof(ActionTracingFlag)
+                    ? ref (TCancelable.IsActive ? ref ActionsCancelable : ref Actions)
                     : ref TTracingInst.IsActive
                     ? ref (TCancelable.IsActive ? ref TracedCancelable : ref Traced)
                     : ref (TCancelable.IsActive ? ref NoTraceCancelable : ref NoTrace);
@@ -200,11 +223,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return table ??= GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
         }
 
-        /// <summary>Rebuilds both non-traced tables from whatever the JIT has promoted since the last build.</summary>
+        /// <summary>Rebuilds both ordinary non-traced tables and clears lazy action-tracing tables so subsequent runs pick up newly promoted JIT code.</summary>
         /// <remarks>
-        /// A captured function pointer keeps pointing at the code it was taken from. Both non-traced tables
-        /// share one cadence, so a rebuild has to cover both: which one a given transaction asks for follows
+        /// A captured function pointer keeps pointing at the code it was taken from. Both ordinary non-traced
+        /// tables share one cadence, so a rebuild covers both: which one a given transaction asks for follows
         /// the node's mix of block processing and RPC, and block processing is what the cadence exists for.
+        /// Action-tracing tables are cleared rather than eagerly rebuilt so nodes that never trace actions pay
+        /// nothing, while action-tracing runs also clear them on their own cadence via <see cref="RefreshActions"/>.
         /// The tracing flag is fixed to off here rather than taken from the caller, so a caller inside a
         /// traced run cannot fill the non-traced tables with tracing handlers.
         /// </remarks>
@@ -212,6 +237,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             NoTrace = GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, opcodeHooks);
             NoTraceCancelable = GenerateOpcodeHandlers<OffFlag, OnFlag>(spec, opcodeHooks);
+            Actions = null;
+            ActionsCancelable = null;
+            System.Threading.Volatile.Write(ref _executionHandlers, null);
+        }
+
+        /// <summary>Clears lazy action-tracing tables and frame handlers so subsequent action-only runs pick up newly promoted JIT code.</summary>
+        public void RefreshActions()
+        {
+            Actions = null;
+            ActionsCancelable = null;
             System.Threading.Volatile.Write(ref _executionHandlers, null);
         }
     }

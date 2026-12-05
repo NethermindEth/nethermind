@@ -48,6 +48,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag =>
         !TTracingInst.IsActive && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
+    /// <summary>Whether dispatch handlers for <typeparamref name="TTracingInst"/> emit action-level stack-underflow details.</summary>
+    /// <remarks>
+    /// Only traced and action-tracing tables carry this reporting. Ordinary untraced tables omit it so
+    /// unchecked handlers drop the pre-execution stack-head capture and underflow tail call.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TracesActionUnderflow<TTracingInst>()
+        where TTracingInst : struct, IFlag =>
+        DispatchFlags.ConstTracing && (TTracingInst.IsActive || typeof(TTracingInst) == typeof(ActionTracingFlag));
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetExecutionGas(ref TGasPolicy gas, ulong value) =>
         Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value = value;
@@ -289,7 +299,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TContinuable : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
-            nint traceStackHead = DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 ? stack.Head : 0;
+            nint traceStackHead = TracesActionUnderflow<TTracingInst>() && !TOpcode.HasCheckedBody && !TOpcode.ReportsOwnUnderflow && TOpcode.StackInputs > 0
+                ? stack.Head
+                : 0;
 
             // Only a traced run reads the opcode out of the bytecode. The read costs two dependent loads.
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
@@ -417,7 +429,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     exceptionType = checkedResult.Exception;
                     if (exceptionType != EvmExceptionType.None)
                     {
-                        if (DispatchFlags.ConstTracing && state.Vm.IsTracingActions && exceptionType == EvmExceptionType.StackUnderflow)
+                        if (TracesActionUnderflow<TTracingInst>() && state.Vm.IsTracingActions && exceptionType == EvmExceptionType.StackUnderflow)
                             state.Vm.TraceActionErrorDetails($"stack underflow ({stack.Head} <=> {TOpcode.StackInputs})");
                         return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
                     }
@@ -491,33 +503,34 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             throw IL.Unreachable();
 
         Exit:
-            if (DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 &&
+            Debug.Assert(TracesActionUnderflow<TTracingInst>() || !DispatchFlags.ConstTracing || !state.Vm.IsTracingActions
+                || exceptionType != EvmExceptionType.StackUnderflow
+                || TOpcode.HasCheckedBody || TOpcode.ReportsOwnUnderflow
+                || (TOpcode.StackInputs == 0 && (!TContinuable.IsActive || TOpcode.TraceStackInputs is null)),
+                "Action-tracing transactions must dispatch through a table that reports unchecked stack-underflow details.");
+            if (TracesActionUnderflow<TTracingInst>() && !TOpcode.HasCheckedBody && !TOpcode.ReportsOwnUnderflow && TOpcode.StackInputs > 0 &&
                 exceptionType == EvmExceptionType.StackUnderflow)
             {
                 // Reported through a tail call for the same reason as a failed check: the trace string is the only
                 // call site in an otherwise leaf unchecked handler such as JUMP.
                 ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
-                nint underflow = (nint)(delegate*<ref EvmStack, ref DispatchState, nint, nint, EvmExceptionType>)&ReportUncheckedUnderflow<TOpcode>;
+                nint underflow = (nint)(delegate*<ref DispatchState, nint, EvmExceptionType>)&ReportUncheckedUnderflow<TOpcode>;
                 IL.EnsureLocal(in underflow);
                 IL.EnsureLocal(in traceStackHead);
 
-                IL.Emit.Ldarg(nameof(stack));
                 IL.Emit.Ldarg(nameof(state));
                 IL.Push(traceStackHead);
-                IL.Emit.Ldarg(nameof(pc));
                 IL.Push(underflow);
                 IL.Emit.Tail();
                 IL.Emit.Calli(new StandAloneMethodSig(
                     CallingConventions.Standard,
                     TypeRef.Type<EvmExceptionType>(),
-                    TypeRef.Type<EvmStack>().MakeByRefType(),
                     TypeRef.Type<DispatchState>().MakeByRefType(),
-                    TypeRef.Type<nint>(),
                     TypeRef.Type<nint>()));
                 IL.Emit.Ret();
                 throw IL.Unreachable();
             }
-            if (DispatchFlags.ConstTracing && TContinuable.IsActive && TOpcode.TraceStackInputs is int traceStackInputs &&
+            if (TracesActionUnderflow<TTracingInst>() && TContinuable.IsActive && !TOpcode.ReportsOwnUnderflow && TOpcode.TraceStackInputs is int traceStackInputs &&
                 exceptionType == EvmExceptionType.StackUnderflow && state.Vm.IsTracingActions)
             {
                 // These bodies keep the depth they started with when they underflow, so it is read on failure rather than before every run.
@@ -532,18 +545,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ReportUncheckedUnderflow<TOpcode>(
-            ref EvmStack stack,
             ref DispatchState state,
-            nint traceStackHead,
-            nint pc)
+            nint traceStackHead)
             where TOpcode : struct, IOpcodeBody
         {
             if (state.Vm.IsTracingActions)
-            {
-                Instruction opcode = (Instruction)Unsafe.Add(ref stack.Code, pc - 1);
-                if (opcode is not (Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL or Instruction.STATICCALL))
-                    state.Vm.TraceActionErrorDetails($"stack underflow ({traceStackHead} <=> {TOpcode.StackInputs})");
-            }
+                state.Vm.TraceActionErrorDetails($"stack underflow ({traceStackHead} <=> {TOpcode.StackInputs})");
             return EvmExceptionType.StackUnderflow;
         }
 

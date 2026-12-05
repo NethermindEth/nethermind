@@ -14,14 +14,41 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     // Untraced entries record the body they run while DescribeBodies builds a table, so a frame code runner sees the
     // interpreter's own per-fork choice of bodies.
 
+    /// <summary>Whether <typeparamref name="TOpcode"/> under <see cref="ActionTracingFlag"/> can reuse the warmed <see cref="OffFlag"/> handler.</summary>
+    /// <remarks>
+    /// Dedicated <see cref="ActionTracingFlag"/> handlers are needed only when dispatch emits action-underflow details
+    /// or tail-calls a fast-path fallback that does: fast-path bodies, unchecked bodies whose dispatch reports underflow
+    /// (not <c>ReportsOwnUnderflow</c>, with <c>StackInputs &gt; 0</c> or continuing <c>TraceStackInputs</c>), and checked
+    /// bodies with stack inputs under gas policies that do not carry execution gas. Under <see cref="GasPolicy.EthereumGasPolicy"/>,
+    /// checked opcodes fail through <c>FailCheckedOpcode</c> and <c>ReportsOwnUnderflow</c> bodies (such as the CALL family)
+    /// report dynamically inside the body, so they and all non-reporting unchecked opcodes reuse the warmed <see cref="OffFlag"/> handlers.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SharesOffFlagHandler<TOpcode, TTracingInst, TContinuable>()
+        where TOpcode : struct, IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TContinuable : struct, IFlag =>
+        typeof(TTracingInst) == typeof(ActionTracingFlag)
+        && !(TOpcode.HasUntracedFastPath
+            || (!TOpcode.HasCheckedBody && !TOpcode.ReportsOwnUnderflow && (TOpcode.StackInputs > 0 || (TContinuable.IsActive && TOpcode.TraceStackInputs is not null)))
+            || (TOpcode.HasCheckedBody && !CarriesExecutionGas<TTracingInst>() && TOpcode.StackInputs > 0));
+
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
         OpcodeHandler<TOpcode, TTracingInst, TCancelable>()
         where TOpcode : struct, IOpcodeBody
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
+        // Only jump-capable handlers poll cancellation; action-only opcodes without unchecked underflow details reuse OffFlag.
+        bool shareOffFlag = SharesOffFlagHandler<TOpcode, TTracingInst, OnFlag>();
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> handler =
-            AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>);
+            shareOffFlag
+                ? TOpcode.MayJump
+                    ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, OffFlag, TCancelable, OnFlag>)
+                    : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, OffFlag, OffFlag, OnFlag>)
+                : TOpcode.MayJump
+                    ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>)
+                    : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, OffFlag, OnFlag>);
         if (TOpcode.HasUntracedFastPath && CarriesExecutionGas<TTracingInst>()
             && GetFastPathFallback<TOpcode, TTracingInst, TCancelable>() == 0)
             ThrowUnmappedFastPathFallback<TOpcode>();
@@ -36,8 +63,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
+        // Terminating handlers never continue the chain, so they never reach the cancellation poll.
+        bool shareOffFlag = SharesOffFlagHandler<TOpcode, TTracingInst, OffFlag>();
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> handler =
-            AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OffFlag>);
+            shareOffFlag
+                ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, OffFlag, OffFlag, OffFlag>)
+                : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, OffFlag, OffFlag>);
         if (TOpcode.HasUntracedFastPath && CarriesExecutionGas<TTracingInst>())
             ThrowUnsupportedTerminatingFastPath<TOpcode>();
         if (!TTracingInst.IsActive)
@@ -50,8 +81,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
+        // ExecuteJumpIfOpcode never reports action-underflow details, so untraced modes share one instantiation.
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> handler =
-            AsTableEntry(&RawCalliHelper.ExecuteJumpIfOpcode<TTracingInst, TCancelable>);
+            !TTracingInst.IsActive
+                ? AsTableEntry(&RawCalliHelper.ExecuteJumpIfOpcode<OffFlag, TCancelable>)
+                : AsTableEntry(&RawCalliHelper.ExecuteJumpIfOpcode<TTracingInst, TCancelable>);
         if (!TTracingInst.IsActive)
             RecordJumpIf((nint)handler);
         return handler;
@@ -65,7 +99,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TOpcode : struct, IOpcodeBody
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag =>
-        AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>);
+        TOpcode.MayJump
+            ? AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, TCancelable, OnFlag>)
+            : AsTableEntry(&RawCalliHelper.ExecuteOpcode<TOpcode, TTracingInst, OffFlag, OnFlag>);
 
     /// <summary>Returns the plain handler for a fast-path opcode body without a table lookup.</summary>
     /// <remarks>Matched by name in <c>Nethermind.Evm.Fody.ModuleWeaver</c> so fallback targets are validated separately from table coverage.</remarks>
@@ -75,14 +111,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
-        if (typeof(TOpcode) == typeof(MLoadOpcode<TTracingInst, OnFlag>))
-            return (nint)RawOpcodeHandler<MLoadOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        if (typeof(TOpcode) == typeof(MStoreOpcode<TTracingInst, OnFlag>))
-            return (nint)RawOpcodeHandler<MStoreOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        if (typeof(TOpcode) == typeof(MStore8Opcode<TTracingInst, OnFlag>))
-            return (nint)RawOpcodeHandler<MStore8Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        if (typeof(TOpcode) == typeof(MCopyOpcode<TTracingInst, OnFlag>))
-            return (nint)RawOpcodeHandler<MCopyOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(MLoadOpcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<MLoadOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(MStoreOpcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<MStoreOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(MStore8Opcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<MStore8Opcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
+        if (typeof(TOpcode) == typeof(MCopyOpcode<OffFlag, OnFlag>))
+            return (nint)RawOpcodeHandler<MCopyOpcode<OffFlag, OffFlag>, TTracingInst, TCancelable>();
 
         return 0;
     }

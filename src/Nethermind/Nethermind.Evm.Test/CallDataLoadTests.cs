@@ -25,6 +25,7 @@ public class CallDataLoadTests(bool tracing) : VirtualMachineTestsBase
 
     private sealed class StackPushTracer(bool tracing) : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => tracing;
         public override bool IsTracingInstructions => tracing;
         public List<byte[]> Pushes { get; } = [];
         public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) => Pushes.Add(stackItem.ToArray());

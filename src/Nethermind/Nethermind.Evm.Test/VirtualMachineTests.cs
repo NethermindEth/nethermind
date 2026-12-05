@@ -73,15 +73,18 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("60003b15", 21706UL, 3).SetName("ExtCodeSize_IsZero_at_end"),
     ];
 
-    // Each case runs under both untraced drivers, which adjust a halt in the padding separately.
+    // Each case runs under both untraced drivers and with/without action tracing, covering both OffFlag and ActionTracingFlag tables.
     private static IEnumerable<TestCaseData> UntracedCompletionCases()
     {
         foreach (TestCaseData data in JumpCompletionCases.Concat(EndOfCodeCases))
         {
             foreach (bool cancelable in (bool[])[false, true])
             {
-                yield return new TestCaseData([.. data.Arguments, cancelable])
-                    .SetName($"{data.TestName}{(cancelable ? "_cancelable" : string.Empty)}");
+                foreach (bool traceActions in (bool[])[false, true])
+                {
+                    yield return new TestCaseData([.. data.Arguments, cancelable, traceActions])
+                        .SetName($"{data.TestName}{(cancelable ? "_cancelable" : string.Empty)}{(traceActions ? "_actions" : string.Empty)}");
+                }
             }
         }
     }
@@ -102,8 +105,9 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("7f01" + new string('0', 60) + "22565b", 100000UL, 2, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push32_high_byte_jump_destination"),
     ];
 
-    private sealed class NoInstructionTracer : TestAllTracerWithOutput
+    private sealed class NoInstructionTracer(bool traceActions = false) : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => traceActions;
         public override bool IsTracingInstructions => false;
     }
 
@@ -114,9 +118,11 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) => Pushes.Add(stackItem.ToArray());
     }
 
-    private sealed class CountingCancellationTracer(int cancelAtPoll = int.MaxValue, bool traceInstructions = false) : TestAllTracerWithOutput, ITxTracer
+    private sealed class CountingCancellationTracer(int cancelAtPoll = int.MaxValue, bool traceInstructions = false, bool traceActions = false) : TestAllTracerWithOutput, ITxTracer
     {
         public int PollCount { get; private set; }
+
+        public override bool IsTracingActions => traceActions;
 
         public override bool IsTracingInstructions => traceInstructions;
 
@@ -160,16 +166,22 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             ?? throw new AssertionException("GetExecutionHandlers was renamed or removed.");
         MethodInfo refresh = tableType.GetMethod("RefreshNonTraced")
             ?? throw new AssertionException("RefreshNonTraced was renamed or removed.");
+        MethodInfo refreshActions = tableType.GetMethod("RefreshActions")
+            ?? throw new AssertionException("RefreshActions was renamed or removed.");
         object[] arguments = [SpecProvider.GenesisSpec];
         object before = getHandlers.Invoke(table, arguments)!;
 
         refresh.Invoke(table, arguments);
-        object after = getHandlers.Invoke(table, arguments)!;
+        object afterNonTraced = getHandlers.Invoke(table, arguments)!;
+
+        refreshActions.Invoke(table, null);
+        object afterActions = getHandlers.Invoke(table, arguments)!;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(after, Is.Not.SameAs(before), "refresh must recapture the frame function pointers");
-            Assert.That(getHandlers.Invoke(table, arguments), Is.SameAs(after), "subsequent transactions reuse the refreshed handlers");
+            Assert.That(afterNonTraced, Is.Not.SameAs(before), "RefreshNonTraced must recapture the frame function pointers");
+            Assert.That(afterActions, Is.Not.SameAs(afterNonTraced), "RefreshActions must recapture the frame function pointers");
+            Assert.That(getHandlers.Invoke(table, arguments), Is.SameAs(afterActions), "subsequent transactions reuse the refreshed handlers");
         }
     }
 
@@ -203,6 +215,280 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(handler.GetMethodImplementationFlags(), Is.EqualTo(template.GetMethodImplementationFlags()));
             Assert.That(handler.GetCustomAttributesData().Select(a => a.AttributeType), Is.EquivalentTo(template.GetCustomAttributesData().Select(a => a.AttributeType)));
         }
+    }
+
+    [Test]
+    public unsafe void Opcode_handlers_are_shared_across_cancelable_and_action_tables([Values] bool traced, [Values] bool eip7979)
+    {
+        ReleaseSpec spec = (ReleaseSpec)Osaka.Instance.Clone();
+        spec.IsEip7979Enabled = eip7979;
+        spec.IsEip5920Enabled = true;
+        spec.IsEip8298Enabled = true;
+
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] regular = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] cancelable = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OnFlag>(spec)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OnFlag>(spec);
+
+        AssertNonJumpHandlersShared(regular, cancelable, traced, eip7979);
+
+        if (!traced)
+        {
+            Type actionFlag = (typeof(VirtualMachine<>).GetNestedType("ActionTracingFlag", BindingFlags.NonPublic)
+                ?? throw new AssertionException("VirtualMachine.ActionTracingFlag was renamed or removed."))
+                .MakeGenericType(typeof(EthereumGasPolicy));
+            MethodInfo generate = typeof(VirtualMachine<EthereumGasPolicy>).GetMethod(
+                nameof(VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers), BindingFlags.Static | BindingFlags.NonPublic)
+                ?? throw new AssertionException("VirtualMachine.GenerateOpcodeHandlers was renamed or removed.");
+            delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actions =
+                (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
+                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false])!;
+            delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actionsCancelable =
+                (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
+                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false])!;
+
+            AssertNonJumpHandlersShared(actions, actionsCancelable, traced: false, eip7979);
+            using (Assert.EnterMultipleScope())
+            {
+                // Checked opcodes, zero-input opcodes, PUSH2, JUMPI, and ReportsOwnUnderflow (CALL family) reuse warmed OffFlag handlers.
+                foreach (Instruction shared in (Instruction[])
+                [
+                    Instruction.STOP, Instruction.ADD, Instruction.MUL, Instruction.SUB, Instruction.POP,
+                    Instruction.PUSH1, Instruction.PUSH2, Instruction.DUP1, Instruction.SWAP1,
+                    Instruction.JUMPDEST, Instruction.JUMPI, Instruction.CALLDATALOAD, Instruction.GAS,
+                    Instruction.INVALID, Instruction.SELFDESTRUCT, Instruction.PAY, Instruction.SETCODEFROM,
+                    Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL
+                ])
+                {
+                    Assert.That((nint)actions[(int)shared], Is.EqualTo((nint)regular[(int)shared]), $"{shared} should reuse NoTrace handler in Actions");
+                    Assert.That((nint)actionsCancelable[(int)shared], Is.EqualTo((nint)cancelable[(int)shared]), $"{shared} should reuse NoTraceCancelable handler in ActionsCancelable");
+                }
+
+                // Unchecked opcodes whose dispatch emits stack-underflow details keep dedicated ActionTracingFlag handlers.
+                foreach (Instruction dedicated in (Instruction[])
+                [
+                    Instruction.JUMP, Instruction.MLOAD, Instruction.MSTORE, Instruction.MSTORE8,
+                    Instruction.MCOPY, Instruction.SLOAD, Instruction.SSTORE, Instruction.KECCAK256,
+                    Instruction.RETURN, Instruction.REVERT, Instruction.CREATE
+                ])
+                {
+                    Assert.That((nint)actions[(int)dedicated], Is.Not.EqualTo((nint)regular[(int)dedicated]), $"{dedicated} must use ActionTracingFlag handler in Actions");
+                }
+            }
+        }
+    }
+
+    private static unsafe void AssertNonJumpHandlersShared(
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] regular,
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] cancelable,
+        bool traced,
+        bool eip7979)
+    {
+        HashSet<int> mayJump = [(int)Instruction.JUMP, (int)Instruction.JUMPI];
+        if (!traced) mayJump.Add((int)Instruction.PUSH2);
+        if (eip7979)
+        {
+            mayJump.Add((int)Instruction.CALLSUB);
+            mayJump.Add((int)Instruction.RETURNSUB);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (int opcode = 0; opcode < regular.Length; opcode++)
+            {
+                if (mayJump.Contains(opcode))
+                    Assert.That((nint)cancelable[opcode], Is.Not.EqualTo((nint)regular[opcode]), $"{(Instruction)opcode} must differ for cancellation polling");
+                else
+                    Assert.That((nint)cancelable[opcode], Is.EqualTo((nint)regular[opcode]), $"{(Instruction)opcode} should share one handler across TCancelable");
+            }
+        }
+    }
+
+    private static IEnumerable<(string Name, byte[] Code, string ExpectedDetail)> ActionTracingUnderflowCases()
+    {
+        yield return ("JUMP", [(byte)Instruction.JUMP], "stack underflow (0 <=> 1)");
+        yield return ("MLOAD", [(byte)Instruction.MLOAD], "stack underflow (0 <=> 1)");
+        yield return ("MSTORE", Prepare.EvmCode.PushData(0).Op(Instruction.MSTORE).Done, "stack underflow (1 <=> 2)");
+        yield return ("MSTORE8", [(byte)Instruction.MSTORE8], "stack underflow (0 <=> 2)");
+        yield return ("MCOPY", Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.MCOPY).Done, "stack underflow (2 <=> 3)");
+        yield return ("SLOAD", [(byte)Instruction.SLOAD], "stack underflow (0 <=> 1)");
+        yield return ("SSTORE", Prepare.EvmCode.PushData(0).Op(Instruction.SSTORE).Done, "stack underflow (1 <=> 2)");
+        yield return ("KECCAK256", [(byte)Instruction.KECCAK256], "stack underflow (0 <=> 2)");
+        yield return ("RETURN", [(byte)Instruction.RETURN], "stack underflow (0 <=> 2)");
+        yield return ("REVERT", Prepare.EvmCode.PushData(0).Op(Instruction.REVERT).Done, "stack underflow (1 <=> 2)");
+        yield return ("CREATE", [(byte)Instruction.CREATE], "stack underflow (0 <=> 3)");
+        yield return ("CALL (ReportsOwnUnderflow)", [(byte)Instruction.CALL], "stack underflow (0 <=> 7)");
+        yield return ("STATICCALL (ReportsOwnUnderflow)", [(byte)Instruction.STATICCALL], "stack underflow (0 <=> 6)");
+        yield return ("ADD (FailCheckedOpcode)", Prepare.EvmCode.PushData(1).Op(Instruction.ADD).Done, "stack underflow (1 <=> 2)");
+    }
+
+    [Test]
+    public void Action_tracing_without_instruction_tracing_reports_underflow_details_without_instruction_callbacks(
+        [ValueSource(nameof(ActionTracingUnderflowCases))] (string Name, byte[] Code, string ExpectedDetail) underflowCase,
+        [Values] bool cancelable)
+    {
+        StrictActionOnlyTracer tracer = new(cancelable);
+
+        Execute(tracer, underflowCase.Code, MainnetSpecProvider.CancunActivation);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ActionError, Is.EqualTo(EvmExceptionType.StackUnderflow), underflowCase.Name);
+            Assert.That(tracer.ActionErrorDetails, Is.EqualTo(new[] { underflowCase.ExpectedDetail }), underflowCase.Name);
+        }
+    }
+
+    [Test]
+    public void Action_tracing_without_instruction_tracing_runs_memory_and_fused_jump_without_instruction_callbacks([Values] bool cancelable)
+    {
+        byte[] prefix = Prepare.EvmCode
+            .PushData(0x42).PushData(0).Op(Instruction.MSTORE)
+            .PushData(0).Op(Instruction.MLOAD).Op(Instruction.POP)
+            .PushData(0x01).PushData(32).Op(Instruction.MSTORE8)
+            .PushData(32).PushData(0).PushData(64).Op(Instruction.MCOPY)
+            .Done;
+        int jumpDest = prefix.Length + 5; // PUSH2 (3) + JUMP (1) + INVALID (1)
+        byte[] code =
+        [
+            .. prefix,
+            (byte)Instruction.PUSH2, (byte)(jumpDest >> 8), (byte)jumpDest,
+            (byte)Instruction.JUMP,
+            (byte)Instruction.INVALID,
+            (byte)Instruction.JUMPDEST,
+            (byte)Instruction.PUSH1, 32,
+            (byte)Instruction.PUSH1, 64,
+            (byte)Instruction.RETURN
+        ];
+        StrictActionOnlyTracer tracer = new(cancelable);
+
+        Execute(tracer, code, MainnetSpecProvider.CancunActivation);
+
+        AssertActionReturnWord(tracer, 0x42);
+    }
+
+    [Test]
+    public void Action_tracing_without_instruction_tracing_runs_eip7979_fused_subroutine([Values] bool cancelable)
+    {
+        ReleaseSpec eip7979Spec = (ReleaseSpec)Osaka.Instance.Clone();
+        eip7979Spec.IsEip7979Enabled = true;
+
+        // 0: PUSH2 0x000a  (3B) -> target = 10
+        // 3: CALLSUB       (1B)
+        // 4: PUSH1 32      (2B)
+        // 6: PUSH1 0       (2B)
+        // 8: RETURN        (1B)
+        // 9: INVALID       (1B)
+        // 10: CALLDEST     (1B)
+        // 11: PUSH1 0x79   (2B)
+        // 13: PUSH1 0      (2B)
+        // 15: MSTORE       (1B)
+        // 16: RETURNSUB    (1B)
+        byte[] code =
+        [
+            (byte)Instruction.PUSH2, 0x00, 0x0a,
+            (byte)Instruction.CALLSUB,
+            (byte)Instruction.PUSH1, 32,
+            (byte)Instruction.PUSH1, 0,
+            (byte)Instruction.RETURN,
+            (byte)Instruction.INVALID,
+            (byte)Instruction.CALLDEST,
+            (byte)Instruction.PUSH1, 0x79,
+            (byte)Instruction.PUSH1, 0,
+            (byte)Instruction.MSTORE,
+            (byte)Instruction.RETURNSUB
+        ];
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100_000UL, code);
+        StrictActionOnlyTracer tracer = new(cancelable);
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, eip7979Spec), tracer);
+
+        AssertActionReturnWord(tracer, 0x79);
+    }
+
+    private static void AssertActionReturnWord(StrictActionOnlyTracer tracer, byte expectedLastByte)
+    {
+        byte[] expected = new byte[32];
+        expected[31] = expectedLastByte;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ActionError, Is.Null);
+            Assert.That(tracer.ActionErrorDetails, Is.Empty);
+            Assert.That(tracer.Output, Is.EqualTo(expected));
+        }
+    }
+
+    internal static object GetCachedOpcodeTable(IReleaseSpec spec)
+    {
+        object cache = ReadWarmedOpcodeField(typeof(VirtualMachine<EthereumGasPolicy>), "_opcodeTablesBySpec");
+        object[] args = [spec, null!];
+        MethodInfo tryGetValue = cache.GetType().GetMethod(nameof(ConditionalWeakTable<object, object>.TryGetValue))
+            ?? throw new AssertionException("ConditionalWeakTable.TryGetValue was not found.");
+        Assert.That(tryGetValue.Invoke(cache, args), Is.True);
+        return args[1];
+    }
+
+    [Test]
+    public void Action_tracing_tables_are_built_lazily_on_demand_and_cleared_on_refresh([Values] bool cancelable)
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100_000UL, [(byte)Instruction.STOP]);
+        _processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, freshSpec));
+
+        // First run without action tracing: Actions / ActionsCancelable must stay null.
+        _processor.CallAndRestore(tx, NullTxTracer.Instance);
+
+        object table = GetCachedOpcodeTable(freshSpec);
+        string actionField = cancelable ? "ActionsCancelable" : "Actions";
+        FieldInfo field = table.GetType().GetField(actionField, BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException($"OpcodeTable.{actionField} was renamed or removed.");
+
+        Assert.That(field.GetValue(table), Is.Null, "untraced runs must not eagerly build action-tracing tables");
+
+        StrictActionOnlyTracer tracer = new(cancelable);
+        _processor.CallAndRestore(tx, tracer);
+
+        Assert.That(field.GetValue(table), Is.Not.Null, "action-only tracing must build its dispatch table on demand");
+
+        MethodInfo refreshActions = table.GetType().GetMethod("RefreshActions", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable.RefreshActions was renamed or removed.");
+        refreshActions.Invoke(table, null);
+
+        Assert.That(field.GetValue(table), Is.Null, "RefreshActions must clear action-tracing tables for lazy rebuild");
+
+        _processor.CallAndRestore(tx, tracer);
+        Assert.That(field.GetValue(table), Is.Not.Null, "action-only tracing must rebuild after RefreshActions");
+
+        MethodInfo refresh = table.GetType().GetMethod("RefreshNonTraced", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable.RefreshNonTraced was renamed or removed.");
+        refresh.Invoke(table, [freshSpec]);
+
+        Assert.That(field.GetValue(table), Is.Null, "refreshing non-traced tables must clear action-tracing tables for lazy rebuild");
+    }
+
+    internal sealed class StrictActionOnlyTracer(bool cancelable) : TxTracer, ITxTracer
+    {
+        public override bool IsTracingActions => true;
+        public override bool IsTracingInstructions => false;
+        bool ITxTracer.IsCancelable => cancelable;
+
+        public EvmExceptionType? ActionError { get; private set; }
+        public List<string> ActionErrorDetails { get; } = [];
+        public byte[]? Output { get; private set; }
+
+        public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => Output = output.ToArray();
+        public override void ReportActionError(EvmExceptionType exceptionType) => ActionError = exceptionType;
+        public override void ReportActionErrorDetails(string error) => ActionErrorDetails.Add(error);
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
+            throw new AssertionException("Instruction tracing callback must not be invoked for action-only tracing.");
+        public override void ReportMemoryChange(long offset, in ReadOnlySpan<byte> data) =>
+            throw new AssertionException("ReportMemoryChange must not be invoked when IsTracingInstructions is false.");
+        public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) =>
+            throw new AssertionException("ReportStackPush must not be invoked when IsTracingInstructions is false.");
+        public override void ReportOperationStorageChange(in ReadOnlySpan<byte> key, in ReadOnlySpan<byte> value) =>
+            throw new AssertionException("ReportOperationStorageChange must not be invoked when IsTracingInstructions is false.");
     }
 
     [TestCase(0x1000, false, TestName = "Thin handler is accepted")]
@@ -848,9 +1134,9 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [TestCaseSource(nameof(UntracedCompletionCases))]
-    public void Untraced_completion_preserves_semantics(string bytecode, ulong expectedGas, int expectedOpCodeCount, bool cancelable)
+    public void Untraced_completion_preserves_semantics(string bytecode, ulong expectedGas, int expectedOpCodeCount, bool cancelable, bool traceActions)
     {
-        TestAllTracerWithOutput receipt = ExecuteUntraced(100000UL, Bytes.FromHexString(bytecode), cancelable: cancelable);
+        TestAllTracerWithOutput receipt = ExecuteUntraced(100000UL, Bytes.FromHexString(bytecode), cancelable: cancelable, traceActions: traceActions);
 
         using (Assert.EnterMultipleScope())
         {
@@ -860,10 +1146,22 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCaseSource(nameof(JumpFailureCases))]
-    public void Untraced_jump_completion_preserves_failure_ordering(string bytecode, ulong gasLimit, int expectedOpCodeCount, string expectedError)
+    private static IEnumerable<TestCaseData> UntracedJumpFailureCases()
     {
-        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode));
+        foreach (TestCaseData data in JumpFailureCases)
+        {
+            foreach (bool traceActions in (bool[])[false, true])
+            {
+                yield return new TestCaseData([.. data.Arguments, traceActions])
+                    .SetName($"{data.TestName}{(traceActions ? "_actions" : string.Empty)}");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(UntracedJumpFailureCases))]
+    public void Untraced_jump_completion_preserves_failure_ordering(string bytecode, ulong gasLimit, int expectedOpCodeCount, string expectedError, bool traceActions)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode), traceActions: traceActions);
 
         using (Assert.EnterMultipleScope())
         {
@@ -888,10 +1186,12 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false)
+    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false, bool traceActions = false)
     {
         (Block block, Transaction transaction) = PrepareTx(Activation, gasLimit, code, blockGasLimit: blockGasLimit);
-        TestAllTracerWithOutput tracer = cancelable ? new CountingCancellationTracer() : new NoInstructionTracer();
+        TestAllTracerWithOutput tracer = cancelable
+            ? new CountingCancellationTracer(traceActions: traceActions)
+            : new NoInstructionTracer(traceActions: traceActions);
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
         return tracer;
     }
@@ -5029,6 +5329,71 @@ public sealed class VirtualMachineExtensionHooksTests
             TopLevelCodeResolutions++;
             delegationAddress = null;
             return new CodeInfo(EffectiveCode);
+        }
+    }
+}
+
+/// <summary>Tests that mutate process-wide static opcode-refresh counters, isolated from parallel fixtures.</summary>
+[TestFixture, NonParallelizable]
+public class VirtualMachineRefreshTests : VirtualMachineTestsBase
+{
+    [Test]
+    public void Action_only_refresh_cadence_rebuilds_tables_via_prepare_opcodes([Values] bool cancelable)
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100_000UL, [(byte)Instruction.STOP]);
+        _processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, freshSpec));
+
+        _processor.CallAndRestore(tx, NullTxTracer.Instance);
+        VirtualMachineTests.StrictActionOnlyTracer tracer = new(cancelable);
+        _processor.CallAndRestore(tx, tracer);
+
+        object table = VirtualMachineTests.GetCachedOpcodeTable(freshSpec);
+        string actionField = cancelable ? "ActionsCancelable" : "Actions";
+        FieldInfo actionsFieldInfo = table.GetType().GetField(actionField, BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException($"OpcodeTable.{actionField} was renamed or removed.");
+        FieldInfo noTraceFieldInfo = table.GetType().GetField("NoTrace", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable.NoTrace was renamed or removed.");
+        FieldInfo executionHandlersFieldInfo = table.GetType().GetField("_executionHandlers", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable._executionHandlers was renamed or removed.");
+        FieldInfo actionTxCountField = typeof(VirtualMachine<EthereumGasPolicy>).GetField("_actionTxCount", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new AssertionException("VirtualMachine._actionTxCount was renamed or removed.");
+
+        object? actionsBefore = actionsFieldInfo.GetValue(table);
+        object? noTraceBefore = noTraceFieldInfo.GetValue(table);
+        object? executionHandlersBefore = executionHandlersFieldInfo.GetValue(table);
+        long savedCount = (long)actionTxCountField.GetValue(null)!;
+
+        object? actionsBeforeBoundary;
+        object? executionHandlersBeforeBoundary;
+        try
+        {
+            actionTxCountField.SetValue(null, 9_998L);
+            // Transaction 9,999 must reuse both the action table and frame handlers (no per-tx rebuild).
+            _processor.CallAndRestore(tx, tracer);
+            actionsBeforeBoundary = actionsFieldInfo.GetValue(table);
+            executionHandlersBeforeBoundary = executionHandlersFieldInfo.GetValue(table);
+
+            // Transaction 10,000 crosses OpcodeRefreshInterval and must rebuild both.
+            _processor.CallAndRestore(tx, tracer);
+        }
+        finally
+        {
+            actionTxCountField.SetValue(null, savedCount);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actionsBeforeBoundary, Is.SameAs(actionsBefore),
+                "action-only runs between intervals must reuse the cached action table");
+            Assert.That(executionHandlersBeforeBoundary, Is.SameAs(executionHandlersBefore),
+                "action-only runs between intervals must reuse cached frame handlers");
+            Assert.That(actionsFieldInfo.GetValue(table), Is.Not.Null.And.Not.SameAs(actionsBefore),
+                "PrepareOpcodes must rebuild action-tracing tables on the action refresh interval");
+            Assert.That(executionHandlersFieldInfo.GetValue(table), Is.Not.Null.And.Not.SameAs(executionHandlersBefore),
+                "PrepareOpcodes must recapture frame handlers on the action refresh interval");
+            Assert.That(noTraceFieldInfo.GetValue(table), Is.SameAs(noTraceBefore),
+                "action-only refresh must leave ordinary NoTrace tables untouched");
         }
     }
 }
