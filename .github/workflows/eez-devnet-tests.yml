@@ -61,7 +61,16 @@ jobs:
             crates/eez-payload-codec/tests/fixtures
             crates/eez-proof-signer/tests/fixtures
             crates/eez-protocol/tests/fixtures
-            provers/stateless-ecdsa/crates/eez-prover-stateless/tests/fixtures
+          persist-credentials: false
+      - name: Select the provers submodule revision
+        id: provers
+        run: printf 'revision=%s\n' "$(git -C upstream/rollup0 rev-parse HEAD:provers)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: eez-association/provers
+          ref: ${{ steps.provers.outputs.revision }}
+          path: upstream/rollup0/provers
+          sparse-checkout: stateless-ecdsa/crates/eez-prover-stateless/tests/fixtures
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
