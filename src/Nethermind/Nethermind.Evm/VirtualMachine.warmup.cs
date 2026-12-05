@@ -27,7 +27,12 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         WarmUpEvmInstructions(state, codeInfoRepository, MainnetSpecProvider.Instance, MainnetSpecProvider.BPO2Activation);
 
     /// <summary>Warms EVM instructions for the chain spec at the supplied activation.</summary>
-    public static void WarmUpEvmInstructions(IWorldState state, ICodeInfoRepository codeInfoRepository, ISpecProvider specProvider, ForkActivation activation)
+    public static void WarmUpEvmInstructions(IWorldState state, ICodeInfoRepository codeInfoRepository, ISpecProvider specProvider, ForkActivation activation) =>
+        WarmUpEvmInstructions(state, codeInfoRepository, specProvider, activation, warmTracedHandlers: false);
+
+    /// <summary>Warms EVM instructions for the chain spec at the supplied activation.</summary>
+    /// <param name="warmTracedHandlers">Whether to also warm detailed instruction-tracing tables for chains whose block processing traces instructions.</param>
+    public static void WarmUpEvmInstructions(IWorldState state, ICodeInfoRepository codeInfoRepository, ISpecProvider specProvider, ForkActivation activation, bool warmTracedHandlers)
     {
         IBlockhashProvider hashProvider = new WarmupBlockhashProvider(specProvider);
         VirtualMachine<TGasPolicy> vm = new(hashProvider, specProvider, LimboLogs.Instance);
@@ -50,8 +55,11 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
         WarmUpOpcodeHandlers<OffFlag, OffFlag>(vm, state, addressOne);
         WarmUpOpcodeHandlers<OffFlag, OnFlag>(vm, state, addressOne);
-        WarmUpOpcodeHandlers<OnFlag, OffFlag>(vm, state, addressOne);
-        WarmUpOpcodeHandlers<OnFlag, OnFlag>(vm, state, addressOne);
+        if (warmTracedHandlers)
+        {
+            WarmUpOpcodeHandlers<OnFlag, OffFlag>(vm, state, addressOne);
+            WarmUpOpcodeHandlers<OnFlag, OnFlag>(vm, state, addressOne);
+        }
 
         TransactionProcessor<TGasPolicy> processor = new(BlobBaseFeeCalculator.Instance, specProvider, state, vm, codeInfoRepository, lm);
         processor.SetBlockExecutionContext(new BlockExecutionContext(header, spec));

@@ -580,24 +580,15 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             "warmup must populate the entry keyed by the chain provider's spec instance");
         object table = arguments[1];
         object warmedExecutionHandlers = ReadWarmedOpcodeField(table.GetType(), "_executionHandlers", table);
-        string[] tableNames = ["NoTrace", "NoTraceCancelable", "Traced", "TracedCancelable"];
-        object[] warmedTables = new object[tableNames.Length];
-        for (int i = 0; i < tableNames.Length; i++)
-        {
-            warmedTables[i] = ReadWarmedOpcodeField(table.GetType(), tableNames[i], table);
-        }
+        object warmedNoTrace = ReadWarmedOpcodeField(table.GetType(), "NoTrace", table);
+        object warmedNoTraceCancelable = ReadWarmedOpcodeField(table.GetType(), "NoTraceCancelable", table);
+        AssertLazyTablesNull(table);
+
         Machine.SetBlockExecutionContext(new BlockExecutionContext(header, provider.GetSpec(header)));
-        object[] processingTables =
-        [
-            Machine.GetOpcodeHandlers<OffFlag, OffFlag>(),
-            Machine.GetOpcodeHandlers<OffFlag, OnFlag>(),
-            Machine.GetOpcodeHandlers<OnFlag, OffFlag>(),
-            Machine.GetOpcodeHandlers<OnFlag, OnFlag>()
-        ];
         using (Assert.EnterMultipleScope())
         {
-            for (int i = 0; i < tableNames.Length; i++)
-                Assert.That(processingTables[i], Is.SameAs(warmedTables[i]), tableNames[i]);
+            Assert.That(Machine.GetOpcodeHandlers<OffFlag, OffFlag>(), Is.SameAs(warmedNoTrace), "NoTrace");
+            Assert.That(Machine.GetOpcodeHandlers<OffFlag, OnFlag>(), Is.SameAs(warmedNoTraceCancelable), "NoTraceCancelable");
         }
 
         TestAllTracerWithOutput tracer = new();
@@ -613,12 +604,90 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ReadWarmedOpcodeField(typeof(VirtualMachine<EthereumGasPolicy>), "_executionHandlers", Machine), Is.SameAs(warmedExecutionHandlers));
+            Assert.That(ReadOptionalOpcodeField(table, "Traced"), Is.Not.Null, "first traced tx must build Traced lazily");
+            Assert.That(ReadOptionalOpcodeField(table, "TracedCancelable"), Is.Null, "non-cancelable traced tx must leave TracedCancelable null");
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), "the warmup contract must be valid for the selected fork");
             Assert.That(tracer.ReportedActionErrors, Is.Empty, "the selected fork's precompile gas cost must be covered");
             if (spec.IsEip196Enabled)
                 Assert.That(tracer.Actions, Has.Some.Matches<TestAllTracerWithOutput.ActionTrace>(action =>
                     action.IsPrecompileCall && action.To == BN254AddPrecompile.Address));
         }
+    }
+
+    [Test]
+    public void First_traced_transaction_after_warmup_builds_only_its_requested_table([Values] bool cancelable)
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        CustomSpecProvider provider = new(((ForkActivation)0, freshSpec));
+        EthereumVirtualMachine.WarmUpEvmInstructions(TestState, CodeInfoRepository, provider, (0UL, 0UL));
+
+        object table = GetCachedOpcodeTable(freshSpec);
+        AssertLazyTablesNull(table);
+
+        (Block block, Transaction tx) = PrepareTx(
+            MainnetSpecProvider.CancunActivation,
+            100_000UL,
+            [(byte)Instruction.PUSH1, 0x01, (byte)Instruction.POP, (byte)Instruction.STOP]);
+        _processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, freshSpec));
+
+        CountingInstructionTracer tracer = new(cancelable);
+        _processor.CallAndRestore(tx, tracer);
+
+        string builtField = cancelable ? "TracedCancelable" : "Traced";
+        string untouchedField = cancelable ? "Traced" : "TracedCancelable";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.OperationsTraced, Is.EqualTo(3), "detailed instruction callbacks must fire on the first traced tx");
+            Assert.That(ReadOptionalOpcodeField(table, builtField), Is.Not.Null, $"{builtField} must be built lazily on demand");
+            Assert.That(ReadOptionalOpcodeField(table, untouchedField), Is.Null, $"{untouchedField} must remain null");
+        }
+    }
+
+    [Test]
+    public void Warm_up_with_traced_handlers_enabled_populates_traced_tables()
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        CustomSpecProvider provider = new(((ForkActivation)0, freshSpec));
+        EthereumVirtualMachine.WarmUpEvmInstructions(TestState, CodeInfoRepository, provider, (0UL, 0UL), warmTracedHandlers: true);
+
+        object table = GetCachedOpcodeTable(freshSpec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadOptionalOpcodeField(table, "NoTrace"), Is.Not.Null, "NoTrace");
+            Assert.That(ReadOptionalOpcodeField(table, "NoTraceCancelable"), Is.Not.Null, "NoTraceCancelable");
+            Assert.That(ReadOptionalOpcodeField(table, "Traced"), Is.Not.Null, "Traced");
+            Assert.That(ReadOptionalOpcodeField(table, "TracedCancelable"), Is.Not.Null, "TracedCancelable");
+            Assert.That(ReadOptionalOpcodeField(table, "Actions"), Is.Null, "Actions");
+            Assert.That(ReadOptionalOpcodeField(table, "ActionsCancelable"), Is.Null, "ActionsCancelable");
+            Assert.That(ReadOptionalOpcodeField(table, "Silent"), Is.Null, "Silent");
+            Assert.That(ReadOptionalOpcodeField(table, "SilentCancelable"), Is.Null, "SilentCancelable");
+        }
+    }
+
+    private sealed class CountingInstructionTracer(bool cancelable) : TxTracer, ITxTracer
+    {
+        public int OperationsTraced { get; private set; }
+        public override bool IsTracingInstructions => true;
+        bool ITxTracer.IsCancelable => cancelable;
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
+            OperationsTraced++;
+    }
+
+    private static void AssertLazyTablesNull(object table)
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string lazyTable in (string[])["Traced", "TracedCancelable", "Actions", "ActionsCancelable", "Silent", "SilentCancelable"])
+                Assert.That(ReadOptionalOpcodeField(table, lazyTable), Is.Null, $"{lazyTable} must be built lazily on demand, not during warmup");
+        }
+    }
+
+    private static object? ReadOptionalOpcodeField(object table, string name)
+    {
+        FieldInfo field = table.GetType().GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new AssertionException($"Opcode cache field {table.GetType().Name}.{name} was renamed or removed.");
+        return field.GetValue(table);
     }
 
     private static object ReadWarmedOpcodeField(Type type, string name, object? instance = null)
