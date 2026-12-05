@@ -84,15 +84,14 @@ internal sealed partial class PersistentStorageProvider
 
     private partial void CaptureOriginalValue(in StorageCell cell, in UInt256 value)
     {
-        _lastCapturedCell = cell;
         if (!_originalsIndexed)
         {
             (_pendingOriginalValues ??= RentPendingOriginals()).Add(new KeyValuePair<StorageCell, UInt256>(cell, value));
-            _lastCapturedOriginal = value;
+            RememberCapturedOriginal(in cell, in value);
             return;
         }
 
-        _lastCapturedOriginal = CaptureIndexedOriginalValue(in cell, in value);
+        RememberCapturedOriginal(in cell, CaptureIndexedOriginalValue(in cell, in value));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

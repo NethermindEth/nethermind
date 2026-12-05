@@ -54,9 +54,28 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     // 5/12 of the limit moves into a pooled one instead.
     private const int OriginalsGrowIntoLargeAbove = Core.Collections.CollectionExtensions.DefaultTrimAboveCapacity * 5 / 12;
     private static readonly LargeMapPool<StorageCell, UInt256> OriginalsPool = new(comparer: null, minRetainedCapacity: (OriginalsGrowIntoLargeAbove + 1) * 2);
-    // Memoizes captured values only; transaction originals still resolve through the journal.
-    private StorageCell _lastCapturedCell;
-    private UInt256 _lastCapturedOriginal;
+    // Memoizes captured values only; transaction originals still resolve through the journal. Every entry holds its
+    // cell's round original, which stays fixed until the round ends or a storage clear is restored, and both drop the
+    // memo: so no entry goes stale and a cell remembered twice holds the same value twice. Four entries keep the cells
+    // a contract alternates between (a balance and a total supply written in turn) from evicting each other.
+    private const int CapturedMemoSize = 4;
+
+    [InlineArray(CapturedMemoSize)]
+    private struct CapturedCells
+    {
+        private StorageCell _first;
+    }
+
+    [InlineArray(CapturedMemoSize)]
+    private struct CapturedOriginals
+    {
+        private UInt256 _first;
+    }
+
+    private CapturedCells _capturedCells;
+    private CapturedOriginals _capturedOriginals;
+    private int _capturedCount;
+    private int _nextCapturedEntry;
     private readonly OptimizedHashSet<AddressAsKey> _destroyedThisRound = [];
     private readonly List<StorageClearChange> _storageClearJournal = [];
     // Each clear owns a consecutive range. Restoring clears in reverse order removes the tail.
@@ -78,7 +97,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
     private void EndOriginalsRound()
     {
-        _lastCapturedCell = default;
+        ForgetCapturedOriginals();
         EndPendingOriginalsRound();
         if (_parkedOriginalValues is not null)
         {
@@ -200,8 +219,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     /// <param name="value">Original value at the cell.</param>
     public void GetOriginal(in StorageCell storageCell, out UInt256 value)
     {
-        if (_lastCapturedCell.Address is null || _lastCapturedCell.Index != storageCell.Index || _lastCapturedCell.Address != storageCell.Address)
-            LoadCapturedOriginal(in storageCell);
+        int entry = FindCapturedOriginal(in storageCell);
+        if (entry < 0) entry = LoadCapturedOriginal(in storageCell);
 
         // Journal originals (OriginalIdx != -1) only exist above a transaction snapshot, so with none on the
         // stack the captured original is the answer.
@@ -211,7 +230,41 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             return;
         }
 
-        value = _lastCapturedOriginal;
+        value = _capturedOriginals[entry];
+    }
+
+    /// <summary>Returns the memo entry holding the captured original of <paramref name="storageCell"/>, or -1.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int FindCapturedOriginal(in StorageCell storageCell)
+    {
+        int count = _capturedCount;
+        for (int i = 0; i < count; i++)
+        {
+            ref StorageCell cell = ref _capturedCells[i];
+            if (cell.Index.Equals(in storageCell.Index) && cell.Address == storageCell.Address) return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>Remembers the captured original of <paramref name="storageCell"/>, evicting the oldest entry when full.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int RememberCapturedOriginal(in StorageCell storageCell, in UInt256 value)
+    {
+        int entry = _nextCapturedEntry;
+        _nextCapturedEntry = (entry + 1) & (CapturedMemoSize - 1);
+        if (_capturedCount < CapturedMemoSize) _capturedCount++;
+        _capturedCells[entry] = storageCell;
+        _capturedOriginals[entry] = value;
+        return entry;
+    }
+
+    private void ForgetCapturedOriginals()
+    {
+        if (_capturedCount == 0) return;
+        _capturedCount = 0;
+        _nextCapturedEntry = 0;
+        _capturedCells = default;
     }
 
     /// <summary>Reads a slot's value at the start of the current transaction from the block's journal.</summary>
@@ -247,7 +300,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void LoadCapturedOriginal(in StorageCell storageCell)
+    private int LoadCapturedOriginal(in StorageCell storageCell)
     {
         if (!TryGetRoundOriginal(in storageCell, out UInt256 value))
         {
@@ -256,8 +309,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
                 throw new InvalidOperationException("Get original should only be called after get within the same caching round");
         }
 
-        _lastCapturedCell = storageCell;
-        _lastCapturedOriginal = value;
+        return RememberCapturedOriginal(in storageCell, in value);
     }
 
     /// <summary>The one-entry memo that <see cref="GetOrCreateStorage"/> and <see cref="TryGetStorage"/> share.</summary>
@@ -933,7 +985,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         _storageClearJournal.RemoveAt(journalIndex);
         GetOrCreateStorage(change.Address).RestoreClear(change.BlockChange, change.WasCleared);
 
-        _lastCapturedCell = default;
+        ForgetCapturedOriginals();
         foreach (StorageCell cell in _originalValues.Keys)
         {
             if (cell.Address == change.Address)

@@ -34,8 +34,7 @@ internal sealed partial class PersistentStorageProvider
         {
             slot = value;
         }
-        _lastCapturedCell = cell;
-        _lastCapturedOriginal = slot;
+        RememberCapturedOriginal(in cell, in slot);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
