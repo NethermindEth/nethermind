@@ -247,7 +247,7 @@ public class BlockCachePreWarmerTests
     /// addresses listed in the BlockAccessList.
     /// </summary>
     [Test]
-    public async Task PreWarmCaches_WithBal_PopulatesStateCacheForBalAddresses([Values] bool inclusionListsEnabled)
+    public async Task PreWarmCaches_WithBal_PopulatesStateCacheForBalAddresses()
     {
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
         (BlockCachePreWarmer preWarmer, _, _) = CreatePreWarmer(minPoolSize: 10);
@@ -263,12 +263,10 @@ public class BlockCachePreWarmerTests
             .WithBlockAccessList(bal)
             .TestObject;
 
-        block.InclusionListTransactions = [Build.A.Transaction.WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyC).TestObject];
-        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? Bogota.Instance : Amsterdam.Instance);
+        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), Amsterdam.Instance);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(preBlockCaches.StateCache.TryGetValue(TestItem.AddressC, out _), Is.EqualTo(inclusionListsEnabled));
             Assert.That(preBlockCaches.StateCache.TryGetValue(TestItem.AddressA, out _), Is.True, "AddressA is in the BAL and should be pre-warmed");
             Assert.That(preBlockCaches.StateCache.TryGetValue(TestItem.AddressB, out _), Is.True, "AddressB is in the BAL and should be pre-warmed");
         }
@@ -354,20 +352,6 @@ public class BlockCachePreWarmerTests
         Address[] expected = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
         Array.Sort(expected);
         Assert.That(unique.ToArray(), Is.EqualTo(expected));
-    }
-
-    /// <summary>Inclusion-list transactions are scanned after the block's own, as the sender and recipient pass covers them.</summary>
-    [Test]
-    public void CollectCalldataAddresses_ScansInclusionListTransactionsAfterTheBlocks()
-    {
-        Block block = BuildCalldataAddressBlock(out Address first, out Address second, out _);
-        Address third = new("0x5a52e96bacdabb82fd05763e25335261b270efcb");
-        byte[] data = new byte[4 + BlockCachePreWarmer.MinCalldataWordsForAddressWarm * 32];
-        third.Bytes.CopyTo(data.AsSpan(4 + 12));
-        block.InclusionListTransactions = [Build.A.Transaction.WithData(data).WithTo(TestItem.AddressE).SignedAndResolved(TestItem.PrivateKeyD).TestObject];
-
-        using ArrayPoolList<Address>? collected = BlockCachePreWarmer.CollectCalldataAddresses(block);
-        Assert.That(collected, Is.EqualTo(new[] { first, second, third }));
     }
 
     [Test]
