@@ -102,6 +102,51 @@ public class KzgPolynomialCommitmentsTests
             Throws.Exception.SameAs(failure));
     });
 
+    [Test]
+    public void Setup_load_reads_tokens_regardless_of_line_layout() => WithFreshSetupState(kzg =>
+    {
+        string[] lines = File.ReadAllLines(DefaultSetupPath);
+        using TempPath setupPath = TempPath.GetTempFile();
+        // counts on one line, blank lines between points and two points on some lines
+        File.WriteAllText(setupPath.Path, $"{lines[0]} {lines[1]}\n" + string.Concat(lines.Skip(2).Select((line, i) => i % 3 == 0 ? $"\n{line} " : $"\n\n{line}\n")));
+
+        StartLoad(kzg, setupPath.Path).GetAwaiter().GetResult();
+
+        nint setup = Ckzg.LoadTrustedSetup(DefaultSetupPath, 0);
+        Opening opening;
+        try
+        {
+            Random random = new(42);
+            opening = CreateOpening(setup, RandomBlob(random), RandomFieldElement(random));
+        }
+        finally
+        {
+            Ckzg.FreeTrustedSetup(setup);
+        }
+
+        VerifyProof verify = kzg.GetMethod(nameof(KzgPolynomialCommitments.VerifyProof))!.CreateDelegate<VerifyProof>();
+        Assert.That(verify(opening.Commitment, opening.Z, opening.Y, opening.Proof), Is.True);
+    });
+
+    [Test]
+    public void Setup_with_tau_g2_not_matching_tau_g1_fails_to_load() => WithFreshSetupState(kzg =>
+    {
+        string[] lines = File.ReadAllLines(DefaultSetupPath);
+        int firstG2Line = 2 + int.Parse(lines[0]);
+        (lines[firstG2Line], lines[firstG2Line + 1]) = (lines[firstG2Line + 1], lines[firstG2Line]);
+        using TempPath setupPath = TempPath.GetTempFile();
+        File.WriteAllLines(setupPath.Path, lines);
+
+        Exception? failure = Assert.Catch(() => StartLoad(kzg, setupPath.Path).GetAwaiter().GetResult());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IsSetupUnavailable(failure), Is.True);
+            Assert.That(failure?.InnerException, Is.TypeOf<InvalidOperationException>());
+        }
+    });
+
+    private static string DefaultSetupPath => Path.Combine(AppContext.BaseDirectory, "kzg_trusted_setup.txt");
+
     /// <remarks>
     /// A fresh load context gives the static setup state its own copy, untouched by whatever earlier tests
     /// in this process initialized in the shared one. The native setup it loads is freed afterwards, since

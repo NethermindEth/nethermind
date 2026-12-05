@@ -42,20 +42,30 @@ public static partial class KzgPolynomialCommitments
 
     static partial void LoadPointEvaluationLines(string trustedSetupPath)
     {
-        // The file holds the G1 point count, the G2 point count, the G1 Lagrange points and then the
-        // G2 monomial points [tau^i]G2, one per line.
-        string[] lines = File.ReadAllLines(trustedSetupPath);
-        int tauG2Line = 2 + int.Parse(lines[0]) + 1;
+        // c-kzg reads the file with fscanf, so only the order of the whitespace-separated tokens counts, not
+        // the line layout. The tokens are the G1 and G2 point counts, the G1 Lagrange points, the G2 monomial
+        // points [tau^i]G2 and the G1 monomial points [tau^i]G1.
+        string[] tokens = File.ReadAllText(trustedSetupPath).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        int g1Count = int.Parse(tokens[0]);
+        int g2Count = int.Parse(tokens[1]);
 
         G2Affine tauG2 = new(stackalloc long[G2Affine.Sz]);
-        if (!tauG2.TryDecode(Convert.FromHexString(lines[tauG2Line].AsSpan().Trim()), out _))
-            throw new InvalidOperationException("Invalid [tau]G2 point in the trusted setup");
+        G1Affine tauG1 = new(stackalloc long[G1Affine.Sz]);
+        if (!tauG2.TryDecode(Convert.FromHexString(tokens[2 + g1Count + 1]), out _)
+            || !tauG1.TryDecode(Convert.FromHexString(tokens[2 + g1Count + g2Count + 1]), out _))
+            throw new InvalidOperationException("Invalid [tau] point in the trusted setup");
 
         long[] tauG2Lines = new long[MillerLoopLinesLength];
         tauG2.PrecomputeLines(tauG2Lines);
 
         long[] g2GeneratorLines = new long[MillerLoopLinesLength];
         G2Affine.Generator(stackalloc long[G2Affine.Sz]).PrecomputeLines(g2GeneratorLines);
+
+        // e([tau]G1, G2) == e(G1, [tau]G2) holds only if both points are the ones the setup's tau defines
+        if (!GT.FinalVerify(
+                MillerLoop(g2GeneratorLines, tauG1, stackalloc long[GT.Sz]),
+                MillerLoop(tauG2Lines, G1Affine.Generator(stackalloc long[G1Affine.Sz]), stackalloc long[GT.Sz])))
+            throw new InvalidOperationException("The [tau]G1 and [tau]G2 points of the trusted setup do not match");
 
         _tauG2Lines = tauG2Lines;
         _g2GeneratorLines = g2GeneratorLines;

@@ -112,7 +112,7 @@ public static partial class KzgPolynomialCommitments
             LoadPointEvaluationLines(trustedSetupTextFileLocation);
             Volatile.Write(ref _ckzgSetup, setup);
         }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException or IOException or UnauthorizedAccessException)
         {
             throw new KzgSetupUnavailableException(
                 $"Unable to load KZG trusted setup from '{trustedSetupTextFileLocation}'. The file may be missing, unreadable, or invalid.", e);
