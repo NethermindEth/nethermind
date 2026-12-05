@@ -25,6 +25,7 @@ internal sealed class RollupXSequencer(
     RollupXTiming timing,
     IRollupXBlocks blocks,
     IRollupXSlotSettlement settlement,
+    IRollupXSettlementPolicy policy,
     ITimestamper clock,
     ulong genesisTimestamp,
     ulong maxSpeculativeDepth,
@@ -33,7 +34,7 @@ internal sealed class RollupXSequencer(
     private const int OffGridAlarm = 3;
 
     /// <summary>The time a proven batch still needs to be signed and delivered.</summary>
-    private const ulong PostProofReserveMs = 150;
+    internal const ulong PostProofReserveMs = 150;
 
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXSequencer>();
     private RollupXSlot? _pending;
@@ -141,7 +142,8 @@ internal sealed class RollupXSequencer(
             return;
         }
 
-        bool prepare = _settling.IsCompleted && NowMs + PostProofReserveMs < timing.DeadlineMs(slot.Timestamp) && settlement.BeginSlot(heads, l1.Number);
+        bool prepare = _settling.IsCompleted && NowMs + PostProofReserveMs < timing.DeadlineMs(slot.Timestamp) && settlement.BeginSlot(heads, l1.Number)
+            && await ShouldPrepare(heads, parent, slot, token);
         if (_logger.IsInfo) _logger.Info($"The slot of Sync block {slot.Height} is decided at block {parent.Number}: {(prepare ? "it settles" : "it posts nothing")}.");
         if (prepare && !timing.TooLate(slot.Timestamp, NowMs))
         {
@@ -201,9 +203,37 @@ internal sealed class RollupXSequencer(
         BlockHeader cursor = heads.Safe;
         BlockHeader sync = await blocks.Produce(heads.Head, true, l1, heads, token);
         _offGridSkips = 0;
-        if (posting is { } post)
+        if (posting is { } post && await IsDue(heads, sync, sync.Number, post.Target, post.Parent.Number, token))
         {
             _settling = Settle(cursor, sync, post.Parent, post.Target, token);
+        }
+    }
+
+    /// <remarks>An unavailable hint keeps the paced path: the slot is not prepared (rX:crates/eez-driver/src/sequencer.rs:1349).</remarks>
+    private async Task<bool> ShouldPrepare(FollowerHeads heads, BlockHeader parent, RollupXSlot slot, CancellationToken token)
+    {
+        try
+        {
+            return await policy.ShouldPrepare(heads, parent, slot, token);
+        }
+        catch (EezSequencerException e)
+        {
+            if (_logger.IsWarn) _logger.Warn($"The preparation hint of Sync block {slot.Height} is unavailable: {e.Message}");
+            return false;
+        }
+    }
+
+    /// <remarks>Unavailable evidence preserves the pending work: nothing is posted (rX:crates/eez-composer/src/composer.rs:6170).</remarks>
+    private async Task<bool> IsDue(FollowerHeads heads, BlockHeader tip, ulong terminal, BundleTarget target, ulong l1Number, CancellationToken token)
+    {
+        try
+        {
+            return await policy.IsDue(heads, tip, terminal, target, l1Number, token);
+        }
+        catch (EezSequencerException e)
+        {
+            if (_logger.IsWarn) _logger.Warn($"The settlement policy evidence up to L2 block {terminal} is unavailable: {e.Message}");
+            return false;
         }
     }
 

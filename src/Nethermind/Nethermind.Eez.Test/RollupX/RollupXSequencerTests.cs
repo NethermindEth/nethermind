@@ -155,6 +155,50 @@ public class RollupXSequencerTests
     }
 
     [Test]
+    public async Task Advance_PolicyDoesNotPrepare_LeavesTheSlotToTheOrdinaryClock()
+    {
+        Fixture fixture = new(Genesis + 2, prepare: false);
+
+        await fixture.Advance(L1(7, Genesis));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Heads.Head.Number, Is.EqualTo(2UL), "a slot the policy does not prepare is left to the ordinary clock (rX:crates/eez-driver/src/sequencer.rs:1349)");
+            Assert.That(fixture.Settled, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Advance_PolicyHintUnavailable_PreparesNothing()
+    {
+        Fixture fixture = new(Genesis + 2);
+        fixture.Policy.ShouldPrepare(Arg.Any<FollowerHeads>(), Arg.Any<BlockHeader>(), Arg.Any<RollupXSlot>(), Arg.Any<CancellationToken>())
+            .Returns<bool>(_ => throw new EezSequencerException("no anchor"));
+
+        await fixture.Advance(L1(7, Genesis));
+
+        Assert.That((fixture.Heads.Head.Number, fixture.Settled.Count), Is.EqualTo((2UL, 0)), "an unavailable hint defers the opportunity (sequencer.rs:1353)");
+    }
+
+    [TestCase(false, TestName = "Advance_PreparedSlotNotDue_CommitsTheSyncBlockWithoutPosting")]
+    [TestCase(true, TestName = "Advance_PreparedSlotUnavailableEvidence_CommitsTheSyncBlockWithoutPosting")]
+    public async Task Advance_PreparedSlotNotDue_CommitsTheSyncBlockWithoutPosting(bool unavailable)
+    {
+        Fixture fixture = new(Genesis + 2, due: false);
+        if (unavailable)
+            fixture.Policy.IsDue(Arg.Any<FollowerHeads>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+                .Returns<bool>(_ => throw new EezSequencerException("no anchor"));
+
+        await fixture.Advance(L1(7, Genesis));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Heads.Head.Number, Is.EqualTo(5UL), "the Sync block is committed");
+            Assert.That(fixture.Settled, Is.Empty, "the final policy decision is authoritative (rX:crates/eez-composer/src/composer.rs:6167)");
+        }
+    }
+
+    [Test]
     public async Task Advance_AtTheSpeculativeDepth_ProducesNothingAhead()
     {
         Fixture fixture = new(Genesis + 2, maxSpeculativeDepth: 1);
@@ -207,7 +251,7 @@ public class RollupXSequencerTests
         private readonly ManualTimestamper _clock;
         private readonly RollupXSequencer _sequencer;
 
-        public Fixture(double nowSeconds, bool mayPost = true, ulong maxSpeculativeDepth = 0)
+        public Fixture(double nowSeconds, bool mayPost = true, ulong maxSpeculativeDepth = 0, bool prepare = true, bool due = true)
         {
             _clock = new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)(nowSeconds * 1000)).UtcDateTime);
             BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithTimestamp(Genesis).TestObject;
@@ -220,10 +264,14 @@ public class RollupXSequencerTests
                     Settled.Add((call.ArgAt<BlockHeader>(0).Number, call.ArgAt<BlockHeader>(1).Number, call.ArgAt<EezL1Block>(2).Hash, call.ArgAt<BundleTarget>(3)));
                     return Task.CompletedTask;
                 });
-            _sequencer = new RollupXSequencer(Chiado, this, settlement, _clock, Genesis, maxSpeculativeDepth, LimboLogs.Instance);
+            Policy.ShouldPrepare(Arg.Any<FollowerHeads>(), Arg.Any<BlockHeader>(), Arg.Any<RollupXSlot>(), Arg.Any<CancellationToken>()).Returns(prepare);
+            Policy.IsDue(Arg.Any<FollowerHeads>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(due);
+            _sequencer = new RollupXSequencer(Chiado, this, settlement, Policy, _clock, Genesis, maxSpeculativeDepth, LimboLogs.Instance);
         }
 
         public FollowerHeads Heads { get; }
+
+        public IRollupXSettlementPolicy Policy { get; } = Substitute.For<IRollupXSettlementPolicy>();
 
         public List<(ulong Number, bool Empty)> Produced { get; } = [];
 

@@ -217,7 +217,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
                 $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerRpcUrl)}, the source of the blocks it settles",
             _ when !Uri.TryCreate(config.WitnessRpcUrl, UriKind.Absolute, out _) => $"requires a valid {nameof(IEezConfig)}.{nameof(IEezConfig.WitnessRpcUrl)}",
             { ComposerSettleBlocks: 0 } => $"requires a positive {nameof(IEezConfig)}.{nameof(IEezConfig.ComposerSettleBlocks)}",
-            _ when config.MaxBlocksPerBatch < rules.Schedule!.SyncIntervalBlocks =>
+            _ when config.BlocksPerBatch() < rules.Schedule!.SyncIntervalBlocks =>
                 $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.MaxBlocksPerBatch)} of at least one Sync interval, the shortest batch it settles",
             { ProofTimeMs: 0 } => $"requires a positive {nameof(IEezConfig)}.{nameof(IEezConfig.ProofTimeMs)}",
             _ when (ulong)config.ProofTimeMs + config.SubmissionSlackMs >= rules.Schedule!.L1SlotSeconds * 1000 =>

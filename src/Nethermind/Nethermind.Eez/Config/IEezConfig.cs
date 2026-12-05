@@ -107,6 +107,22 @@ public interface IEezConfig : IConfig
         "in milliseconds; less than one L2 block time.", DefaultValue = "0")]
     uint SettlementStartDelayMs { get; set; }
 
+    [ConfigItem(Description = "On a RollupX sequencer, when included ordinary transactions make a settlement due: `always` at the next " +
+        "opportunity, or `interval` once `Eez.SettlementPureL2IntervalMs` passed since the last settlement. Required there.", DefaultValue = "null")]
+    string? SettlementPureL2Mode { get; set; }
+
+    [ConfigItem(Description = "On a RollupX sequencer in the `interval` mode, the milliseconds after the last settlement's L1 block at which " +
+        "ordinary transactions make a settlement due; 0 for unset.", DefaultValue = "0")]
+    ulong SettlementPureL2IntervalMs { get; set; }
+
+    [ConfigItem(Description = "On a RollupX sequencer, the unsettled L2 blocks at which a settlement is due whatever they hold; a trigger, " +
+        "not a packing cap. Required there; 0 for unset.", DefaultValue = "0")]
+    ulong SettlementMaxUnsettledL2Blocks { get; set; }
+
+    [ConfigItem(Description = "On a RollupX sequencer, the fill of the posting's blob capacity, in basis points from 1 to 10000, at which a " +
+        "settlement is due; 0 for off.", DefaultValue = "0")]
+    ushort SettlementBlobFullnessBps { get; set; }
+
     [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the ProveStream endpoint " +
         "(prove.v1 for Rollup0, prove.v2 for RollupX), the address it signs with and the proof system that verifies it. The node dials it over " +
         "HTTP/2 without a client certificate, so a prover behind mutual TLS is reached through a local TLS proxy that holds one. Required " +
@@ -138,8 +154,9 @@ public interface IEezConfig : IConfig
     ulong MaxPostBatchGas { get; set; }
 
     [ConfigItem(Description = "The most L2 blocks one batch settles; a longer backlog is settled in chunks ending on the slot grid. Rounded down " +
-        "to whole slots, and at least one.", DefaultValue = "300")]
-    ulong MaxBlocksPerBatch { get; set; }
+        "to whole slots, and at least one; 300 when unset. Obsolete on a RollupX sequencer, which settles by `Eez.SettlementMaxUnsettledL2Blocks`.",
+        DefaultValue = "null")]
+    ulong? MaxBlocksPerBatch { get; set; }
 
     [ConfigItem(Description = "How many blocks the sequencer may build above what L1 settled before it waits; 0 for no limit.", DefaultValue = "64")]
     ulong MaxSpeculativeDepth { get; set; }

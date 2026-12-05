@@ -12,6 +12,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Eez.Composer;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
@@ -28,8 +29,7 @@ internal sealed partial class RollupXModule
     {
         RollupXTiming timing = RollupXTiming.From(config, rules.Schedule!);
         Address beneficiary = string.IsNullOrEmpty(config.SequencerFeeRecipient) ? Address.Zero : new Address(config.SequencerFeeRecipient);
-        ulong maxBlocks = Math.Max(config.MaxBlocksPerBatch / timing.K, 1) * timing.K;
-        int daBytesPerBlock = (int)(RollupXWindows.MaxBlobsPerTransaction * BlobStream.DataBytesPerBlob / maxBlocks);
+        ulong maxBlocks = RollupXSettlementPlanner.MaxWindowBlocks / timing.K * timing.K;
         LoadSettlement(builder, config, timing.Common, ProveService.V2,
             () => new PostingSettings(config.L1ChainId, new Address(config.RegistryAddress!), config.RollupId, new Address(config.PosterAddress!),
                 config.PostBatchPriorityFee, config.MaxPostBatchGas, !string.IsNullOrEmpty(config.L1BuilderRpcUrl)), TimeSpan.FromMilliseconds(timing.L1BlockTimeMs));
@@ -38,7 +38,7 @@ internal sealed partial class RollupXModule
             .AddSingleton<IWitnessStore, WitnessStore>()
             .AddSingleton<IWitnessRecorder, WitnessRecorder>()
             .AddSingleton<LiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules>((envFactory, headerRules) =>
-                new LiveBlockProducer(envFactory, headerRules, beneficiary, daBytesPerBlock))
+                new LiveBlockProducer(envFactory, headerRules, beneficiary, 1))
             .AddSingleton<SequencedBlocks>()
             .AddSingleton<OptimisticLedger>()
             .AddSingleton<SequencerSettlement>()
@@ -50,7 +50,12 @@ internal sealed partial class RollupXModule
                 ctx.Resolve<IDerivedHeaderRules>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(), rules, ctx.Resolve<ISpecProvider>().ChainId, beneficiary))
             .AddSingleton<IRollupXSlotSettlement>(ctx => new RollupXSlotSettlement(ctx.Resolve<IRollupXWindows>(), ctx.Resolve<AttestationQuorum>(),
                 ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<SequencerSettlement>(), rules.Schedule!.SyncIntervalBlocks, maxBlocks, ctx.Resolve<ILogManager>()))
-            .AddSingleton<IEezSequencer>(ctx => new RollupXSequencer(timing, ctx.Resolve<IRollupXBlocks>(), ctx.Resolve<IRollupXSlotSettlement>(), ctx.Resolve<ITimestamper>(),
+            .AddSingleton<IRollupXSettlementAnchors>(ctx => new RollupXSettlementAnchors(ctx.Resolve<ISettledAnchorSource>(), ctx.Resolve<IEezL1Api>(),
+                new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock))
+            .AddSingleton<IRollupXSettlementPolicy>(ctx => new RollupXSettlementPlanner(RollupXPolicyConfig.From(config), ctx.Resolve<IRollupXSettlementAnchors>(),
+                ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeL1Rules>(), timing.K, ctx.Resolve<ILogManager>()))
+            .AddSingleton<IEezSequencer>(ctx => new RollupXSequencer(timing, ctx.Resolve<IRollupXBlocks>(), ctx.Resolve<IRollupXSlotSettlement>(),
+                ctx.Resolve<IRollupXSettlementPolicy>(), ctx.Resolve<ITimestamper>(),
                 ctx.Resolve<IBlockTree>().Genesis!.Timestamp, config.MaxSpeculativeDepth, ctx.Resolve<ILogManager>()));
     }
 

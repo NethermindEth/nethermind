@@ -51,10 +51,11 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
     }
 
     /// <summary>RollupX sequences on the genesis grid with its own settlement start, and posts blob bundles through a builder.</summary>
-    /// <remarks>rX:crates/eez-driver/src/timing.rs:204 and rX:crates/eez-l1/src/config.rs:303.</remarks>
+    /// <remarks>rX:crates/eez-driver/src/timing.rs:204, rX:crates/eez-l1/src/config.rs:303 and rX:crates/eez-composer/src/settlement_policy/config.rs:39.</remarks>
     public override string? FindSequencerViolation() => config switch
     {
         _ when RollupXTiming.From(config, rules.Schedule!).FindViolation() is { } timing => $"needs a timing where {timing}",
+        _ when RollupXPolicyConfig.FindViolation(config, RollupXTiming.From(config, rules.Schedule!).K) is { } policy => policy,
         { L1BuilderRpcUrl: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.L1BuilderRpcUrl)}, which pins a bundle to the slot it was proven for",
         _ => null,
     };

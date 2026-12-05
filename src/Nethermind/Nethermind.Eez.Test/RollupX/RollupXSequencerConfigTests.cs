@@ -47,6 +47,14 @@ public class RollupXSequencerConfigTests
     [TestCase("proof", "proof time", TestName = "EnsureSequencerConfig_RollupXProofPastTheSlot_RefusesToStart")]
     [TestCase("builder", nameof(IEezConfig.L1BuilderRpcUrl), TestName = "EnsureSequencerConfig_RollupXWithoutBuilder_RefusesToStart")]
     [TestCase("poster", nameof(IEezConfig.PosterAddress), TestName = "EnsureSequencerConfig_RollupXWithoutPoster_RefusesWithTheCommonRule")]
+    [TestCase("batch", "obsolete", TestName = "EnsureSequencerConfig_RollupXMaxBlocksPerBatch_IsObsolete")]
+    [TestCase("mode", nameof(IEezConfig.SettlementPureL2Mode), TestName = "EnsureSequencerConfig_RollupXWithoutPureL2Mode_RefusesToStart")]
+    [TestCase("MODE", nameof(IEezConfig.SettlementPureL2Mode), TestName = "EnsureSequencerConfig_RollupXPureL2ModeIsCaseSensitive")]
+    [TestCase("interval", nameof(IEezConfig.SettlementPureL2IntervalMs), TestName = "EnsureSequencerConfig_RollupXIntervalWithoutMs_RefusesToStart")]
+    [TestCase("general", nameof(IEezConfig.SettlementMaxUnsettledL2Blocks), TestName = "EnsureSequencerConfig_RollupXWithoutMaxUnsettled_RefusesToStart")]
+    [TestCase("fullness", nameof(IEezConfig.SettlementBlobFullnessBps), TestName = "EnsureSequencerConfig_RollupXFullnessPastAllBlobs_RefusesToStart")]
+    [TestCase("depth", "at least 155", TestName = "EnsureSequencerConfig_RollupXDepthBelowTheGeneralTrigger_RefusesToStart")]
+    [TestCase("overflow", "overflowing", TestName = "EnsureSequencerConfig_RollupXOverflowingMaxUnsettled_RefusesToStart")]
     public void EnsureSequencerConfig_RollupXInvalid_RefusesToStart(string spoil, string rule)
     {
         EezConfig config = SequencerConfig();
@@ -57,11 +65,29 @@ public class RollupXSequencerConfigTests
             case "proof": config.ProofTimeMs = 12_000; break;
             case "builder": config.L1BuilderRpcUrl = null; break;
             case "poster": config.PosterAddress = null; break;
+            case "batch": config.MaxBlocksPerBatch = 300; break;
+            case "mode": config.SettlementPureL2Mode = null; break;
+            case "MODE": config.SettlementPureL2Mode = "ALWAYS"; break;
+            case "interval": config.SettlementPureL2Mode = "interval"; break;
+            case "general": config.SettlementMaxUnsettledL2Blocks = 0; break;
+            case "fullness": config.SettlementBlobFullnessBps = 10_001; break;
+            case "depth": config.MaxSpeculativeDepth = 154; break;
+            case "overflow": config.SettlementMaxUnsettledL2Blocks = ulong.MaxValue; break;
         }
 
         Assert.That(() => EezTestProfiles.EnsureSequencerConfig(config, new KeyStoreConfig(), NativeRollupX),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(rule),
             "EEZ_SETTLEMENT_START_AFTER_BLOCK and EEZ_L1_BUILDER_RPC_URL are required (rX:crates/eez-driver/src/timing.rs:219, rX:crates/eez-l1/src/config.rs:315)");
+    }
+
+    [TestCase(0UL, "always", 0UL, (ushort)0, TestName = "EnsureSequencerConfig_RollupXDepthZero_IsUnbounded")]
+    [TestCase(155UL, "interval", 900_000UL, (ushort)10_000, TestName = "EnsureSequencerConfig_RollupXIntervalAndFullFullness_Start")]
+    public void EnsureSequencerConfig_RollupXPolicy_Starts(ulong depth, string mode, ulong interval, ushort fullness)
+    {
+        EezConfig config = SequencerConfig();
+        (config.MaxSpeculativeDepth, config.SettlementPureL2Mode, config.SettlementPureL2IntervalMs, config.SettlementBlobFullnessBps) = (depth, mode, interval, fullness);
+        Assert.That(() => EezTestProfiles.EnsureSequencerConfig(config, new KeyStoreConfig(), NativeRollupX), Throws.Nothing,
+            "rX:crates/eez-composer/src/settlement_policy/config.rs:39");
     }
 
     [Test]
@@ -121,5 +147,8 @@ public class RollupXSequencerConfigTests
         PosterPasswordFile = "poster.pass",
         L1BuilderRpcUrl = "http://127.0.0.1:18999",
         SettlementStartAfterBlock = 3,
+        SettlementPureL2Mode = "always",
+        SettlementMaxUnsettledL2Blocks = 150,
+        MaxSpeculativeDepth = 155,
     };
 }
