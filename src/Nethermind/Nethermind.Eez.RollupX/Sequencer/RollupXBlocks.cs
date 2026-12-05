@@ -33,7 +33,7 @@ internal interface IRollupXBlocks
 /// its Sync interval. The block is first executed to pick its pool transactions, then built strictly with them.
 /// </summary>
 internal sealed class RollupXBlocks(
-    SequencedBlocks blocks,
+    SequencedBlockCommitter blocks,
     NativeDerivedBlockExecutor executor,
     ITxSource pool,
     RollupXSequencingDa da,

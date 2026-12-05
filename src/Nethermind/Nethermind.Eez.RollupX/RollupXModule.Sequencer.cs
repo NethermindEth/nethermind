@@ -38,9 +38,7 @@ internal sealed partial class RollupXModule
             .AddDatabase(WitnessStore.DbName, WitnessStore.DbName, "eezWitnesses")
             .AddSingleton<IWitnessStore, WitnessStore>()
             .AddSingleton<IWitnessRecorder, WitnessRecorder>()
-            .AddSingleton<LiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules>((envFactory, headerRules) =>
-                new LiveBlockProducer(envFactory, headerRules, beneficiary, 1))
-            .AddSingleton<SequencedBlocks>()
+            .AddSingleton<SequencedBlockCommitter>()
             .AddSingleton<OptimisticLedger>()
             .AddSingleton<SequencerSettlement>()
             .AddSingleton<IRollupXWindows>(ctx => new RollupXWindows(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(),
@@ -48,7 +46,7 @@ internal sealed partial class RollupXModule
             .AddSingleton<RollupXSequencingDa>(ctx => new RollupXSequencingDa(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeL1Rules>(), timing.K, timing.L2BlockSeconds,
                 RollupXWindows.MaxBlobsPerTransaction))
             .AddSingleton<IIncomingTxFilter, RollupXTransactionDaFilter>()
-            .AddSingleton<IRollupXBlocks>(ctx => new RollupXBlocks(ctx.Resolve<SequencedBlocks>(), ctx.Resolve<NativeDerivedBlockExecutor>(),
+            .AddSingleton<IRollupXBlocks>(ctx => new RollupXBlocks(ctx.Resolve<SequencedBlockCommitter>(), ctx.Resolve<NativeDerivedBlockExecutor>(),
                 ctx.Resolve<IBlockProducerTxSourceFactory>().Create(), ctx.Resolve<RollupXSequencingDa>(),
                 ctx.Resolve<IDerivedHeaderRules>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(), rules, ctx.Resolve<ISpecProvider>().ChainId, beneficiary))
             .AddSingleton<IRollupXSlotSettlement>(ctx => new RollupXSlotSettlement(ctx.Resolve<IRollupXWindows>(), ctx.Resolve<AttestationQuorum>(),

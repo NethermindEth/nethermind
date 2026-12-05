@@ -75,6 +75,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             .AddSingleton<LiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules>((envFactory, headerRules) =>
                 new LiveBlockProducer(envFactory, headerRules, beneficiary,
                     PostBatchGas.DaBytesPerBlock(config.MaxPostBatchGas, config.RollupId, beneficiary, config.Provers.Length, timing.K)))
+            .AddSingleton<SequencedBlockCommitter>()
             .AddSingleton<ISequencedBlocks, SequencedBlocks>()
             .AddSingleton<OptimisticLedger>()
             .AddSingleton<SequencerSettlement>()

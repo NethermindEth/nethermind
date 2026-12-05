@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
@@ -115,6 +116,21 @@ public partial class RollupXGenesisTests
 
         Assert.That(follower.Resolve<IEnumerable<IIncomingTxFilter>>(), Has.Some.InstanceOf<RollupXTransactionDaFilter>(),
             "the pool admits only what an ordinary block can carry (rX:crates/eez-node-common/src/pool.rs:171)");
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void Resolve_RollupXSequencer_CommitsItsBlocksWithoutTheLiveBlockProducer()
+    {
+        using NativeFollowerFixture follower = new(sequencer: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(follower.Container.IsRegistered<IRollupXBlocks>(), Is.True, "the RollupX sequencer is loaded");
+            Assert.That(follower.Container.IsRegistered<LiveBlockProducer>(), Is.False,
+                "RollupX builds every block itself and never opens a block producer environment (rX:crates/eez-driver/src/sequencer.rs:1093)");
+            Assert.That(follower.Container.IsRegistered<SequencedBlockCommitter>(), Is.True);
+        }
     }
 
     private static Transaction PoolTransaction(ulong nonce, ulong gasLimit, ulong value = 0) =>
