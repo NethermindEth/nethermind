@@ -43,13 +43,13 @@ public class InitializePrecompiles(ISpecProvider specProvider, IInitConfig initC
                 "25f8c89ea3437f44f8fc8b6bfbb6312074dc6f983809a5e809ff4e1d076dd5850b38c7ced6e4daef9c4347f370d6d8b58f4b1d8dc61a3c59d651a0644a2a27cf"),
             BN254AddPrecompile.Address),
         // The point evaluation precompile describes a failed proof with blst.
-        new("blst", "the BLS12-381 and point evaluation precompiles", Bls12381G1AddPrecompile.Instance,
+        new("blst", "the SHA256, BLS12-381 and point evaluation precompiles", Bls12381G1AddPrecompile.Instance,
             Convert.FromHexString(
                 "0000000000000000000000000000000017f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb" +
                 "0000000000000000000000000000000008b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1" +
                 "00000000000000000000000000000000112b98340eee2777cc3c14163dea3ec97977ac3dc5c70da32e6e87578f44912e902ccef9efe28d4a78b8999dfbca9426" +
                 "00000000000000000000000000000000186b28d92356c4dfec4b5201ad099dbdede3781f8998ddf929b4cd7756192185ca7b8f4ef7088f813270ac3d48868a21"),
-            Bls12381G1AddPrecompile.Address, KzgPointEvaluationPrecompile.Address),
+            Sha256Precompile.Address, Bls12381G1AddPrecompile.Address, KzgPointEvaluationPrecompile.Address),
         new("secp256r1", "the P256VERIFY precompile", SecP256r1Precompile.Instance,
             Convert.FromHexString(
                 "bb5a52f42f9c9261ed4361f59422a1e30036e7c32b270c8807a419feca6050232ba3a8be6b94d5ec80a6d9d1190a436effe50d85a1eee859b8cc6af9bd5c2e18" +

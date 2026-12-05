@@ -12,7 +12,7 @@ namespace Nethermind.Evm.Test;
 public class Sha256PrecompileTests : PrecompileTests<Sha256Precompile, Sha256PrecompileTests>
 {
     [Test]
-    public void Hashes_input_at_padding_boundaries([Values(55, 56, 63, 64, 65)] int length)
+    public void Hashes_input_at_padding_boundaries([Values(55, 56, 63, 64, 65, 1024, 1025, 100_000)] int length)
     {
         byte[] source = new byte[length];
         new Random(123).NextBytes(source);
