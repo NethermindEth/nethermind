@@ -200,10 +200,13 @@ public partial class SnapProviderTests
 
     // A storage trie of one slot has a leaf as its root, so its proof is that leaf alone. As a proof of absence it holds
     // only for a range the slot is not in.
-    [TestCase(false, false, AddRangeResult.InvalidProof, TestName = "{m} (slot inside the range)")]
-    [TestCase(false, true, AddRangeResult.InvalidProof, TestName = "{m} (slot at the limit)")]
-    [TestCase(true, false, AddRangeResult.OK, TestName = "{m} (slot before the range)")]
-    public void AddStorageRange_ProofOfAbsenceOfARootLeaf_HoldsOnlyOutsideTheRange(bool startAfterSlot, bool limitAtSlot, AddRangeResult expected)
+    // A bound given as an offset is that many paths from the slot; a null bound is the open end of the key space.
+    [TestCase(null, null, AddRangeResult.InvalidProof, TestName = "{m} (slot inside the range)")]
+    [TestCase(0, null, AddRangeResult.InvalidProof, TestName = "{m} (slot at the start)")]
+    [TestCase(null, 0, AddRangeResult.InvalidProof, TestName = "{m} (slot at the limit)")]
+    [TestCase(1, null, AddRangeResult.OK, TestName = "{m} (slot just before the range)")]
+    [TestCase(null, -1, AddRangeResult.OK, TestName = "{m} (slot just after the limit)")]
+    public void AddStorageRange_ProofOfAbsenceOfARootLeaf_HoldsOnlyOutsideTheRange(int? startFromSlot, int? limitFromSlot, AddRangeResult expected)
     {
         (PathWithAccount account, PathWithStorageSlot[] slots, StateTree stateTree) = BuildAccountWithStorage(1);
         ValueHash256 slot = slots[0].Path;
@@ -217,13 +220,21 @@ public partial class SnapProviderTests
 
         using StorageRange request = new()
         {
-            StartingHash = startAfterSlot ? slot.IncrementPath() : ValueKeccak.Zero,
-            LimitHash = limitAtSlot ? slot : ValueKeccak.MaxValue,
+            StartingHash = startFromSlot is { } startOffset ? FromSlot(startOffset) : ValueKeccak.Zero,
+            LimitHash = limitFromSlot is { } limitOffset ? FromSlot(limitOffset) : ValueKeccak.MaxValue,
             Accounts = new ArrayPoolList<PathWithAccount>(1) { account },
         };
 
         Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], new ByteArrayListAdapter(proof.ToPooledList())),
             Is.EqualTo(expected));
+
+        ValueHash256 FromSlot(int offset) => offset switch
+        {
+            -1 => slot.DecrementPath(),
+            0 => slot,
+            1 => slot.IncrementPath(),
+            _ => throw new ArgumentOutOfRangeException(nameof(offset)),
+        };
     }
 
     // The leaf before the range sits under the root's child 0, where a proof of absence once checked it against a
