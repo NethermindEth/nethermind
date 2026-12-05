@@ -49,13 +49,13 @@ internal sealed class RollupXObservationCall(
         Address caller = new(proxy.Output.AsSpan(12));
         ObservationOutcome outcome = claim.Delivery is not null ? ExecuteDelivery(claim, caller, manager, retain, cancellationToken)
             : ExecuteAtTransactionBoundary(caller, claim.Target, claim.Data,
-                claim.Value, claim.Mode, cancellationToken, new RollupXObservationDispatch(code, worldState, manager, claim));
+                claim.Value, claim.Mode, cancellationToken, new ProxyDispatch(code, worldState, manager, new ObservationClaimAnswers(claim)));
         if (outcome.Success != claim.Expected.Success || !outcome.Output.AsSpan().SequenceEqual(claim.Expected.Output))
             throw new EezSettlementException("Observation result differs from its FIFO claim.");
     }
 
     public ObservationOutcome ExecuteAtTransactionBoundary(Address caller, Address target, ReadOnlyMemory<byte> data,
-        in UInt256 value, ObservationMode mode, CancellationToken cancellationToken = default, RollupXObservationDispatch? dispatch = null)
+        in UInt256 value, ObservationMode mode, CancellationToken cancellationToken = default, ProxyDispatch? dispatch = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!value.IsZero && mode != ObservationMode.Lookup)
@@ -92,7 +92,7 @@ internal sealed class RollupXObservationCall(
             cancellationToken.ThrowIfCancellationRequested();
             if (!result.TransactionExecuted)
                 throw new EezSettlementException($"Observation transaction is invalid: {result}");
-            dispatch?.EnsureConsumed();
+            dispatch?.Complete();
             return new ObservationOutcome(output.StatusCode == StatusCode.Success, output.ReturnValue ?? []);
         }
         finally
@@ -137,7 +137,7 @@ internal sealed class RollupXObservationCall(
         { }
     }
 
-    private sealed class ObservationTracer(RollupXObservationDispatch? dispatch) : CallOutputTracer, IInstructionTracingFilter
+    private sealed class ObservationTracer(ProxyDispatch? dispatch) : CallOutputTracer, IInstructionTracingFilter
     {
         public override bool IsTracingActions => true;
         public override bool IsTracingInstructions => dispatch is not null;
@@ -165,7 +165,7 @@ internal sealed class RollupXObservationCall(
 
     }
 
-    private sealed class ObservationMachine(IVirtualMachine inner, bool forceStatic, RollupXObservationDispatch? dispatch) : IVirtualMachine
+    private sealed class ObservationMachine(IVirtualMachine inner, bool forceStatic, ProxyDispatch? dispatch) : IVirtualMachine
     {
         public ref readonly BlockExecutionContext BlockExecutionContext => ref inner.BlockExecutionContext;
         public ref readonly TxExecutionContext TxExecutionContext => ref inner.TxExecutionContext;
