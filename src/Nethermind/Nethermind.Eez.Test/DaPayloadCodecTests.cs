@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Eez.Execution.Settlement;
@@ -14,6 +16,8 @@ namespace Nethermind.Eez.Test;
 public class DaPayloadCodecTests
 {
     private const ulong RollupId = 1;
+    private static readonly string[] OpenDivergences = ["non-empty-initiating-tx-data"];
+    private const string PayloadVectors = UpstreamVectors.Rollup0 + "crates/eez-payload-codec/tests/fixtures";
     private static readonly Address Beneficiary = new("0x1111111111111111111111111111111111111111");
 
     [Test]
@@ -26,6 +30,49 @@ public class DaPayloadCodecTests
         Assert.That(decoded.Span.BlockCount, Is.EqualTo(6), "the recorded batch settles blocks 79 to 84");
         Assert.That(DaPayloadCodec.Encode(decoded.RollupId, Blocks(decoded.Span), decoded.Actions), Is.EqualTo(payload),
             "the codec writes what the composer wrote");
+    }
+
+    [Test]
+    public void DecodeEncode_UpstreamSpanVectors_MatchExpectedBlocksAndBytes()
+    {
+        JsonElement vectors = StatelessFixtures.ReadJson(PayloadVectors, "payload_v0_conformance.json");
+        foreach (JsonElement vector in vectors.GetProperty("valid").EnumerateArray())
+        {
+            string name = vector.GetProperty("name").GetString()!;
+            byte[] container = Container(Bytes.FromHexString(vector.GetProperty("operations").GetString()!));
+            DaSpan span = DaPayloadCodec.Decode(container).Span;
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(span.TransactionCounts, Is.EqualTo(vector.GetProperty("blockTxCounts").EnumerateArray().Select(static c => c.GetInt32())), name);
+            Assert.That(span.Beneficiaries, Is.EqualTo(vector.GetProperty("beneficiaries").EnumerateArray().Select(static b => new Address(b.GetString()!))), name);
+            Assert.That(span.ExtraData.Select(static e => e.ToArray()), Is.EqualTo(HexList(vector.GetProperty("extraData"))), name);
+            Assert.That(span.Transactions.Select(static t => t.ToArray()), Is.EqualTo(HexList(vector.GetProperty("transactions"))), name);
+            Assert.That(DaPayloadCodec.Encode(RollupId, Blocks(span), []), Is.EqualTo(container), name + ": the codec writes the upstream bytes");
+        }
+        AssertRejected(vectors, static operations => Container(operations));
+    }
+
+    [Test]
+    public void DecodeEncode_UpstreamActionManifestVectors_MatchExpectedActionsAndBytes()
+    {
+        JsonElement vectors = StatelessFixtures.ReadJson(PayloadVectors, "action_manifest_v1_conformance.json");
+        foreach (JsonElement vector in vectors.GetProperty("valid").EnumerateArray())
+        {
+            string name = vector.GetProperty("name").GetString()!;
+            byte[] container = Bytes.FromHexString(vector.GetProperty("container").GetString()!);
+            DaPayload decoded = DaPayloadCodec.Decode(container);
+            DaAction[] actions = vector.GetProperty("actions").EnumerateArray().Select(static a => new DaAction(
+                a.GetProperty("sourceRollupId").GetUInt64(), a.GetProperty("targetRollupId").GetUInt64(),
+                new Address(a.GetProperty("sourceAddress").GetString()!), new Address(a.GetProperty("targetAddress").GetString()!),
+                new UInt256(Bytes.FromHexString(a.GetProperty("value").GetString()!), isBigEndian: true), a.GetProperty("gas").GetUInt64(),
+                Bytes.FromHexString(a.GetProperty("data").GetString()!), a.GetProperty("success").GetBoolean(),
+                Bytes.FromHexString(a.GetProperty("returnData").GetString()!))).ToArray();
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(decoded.RollupId, Is.EqualTo(vector.GetProperty("rollupId").GetUInt64()), name);
+            Assert.That(decoded.Span.TransactionCounts, Is.EqualTo(vector.GetProperty("blockTxCounts").EnumerateArray().Select(static c => c.GetInt32())), name);
+            Assert.That(decoded.Actions.Select(Describe), Is.EqualTo(actions.Select(Describe)), name);
+            Assert.That(DaPayloadCodec.Encode(decoded.RollupId, Blocks(decoded.Span), actions), Is.EqualTo(container), name + ": the codec writes the upstream bytes");
+        }
+        AssertRejected(vectors, static container => container, OpenDivergences);
     }
 
     [Test]
@@ -161,6 +208,28 @@ public class DaPayloadCodecTests
 
     private static byte[] Stream(byte[] span, byte[]? tail = null, byte[]? lengthPrefix = null) =>
         [DaPayloadCodec.StreamVersion, 0x02, .. BitConverter.GetBytes(RollupId), .. lengthPrefix ?? [(byte)span.Length], .. span, .. tail ?? []];
+
+    private static void AssertRejected(JsonElement vectors, Func<byte[], byte[]> container, string[]? divergences = null)
+    {
+        JsonElement[] invalid = vectors.GetProperty("invalid").EnumerateArray()
+            .Where(v => divergences?.Contains(v.GetProperty("name").GetString()) != true).ToArray();
+        Assert.That(invalid, Is.Not.Empty, "the upstream file keeps its rejection vectors");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        foreach (JsonElement vector in invalid)
+            Assert.That(() => DaPayloadCodec.Decode(container(Bytes.FromHexString(vector.GetProperty("operations").GetString()!))), Throws.TypeOf<EezSettlementException>(),
+                $"{vector.GetProperty("name").GetString()} is rejected as {vector.GetProperty("error").GetString()}");
+    }
+
+    private static byte[] Container(byte[] span)
+    {
+        List<byte> length = [];
+        uint remaining = (uint)span.Length;
+        for (; remaining >= 0x80; remaining >>= 7) length.Add((byte)(remaining | 0x80));
+        length.Add((byte)remaining);
+        return Stream(span, lengthPrefix: [.. length]);
+    }
+
+    private static byte[][] HexList(JsonElement items) => items.EnumerateArray().Select(static i => Bytes.FromHexString(i.GetString()!)).ToArray();
 
     private static byte[] Set(byte[] bytes, int index, byte value)
     {

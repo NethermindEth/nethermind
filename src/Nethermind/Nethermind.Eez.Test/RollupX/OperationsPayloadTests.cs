@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -33,6 +34,27 @@ public class OperationsPayloadTests
             Assert.That(encoded, Is.EqualTo(expected), "the encoder writes the published bytes");
             Assert.That(decoded.BlockCount, Is.EqualTo(blocks), "the decoder covers every declared block");
             Assert.That(decoded.Runs().Count(), Is.EqualTo(1), "an empty span with one beneficiary is one run, however many blocks");
+        }
+    }
+
+    [Test]
+    public void EncodeDecode_UpstreamEmptyVectors_MatchPublishedBytes()
+    {
+        JsonElement[] vectors = StatelessFixtures.ReadJson(UpstreamVectors.RollupX + "crates/eez-payload-codec/tests/fixtures", "v0-empty-vectors.json")
+            .GetProperty("vectors").EnumerateArray().ToArray();
+        Assert.That(vectors, Is.Not.Empty, "an empty vector file is not conformance evidence");
+        using IDisposable scope = Assert.EnterMultipleScope();
+        foreach (JsonElement vector in vectors)
+        {
+            uint blocks = vector.GetProperty("blocks").GetUInt32();
+            byte[] expected = Bytes.FromHexString(vector.GetProperty("operations").GetString()!);
+            OperationsRun run = new(blocks, new Address(vector.GetProperty("beneficiary").GetString()!),
+                Bytes.FromHexString(vector.GetProperty("extraData").GetString()!), []);
+            OperationsPayload decoded = OperationsPayload.Decode(expected);
+            Assert.That(vector.GetProperty("pureL2Transactions").GetInt32(), Is.Zero, "the empty vectors carry no transactions");
+            Assert.That(expected, Has.Length.EqualTo(vector.GetProperty("encodedBytes").GetInt32()), $"{blocks} blocks: the declared length matches the bytes");
+            Assert.That(OperationsPayload.Encode([run]), Is.EqualTo(expected), $"{blocks} blocks: the encoder writes the published bytes");
+            Assert.That((decoded.BlockCount, decoded.TransactionCount, decoded.Runs().Count()), Is.EqualTo((blocks, 0, 1)), $"{blocks} blocks: the decoder covers every declared block");
         }
     }
 
