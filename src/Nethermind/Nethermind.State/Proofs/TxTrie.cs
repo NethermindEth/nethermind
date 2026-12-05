@@ -52,6 +52,11 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
 
     internal static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, bool canBeParallel);
 
+    public static Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, TxDecoder decoder, bool canBeParallel = true) =>
+        CalculateRoot(transactions, new TransactionEncoder(decoder), canBeParallel);
+
+    private static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, TransactionEncoder encoder, bool canBeParallel);
+
     public static Hash256 CalculateRoot(ReadOnlySpan<byte[]> encodedTransactions)
     {
         foreach (byte[] value in encodedTransactions)
@@ -79,13 +84,13 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
         return trie.RootHash;
     }
 
-    private readonly struct TransactionEncoder : IndexedTrieRoot.IValueEncoder<Transaction>
+    private readonly struct TransactionEncoder(TxDecoder decoder) : IndexedTrieRoot.IValueEncoder<Transaction>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.None;
         public void PreparePositions(ReadOnlySpan<Transaction> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(Transaction item) => item.PreHash.Span;
-        public int GetLength(Transaction item) => _txDecoder.GetLength(item, RlpBehaviors.SkipTypedWrapping);
-        public void Encode(ref RlpWriter writer, Transaction item) => _txDecoder.Encode(ref writer, item, RlpBehaviors.SkipTypedWrapping);
+        public int GetLength(Transaction item) => decoder.GetLength(item, RlpBehaviors.SkipTypedWrapping);
+        public void Encode(ref RlpWriter writer, Transaction item) => decoder.Encode(ref writer, item, RlpBehaviors.SkipTypedWrapping);
     }
 
     private readonly struct EncodedTransactionEncoder : IndexedTrieRoot.IValueEncoder<byte[]>

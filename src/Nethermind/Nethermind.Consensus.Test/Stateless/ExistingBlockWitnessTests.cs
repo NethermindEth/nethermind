@@ -40,6 +40,22 @@ public class ExistingBlockWitnessTests
     private const int SlotsPerContract = 64;
 
     [Test]
+    public void Stateless_environment_replays_valid_blocks()
+    {
+        (Block block, Witness witness, ISpecProvider specProvider) = StatelessInputGeneratorTests.CreateBlock(
+            amsterdam: false, currentChainActivation: true);
+        using (witness)
+        {
+            StatelessBlockProcessingResult result = new StatelessBlockProcessingEnv(witness, specProvider, Always.Valid, LimboLogs.Instance).Process(block);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.IsValid, Is.True, result.Error);
+                Assert.That(result.ProcessedBlock?.Header.StateRoot, Is.EqualTo(block.Header.StateRoot));
+            }
+        }
+    }
+
+    [Test]
     public async Task Witness_of_a_block_touching_many_storage_tries_replays_statelessly()
     {
         Address[] contracts = [.. Enumerable.Range(0, Contracts).Select(static i => new Address(Keccak.Compute($"contract{i}").Bytes[..Address.Size]))];

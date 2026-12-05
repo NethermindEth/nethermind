@@ -9,7 +9,6 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Trie;
 
 namespace Nethermind.State.Proofs;
@@ -28,20 +27,23 @@ public sealed partial class TxTrie
 
         if (RuntimeInformation.IsSingleProcessor || transactions.Length <= MinItemsForParallelRootHash)
         {
-            return new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, default)
+            return new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, new(_txDecoder))
                 .CalculateProof(index, out _, canBeParallel: false);
         }
 
-        _ = CalculateParallel<OnFlag>(transactions, index, out byte[][]? proof);
+        _ = CalculateParallel<OnFlag>(transactions, new(_txDecoder), index, out byte[][]? proof);
         return proof!;
     }
 
     internal static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, bool canBeParallel) =>
-        !canBeParallel || RuntimeInformation.IsSingleProcessor || transactions.Length <= MinItemsForParallelRootHash
-            ? new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, default).Calculate(canBeParallel: false)
-            : CalculateParallel<OffFlag>(transactions, 0, out _);
+        CalculateRoot(transactions, new TransactionEncoder(_txDecoder), canBeParallel);
 
-    private static Hash256 CalculateParallel<TProof>(ReadOnlySpan<Transaction> transactions, int proofIndex, out byte[][]? proof)
+    private static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, TransactionEncoder encoder, bool canBeParallel) =>
+        !canBeParallel || RuntimeInformation.IsSingleProcessor || transactions.Length <= MinItemsForParallelRootHash
+            ? new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, encoder).Calculate(canBeParallel: false)
+            : CalculateParallel<OffFlag>(transactions, encoder, 0, out _);
+
+    private static Hash256 CalculateParallel<TProof>(ReadOnlySpan<Transaction> transactions, TransactionEncoder encoder, int proofIndex, out byte[][]? proof)
         where TProof : struct, IFlag
     {
         using ArrayPoolList<ReadOnlyMemory<byte>> encoded = new(transactions.Length, transactions.Length);
@@ -51,10 +53,10 @@ public sealed partial class TxTrie
         {
             Transaction transaction = transactions[i];
             ReadOnlyMemory<byte> value = transaction.PreHash;
-            int length = value.IsEmpty ? _txDecoder.GetLength(transaction, RlpBehaviors.SkipTypedWrapping) : value.Length;
+            int length = value.IsEmpty ? encoder.GetLength(transaction) : value.Length;
             if (length > Array.MaxLength - totalLength)
             {
-                IndexedTrieRoot.Calculator<Transaction, TransactionEncoder> sequential = new(transactions, default);
+                IndexedTrieRoot.Calculator<Transaction, TransactionEncoder> sequential = new(transactions, encoder);
                 if (typeof(TProof) != typeof(OnFlag))
                 {
                     proof = null;
@@ -80,7 +82,7 @@ public sealed partial class TxTrie
             {
                 RlpWriter writer = RlpWriter.ContentWriter(value.Span);
                 // Registered transaction codecs retain caller-thread encoding; only hashing fans out.
-                _txDecoder.Encode(ref writer, transactions[i], RlpBehaviors.SkipTypedWrapping);
+                encoder.Encode(ref writer, transactions[i]);
                 Debug.Assert(writer.Length == length);
             }
             else

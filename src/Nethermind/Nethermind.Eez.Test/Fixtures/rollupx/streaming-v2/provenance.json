@@ -1,0 +1,195 @@
+{
+  "repository": "eez-association/eez-rollupX",
+  "revision": "4b56b3e9",
+  "source": "local-upstream-checkout",
+  "files": {
+    "baseline-lookup.json": {
+      "length": 1019383,
+      "sha256": "7a7bc21a3c1c7112985511ed74a470a29ee6eeaf21c3bfb888bcbe9a808c063f"
+    },
+    "native-osaka-lookup.genesis.json": {
+      "length": 52030,
+      "sha256": "28f0bad675b5d2aed6e032ca17b6cbee8bdc8722283d043dde43378f45b37c28"
+    },
+    "native-osaka-lookup.l1-genesis.json": {
+      "length": 51666,
+      "sha256": "575c1e48df4cf0715be1874ad677f835193b859a548ee59f5a49a0075ed0d902"
+    },
+    "native-osaka-lookup.identity.json": {
+      "length": 397,
+      "sha256": "0af574f05a95e64720e2d135d064bea33085d77fc6ffbe8776a20ff2fe8f0be6"
+    },
+    "baseline-static.json": {
+      "length": 771204,
+      "sha256": "25c99c6ce89551770c4e2eb2cc372c5d2594b0efc4d9fad1338fd42ce71b3340"
+    },
+    "native-osaka-changing-static.genesis.json": {
+      "length": 52030,
+      "sha256": "594654f804f90ee15f058608330116d0a4c9ec48d62fa2b2ea8167f705d5bf76"
+    },
+    "native-osaka-changing-static.l1-genesis.json": {
+      "length": 51666,
+      "sha256": "939cc3828ff10581f141c9153d4d977d275c2f0ae1f3555e0b4efb090c5c4231"
+    },
+    "native-osaka-changing-static.identity.json": {
+      "length": 397,
+      "sha256": "525505b0c3ad559c5287bd6f734e85d3de24806d09aa0ab6ea0106c52670d2b8"
+    },
+    "begin-boundaries.json": {
+      "length": 7868,
+      "sha256": "6145f0528b18f1f8719470469094623a18273f8e9d7a0ac7f06647055d3c4cb9"
+    },
+    "native-offline-bidirectional.genesis.json": {
+      "length": 52030,
+      "sha256": "6cdcdafa83ab60ad22be2ad4473fe788efb72ba18f91c97bc0c0e8786c51cce2"
+    },
+    "native-offline-bidirectional.l1-genesis.json": {
+      "length": 51666,
+      "sha256": "20985041185c974013aedf9277da89995cc80f37733a22d7fe0271ef0243058a"
+    },
+    "native-offline-bidirectional.identity.json": {
+      "length": 397,
+      "sha256": "78b8ab8f8d31a9764492377b4675bed8c646ac7c350519863aff02e0ef72c715"
+    },
+    "block-boundaries.json": {
+      "length": 296426,
+      "sha256": "80b1630dea577c1ec4cea3ae513f328f5b1da18a38679c9e9f50829da7f15c94"
+    },
+    "block-quota.json": {
+      "length": 107020,
+      "sha256": "03bab9dbeb1e8c0a550f7d7f9a48592b9f39f0e662ea4903ca8f7490f3946906"
+    },
+    "byte-quota.json": {
+      "length": 107019,
+      "sha256": "9cbfa03c8fdab1424c8f00e035b0aa1b616e21c7a78ac40e2e6da8b455376762"
+    },
+    "cancel-session-isolation.json": {
+      "length": 581659,
+      "sha256": "ef03b427ddd7c69b7cc207e5cc10eeaa2b81966cdd9087cae99b317f65871df2"
+    },
+    "competing-branches.json": {
+      "length": 637587,
+      "sha256": "08c951a6b590690fd7b7ddca929f319083fc95c477ee4d22f418974bd8680fd6"
+    },
+    "concurrent-composers.json": {
+      "length": 1114537,
+      "sha256": "6dc962640bacacd70d268d91ac3e12a643413e6106da638e7143c4ce623a154e"
+    },
+    "detached-session-eviction.json": {
+      "length": 206501,
+      "sha256": "905b75a62d5c6e48376157a6632a2d2515969464421c0947f8a227b1d92cb4a4"
+    },
+    "finalize-byte-quota.json": {
+      "length": 823670,
+      "sha256": "426176cc11bf335e5537a4d7af534899def7d415ba8989323da7ef09e47daca1"
+    },
+    "finalize-ranges.json": {
+      "length": 2684880,
+      "sha256": "58664f31fd4a847b9515972c2238820a3e6b951e45375fa453f9fc36ef54443f"
+    },
+    "frame-size-limit.json": {
+      "length": 23479,
+      "sha256": "93a1f6b938796b9c709444082fab02798e8e0cb3e28022350bdba69b35009e3c"
+    },
+    "half-close-drains.json": {
+      "length": 580223,
+      "sha256": "a0f7d703b0346ca57cfa32a0473452d3571107438123eaee34b951a99beede3c"
+    },
+    "invalid-witness-retry.json": {
+      "length": 575102,
+      "sha256": "837e01ac3aba1c43f991c98e7090249363f150cc87af264e8e89d80f51ff9225"
+    },
+    "pipelined-gap-recovery.json": {
+      "length": 569911,
+      "sha256": "808aa9289f7486eeda835c21d8b92969bca33ed8580139b8fee06e83ce7a2093"
+    },
+    "posting-context-boundaries.json": {
+      "length": 3477255,
+      "sha256": "f79f40b2c3560b3ced1ffcb0f37e491476597d01d7dac35554b2717a9964ccf1"
+    },
+    "resume-after-proof.json": {
+      "length": 824342,
+      "sha256": "76d6ce89dacc0bdae2ec6aa1b14636525b37734adccce724b54db939fbe645ab"
+    },
+    "resume-boundaries.json": {
+      "length": 4606,
+      "sha256": "c7ddd56104da907dbc806751315d45970ee23753c1c48108d3e45e168f19db89"
+    },
+    "resume-takeover-fencing.json": {
+      "length": 583086,
+      "sha256": "c4a6ae78660781b7dbbf6d0bf793018c24996342917e3d1f76b5932bb0160a97"
+    },
+    "rewind-boundaries.json": {
+      "length": 900761,
+      "sha256": "06969c8baeac2c20bfc0e8e2ce78a714915c1b0a18a011e9d29ad70c9b8984c0"
+    },
+    "settlement-abi-binding.json": {
+      "length": 3748159,
+      "sha256": "8c3849c37940ddd036651ed69bdf085577da26020b45f6306929c68f7c8077f5"
+    },
+    "settlement-blob-encoding.json": {
+      "length": 2386255,
+      "sha256": "51bf77176b57e32ea1d2934b4863cbe297eec64d201d676393c5701e3fc58347"
+    },
+    "settlement-required-inputs.json": {
+      "length": 1043729,
+      "sha256": "64391dbc7f94ed26b66046a5b85f9ef47aedf1c5b0d368a1a7b93985bd025ef5"
+    },
+    "stream-capacity.json": {
+      "length": 9329,
+      "sha256": "15f3c940bd0dc569360948639f5ab696b39b0d2635dfc39666781c857b5aedf6"
+    },
+    "subrange-promoted-anchor.json": {
+      "length": 1090816,
+      "sha256": "e1a20530b2216a9105e793e749582affe51c43c636e1b40cbbe0365ec3023f18"
+    },
+    "sync-range-proof.json": {
+      "length": 596925,
+      "sha256": "d43ed2c835a178c1057d8d48834372eb620ac61993e442f793efbcd8d11fa194"
+    },
+    "terminal-before-tip.json": {
+      "length": 646717,
+      "sha256": "d829c0f9b68f8850d64586e7d41f912cc98a975917da1f046a66f6e7740bc80f"
+    },
+    "witness-quota.json": {
+      "length": 107021,
+      "sha256": "43c94cef2e6629f9fa2d6f54d9f19aff77b3f2d43393affe3564c50a8901411f"
+    }
+  },
+  "cases": [
+    "baseline-lookup.json",
+    "baseline-static.json",
+    "begin-boundaries.json",
+    "block-boundaries.json",
+    "block-quota.json",
+    "byte-quota.json",
+    "cancel-session-isolation.json",
+    "competing-branches.json",
+    "concurrent-composers.json",
+    "detached-session-eviction.json",
+    "finalize-byte-quota.json",
+    "finalize-ranges.json",
+    "frame-size-limit.json",
+    "half-close-drains.json",
+    "invalid-witness-retry.json",
+    "pipelined-gap-recovery.json",
+    "posting-context-boundaries.json",
+    "resume-after-proof.json",
+    "resume-boundaries.json",
+    "resume-takeover-fencing.json",
+    "rewind-boundaries.json",
+    "settlement-abi-binding.json",
+    "settlement-blob-encoding.json",
+    "settlement-required-inputs.json",
+    "stream-capacity.json",
+    "subrange-promoted-anchor.json",
+    "sync-range-proof.json",
+    "terminal-before-tip.json",
+    "witness-quota.json"
+  ],
+  "execution_baselines": [
+    "baseline-lookup",
+    "baseline-static"
+  ],
+  "streaming_replay": "format2-raw"
+}

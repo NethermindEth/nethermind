@@ -1,0 +1,86 @@
+name: EEZ live L1/L2 integration
+
+on:
+  pull_request:
+    paths:
+      - src/Nethermind/Nethermind.Eez**
+      - scripts/eez/**
+      - .github/workflows/eez-*
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream source to test
+        type: choice
+        options: [pinned, main]
+        default: pinned
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eez-live-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_REF: ${{ github.event_name == 'schedule' && 'main' || inputs.upstream_ref || 'pinned' }}
+
+jobs:
+  conformance:
+    name: Streaming conformance with upstream vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select upstream revisions
+        id: upstream
+        run: |
+          if [[ "$UPSTREAM_REF" == main ]]; then printf 'rollup0=main\nrollupx=main\n'; else cat scripts/eez/devnet/upstream-revisions.txt; fi >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: eez-association/eez-rollup0
+          ref: ${{ steps.upstream.outputs.rollup0 }}
+          path: upstream/rollup0
+          sparse-checkout: crates/eez-control-rpc/conformance
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: eez-association/eez-rollupX
+          ref: ${{ steps.upstream.outputs.rollupx }}
+          path: upstream/rollupx
+          sparse-checkout: crates/eez-proof-signer/tests/fixtures
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dotnet
+      - name: Run conformance tests
+        env:
+          EEZ_REQUIRE_UPSTREAM_VECTORS: 'true'
+          EEZ_CONFORMANCE_VECTOR_DIR: ${{ github.workspace }}/upstream/rollup0/crates/eez-control-rpc/conformance
+          EEZ_ROLLUPX_EXECUTION_VECTOR_DIR: ${{ runner.temp }}/eez-rollupx-vectors
+        run: |
+          python3 scripts/eez/devnet/vectors.py upstream/rollupx/crates/eez-proof-signer/tests/fixtures "$EEZ_ROLLUPX_EXECUTION_VECTOR_DIR"
+          dotnet build src/Nethermind/Nethermind.Eez.Test/Nethermind.Eez.Test.csproj -c Release
+          dotnet src/Nethermind/artifacts/bin/Nethermind.Eez.Test/release/Nethermind.Eez.Test.dll \
+            --filter 'FullyQualifiedName~StreamingConformanceTests' --minimum-expected-tests 1
+
+  profiles:
+    name: ${{ matrix.profile }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: rollup0
+            suites: >-
+              ["wave-mixed", "wave-mixed-pure", "wave-state-chaining", "recovery", "protocol", "ingress", "faults", "contracts", "quorum",
+               "embedded-durability", "embedded-resumption", "embedded-resumption_append", "embedded-contract_post",
+               "embedded-partial_consumption", "embedded-native_system"]
+          - profile: rollupx
+            suites: >-
+              ["wave-mixed", "wave-mixed-pure", "wave-state-chaining", "recovery", "composer", "protocol", "quorum", "embedded-queue_reorg"]
+    uses: ./.github/workflows/eez-devnet-profile.yml
+    with:
+      profile: ${{ matrix.profile }}
+      upstream_ref: ${{ github.event_name == 'schedule' && 'main' || inputs.upstream_ref || 'pinned' }}
+      suites: ${{ matrix.suites }}
