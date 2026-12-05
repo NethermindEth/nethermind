@@ -4,7 +4,6 @@
 using System.Collections.Generic;
 using System.IO;
 using Ethereum.Test.Base;
-using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -72,20 +71,15 @@ internal static class NevmStateTestRunner
             SlotNumber = test.CurrentSlotNumber ?? 0,
         };
 
-        // The node's harness rejects a malformed transaction in block validation, before the processor sees it:
-        // signature and chain id, fee fields, blob fields and the EIP-7825 gas limit cap. The engine runs only the
-        // processor's checks, so the same stateless validation runs here first.
+        // The engine rejects a malformed transaction itself, as the node's harness does in block validation.
         LogEntry[] logs = [];
-        if (new TxValidator(test.ChainId).IsWellFormed(tx, spec, test.CurrentGasLimit))
+        try
         {
-            try
-            {
-                logs = engine.Transact(tx).Logs;
-            }
-            catch (InvalidDataException)
-            {
-                // As in the node's harness: a transaction the processor cannot decode is invalid and leaves the state unchanged.
-            }
+            logs = engine.Transact(tx).Logs;
+        }
+        catch (InvalidDataException)
+        {
+            // As in the node's harness: a transaction the processor cannot decode is invalid and leaves the state unchanged.
         }
 
         List<string> differences = [];

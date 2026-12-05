@@ -37,6 +37,14 @@ public sealed record NevmOptions
     /// <remarks>An address must have its first 16 bytes zero, as every Ethereum precompile does.</remarks>
     public IReadOnlyDictionary<Address, IPrecompile>? ExtraPrecompiles { get; init; }
 
+    /// <summary>Whether <see cref="NevmEngine.Transact"/> rejects a transaction that a node would reject as malformed; defaults to <c>true</c>.</summary>
+    /// <remarks>
+    /// The node's stateless transaction rules run before execution: chain id, signature form, fee fields, blob fields, the
+    /// EIP-7825 gas limit cap, intrinsic gas and the like. An unsigned transaction skips the signature rule, and one
+    /// without a chain id is taken to be for <see cref="ChainId"/>. <see cref="NevmEngine.Call"/> never runs them.
+    /// </remarks>
+    public bool ValidateTransactions { get; init; } = true;
+
     /// <summary>Gets a fork by its name, such as <c>Cancun</c> or <c>Prague</c>.</summary>
     /// <exception cref="NotSupportedException">The name is not a known fork.</exception>
     public static IReleaseSpec GetFork(string name) => SpecNameParser.Parse(name);
