@@ -4,6 +4,9 @@
 using System;
 using System.CommandLine;
 using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Grpc.AspNetCore.Server.Model;
 using Microsoft.AspNetCore.Builder;
@@ -12,12 +15,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nethermind.Core;
-using Nethermind.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Logging;
+using Nethermind.Serialization.Json;
+using Nethermind.Specs.ChainSpecStyle;
 
 namespace Nethermind.Eez.Attester;
 
@@ -109,5 +114,22 @@ public static class Program
             finally { await app.DisposeAsync(); }
         }
         finally { await admission.WaitUntilIdle(); }
+    }
+}
+
+internal static class ChainConfigLoader
+{
+    internal static (ISpecProvider Specs, EezChainRules Rules, NativeGenesisSnapshot? Native) LoadProfile(string path)
+    {
+        JsonNode document = JsonNode.Parse(File.ReadAllText(path)) ?? throw new InvalidDataException($"{path} is empty");
+        if (document["config"]?["rollupX"] is JsonObject rollup &&
+            (rollup.ContainsKey("feeCollector") || rollup.ContainsKey("historyUpdateOffset")))
+        {
+            NativeGenesisSnapshot native = NativeGenesisSnapshot.Load(File.ReadAllBytes(path));
+            return (native.Specs, native.Rules, native);
+        }
+        EezChainRules rules = EezChainRules.FromGenesis(JsonSerializer.SerializeToElement(document));
+        ChainSpec spec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(new MemoryStream(Encoding.UTF8.GetBytes(document.ToJsonString())));
+        return (new EezSpecProvider(new ChainSpecBasedSpecProvider(spec), rules), rules, null);
     }
 }

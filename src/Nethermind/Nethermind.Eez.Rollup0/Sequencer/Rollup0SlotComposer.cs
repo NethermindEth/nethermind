@@ -48,7 +48,6 @@ public readonly record struct SlotPlan(SyncSlotMode Mode, BundleTarget Target, u
 /// <summary>Produces a slot's Sync block and posts the batch that settles it.</summary>
 public interface ISyncSlotComposer
 {
-    /// <returns>The Sync block, committed as the head.</returns>
     Task<BlockHeader> Compose(BlockHeader parent, SlotPlan plan, FollowerHeads heads, CancellationToken token);
 }
 
@@ -78,10 +77,7 @@ public sealed class Rollup0SlotComposer(
     public async Task<BlockHeader> Compose(BlockHeader parent, SlotPlan plan, FollowerHeads heads, CancellationToken token)
     {
         BlockHeader cursor = heads.Safe;
-        if (!settlement.BeginSlot(heads, plan.L1Followed))
-        {
-            return await Sync(parent, heads);
-        }
+        if (!settlement.BeginSlot(heads, plan.L1Followed)) return await Sync(parent, heads);
 
         ulong syncHeight = parent.Number + 1;
         if (syncHeight - cursor.Number > settings.MaxBlocksPerBatch)
@@ -91,15 +87,11 @@ public sealed class Rollup0SlotComposer(
         }
 
         BlockHeader sync = await Sync(parent, heads);
-        if (plan.Mode != SyncSlotMode.Empty)
-        {
-            await Settle(cursor, sync, plan.Target, token);
-        }
+        if (plan.Mode != SyncSlotMode.Empty) await Settle(cursor, sync, plan.Target, token);
 
         return sync;
     }
 
-    /// <summary>The Sync block, with no cross-chain group to carry yet.</summary>
     private Task<BlockHeader> Sync(BlockHeader parent, FollowerHeads heads) => blocks.Sync(parent, new DerivedBlock(settings.Beneficiary, [], []), heads);
 
     /// <summary>Settles the oldest part of a long backlog, up to a past Sync block on the slot grid.</summary>
@@ -160,14 +152,10 @@ public sealed class Rollup0SlotComposer(
         }
         finally
         {
-            foreach (ProvedBlock? block in proved)
-            {
-                block?.Witness.Dispose();
-            }
+            foreach (ProvedBlock? block in proved) block?.Witness.Dispose();
         }
     }
 
-    /// <summary>The block a window after <paramref name="cursor"/> executes on.</summary>
     private Begin Anchor(BlockHeader cursor) => new()
     {
         RollupId = context.RollupId,
@@ -188,15 +176,12 @@ public sealed class Rollup0SlotComposer(
             BlockHeader last = prefix[^1].Header;
             PostBatch batch = AnchorBatch.Build(context.RollupId, cursor.Hash!, last.Hash!, AnchorBatch.Da(prefix), quorum.ProofSystems);
             if (PostBatchGas.Needed(batch, quorum.ProofSystems.Length) <= settings.MaxPostBatchGas)
-            {
                 return (prefix, batch, last);
-            }
         }
 
         return null;
     }
 
-    /// <summary>The blocks after <paramref name="cursor"/> up to <paramref name="last"/>, oldest first, by parent hash.</summary>
     private List<Block> Span(BlockHeader cursor, BlockHeader last)
     {
         List<Block> span = [with((int)(last.Number - cursor.Number))];

@@ -40,10 +40,7 @@ public sealed class Rollup0Sequencer(
 
     public async Task<DateTimeOffset> Advance(FollowerHeads heads, EezL1Block? latestL1, CancellationToken token)
     {
-        if (latestL1 is { } l1 && (_slot is null || l1.Hash != _slot.Anchor.Hash))
-        {
-            Arm(l1);
-        }
+        if (latestL1 is { } l1 && (_slot is null || l1.Hash != _slot.Anchor.Hash)) Arm(l1);
 
         DateTimeOffset now = clock.UtcNowOffset;
         if (_slot is { Composed: false } slot && now >= slot.ComposeAt)
@@ -63,16 +60,11 @@ public sealed class Rollup0Sequencer(
     private void Arm(EezL1Block anchor)
     {
         if (_slot is { Composed: false } superseded && _logger.IsWarn)
-        {
             _logger.Warn($"The slot anchored at L1 block {superseded.Anchor.Number} was not composed before block {anchor.Number} arrived.");
-        }
 
         ulong genesisTimestamp = blockTree.Genesis!.Timestamp;
         ulong syncTimestamp = anchor.Timestamp + timing.L1BlockTimeMs / 1000;
-        if (syncTimestamp <= genesisTimestamp)
-        {
-            return;
-        }
+        if (syncTimestamp <= genesisTimestamp) return;
 
         if ((syncTimestamp - genesisTimestamp) % _l2BlockSeconds != 0)
         {
@@ -87,12 +79,8 @@ public sealed class Rollup0Sequencer(
     /// <summary>One Live block, while the head is below the current slot's Live region.</summary>
     private async Task LiveTick(FollowerHeads heads, CancellationToken token)
     {
-        if (_slot is not { } slot || heads.Head.Number + timing.FutureCount + 1 >= slot.SyncHeight || AtDepthCap(heads))
-        {
-            return;
-        }
-
-        await blocks.Live(heads.Head, heads, token);
+        if (_slot is { } slot && heads.Head.Number + timing.FutureCount + 1 < slot.SyncHeight && !AtDepthCap(heads))
+            await blocks.Live(heads.Head, heads, token);
     }
 
     private async Task Compose(Slot slot, FollowerHeads heads, CancellationToken token)
@@ -105,10 +93,7 @@ public sealed class Rollup0Sequencer(
                 return;
             case SlotCompositionKind.Catchup:
                 ulong terminal = head.Number + composition.Blocks;
-                for (ulong i = 0; i < composition.Live; i++)
-                {
-                    head = await blocks.Live(head, heads, token);
-                }
+                for (ulong i = 0; i < composition.Live; i++) head = await blocks.Live(head, heads, token);
 
                 if (head.Number + 1 != terminal)
                 {
@@ -122,10 +107,7 @@ public sealed class Rollup0Sequencer(
             default:
                 for (ulong i = 0; i < composition.Live + composition.Future; i++)
                 {
-                    if (AtDepthCap(heads))
-                    {
-                        return;
-                    }
+                    if (AtDepthCap(heads)) return;
 
                     head = await blocks.Live(head, heads, token);
                 }
@@ -136,10 +118,7 @@ public sealed class Rollup0Sequencer(
                     return;
                 }
 
-                if (AtDepthCap(heads))
-                {
-                    return;
-                }
+                if (AtDepthCap(heads)) return;
 
                 long lateBy = clock.UtcNowOffset.ToUnixTimeMilliseconds() + timing.ProofTimeMs - ((long)slot.SyncTimestamp * 1000 - timing.SubmissionSlackMs);
                 if (lateBy > 0 && _logger.IsWarn) _logger.Warn($"The slot of Sync block {slot.SyncHeight} is composed {lateBy} ms too late for a proof; it posts nothing.");
@@ -160,22 +139,11 @@ public sealed class Rollup0Sequencer(
         {
             if (_logger.IsError) _logger.Error($"{_offGridSkips} slots in a row were skipped off the grid; the last, for Sync block {slot.SyncHeight}, because {reason}.");
         }
-        else if (_logger.IsWarn)
-        {
-            _logger.Warn($"Skipping the Sync block of slot {slot.SyncHeight}: {reason}.");
-        }
+        else if (_logger.IsWarn) _logger.Warn($"Skipping the Sync block of slot {slot.SyncHeight}: {reason}.");
     }
 
-    private sealed class Slot(EezL1Block anchor, DateTimeOffset composeAt, ulong syncTimestamp, ulong syncHeight)
+    private sealed record Slot(EezL1Block Anchor, DateTimeOffset ComposeAt, ulong SyncTimestamp, ulong SyncHeight)
     {
-        public EezL1Block Anchor { get; } = anchor;
-
-        public DateTimeOffset ComposeAt { get; } = composeAt;
-
-        public ulong SyncTimestamp { get; } = syncTimestamp;
-
-        public ulong SyncHeight { get; } = syncHeight;
-
         public bool Composed { get; set; }
     }
 }

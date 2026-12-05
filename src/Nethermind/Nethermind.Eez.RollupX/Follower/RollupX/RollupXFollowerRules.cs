@@ -33,10 +33,7 @@ internal sealed class RollupXFollowerRules(IEezL1Api l1, IBlockTree blockTree, A
     {
         RollupXAnchorKind kind = schedule.AnchorKind(endpoint.Number, settling.Timestamp)
             ?? throw new EezFollowerException($"L2 block {endpoint.Number} cannot be settled in L1 block {settling.Number}.");
-        if (kind == RollupXAnchorKind.Live)
-        {
-            return settling.ToAnchor().MixHash;
-        }
+        if (kind == RollupXAnchorKind.Live) return settling.ToAnchor().MixHash;
 
         Hash256 seed = endpoint.MixHash ?? throw new EezFollowerException($"L2 block {endpoint.Number} carries no prevRandao.");
         ulong timestamp = schedule.Timestamp(endpoint.Number)!.Value;
@@ -46,14 +43,8 @@ internal sealed class RollupXFollowerRules(IEezL1Api l1, IBlockTree blockTree, A
         {
             ulong middle = from + (to - from) / 2;
             EezL1Block block = await Block(middle, token);
-            if (block.Timestamp < timestamp)
-            {
-                from = middle + 1;
-            }
-            else
-            {
-                to = middle;
-            }
+            if (block.Timestamp < timestamp) from = middle + 1;
+            else to = middle;
         }
 
         EezL1Block liveSlot = await Block(from, token);
@@ -63,26 +54,19 @@ internal sealed class RollupXFollowerRules(IEezL1Api l1, IBlockTree blockTree, A
             foreach (EezL1Log log in logs)
             {
                 if (log.BlockHash != liveSlot.Hash)
-                {
                     throw new L1SourceIncompleteException(from, $"L1 reorganized block {from} during seed recovery.");
-                }
 
                 if (L1BatchScanner.SettledRootOf(log) is not { } root || blockTree.FindHeader(new Hash256(root)) is not { } accepted)
                 {
                     throw new L1SourceIncompleteException(from, $"The local chain does not hold an accepted endpoint from L1 block {from}; its descendant seed cannot be recovered.");
                 }
 
-                if (accepted.Number == endpoint.Number)
-                {
-                    seed = liveSlot.ToAnchor().MixHash;
-                }
+                if (accepted.Number == endpoint.Number) seed = liveSlot.ToAnchor().MixHash;
             }
         }
 
         if ((await Block(from, token)).Hash != liveSlot.Hash || (await Block(settling.Number, token)).Hash != settling.Hash)
-        {
             throw new L1SourceIncompleteException(settling.Number, "L1 reorganized during descendant seed recovery.");
-        }
 
         return seed;
     }

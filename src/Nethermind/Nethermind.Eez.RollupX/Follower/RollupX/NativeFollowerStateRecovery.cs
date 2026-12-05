@@ -28,7 +28,6 @@ internal sealed class NativeFollowerStateRecovery(
     private BlockHeader? _search;
     private BlockHeader? _parent;
 
-    /// <inheritdoc/>
     public async Task Restore(BlockHeader endpoint, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

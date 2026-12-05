@@ -214,7 +214,7 @@ public class RollupXBatchScannerTests
                 roots.Add(new SettledRoot(BlockNumber, BlockHash, index, Quantity(log.GetProperty("logIndex")), root));
         }
         byte[][] slotBlobs = [.. record.GetProperty("slotBlobs").EnumerateArray().Select(static b => RollupXSettlementInputTests.PhysicalBlob(b.GetString()!))];
-        byte[][] carried = BlobSelection.Select(slotBlobs, transaction.BlobVersionedHashes)!;
+        byte[][] carried = BlobSelection.Select(BlobSelection.ByVersionedHash(slotBlobs), transaction.BlobVersionedHashes)!;
         EezL1Log batchLog = new()
         {
             Address = Registry,

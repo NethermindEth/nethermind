@@ -28,7 +28,6 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
 
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXBatchScanner>();
 
-    /// <inheritdoc/>
     /// <remarks>
     /// Every post that lists our rollup in the range is decoded before any block of the range is settled, also in a block
     /// that settled nothing for us, so a post of ours that does not decode stops the follower as it stops the upstream scan.
@@ -41,9 +40,7 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
         foreach (EezL1Log log in await l1.GetAllLogs(registry, L1BatchScanner.BatchPostedTopic, null, fromBlock, toBlock, token))
         {
             if (log.TransactionHash == decodedTransaction || Array.IndexOf(L1BatchScanner.PostedRollupIds(log, validate: false), rollupId) < 0)
-            {
                 continue;
-            }
 
             Decode(await Transaction(log, token), log);
             decodedTransaction = log.TransactionHash;
@@ -55,14 +52,9 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     public async Task<ScannedBatch[]> Scan(L1SettlingBlock block, EezL1Block header, CancellationToken token)
     {
         List<Posted> posted = await Batches(block, await SkippedEntries(block, token), token);
-        List<L1Batch> batches = [with(posted.Count)];
-        foreach (Posted batch in posted)
-        {
-            batches.Add(batch.Batch);
-        }
-
+        L1Batch[] batches = new L1Batch[posted.Count];
         ClaimedChain[] claims = new ClaimedChain[posted.Count];
-        for (int i = 0; i < posted.Count; i++) claims[i] = posted[i].Claim;
+        for (int i = 0; i < posted.Count; i++) (batches[i], claims[i]) = (posted[i].Batch, posted[i].Claim);
         (L1Settlement[] settlements, int[] superseded) = RollupXSettlementAttribution.Attribute(batches, claims, block.Roots);
         if (_logger.IsInfo)
         {
@@ -80,7 +72,6 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
         return result;
     }
 
-    /// <summary>The entry indexes L1 skipped, per transaction index of <paramref name="block"/>.</summary>
     private async Task<Dictionary<ulong, HashSet<ulong>>> SkippedEntries(L1SettlingBlock block, CancellationToken token)
     {
         List<EezL1Log> logs = await l1.GetAllLogs(registry, L2TxSkippedTopic, null, block.Number, block.Number, token);
@@ -88,22 +79,15 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
         foreach (EezL1Log log in logs)
         {
             if (log.BlockHash != block.Hash)
-            {
                 throw new L1SourceIncompleteException(block.Number, $"The logs of L1 block {block.Number} come from two forks of it.");
-            }
 
-            if (log.Topics is not [_, { } index])
-            {
-                continue;
-            }
+            if (log.Topics is not [_, { } index]) continue;
 
             UInt256 entry = new(index.Bytes, isBigEndian: true);
             if (entry <= ulong.MaxValue)
             {
                 if (!skipped.TryGetValue(log.TransactionIndex, out HashSet<ulong>? entries))
-                {
                     skipped[log.TransactionIndex] = entries = [];
-                }
 
                 entries.Add((ulong)entry);
             }
@@ -112,17 +96,12 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
         return skipped;
     }
 
-    /// <summary>The direct <c>postAndVerifyBatch</c> calls of <paramref name="block"/>, in transaction order.</summary>
-    /// <param name="skipped">The entry indexes L1 skipped, per transaction index.</param>
     private async Task<List<Posted>> Batches(L1SettlingBlock block, Dictionary<ulong, HashSet<ulong>> skipped, CancellationToken token)
     {
         List<Posted> batches = [with(block.BatchLogs.Length)];
         foreach (EezL1Log log in block.BatchLogs)
         {
-            if (batches.Count > 0 && batches[^1].Batch.TransactionHash == log.TransactionHash)
-            {
-                continue;
-            }
+            if (batches.Count > 0 && batches[^1].Batch.TransactionHash == log.TransactionHash) continue;
 
             EezL1Transaction transaction = await Transaction(log, token);
             if (Decode(transaction, log) is { } decoded)
@@ -136,7 +115,6 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
         return batches;
     }
 
-    /// <exception cref="L1SourceIncompleteException">L1 reorganized the block or cannot serve the transaction yet.</exception>
     private async Task<EezL1Transaction> Transaction(EezL1Log log, CancellationToken token)
     {
         EezL1Transaction transaction = await l1.GetTransactionByBlockHashAndIndex(log.BlockHash, log.TransactionIndex, token)
@@ -151,10 +129,7 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     private PostBatch? Decode(EezL1Transaction transaction, EezL1Log log)
     {
         ulong[] posted = L1BatchScanner.PostedRollupIds(log, validate: false);
-        if (Array.IndexOf(posted, rollupId) < 0)
-        {
-            return null;
-        }
+        if (Array.IndexOf(posted, rollupId) < 0) return null;
 
         PostBatch decoded;
         try
@@ -208,8 +183,6 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     {
         private IReadOnlyDictionary<Hash256, byte[]>? _byHash;
 
-        /// <returns>The blobs <paramref name="versionedHashes"/> commit to, in their order.</returns>
-        /// <exception cref="L1SourceIncompleteException">The slot does not serve every blob of the transaction.</exception>
         public async Task<byte[][]> Select(Hash256[] versionedHashes, CancellationToken token)
         {
             _byHash ??= await source.GetSlotBlobs(header, token);

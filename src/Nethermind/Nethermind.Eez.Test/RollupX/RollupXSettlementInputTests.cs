@@ -273,7 +273,7 @@ public class RollupXSettlementInputTests
         proof = batch.Proofs.Single();
         expected = [.. transaction.GetProperty("blobVersionedHashes").EnumerateArray().Select(static hash => new Hash256(hash.GetString()!))];
         byte[][] slot = [.. record.GetProperty("slotBlobs").EnumerateArray().Select(static hex => PhysicalBlob(hex.GetString()!))];
-        byte[][]? selected = BlobSelection.Select(slot, expected);
+        byte[][]? selected = BlobSelection.Select(BlobSelection.ByVersionedHash(slot), expected);
         Assert.That(selected, Is.Not.Null, "precondition: public recorded slot bytes match all independent transaction blob hashes");
         SettlementInput input = new()
         {

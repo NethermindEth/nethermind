@@ -44,27 +44,17 @@ internal static class AttesterCommandLine
     public static readonly Option<string?> RegistryAddress = Flag("--registry-address", "EEZ_REGISTRY_ADDRESS", "RollupX: L1 EEZ registry");
     public static readonly Option<string?> ManagerAddress = Flag("--manager-address", "EEZ_ROLLUP_MANAGER_ADDRESS", "RollupX: L1 rollup manager");
 
-    /// <exception cref="FormatException">A setting is missing or invalid.</exception>
     public static AttesterOptions Parse(ParseResult result, EezChainRules? rules = null)
     {
         Address expectedSystemAddress = rules?.SystemAddress ?? EezConstants.SystemAddress;
-        Address systemAddress = result.GetValue(SystemAddress) is { } configured ? new Address(configured) : expectedSystemAddress;
-        if (systemAddress != expectedSystemAddress)
-        {
+        if (result.GetValue(SystemAddress) is { } configured && new Address(configured) != expectedSystemAddress)
             throw new FormatException("native system transactions require the reserved EEZ system address");
-        }
 
         Address proofSystem = new(Required(result, ProofSystem));
-        if (proofSystem == Address.Zero)
-        {
-            throw new FormatException("proof-system address must be non-zero");
-        }
+        if (proofSystem == Address.Zero) throw new FormatException("proof-system address must be non-zero");
 
         ValueHash256 verificationKey = new(Required(result, VerificationKey));
-        if (verificationKey == default)
-        {
-            throw new FormatException("vkey must be non-zero");
-        }
+        if (verificationKey == default) throw new FormatException("vkey must be non-zero");
 
         return new AttesterOptions(
             IPEndPoint.Parse(Required(result, ListenAddress)),

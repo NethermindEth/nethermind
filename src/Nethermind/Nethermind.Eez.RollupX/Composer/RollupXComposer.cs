@@ -58,7 +58,6 @@ internal sealed class RollupXComposer(
     private CancellationTokenSource? _attempt;
     private Hash256? _anchor;
 
-    /// <summary>The batch being settled, completed when there is none.</summary>
     internal Task Settling => _settling;
 
     public Task<DateTimeOffset> Advance(FollowerHeads heads, EezL1Block? latestL1, CancellationToken token)
@@ -203,7 +202,6 @@ internal sealed class RollupXComposer(
         }
     }
 
-    /// <summary>Waits for the batch being settled to stop, which cancelling the driver ends.</summary>
     public async ValueTask DisposeAsync()
     {
         await _settling;

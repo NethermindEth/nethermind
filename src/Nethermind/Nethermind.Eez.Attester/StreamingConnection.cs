@@ -31,16 +31,11 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
             try
             {
                 if (_session is null) return Bind(frame);
-                StreamingDispatch? rejection = AuthorizeBound(frame);
-                if (rejection is not null) return rejection;
-                return DispatchBound(frame);
+                return AuthorizeBound(frame) ?? DispatchBound(frame);
             }
             catch (RpcException exception)
             {
-                if (_session is null) return StreamingDispatch.Reply(RejectUnbound(frame.RequestId, exception.Status));
-                if (_attachmentRevoked.IsCompleted) return Retire(frame);
-                try { return StreamingDispatch.Reply(Reject(frame.RequestId, exception.Status)); }
-                catch (RpcException) when (_attachmentRevoked.IsCompleted) { return Retire(frame); }
+                return _session is null ? StreamingDispatch.Reply(RejectUnbound(frame.RequestId, exception.Status)) : RejectBound(frame, exception.Status);
             }
         }
     }
@@ -80,9 +75,7 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
             }
             catch (RpcException exception)
             {
-                if (_attachmentRevoked.IsCompleted) return Retire(frame);
-                try { return StreamingDispatch.Reply(Reject(frame.RequestId, exception.Status)); }
-                catch (RpcException) when (_attachmentRevoked.IsCompleted) { return Retire(frame); }
+                return RejectBound(frame, exception.Status);
             }
         }
     }
@@ -91,11 +84,15 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
     {
         lock (_lock)
         {
-            StreamingDispatch? rejection = CheckDataFrame(frame);
-            if (rejection is not null) return rejection;
-            try { return StreamingDispatch.Reply(Reject(frame.RequestId, status)); }
-            catch (RpcException) when (_attachmentRevoked.IsCompleted) { return Retire(frame); }
+            return CheckDataFrame(frame) ?? RejectBound(frame, status);
         }
+    }
+
+    private StreamingDispatch RejectBound(ClientFrame frame, Status status)
+    {
+        if (_attachmentRevoked.IsCompleted) return Retire(frame);
+        try { return StreamingDispatch.Reply(Reject(frame.RequestId, status)); }
+        catch (RpcException) when (_attachmentRevoked.IsCompleted) { return Retire(frame); }
     }
 
     private StreamingDispatch Bind(ClientFrame frame)
@@ -115,12 +112,11 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
                 if (frame.SessionId.Length != 32) throw Error(StatusCode.InvalidArgument, "Resume requires a session id");
                 (_session, _binding, _attachmentRevoked) = registry.ResumeAttachment(_owner, frame.SessionId, _rollupId);
                 return StreamingDispatch.Reply(_session.Ready(_binding, frame.RequestId));
-            case ClientFrame.KindOneofCase.None:
-                if (!frame.SessionId.IsEmpty) throw Error(frame.SessionId.Length == 32 ? StatusCode.PermissionDenied : StatusCode.InvalidArgument, "unbound session id");
-                throw Error(StatusCode.Unimplemented, "unsupported operation");
             default:
                 if (!frame.SessionId.IsEmpty) throw Error(frame.SessionId.Length == 32 ? StatusCode.PermissionDenied : StatusCode.InvalidArgument, "unbound session id");
-                throw Error(registry.Rules.UnboundControl, "Begin or Resume must be first");
+                throw frame.KindCase == ClientFrame.KindOneofCase.None
+                    ? Error(StatusCode.Unimplemented, "unsupported operation")
+                    : Error(registry.Rules.UnboundControl, "Begin or Resume must be first");
         }
     }
 

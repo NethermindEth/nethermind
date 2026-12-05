@@ -16,7 +16,6 @@ namespace Nethermind.Eez.Sequencer;
 /// <summary>The check a batch passes before any attester is asked to sign it.</summary>
 public interface IBatchCheck
 {
-    /// <param name="blocks">The blocks of <paramref name="request"/> with the witnesses its evidence carries.</param>
     /// <param name="attesters">The configured attesters, in the order <paramref name="registration"/> keys them.</param>
     /// <exception cref="EezSettlementException">The batch claims something the span does not show.</exception>
     /// <exception cref="EezStatelessException">The span does not re-execute from its witnesses.</exception>
@@ -34,9 +33,7 @@ public sealed class LocalSettlementCheck(ISpecProvider specProvider, EezSettleme
     {
         int first = Array.FindIndex(registration.VerificationKeys, static k => k != default);
         if (first < 0)
-        {
             throw new ProveException(ProveFailureKind.Backend, "No configured attester is registered on the rollup manager.");
-        }
 
         IAttester attester = attesters[first];
         ProveRequest own = request.For(attester.ProofSystem);

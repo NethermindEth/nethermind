@@ -18,15 +18,9 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 
 namespace Nethermind.Eez.Follower.RollupX;
 
-/// <summary>Reads the blobs L1 transactions carried.</summary>
 public interface IL1BlobSource
 {
-    /// <returns>
-    /// Every blob of the slot of <paramref name="block"/>, by the versioned hash of the commitment recomputed from its bytes.
-    /// <see cref="BlobSelection.Select(IReadOnlyDictionary{Hash256, byte[]}, IReadOnlyList{Hash256})"/> selects the blobs of
-    /// each transaction of the block from them.
-    /// </returns>
-    /// <exception cref="L1SourceIncompleteException">The blobs cannot be served yet, or are no longer served.</exception>
+    /// <returns>Every blob of the slot of <paramref name="block"/>, by the versioned hash of the commitment recomputed from its bytes.</returns>
     Task<IReadOnlyDictionary<Hash256, byte[]>> GetSlotBlobs(EezL1Block block, CancellationToken token);
 }
 
@@ -35,7 +29,6 @@ public interface IL1BlobSource
 /// <c>blob_sidecars</c>. Nothing the node says about a blob is trusted: each is matched to a transaction's versioned
 /// hash by recomputing its commitment, which binds the exact bytes.
 /// </summary>
-/// <remarks>Does not own <paramref name="http"/>; the plugin manages its lifetime.</remarks>
 public sealed class BeaconBlobSource(HttpClient http) : IL1BlobSource
 {
     private const int MaxSlotBlobs = 128;
@@ -89,10 +82,7 @@ public sealed class BeaconBlobSource(HttpClient http) : IL1BlobSource
         {
             if (fulu is not null)
             {
-                foreach (JsonElement blob in Data(fulu))
-                {
-                    blobs.Add(Blob(blob));
-                }
+                foreach (JsonElement blob in Data(fulu)) blobs.Add(Blob(blob));
 
                 return blobs;
             }
@@ -100,31 +90,22 @@ public sealed class BeaconBlobSource(HttpClient http) : IL1BlobSource
 
         using JsonDocument sidecars = await Get($"eth/v1/beacon/blob_sidecars/{slot}", MaxBlobResponseBytes, token)
             ?? throw new L1SourceIncompleteException(0, $"The beacon node serves no blobs for slot {slot}.");
-        foreach (JsonElement sidecar in Data(sidecars))
-        {
-            blobs.Add(Blob(Property(sidecar, "blob")));
-        }
+        foreach (JsonElement sidecar in Data(sidecars)) blobs.Add(Blob(Property(sidecar, "blob")));
 
         return blobs;
     }
 
-    /// <returns>The response, or <see langword="null"/> when the node does not have the endpoint.</returns>
     private async Task<JsonDocument?> Get(string path, int limit, CancellationToken token)
     {
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(http.Timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromSeconds(100) : http.Timeout);
         token = deadline.Token;
         using HttpResponseMessage response = await http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, token);
-        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
-        {
-            return null;
-        }
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed) return null;
 
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is { } length && length > limit)
-        {
             throw Incomplete($"response for {path} exceeds {limit} bytes");
-        }
 
         await using Stream body = await response.Content.ReadAsStreamAsync(token);
         using MemoryStream buffered = new();
@@ -134,10 +115,7 @@ public sealed class BeaconBlobSource(HttpClient http) : IL1BlobSource
             int count;
             while ((count = await body.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, limit - (int)buffered.Length + 1)), token)) != 0)
             {
-                if (buffered.Length + count > limit)
-                {
-                    throw Incomplete($"response for {path} exceeds {limit} bytes");
-                }
+                if (buffered.Length + count > limit) throw Incomplete($"response for {path} exceeds {limit} bytes");
 
                 buffered.Write(buffer, 0, count);
             }
@@ -170,9 +148,7 @@ public sealed class BeaconBlobSource(HttpClient http) : IL1BlobSource
     {
         string? hex = element.ValueKind == JsonValueKind.String ? element.GetString() : null;
         if (hex is null || hex.Length != 2 + BlobStream.BytesPerBlob * 2 || !hex.StartsWith("0x", StringComparison.Ordinal))
-        {
             throw Incomplete($"a blob must contain {BlobStream.BytesPerBlob} bytes");
-        }
 
         try
         {
@@ -192,26 +168,17 @@ public sealed class BeaconBlobSource(HttpClient http) : IL1BlobSource
 
 }
 
-/// <summary>Matches blobs to the versioned hashes a transaction carries.</summary>
 public static class BlobSelection
 {
     private const int CommitmentSize = 48;
 
-    /// <returns>The blob of each versioned hash, in order, or <see langword="null"/> when one is missing.</returns>
-    public static byte[][]? Select(IReadOnlyList<byte[]> blobs, IReadOnlyList<Hash256> versionedHashes) =>
-        Select(ByVersionedHash(blobs), versionedHashes);
-
-    /// <param name="byHash">Blobs by the versioned hash of their recomputed commitment, as <see cref="ByVersionedHash"/> gives them.</param>
     /// <returns>The blob of each versioned hash, in order, or <see langword="null"/> when one is missing.</returns>
     public static byte[][]? Select(IReadOnlyDictionary<Hash256, byte[]> byHash, IReadOnlyList<Hash256> versionedHashes)
     {
         byte[][] selected = new byte[versionedHashes.Count][];
         for (int i = 0; i < selected.Length; i++)
         {
-            if (!byHash.TryGetValue(versionedHashes[i], out byte[]? blob))
-            {
-                return null;
-            }
+            if (!byHash.TryGetValue(versionedHashes[i], out byte[]? blob)) return null;
 
             selected[i] = blob;
         }
@@ -225,12 +192,7 @@ public static class BlobSelection
     {
         Dictionary<Hash256, byte[]> byHash = [with(blobs.Count)];
         foreach (byte[] blob in blobs)
-        {
-            if (blob.Length == BlobStream.BytesPerBlob)
-            {
-                byHash.TryAdd(VersionedHash(blob), blob);
-            }
-        }
+            if (blob.Length == BlobStream.BytesPerBlob) byHash.TryAdd(VersionedHash(blob), blob);
 
         return byHash;
     }

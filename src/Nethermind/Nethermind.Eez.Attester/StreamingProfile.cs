@@ -4,6 +4,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Grpc.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -35,3 +36,16 @@ internal abstract class StreamingProfile
     internal readonly record struct Binding(StreamingBlockExecutor Executor, Func<SessionOperation, CancellationToken, Task<Proof>> Finalize,
         StreamingCapabilities Capabilities, NativeStreamingProfile? Native = null);
 }
+
+internal sealed record StreamingProtocolRules(
+    bool HasNativeHistory,
+    bool RetainsProvedWindow,
+    bool ChargesWireFrames,
+    bool ReturnsBoundControlErrors,
+    StatusCode ZeroRollup,
+    StatusCode UnboundControl,
+    StatusCode InvalidRange,
+    StatusCode InvalidAncestor,
+    StatusCode RetiredAttachment,
+    StatusCode MessageSize,
+    Action<SettlementInput?> ValidateSettlement);

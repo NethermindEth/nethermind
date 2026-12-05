@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading;
 using Google.Protobuf;
 using Grpc.Core;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
-using Nethermind.Eez.Prove;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Stateless;
+using Nethermind.Eez.Prove;
 using Nethermind.Logging;
 using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 
@@ -116,11 +117,20 @@ internal sealed class AttestationPipeline(ISpecProvider specProvider, EezSettlem
     public static RpcException Failure(StatusCode code, string message, ProveFailure? details = null)
     {
         Metadata trailers = [];
-        if (details is not null)
-        {
-            trailers.Add("grpc-status-details-bin", details.ToByteArray());
-        }
+        if (details is not null) trailers.Add("grpc-status-details-bin", details.ToByteArray());
 
         return new RpcException(new Status(code, message), trailers);
+    }
+}
+
+internal sealed record AdmittedWindow(ulong FromBlock, ulong ToBlock, byte[] PostBatchCalldata, EezStatelessBlock[] Blocks, (Hash256 Hash, Hash256 ParentHash)[] Claims)
+    : IDisposable
+{
+    internal Hash256? L1ParentHash { get; init; }
+    internal ulong? L1TargetTimestamp { get; init; }
+
+    public void Dispose()
+    {
+        foreach (EezStatelessBlock block in Blocks) block.Witness.Dispose();
     }
 }
