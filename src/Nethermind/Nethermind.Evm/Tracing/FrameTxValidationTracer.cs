@@ -135,16 +135,31 @@ public sealed class FrameTxValidationTracer(
         _inExpiryFrame = _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
         _inPaymasterFrame = frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0 && target != sender;
 
-        // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
-        // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
-        // authority, which is the dependency that rule exists to close.
-        if (isDeployFrame && IsForbiddenCallTarget(target))
+        // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below.
+        // A deploy frame requires an undelegated existing contract; any other prefix frame targeting a non-sender
+        // (e.g. a paymaster) may be a codeless EOA running default verify code, but must not be a delegated EOA
+        // and must satisfy the EIP-8298 code-mutability rule.
+        if (isDeployFrame)
         {
-            Violate($"deploy frame target {target} is not an undelegated contract");
+            if (IsForbiddenCallTarget(target))
+            {
+                Violate($"deploy frame target {target} is not an undelegated contract");
+            }
+            else if (HasMutableCode(target))
+            {
+                Violate($"deploy frame target {target} has mutable code");
+            }
         }
-        else if (isDeployFrame && HasMutableCode(target))
+        else if (target != sender)
         {
-            Violate($"deploy frame target {target} has mutable code");
+            if (state.IsDelegatedCode(target))
+            {
+                Violate($"prefix frame target {target} is a delegated account");
+            }
+            else if (HasMutableCode(target))
+            {
+                Violate($"prefix frame target {target} has mutable code");
+            }
         }
     }
 
