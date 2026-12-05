@@ -7,6 +7,7 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -150,26 +151,33 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Opcode_refresh_recaptures_frame_handlers()
+    public unsafe void Untraced_opcode_table_dispatches_straight_to_compiled_handlers()
     {
+        if (!RuntimeFeature.IsDynamicCodeCompiled || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            Assert.Ignore("Only x64 JIT function pointers are resolved past their stubs.");
+
+        IReleaseSpec spec = SpecProvider.GenesisSpec;
         Type tableType = (typeof(VirtualMachine<>).GetNestedType("OpcodeTable", BindingFlags.NonPublic)
             ?? throw new AssertionException("OpcodeTable was renamed or removed."))
             .MakeGenericType(typeof(EthereumGasPolicy));
         object table = Activator.CreateInstance(tableType, nonPublic: true)!;
-        MethodInfo getHandlers = tableType.GetMethod("GetExecutionHandlers")
-            ?? throw new AssertionException("GetExecutionHandlers was renamed or removed.");
-        MethodInfo refresh = tableType.GetMethod("RefreshNonTraced")
-            ?? throw new AssertionException("RefreshNonTraced was renamed or removed.");
-        object[] arguments = [SpecProvider.GenesisSpec];
-        object before = getHandlers.Invoke(table, arguments)!;
+        MethodInfo getHandlers = (tableType.GetMethod("GetHandlers")
+            ?? throw new AssertionException("GetHandlers was renamed or removed.")).MakeGenericMethod(typeof(OffFlag), typeof(OffFlag));
+        MethodInfo resolve = tableType.GetMethod("ResolveNonTraced")
+            ?? throw new AssertionException("ResolveNonTraced was renamed or removed.");
+        nint stub = (nint)VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec)[(int)Instruction.ADD];
 
-        refresh.Invoke(table, arguments);
-        object after = getHandlers.Invoke(table, arguments)!;
+        // PUSH1 1, PUSH1 2, ADD, POP, STOP: runs, and so compiles, the untraced ADD handler.
+        TestAllTracerWithOutput receipt = ExecuteUntraced(100_000UL, [0x60, 0x01, 0x60, 0x02, 0x01, 0x50, 0x00]);
+        object handlers = getHandlers.Invoke(table, [spec])!;
+        resolve.Invoke(table, null);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(after, Is.Not.SameAs(before), "refresh must recapture the frame function pointers");
-            Assert.That(getHandlers.Invoke(table, arguments), Is.SameAs(after), "subsequent transactions reuse the refreshed handlers");
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(Unsafe.As<nint[]>(handlers)[(int)Instruction.ADD], Is.Not.EqualTo(stub),
+                "a compiled handler's entry must be its code, not the stub that jumps to it");
+            Assert.That(getHandlers.Invoke(table, [spec]), Is.SameAs(handlers), "resolution updates the published table in place");
         }
     }
 
