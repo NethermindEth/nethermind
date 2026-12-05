@@ -121,8 +121,15 @@ public sealed class DiscoveryPersistenceManager(
                 List<NetworkNode> nodes = [];
                 foreach (Node node in _kademlia.IterateNodes())
                 {
-                    long reputation = _nodeStatsManager.GetNewPersistedReputation(node);
-                    nodes.Add(CreatePersistedNode(node, reputation));
+                    try
+                    {
+                        long reputation = _nodeStatsManager.GetNewPersistedReputation(node);
+                        nodes.Add(CreatePersistedNode(node, reputation));
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Error($"Skipping persistence of discovery node {node:hide} after a row failure. {ex:hide}");
+                    }
                 }
 
                 _discoveryStorage.StartBatch();
@@ -157,6 +164,11 @@ public sealed class DiscoveryPersistenceManager(
     /// first choice is the seated endpoint; a record without a matching first choice, or without a usable
     /// discovery endpoint at all, falls back to the enode form. Only the listener's family support matters here,
     /// so resolving the local IP from the same listener state at commit time is congruent with the restore.
+    /// Selection runs through the shared endpoint routine without decompressing the identity key: every
+    /// production writer of node state validates the key before storing, so an invalid key is unreachable and
+    /// previously threw out of the whole commit batch; such a row is now skipped by the downstream gate instead.
+    /// A record with a usable endpoint but no identity key — equally unreachable, every writer stores signed
+    /// records — is skipped the same way where it previously fell back to the enode form.
     /// </remarks>
     private bool AdvertisesAdmittedEndpoint(Node node, NodeRecord enr)
     {
@@ -168,12 +180,9 @@ public sealed class DiscoveryPersistenceManager(
         IPAddress localIp = _listenerState.DiscoveryAddress ?? _listenerState.PreferredAddress;
         Span<AddressFamily> addressFamilies = stackalloc AddressFamily[2];
         int count = DiscoveryAddressSupport.GetSupportedFamilies(localIp, preferredEndpoint: null, addressFamilies);
-        for (int i = 0; i < count; i++)
+        if (Node.TrySelectDiscoveryEndpoint(enr, addressFamilies[..count], out IPEndPoint? advertised))
         {
-            if (Node.TryFromDiscoveryEnr(enr, addressFamilies[i], out Node? advertised))
-            {
-                return advertised.DiscoveryAddress.Equals(node.DiscoveryAddress);
-            }
+            return advertised.Equals(node.DiscoveryAddress);
         }
 
         return false;

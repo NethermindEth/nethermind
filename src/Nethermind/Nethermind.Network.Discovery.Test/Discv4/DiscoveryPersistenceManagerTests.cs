@@ -5,12 +5,16 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Logging;
 using Nethermind.Kademlia;
 using Nethermind.Network.Discovery.Discv4.Kademlia;
@@ -407,26 +411,75 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             AssertPersistedEnodeForm(persistedNodes[0], "192.168.1.1", 30303, 30303);
         }
 
-        private static void AssertPersistedEnodeForm(NetworkNode persistedNode, string host, int port, int discoveryPort)
+        private static void AssertPersistedEnodeForm(PublicKey expectedId, NetworkNode persistedNode, string host, int port, int discoveryPort)
         {
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(persistedNode.IsEnr, Is.False);
-                Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                Assert.That(persistedNode.NodeId, Is.EqualTo(expectedId));
                 Assert.That(persistedNode.Host, Is.EqualTo(host));
                 Assert.That(persistedNode.Port, Is.EqualTo(port));
                 Assert.That(persistedNode.DiscoveryPort, Is.EqualTo(discoveryPort));
             }
         }
 
-        private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken, IPAddress? localIp = null)
+        private static void AssertPersistedEnodeForm(NetworkNode persistedNode, string host, int port, int discoveryPort) =>
+            AssertPersistedEnodeForm(TestItem.PublicKeyA, persistedNode, host, port, discoveryPort);
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Contain_CorruptRecord_Without_Aborting_Batch(
+            CancellationToken cancellationToken)
+        {
+            // Every production writer of node.Enr validates the identity key before storing, so a non-curve
+            // secp256k1 entry is unreachable in production. The endpoint-only guard matches the endpoint without
+            // decompressing the key, but NetworkNode construction still decompress-gates it, so the corrupt row
+            // is skipped with a log while per-node containment lets the batch commit the healthy row instead of
+            // aborting the whole tick.
+            Node corruptNode = new(TestItem.PrivateKeyA.PublicKey, "192.168.1.1", 30303, 30304);
+            NodeRecord corruptRecord = BuildCorruptKeyRecord();
+            corruptNode.SetVerifiedEnr(corruptRecord);
+            Node healthyNode = new(TestItem.PublicKeyB, "192.168.1.2", 30303);
+
+            NetworkNode[] persistedNodes = await RunPersistenceCommit(
+                [corruptNode, healthyNode], cancellationToken);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNodes, Has.Length.EqualTo(1));
+                AssertPersistedEnodeForm(TestItem.PublicKeyB, persistedNodes[0], "192.168.1.2", 30303, 30303);
+            }
+
+            // Key validation stays in the Node-building path used by the restore, and the string round-trip
+            // gates before that: the signature binds the replaced key, so re-parsing rejects the record.
+            Assert.Throws<CryptographicException>(
+                () => Node.TryFromDiscoveryEnr(corruptRecord, AddressFamily.InterNetwork, out _));
+            Assert.Throws<RlpReaderException>(() => _ = new NetworkNode(corruptRecord.ToString()));
+        }
+
+        private static NodeRecord BuildCorruptKeyRecord()
+        {
+            byte[] garbageKey = new byte[CompressedPublicKey.LengthInBytes];
+            garbageKey[0] = 0x05;
+            garbageKey[32] = 0xff;
+            NodeRecord record = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("192.168.1.1"), udpPort: 30304);
+            record.SetEntry(new SecP256k1Entry(new CompressedPublicKey(garbageKey)));
+            new NodeRecordSigner(new EthereumEcdsa(0), TestItem.PrivateKeyA).Sign(record);
+            return record;
+        }
+
+        private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken, IPAddress? localIp = null) =>
+            await RunPersistenceCommit([node], cancellationToken, localIp);
+
+        private async Task<NetworkNode[]> RunPersistenceCommit(Node[] nodes, CancellationToken cancellationToken, IPAddress? localIp = null)
         {
             TaskCompletionSource commitSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
             INetworkStorage storage = new SignallingNetworkStorage(_networkStorage, commitSource);
             using CancellationTokenSource cts = new();
             DiscoveryPersistenceManager persistenceManager = CreateManager(storage, localIp);
 
-            _kademlia.IterateNodes().Returns([node]);
+            _kademlia.IterateNodes().Returns(nodes);
 
             Task persistenceTask = persistenceManager.RunDiscoveryPersistenceCommit(cts.Token);
             await commitSource.Task.WaitAsync(cancellationToken);
