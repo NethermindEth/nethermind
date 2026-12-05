@@ -225,7 +225,8 @@ public partial class SnapProviderTests
             Accounts = new ArrayPoolList<PathWithAccount>(1) { account },
         };
 
-        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], new ByteArrayListAdapter(proof.ToPooledList())),
+        using ByteArrayListAdapter proofs = new(proof.ToPooledList());
+        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], proofs),
             Is.EqualTo(expected));
 
         ValueHash256 FromSlot(int offset) => offset switch
@@ -260,7 +261,8 @@ public partial class SnapProviderTests
             Accounts = new ArrayPoolList<PathWithAccount>(1) { account },
         };
 
-        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], new ByteArrayListAdapter(ProveStorage(stateTree, account.Path, start, limit).ToPooledList())),
+        using ByteArrayListAdapter proofs = new(ProveStorage(stateTree, account.Path, start, limit).ToPooledList());
+        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], proofs),
             Is.EqualTo(AddRangeResult.OK));
     }
 
