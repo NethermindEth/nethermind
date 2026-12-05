@@ -158,9 +158,9 @@ internal static class PrimeFieldInverse
     }
 
     /// <summary>The transition matrix of 62 divsteps, scaled by 2^62.</summary>
-    private readonly record struct Transition(long U, long V, long Q, long R);
+    internal readonly record struct Transition(long U, long V, long Q, long R);
 
-    private sealed class Prime
+    internal sealed class Prime
     {
         public readonly byte[] Modulus;
         public readonly byte[] Exponent;
@@ -228,7 +228,7 @@ internal static class PrimeFieldInverse
         /// <summary>Runs 62 divsteps on the low bits of f and g, skipping runs of zero bits of g at once.</summary>
         /// <remarks>Only the low bits of f and g matter, so the wrapping 64-bit arithmetic is exact where it is used.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int DivSteps(int eta, long f, long g, out Transition t)
+        internal static int DivSteps(int eta, long f, long g, out Transition t)
         {
             long u = 1, v = 0, q = 0, r = 1;
             int i = LimbBits;
