@@ -6,10 +6,11 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 
-namespace Nethermind.Evm;
+namespace Nethermind.Facade;
 
 /// <summary>Reads and writes a <see cref="BlockOverride"/>.</summary>
 /// <remarks>
