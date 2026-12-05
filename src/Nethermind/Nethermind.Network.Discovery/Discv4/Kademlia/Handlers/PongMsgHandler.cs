@@ -13,11 +13,17 @@ public sealed class PongMsgHandler(PingMsg ping) : ITaskCompleter<PongMsg>
     public TaskCompletionSource<DiscoveryResponse<PongMsg>> TaskCompletionSource { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public bool Handle(DiscoveryMsg msg) =>
+        Matches(msg)
+        && TaskCompletionSource.TrySetResult(DiscoveryResponse<PongMsg>.From((PongMsg)msg));
+
+    /// <summary>Checks whether a message is the awaited pong without completing the pending bond.</summary>
+    /// <param name="msg">The incoming message to check.</param>
+    /// <returns>Whether the message echoes this ping from the pinged endpoint.</returns>
+    public bool Matches(DiscoveryMsg msg) =>
         !TaskCompletionSource.Task.IsCompleted
         && msg is PongMsg pong
         && ping.Mdc is { } expected
         && pong.PingMdc == expected
         && ping.FarAddress is { } pinged
-        && pinged.Equals(pong.FarAddress)
-        && TaskCompletionSource.TrySetResult(DiscoveryResponse<PongMsg>.From(pong));
+        && pinged.Equals(pong.FarAddress);
 }

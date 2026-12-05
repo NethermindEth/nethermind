@@ -312,6 +312,76 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             await AssertNoPeerCandidate(token);
         }
 
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Ping_consumes_current_pong_verdict_not_stale_session_verdict(CancellationToken token)
+        {
+            // A previous bond left an admission verdict on the session while the current pong is rejected.
+            // The gate must consume the current pong's verdict, never the stale one.
+            NodeSession staleSession = _adapter.GetSession(_receiver);
+            staleSession.SetBondVerdict(BucketAddResult.Added);
+            // A live inbound-ping bond lets the refresh skip its own re-bond, so the gate is reached
+            // while the current pong's verdict is still parked.
+            staleSession.OnPingReceived(_receiver.DiscoveryAddress);
+
+            TaskCompletionSource trackerEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseTracker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int trackerCalls = 0;
+            _nodeHealthTracker.OnIncomingMessageFrom(Arg.Any<Node>()).Returns(callInfo =>
+            {
+                if (Interlocked.Increment(ref trackerCalls) == 1)
+                {
+                    trackerEntered.TrySetResult();
+                    releaseTracker.Task.Wait(token);
+                }
+
+                return BucketAddResult.Rejected;
+            });
+            // Mirror ConfigureRemoteEnrRefresh, but deliver the pong concurrently: SendMsg completes
+            // without awaiting receipt, so the woken bonder can reach the gate while the verdict is parked.
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<PingMsg>()))
+                .Do(callInfo =>
+                {
+                    PingMsg sent = (PingMsg)callInfo[0]!;
+                    byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
+                    PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
+                    PongMsg pong = new(
+                        msg.FarPublicKey!,
+                        _timestamper.UnixTime.SecondsLong + 1,
+                        sent.Mdc!.Value,
+                        2UL);
+                    pong.FarAddress = sent.FarAddress;
+                    Task.Run(() => _adapter.OnIncomingMsg(pong));
+                });
+
+            NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                IPAddress.Parse("192.168.1.2"),
+                tcpPort: 30304,
+                udpPort: 30303,
+                enrSequence: 2);
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<EnrRequestMsg>()))
+                .Do(callInfo =>
+                {
+                    EnrRequestMsg sent = (EnrRequestMsg)callInfo[0]!;
+                    ValueHash256 requestHash = TestItem.KeccakA.ValueHash256;
+                    sent.Hash = requestHash;
+                    EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(_receiver.Address, remoteRecord, new Hash256(requestHash)));
+                    Task.Run(() => _adapter.OnIncomingMsg(response));
+                });
+
+            Task<bool> ping = _adapter.Ping(_receiver, token);
+            await trackerEntered.Task.WaitAsync(token);
+            // A waiter woken before the verdict store reaches the gate on the stale Added verdict here.
+            await Task.Delay(TimeSpan.FromMilliseconds(500), token);
+            releaseTracker.TrySetResult();
+
+            Assert.That(await ping, Is.True);
+            await AssertNoPeerCandidate(token);
+        }
+
         [TearDown]
         public async Task TearDown() => await _adapter.DisposeAsync();
 

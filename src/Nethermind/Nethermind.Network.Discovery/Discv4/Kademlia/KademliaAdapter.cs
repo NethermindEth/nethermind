@@ -656,17 +656,17 @@ public class KademliaAdapter(
 
             if (IsResponse(msgType))
             {
+                if (msgType is MsgType.Pong && msg is PongMsg pong)
+                {
+                    HandlePongResponse(node, pong);
+                    return;
+                }
+
                 if (!HandleViaMessageHandlers(node, msg)) return;
 
                 NodeSession responseSession = GetSession(node);
                 responseSession.RecordStatsForIncomingMsg(msg);
-                BucketAddResult verdict = nodeHealthTracker.Value.OnIncomingMessageFrom(node);
-                if (msgType is MsgType.Pong)
-                {
-                    // The outbound publish gate runs after an ENR round-trip; carry the receipt-time
-                    // verdict on the session so the gate never replays this liveness after that wait.
-                    responseSession.SetBondVerdict(verdict);
-                }
+                nodeHealthTracker.Value.OnIncomingMessageFrom(node);
                 return;
             }
 
@@ -745,6 +745,37 @@ public class KademliaAdapter(
                 // Note: We dont remove the handler as in case of neighbour, a handler may need multiple message.
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    /// <summary>Completes the pending bond for a pong, carrying its receipt-time verdict first.</summary>
+    /// <param name="node">The sender the pong was attributed to.</param>
+    /// <param name="pong">The pong to match against the pending bond.</param>
+    /// <remarks>
+    /// The outbound publish gate runs after an ENR round-trip, so the verdict is stored on the session
+    /// before the pong handler wakes the bonder: the woken bonder then only reads this pong's verdict
+    /// or a newer one, never a missing or stale one. An unmatched pong records nothing, as before.
+    /// </remarks>
+    private void HandlePongResponse(Node node, PongMsg pong)
+    {
+        if (!HasMatchingPongHandler(node, pong)) return;
+
+        NodeSession responseSession = GetSession(node);
+        responseSession.RecordStatsForIncomingMsg(pong);
+        BucketAddResult verdict = nodeHealthTracker.Value.OnIncomingMessageFrom(node);
+        responseSession.SetBondVerdict(verdict);
+        HandleViaMessageHandlers(node, pong);
+    }
+
+    private bool HasMatchingPongHandler(Node node, PongMsg pong)
+    {
+        (ValueHash256 IdHash, MsgType MsgType) key = (node.IdHash.ValueHash256, pong.MsgType);
+        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers)) return false;
+        foreach (IMessageHandler handler in handlers!)
+        {
+            if (handler is PongMsgHandler pongHandler && pongHandler.Matches(pong)) return true;
         }
 
         return false;
