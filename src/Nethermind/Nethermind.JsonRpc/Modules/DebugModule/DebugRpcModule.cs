@@ -178,6 +178,9 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceCall(TransactionForRpc call, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (options is { Limit: < 0, Tracer: null or "" })
+            return ResultWrapper<GethLikeTxTrace>.Fail("limit must be non-negative", ErrorCodes.InvalidParams);
+
         // Geth's traceCall resolves hashes without enforcing requireCanonical.
         if (blockParameter is { BlockHash: { } hash, RequireCanonical: true })
             blockParameter = new BlockParameter(hash);
@@ -247,6 +250,8 @@ public class DebugRpcModule(
 
         GethTraceOptions effective = (options ?? GethTraceOptions.Default) with
         {
+            OpcodeStepLimit = options?.Limit ?? 0,
+            Limit = 0,
             NoBaseFee = !call.ShouldSetBaseFee(),
             EnforceExecutionDeadline = options?.EnforceExecutionDeadline == true
                 || ContainsJavaScriptTracer(options?.Tracer, options?.TracerConfig)
