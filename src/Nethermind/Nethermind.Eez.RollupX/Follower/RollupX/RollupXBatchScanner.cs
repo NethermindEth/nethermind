@@ -29,8 +29,29 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     private readonly L1BatchScanner _settlingBlocks = new(l1, registry, rollupId, logManager);
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXBatchScanner>();
 
-    public Task<L1SettlingBlock[]> FindSettlingBlocks(ulong fromBlock, ulong toBlock, CancellationToken token) =>
-        _settlingBlocks.FindSettlingBlocks(fromBlock, toBlock, token);
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Every post that lists our rollup in the range is decoded before any block of the range is settled, also in a block
+    /// that settled nothing for us, so a post of ours that does not decode stops the follower as it stops the upstream scan.
+    /// </remarks>
+    /// <exception cref="EezFollowerException">A post of ours in the range does not decode as the batch its log lists.</exception>
+    public async Task<L1SettlingBlock[]> FindSettlingBlocks(ulong fromBlock, ulong toBlock, CancellationToken token)
+    {
+        L1SettlingBlock[] blocks = await _settlingBlocks.FindSettlingBlocks(fromBlock, toBlock, token);
+        Hash256? decodedTransaction = null;
+        foreach (EezL1Log log in await l1.GetAllLogs(registry, L1BatchScanner.BatchPostedTopic, null, fromBlock, toBlock, token))
+        {
+            if (log.TransactionHash == decodedTransaction || Array.IndexOf(L1BatchScanner.PostedRollupIds(log, validate: false), rollupId) < 0)
+            {
+                continue;
+            }
+
+            Decode(await Transaction(log, token), log);
+            decodedTransaction = log.TransactionHash;
+        }
+
+        return blocks;
+    }
 
     public async Task<ScannedBatch[]> Scan(L1SettlingBlock block, EezL1Block header, CancellationToken token)
     {
@@ -104,22 +125,26 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
                 continue;
             }
 
-            EezL1Transaction transaction = await l1.GetTransactionByBlockHashAndIndex(log.BlockHash, log.TransactionIndex, token)
-                ?? throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockHash} has no transaction {log.TransactionIndex}.");
-            if (transaction.Hash != log.TransactionHash)
-            {
-                throw new L1SourceIncompleteException(log.BlockNumber, $"Transaction {log.TransactionIndex} of L1 block {log.BlockHash} is not {log.TransactionHash}: L1 reorganized during the scan.");
-            }
-
+            EezL1Transaction transaction = await Transaction(log, token);
             if (Decode(transaction, log) is { } decoded)
             {
                 L1Batch batch = L1Batch.Of(decoded, ReadOnlyMemory<byte>.Empty, rollupId, log.BlockNumber, log.BlockHash, log.TransactionHash, log.TransactionIndex);
                 ClaimedChain claim = ClaimedChain.Of(decoded, rollupId, skipped.GetValueOrDefault(log.TransactionIndex) ?? []);
-                batches.Add(new Posted(batch, decoded, transaction.BlobVersionedHashes ?? [], claim));
+                batches.Add(new Posted(batch, decoded, transaction.Input, transaction.BlobVersionedHashes ?? [], claim));
             }
         }
 
         return batches;
+    }
+
+    /// <exception cref="L1SourceIncompleteException">L1 reorganized the block or cannot serve the transaction yet.</exception>
+    private async Task<EezL1Transaction> Transaction(EezL1Log log, CancellationToken token)
+    {
+        EezL1Transaction transaction = await l1.GetTransactionByBlockHashAndIndex(log.BlockHash, log.TransactionIndex, token)
+            ?? throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockHash} has no transaction {log.TransactionIndex}.");
+        return transaction.Hash == log.TransactionHash
+            ? transaction
+            : throw new L1SourceIncompleteException(log.BlockNumber, $"Transaction {log.TransactionIndex} of L1 block {log.BlockHash} is not {log.TransactionHash}: L1 reorganized during the scan.");
     }
 
     /// <returns>The batch, or <see langword="null"/> when the <c>BatchPosted</c> log does not list our rollup; such a post is not decoded.</returns>
@@ -147,10 +172,18 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     }
 
     /// <summary>The batch with the stream its blobs carry, which must be exactly every blob of its transaction, in order.</summary>
-    /// <exception cref="EezFollowerException">The batch settled our rollup without carrying its stream in its blobs.</exception>
+    /// <exception cref="EezFollowerException">
+    /// The batch settled our rollup with calldata that is not the canonical encoding of the batch, which the upstream
+    /// deriver refuses to apply, or without carrying its stream in its blobs.
+    /// </exception>
     private async Task<L1Batch> WithBlobs(Posted posted, SlotBlobs slotBlobs, CancellationToken token)
     {
         PostBatch decoded = posted.Decoded;
+        if (!EezCalldata.EncodePostAndVerifyBatch(decoded).AsSpan().SequenceEqual(posted.Input))
+        {
+            throw new EezFollowerException($"Batch {posted.Batch.TransactionHash} settled rollup {rollupId} with calldata that is not the canonical encoding of its batch.");
+        }
+
         Hash256[] versionedHashes = posted.VersionedHashes;
         if (decoded.CallData.Length != 0 || versionedHashes.Length == 0 || !RollupXPostBatchProfile.SelectsEveryBlob(decoded.BlobIndices, versionedHashes.Length))
         {
@@ -169,7 +202,7 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
         }
     }
 
-    private sealed record Posted(L1Batch Batch, PostBatch Decoded, Hash256[] VersionedHashes, ClaimedChain Claim);
+    private sealed record Posted(L1Batch Batch, PostBatch Decoded, byte[] Input, Hash256[] VersionedHashes, ClaimedChain Claim);
 
     /// <summary>The blobs of one L1 block's slot, read on the first request of one scan and reused for its other batches.</summary>
     private sealed class SlotBlobs(IL1BlobSource source, EezL1Block header)

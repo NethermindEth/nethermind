@@ -15,9 +15,11 @@ namespace Nethermind.Eez.Execution.Settlement;
 /// data is found through its offset, bytes padding and trailing data are not read, and a value word is truncated to its
 /// type. With <c>validate</c>, a value word whose unused bits are not clean is rejected, as upstream
 /// <c>abi_decode_validate</c> does. Every element and every byte decoded is charged to the upstream memory limit, so
-/// offsets that alias one tail cannot drive an unbounded decode.
+/// offsets that alias one tail cannot drive an unbounded decode. With <c>canonical</c>, the limit is twice the data
+/// length: a canonical encoding holds every element it decodes, so only aliased offsets exceed it, and the decode stops
+/// before it allocates more than the data.
 /// </summary>
-internal ref struct AbiReader(ReadOnlySpan<byte> data, bool validate = false)
+internal ref struct AbiReader(ReadOnlySpan<byte> data, bool validate = false, bool canonical = false)
 {
     private const int Word = AbiWord.Size;
     private const int OffsetBytes = sizeof(ulong);
@@ -25,6 +27,7 @@ internal ref struct AbiReader(ReadOnlySpan<byte> data, bool validate = false)
 
     private readonly ReadOnlySpan<byte> _data = data;
     private readonly bool _validate = validate;
+    private readonly long _memoryLimit = canonical ? Math.Min(MemoryLimit, 2L * data.Length) : MemoryLimit;
     private long _memoryUsed;
 
     public readonly int Length => _data.Length;
@@ -150,9 +153,9 @@ internal ref struct AbiReader(ReadOnlySpan<byte> data, bool validate = false)
     private void Reserve(long bytes, int position)
     {
         _memoryUsed += bytes;
-        if (_memoryUsed > MemoryLimit)
+        if (_memoryUsed > _memoryLimit)
         {
-            throw new EezAbiException($"Decoding at {position} exceeds the memory limit of {MemoryLimit} bytes.");
+            throw new EezAbiException($"Decoding at {position} exceeds the memory limit of {_memoryLimit} bytes.");
         }
     }
 

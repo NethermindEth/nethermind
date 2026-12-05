@@ -72,6 +72,20 @@ public class EezCalldataTests
     }
 
     [Test]
+    public void DecodePostAndVerifyBatch_AliasedProofs_IsRejectedBeforeItAllocates()
+    {
+        byte[] calldata = AliasedProofs(1024);
+        Assert.That(EezCalldata.DecodePostedBatch(calldata, validate: false).Proofs, Has.Length.EqualTo(1024),
+            "precondition: the upstream scan decodes 32 MiB of proofs from the aliased tail");
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<EezAbiException>(() => EezCalldata.DecodePostAndVerifyBatch(calldata));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.That(allocated, Is.LessThan(4L * calldata.Length), "a canonical decode stops once it would hold more than its data");
+    }
+
+    [Test]
     public void ReadCount_AtTheMemoryLimit_IsAccepted()
     {
         byte[] data = new byte[64];
@@ -248,6 +262,22 @@ public class EezCalldataTests
             [[1], [1]],
             ulong.MaxValue,
             true);
+    }
+
+    /// <summary>A batch whose proofs all alias the 32 KiB tail of the first one.</summary>
+    private static byte[] AliasedProofs(int count)
+    {
+        byte[][] proofs = new byte[count][];
+        proofs[0] = new byte[32 * 1024];
+        for (int i = 1; i < count; i++) proofs[i] = [];
+        byte[] calldata = EezCalldata.EncodePostAndVerifyBatch(EveryShapeBatch() with { Proofs = proofs });
+        int elements = Tail(calldata, Batch(calldata), 9) + WordSize;
+        for (int i = 1; i < count; i++)
+        {
+            calldata.AsSpan(elements, WordSize).CopyTo(calldata.AsSpan(elements + i * WordSize));
+        }
+
+        return calldata;
     }
 
     private static int Batch(byte[] calldata) => Selector + ReadWord(calldata, Selector);

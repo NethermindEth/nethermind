@@ -88,17 +88,18 @@ public class RollupXBatchScannerTests
         Assert.That(blobs.Reads, Is.EqualTo(2), "no blob is kept from one scan to the next");
     }
 
-    [TestCase(true, new[] { RollupId }, true, TestName = "Scan_OurPostThatDoesNotDecode_Halts")]
-    [TestCase(true, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDoesNotDecode_IsSkipped")]
-    [TestCase(false, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDecodes_IsNotKept")]
-    [TestCase(false, new[] { RollupId, 2UL }, true, TestName = "Scan_OurPostListingOtherRollupsThanItsLog_Halts")]
-    public async Task Scan_SecondPost_FollowsTheUpstreamScan(bool undecodable, ulong[] listed, bool halts)
+    [TestCase(Undecodable, new[] { RollupId }, true, TestName = "Scan_OurPostThatDoesNotDecode_Halts")]
+    [TestCase(Undecodable, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDoesNotDecode_IsSkipped")]
+    [TestCase(Recorded, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDecodes_IsNotKept")]
+    [TestCase(Recorded, new[] { RollupId, 2UL }, true, TestName = "Scan_OurPostListingOtherRollupsThanItsLog_Halts")]
+    [TestCase(TrailingWord, new[] { RollupId }, true, TestName = "Scan_SettledPostWithNonCanonicalCalldata_Halts")]
+    public async Task Scan_SecondPost_FollowsTheUpstreamScan(string input, ulong[] listed, bool halts)
     {
         RecordedBatch first = Record(0, 0);
         RecordedBatch recorded = Record(6, 1);
         RecordedBatch second = recorded with
         {
-            Transaction = undecodable ? recorded.Transaction with { Input = [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad] } : recorded.Transaction,
+            Transaction = recorded.Transaction with { Input = Input(input, recorded.Transaction.Input) },
             BatchLog = recorded.BatchLog with { Data = L1BatchScannerTests.BatchPostedData(listed) },
             Roots = halts ? recorded.Roots : [],
         };
@@ -116,6 +117,42 @@ public class RollupXBatchScannerTests
         Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { first.Transaction.Hash }),
             "upstream ignores a post that does not list us");
     }
+
+    [TestCase(RollupId, true, TestName = "FindSettlingBlocks_OurUnsettledPostThatDoesNotDecode_Halts")]
+    [TestCase(2UL, false, TestName = "FindSettlingBlocks_ForeignUnsettledPostThatDoesNotDecode_IsIgnored")]
+    public async Task FindSettlingBlocks_PostInABlockThatSettledNothing_IsDecodedOnlyWhenOurs(ulong listed, bool halts)
+    {
+        RecordedBatch recorded = Record(0, 0);
+        IEezL1Api l1 = Substitute.For<IEezL1Api>();
+        l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, Arg.Any<Hash256?>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<EezL1Log>());
+        l1.GetLogs(Registry, L1BatchScanner.BatchPostedTopic, Arg.Any<Hash256?>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns([recorded.BatchLog with { Data = L1BatchScannerTests.BatchPostedData(listed) }]);
+        l1.GetTransactionByBlockHashAndIndex(BlockHash, recorded.Index, Arg.Any<CancellationToken>())
+            .Returns(recorded.Transaction with { Input = Input(Undecodable, recorded.Transaction.Input) });
+        RollupXBatchScanner scanner = new(l1, new CountingBlobs([]), Registry, RollupId, LimboLogs.Instance);
+
+        if (halts)
+        {
+            Assert.That(async () => await scanner.FindSettlingBlocks(BlockNumber, BlockNumber, CancellationToken.None), Throws.TypeOf<EezFollowerException>(),
+                "the upstream scan decodes every post that lists us in the range, settled or not");
+            return;
+        }
+
+        Assert.That(await scanner.FindSettlingBlocks(BlockNumber, BlockNumber, CancellationToken.None), Is.Empty, "nothing settled us");
+        await l1.DidNotReceive().GetTransactionByBlockHashAndIndex(Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>());
+    }
+
+    private const string Recorded = nameof(Recorded);
+    private const string Undecodable = nameof(Undecodable);
+    private const string TrailingWord = nameof(TrailingWord);
+
+    private static byte[] Input(string input, byte[] recorded) => input switch
+    {
+        Undecodable => [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad],
+        TrailingWord => [.. recorded, .. new byte[32]],
+        _ => recorded,
+    };
 
     private static Task<ScannedBatch[]> Scan(IL1BlobSource blobs, RecordedBatch first, RecordedBatch second)
     {

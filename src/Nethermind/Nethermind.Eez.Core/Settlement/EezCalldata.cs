@@ -26,7 +26,8 @@ public static class EezCalldata
     /// <exception cref="EezAbiException">The calldata does not decode, or is not the canonical encoding of what it decodes to.</exception>
     public static PostBatch DecodePostAndVerifyBatch(ReadOnlySpan<byte> calldata)
     {
-        PostBatch batch = DecodePostedBatch(calldata, validate: false);
+        AbiReader reader = new(Parameters(calldata, PostAndVerifyBatchSelector), canonical: true);
+        PostBatch batch = EezAbi.ReadPostBatch(ref reader, reader.ReadOffset(0, 0));
         EnsureCanonical(calldata, EncodePostAndVerifyBatch(batch));
         return batch;
     }
@@ -95,7 +96,7 @@ public static class EezCalldata
     /// <summary>The <c>(ExecutionEntry[], StaticExecutionEntryL2[])</c> arguments both L2 system calls take.</summary>
     private static (L2ExecutionEntry[] Entries, L2StaticExecutionEntry[] StaticEntries) DecodeTable(ReadOnlySpan<byte> calldata, uint selector)
     {
-        AbiReader reader = new(Parameters(calldata, selector));
+        AbiReader reader = new(Parameters(calldata, selector), canonical: true);
         return (EezAbi.ReadDynamicArray(ref reader, 0, 0, EezAbi.L2ExecutionEntryToken, EezAbi.ReadL2ExecutionEntry),
             EezAbi.ReadDynamicArray(ref reader, Word, 0, EezAbi.L2StaticExecutionEntryToken, EezAbi.ReadL2StaticExecutionEntry));
     }

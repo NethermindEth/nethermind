@@ -132,11 +132,14 @@ public sealed class L1BatchScanner(IEezL1Api l1, Address registry, ulong rollupI
 
     /// <summary>
     /// The batch a <c>BatchPosted</c> log was emitted for, or <see langword="null"/> when the log does not list our rollup
-    /// or its transaction is not a direct <c>postAndVerifyBatch</c> call. A post of another rollup is neither fetched nor
-    /// decoded. A wrapped post is skipped even when our rollup settled in it: anyone can wrap a batch of their own with an
-    /// <c>executeL2Txs</c> for our rollup, so failing on it would let them stop every follower. Its roots stay in the
-    /// window of the batch that queued them.
+    /// or its transaction is not a direct <c>postAndVerifyBatch</c> call to the registry. A post of another rollup is
+    /// neither fetched nor decoded. A post that lists us but is made through another contract is skipped without
+    /// decoding, and its roots stay in the window of the batch that queued them.
     /// </summary>
+    /// <remarks>
+    /// The upstream scan traces such a transaction, decodes the inner <c>postAndVerifyBatch</c> call and halts when it
+    /// does not decode or lists other rollups; this scanner does not trace, so it neither derives nor halts on it.
+    /// </remarks>
     /// <exception cref="EezFollowerException">The log does not decode, or our direct post does not decode as the batch it lists.</exception>
     private async Task<L1Batch?> Batch(EezL1Log log, CancellationToken token)
     {
