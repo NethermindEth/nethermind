@@ -29,6 +29,7 @@ public static partial class TxsDecoder
                     }
                     catch (Exception e) when (state.skipErrors && e is RlpReaderException or ArgumentException)
                     {
+                        state.decoded[i] = null!;
                     }
 
                     return state;
@@ -41,18 +42,6 @@ public static partial class TxsDecoder
             return DecodeSequential(txData, rlpDecoder, skipErrors, borrowMemory);
         }
 
-        return new TransactionDecodingResult(skipErrors ? WithoutUndecoded(decoded) : decoded);
-    }
-
-    private static Transaction[] WithoutUndecoded(Transaction[] decoded)
-    {
-        int added = 0;
-        for (int i = 0; i < decoded.Length; i++)
-        {
-            if (decoded[i] is not null) decoded[added++] = decoded[i];
-        }
-
-        if (added != decoded.Length) Array.Resize(ref decoded, added);
-        return decoded;
+        return Complete(decoded, txData, skipErrors, borrowMemory);
     }
 }

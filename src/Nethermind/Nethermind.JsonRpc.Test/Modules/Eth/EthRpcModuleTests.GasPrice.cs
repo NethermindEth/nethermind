@@ -3,14 +3,21 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.JsonRpc.Modules.Eth.FeeHistory;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
 using Nethermind.Logging;
 using Nethermind.Specs;
@@ -40,17 +47,67 @@ public partial class EthRpcModuleTests
     }
 
     [TestCaseSource(nameof(GetBlobBaseFeeTestCases))]
-    public async Task<string> Eth_blobBaseFee_ShouldGiveCorrectResult(ulong? excessBlobGas)
+    public async Task<string> Eth_blobBaseFee_ShouldGiveCorrectResult(ulong? excessBlobGas, ulong blobGasUsed)
     {
         ISpecProvider specProvider = new TestSpecProvider(Cancun.Instance);
         using Context ctx = await Context.Create(specProvider);
         Block[] blocks = [
-            Build.A.Block.WithNumber(0).WithExcessBlobGas(excessBlobGas).TestObject,
+            Build.A.Block.WithNumber(0).WithExcessBlobGas(excessBlobGas).WithBlobGasUsed(blobGasUsed).TestObject,
         ];
         BlockTree blockTree = Build.A.BlockTree(blocks[0]).WithBlocks(blocks).TestObject;
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
 
         return await ctx.Test.TestEthRpc("eth_blobBaseFee");
+    }
+
+    [Test]
+    public async Task Eth_blobBaseFee_at_bpo_boundary_matches_last_fee_history_entry()
+    {
+        TestSpecProvider specProvider = new(Osaka.Instance) { ForkOnBlockNumber = 1, NextForkSpec = BPO1.Instance };
+        Block head = Build.A.Block.WithNumber(0)
+            .WithExcessBlobGas(Osaka.Instance.GasCosts.MaxBlobGasPerBlock * 42)
+            .WithBlobGasUsed(Osaka.Instance.GasCosts.MaxBlobGasPerBlock).TestObject;
+
+        (string blobBaseFee, string lastFeeHistoryBlobFee) = await GetBlobBaseFeeAndLastFeeHistoryEntry(specProvider, head);
+
+        ulong nextExcess = BlobGasCalculator.CalculateExcessBlobGas(head.Header, BPO1.Instance) ?? 0;
+        BlobGasCalculator.TryCalculateFeePerBlobGas(nextExcess, BPO1.Instance.BlobBaseFeeUpdateFraction, out UInt256 nextSlotParamsFee);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blobBaseFee, Is.EqualTo(lastFeeHistoryBlobFee));
+            Assert.That(blobBaseFee, Is.Not.EqualTo(nextSlotParamsFee.ToHexString(true)), "the head's blob parameters are used, not the next slot's");
+        }
+    }
+
+    [Test]
+    public async Task Eth_blobBaseFee_applies_the_eip7918_reserve_price()
+    {
+        TestSpecProvider specProvider = new(Osaka.Instance);
+        Block head = Build.A.Block.WithNumber(0)
+            .WithBaseFeePerGas(1_000_000_000)
+            .WithExcessBlobGas(Osaka.Instance.GasCosts.MaxBlobGasPerBlock * 42)
+            .WithBlobGasUsed(Osaka.Instance.GasCosts.TargetBlobGasPerBlock).TestObject;
+
+        (string blobBaseFee, string lastFeeHistoryBlobFee) = await GetBlobBaseFeeAndLastFeeHistoryEntry(specProvider, head);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blobBaseFee, Is.EqualTo("0x5187"));
+            Assert.That(blobBaseFee, Is.EqualTo(lastFeeHistoryBlobFee));
+        }
+    }
+
+    private static async Task<(string BlobBaseFee, string LastFeeHistoryBlobFee)> GetBlobBaseFeeAndLastFeeHistoryEntry(ISpecProvider specProvider, Block head)
+    {
+        using Context ctx = await Context.Create(specProvider);
+        BlockTree blockTree = Build.A.BlockTree(head).WithBlocks([head]).TestObject;
+        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
+
+        string blobBaseFee = JsonDocument.Parse(await ctx.Test.TestEthRpc("eth_blobBaseFee")).RootElement.GetProperty("result").GetString()!;
+        FeeHistoryOracle oracle = new(blockTree, NullReceiptStorage.Instance, specProvider, new JsonRpcConfig());
+        using ResultWrapper<FeeHistoryResults> feeHistory = oracle.GetFeeHistory(1, new BlockParameter(0ul), []);
+        return (blobBaseFee, feeHistory.Data.BaseFeePerBlobGas.Last().ToHexString(true));
     }
 
     [TestCaseSource(nameof(GetBaseFeeTestCases))]
@@ -183,50 +240,67 @@ public partial class EthRpcModuleTests
         get
         {
             static string Success(UInt256 result) => $"{{\"jsonrpc\":\"2.0\",\"result\":\"{result.ToHexString(true)}\",\"id\":67}}";
-            static string Fail() => $"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32603,\"message\":\"Unable to calculate the current blob base fee\"}},\"id\":67}}";
+            static string Fail() => $"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32603,\"message\":\"Unable to calculate the next blob base fee\"}},\"id\":67}}";
             const string NullResult = "{\"jsonrpc\":\"2.0\",\"result\":null,\"id\":67}";
+            ulong target = Cancun.Instance.GasCosts.TargetBlobGasPerBlock;
+            ulong spikeExcess = Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 42;
+            static UInt256 Fee(ulong excess)
+            {
+                BlobGasCalculator.TryCalculateFeePerBlobGas(excess, Cancun.Instance.BlobBaseFeeUpdateFraction, out UInt256 fee);
+                return fee;
+            }
 
-            yield return new TestCaseData((ulong?)null)
+            yield return new TestCaseData((ulong?)null, 0ul)
             {
                 TestName = "Pre-Cancun block",
                 ExpectedResult = NullResult
             };
-            yield return new TestCaseData(0ul)
+            yield return new TestCaseData(0ul, target)
             {
                 TestName = $"Cancun block no {nameof(BlockHeader.ExcessBlobGas)} accumulated",
                 ExpectedResult = Success(Eip4844Constants.MinBlobGasPrice)
             };
-            yield return new TestCaseData(1ul)
+            yield return new TestCaseData(1ul, target)
             {
                 TestName = $"Low {nameof(BlockHeader.ExcessBlobGas)}",
                 ExpectedResult = Success(Eip4844Constants.MinBlobGasPrice)
             };
-            yield return new TestCaseData(Eip4844Constants.GasPerBlob)
+            yield return new TestCaseData(Eip4844Constants.GasPerBlob, target)
             {
                 TestName = $"Low {nameof(BlockHeader.ExcessBlobGas)}",
                 ExpectedResult = Success(Eip4844Constants.MinBlobGasPrice)
             };
-            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 4)
+            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 4, target)
             {
                 TestName = "Initial price spike",
                 ExpectedResult = Success(2)
             };
-            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 42)
+            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 42, target)
             {
                 TestName = "Price spike",
                 ExpectedResult = Success(19806)
             };
-            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 419)
+            yield return new TestCaseData(spikeExcess, 0ul)
+            {
+                TestName = "Next block after an empty head",
+                ExpectedResult = Success(Fee(spikeExcess - target))
+            };
+            yield return new TestCaseData(spikeExcess, Cancun.Instance.GasCosts.MaxBlobGasPerBlock)
+            {
+                TestName = "Next block after a full head",
+                ExpectedResult = Success(Fee(spikeExcess + Cancun.Instance.GasCosts.MaxBlobGasPerBlock - target))
+            };
+            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 419, target)
             {
                 TestName = $"Price spike higher than {nameof(UInt64)} value",
                 ExpectedResult = Success(UInt256.Parse("0x54486950184d094e079641e7e0d6dd85a81c"))
             };
-            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 3000)
+            yield return new TestCaseData(Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 3000, target)
             {
                 TestName = $"Overflow for huge {nameof(BlockHeader.ExcessBlobGas)} value",
                 ExpectedResult = Fail()
             };
-            yield return new TestCaseData(ulong.MaxValue)
+            yield return new TestCaseData(ulong.MaxValue, 0ul)
             {
                 TestName = $"Overflow for max {nameof(BlockHeader.ExcessBlobGas)} value",
                 ExpectedResult = Fail()

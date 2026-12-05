@@ -7,6 +7,7 @@ using System.Reflection;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp.Eip7928;
 using NUnit.Framework;
 using CoreCollectionExtensions = Nethermind.Core.Collections.CollectionExtensions;
 
@@ -179,12 +180,58 @@ public class BlockAccessListItemCountTests
         BlockAccessListAtIndex next = new() { Index = 2 };
         mutate(next);
         int counted = bal.CountNewItems(next);
-        bal.Merge(next);
+
+        byte[] beforeRejection = BlockAccessListDecoder.EncodeToBytes(bal);
+        bool rejected = !bal.TryMergeWithinBudget(next, counted - 1, out _);
+        byte[] afterRejection = BlockAccessListDecoder.EncodeToBytes(bal);
+        bool exactFit = bal.TryMergeWithinBudget(next, counted, out int exactItems);
+        GeneratedBlockAccessList withRoom = new();
+        withRoom.Merge(first);
+        bool fitsWithRoom = withRoom.TryMergeWithinBudget(next, long.MaxValue, out int added);
+        GeneratedBlockAccessList reference = new();
+        reference.Merge(first);
+        reference.Merge(next);
+        byte[] expectedBytes = BlockAccessListDecoder.EncodeToBytes(reference);
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(rejected, Is.True);
+            Assert.That(afterRejection, Is.EqualTo(beforeRejection));
+            Assert.That(exactFit, Is.True);
+            Assert.That(fitsWithRoom, Is.True);
+            Assert.That(added, Is.EqualTo(expected));
+            Assert.That(exactItems, Is.EqualTo(expected));
             Assert.That(counted, Is.EqualTo(expected));
             Assert.That(bal.ItemCount - before, Is.EqualTo(counted));
+            Assert.That(BlockAccessListDecoder.EncodeToBytes(bal), Is.EqualTo(expectedBytes));
+            Assert.That(BlockAccessListDecoder.EncodeToBytes(withRoom), Is.EqualTo(expectedBytes));
+        }
+    }
+
+    [Test]
+    public void Merge_appends_changes_of_an_account_and_slot_written_in_several_slices()
+    {
+        GeneratedBlockAccessList bal = new();
+        BlockAccessListAtIndex first = new() { Index = 1 };
+        first.AddBalanceChange(TestItem.AddressA, before: UInt256.Zero, after: (UInt256)10);
+        first.AddStorageRead(TestItem.AddressA, 1);
+        bal.Merge(first);
+        for (uint index = 2; index <= 3; index++)
+        {
+            BlockAccessListAtIndex next = new() { Index = index };
+            next.AddBalanceChange(TestItem.AddressA, before: (UInt256)(10 * (index - 1)), after: (UInt256)(10 * index));
+            next.AddStorageChange(TestItem.AddressA, 1, before: (UInt256)(index - 1), after: (UInt256)index);
+            bal.Merge(next);
+        }
+
+        GeneratedAccountChanges account = bal.GetAccountChanges(TestItem.AddressA)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(account.BalanceChanges, Is.EqualTo(new BalanceChange[] { new(1, 10), new(2, 20), new(3, 30) }));
+            Assert.That(account.TryGetSlotChanges(1, out GeneratedSlotChanges? slot), Is.True);
+            Assert.That(slot!.Changes, Is.EqualTo(new StorageChange[] { new(2, 2), new(3, 3) }));
+            Assert.That(account.StorageReads, Is.Empty);
+            Assert.That(bal.ItemCount, Is.EqualTo(2));
         }
     }
 

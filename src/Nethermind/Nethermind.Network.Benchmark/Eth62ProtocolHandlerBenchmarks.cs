@@ -58,7 +58,7 @@ namespace Nethermind.Network.Benchmarks
             TxPool.TxPool txPool = new(
                 ecdsa,
                 new BlobTxStorage(),
-                new ChainHeadInfoProvider(new FixedForkActivationChainHeadSpecProvider(MainnetSpecProvider.Instance), tree, stateProvider),
+                new ChainHeadInfoProvider(new FixedForkActivationChainHeadSpecProvider(MainnetSpecProvider.Instance), tree, stateProvider, new()),
                 new TxPoolConfig(),
                 new TxValidator(TestBlockchainIds.ChainId),
                 new SpecChangeTxValidator(TestBlockchainIds.ChainId),
@@ -84,7 +84,7 @@ namespace Nethermind.Network.Benchmarks
             _handler.HandleMessage(_zeroPacket);
 
             Transaction tx = Build.A.Transaction.SignedAndResolved(ecdsa, TestItem.PrivateKeyA).TestObject;
-            _txMsg = new TransactionsMessage(new[] { tx }.ToPooledList());
+            _txMsg = new TransactionsMessage(new MempoolTransaction[] { tx }.ToPooledList());
         }
 
         [GlobalCleanup]

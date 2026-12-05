@@ -29,6 +29,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
+using Nethermind.Trie.PruningTrieStore.Modules;
 using Nethermind.TxPool;
 using Nethermind.Wallet;
 using Testably.Abstractions;
@@ -94,8 +95,9 @@ public class NethermindModule(ChainSpec chainSpec, IConfigProvider configProvide
 
             .AddSingleton<IChainHeadSpecProvider, ChainHeadSpecProvider>()
             .AddSingleton<IBlockBuildingTracker, BlockBuildingTracker>()
-            .AddSingleton<IChainHeadInfoProvider, IChainHeadSpecProvider, IBlockTree, IStateReader, IBlockBuildingTracker>(
-                (specProvider, blockTree, stateReader, blockBuildingTracker) => new ChainHeadInfoProvider(specProvider, blockTree, stateReader, blockBuildingTracker))
+            .AddSingleton<BlockProcessingTracker>()
+            .AddSingleton<IChainHeadInfoProvider, IChainHeadSpecProvider, IBlockTree, IStateReader, IBlockBuildingTracker, BlockProcessingTracker>(
+                (specProvider, blockTree, stateReader, blockBuildingTracker, blockProcessingTracker) => new ChainHeadInfoProvider(specProvider, blockTree, stateReader, blockProcessingTracker, blockBuildingTracker))
             .Add<IDisposableStack, AutofacDisposableStack>() // Not a singleton so that dispose is registered to correct lifetime
 
             .AddSingleton<IHardwareInfo, HardwareInfo>()

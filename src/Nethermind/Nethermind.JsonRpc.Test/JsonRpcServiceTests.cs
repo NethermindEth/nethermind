@@ -35,11 +35,13 @@ using Nethermind.Int256;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Admin;
+using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Net;
 using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.Modules.Web3;
+using Nethermind.JsonRpc.Test.Modules;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.State;
@@ -444,19 +446,27 @@ public class JsonRpcServiceTests
     public void Request_context_is_current_only_while_the_method_runs()
     {
         JsonRpcContext? seen = null;
+        long request = ExternalRequest.None;
         IEthRpcModule ethRpcModule = Substitute.For<IEthRpcModule>();
         ethRpcModule.eth_chainId().Returns(_ =>
         {
             seen = JsonRpcContext.Current;
+            request = ExternalRequest.Current;
             return ResultWrapper<ulong>.Success(1);
         });
 
-        RpcTest.AssertSuccess<ulong>(TestRequest(ethRpcModule, "eth_chainId"));
+        JsonRpcResponse response = TestRequest(ethRpcModule, "eth_chainId");
+        long afterInvoke = ExternalRequest.Current;
+        RpcTest.SerializeResponse(response);
+        RpcTest.AssertSuccess<ulong>(response);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(seen, Is.SameAs(_context));
             Assert.That(JsonRpcContext.Current, Is.Null);
+            Assert.That(request, Is.Not.EqualTo(ExternalRequest.None), "the method runs as a request of its own");
+            Assert.That(afterInvoke, Is.EqualTo(ExternalRequest.None), "the request ends with the method");
+            Assert.That(ExternalRequest.Current, Is.EqualTo(ExternalRequest.None), "writing the response leaves no request entered");
         }
     }
 
@@ -773,6 +783,31 @@ public class JsonRpcServiceTests
         pool.Received(streamed ? 0 : 1).ReturnModule(rpcModule);
         response.Dispose();
         pool.Received(1).ReturnModule(rpcModule);
+    }
+
+    [Test]
+    public async Task Buffered_call_many_holds_the_module_while_enumerating_calls()
+    {
+        _configurationProvider.GetConfig<IJsonRpcConfig>().EnabledModules = [ModuleType.Debug];
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        IRpcModulePool<IDebugRpcModule> pool = Substitute.For<IRpcModulePool<IDebugRpcModule>>();
+        IDebugRpcModule module = chain.DebugRpcModule;
+        pool.GetModule(false, Arg.Any<CancellationToken>()).Returns(module);
+        LegacyTransactionForRpc call = new() { From = TestItem.AddressA, To = TestItem.AddressD };
+        TransactionBundle[] bundles = [new() { Transactions = [call, call] }];
+
+        JsonRpcResponse response = TestRequestWithPool(pool, "debug_traceCallMany", bundles, "latest", new { streamMode = false });
+        ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>> result = AssertWrapperResponse<IEnumerable<IEnumerable<GethLikeTxTrace>>>(response);
+        using (response)
+        using (IEnumerator<IEnumerable<GethLikeTxTrace>> bundlesEnumerator = result.Data.GetEnumerator())
+        {
+            Assert.That(bundlesEnumerator.MoveNext(), Is.True);
+            using IEnumerator<GethLikeTxTrace> calls = bundlesEnumerator.Current.GetEnumerator();
+            Assert.That(calls.MoveNext(), Is.True);
+            pool.DidNotReceive().ReturnModule(module);
+            Assert.That(calls.MoveNext(), Is.True);
+        }
+        pool.Received(1).ReturnModule(module);
     }
 
     private static IEnumerable<(Exception Exception, int Code, bool CancelTimeout)> ReplayFailures()
@@ -1360,14 +1395,16 @@ public class JsonRpcServiceTests
             .Returns(ModuleResolution.Unknown);
         JsonRpcService service = new(provider, new OneLoggerLogManager(new(logger)), new JsonRpcConfig(), _gcKeeper);
         using JsonDocument parameters = JsonDocument.Parse($"[\"{secret}\"]");
-        JsonRpcRequest request = new() { Id = 67, Method = "unknown_method", Params = parameters.RootElement };
+        JsonRpcRequest request = new() { Id = 67, Method = "unknown\tmethod", Params = parameters.RootElement };
 
         using JsonRpcResponse response = await service.SendRequestAsync(request, _context);
 
         string log = logger.LogList.Single(line => line.Contains("Validation error when handling request"));
+        string errorLog = logger.LogList.Single(line => line.StartsWith("Sending error response", StringComparison.Ordinal));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(log, Does.Contain("unknown_method").And.Contain("67"));
+            Assert.That(log, Does.Contain(@"unknown\tmethod").And.Contain("67"));
+            Assert.That(errorLog, Does.Contain(@"unknown\tmethod").And.Contain("67"));
             Assert.That(log, Does.Not.Contain(secret));
         }
     }
@@ -1637,6 +1674,22 @@ public class JsonRpcServiceTests
         AssertInvalidParamsWithoutData(response, "non-array args");
         await pool.DidNotReceive().GetModule(Arg.Any<bool>(), Arg.Any<CancellationToken>());
         pool.DidNotReceive().ReturnModule(Arg.Any<INetRpcModule>());
+    }
+
+    // Plugins compiled against Fail(string, int, bool) bind to that exact signature, and a positional bool means
+    // isTemporary rather than the error data of a ResultWrapper<bool>.
+    [Test]
+    public void Fail_with_temporary_flag_keeps_its_three_parameter_overload()
+    {
+        MethodInfo? fail = typeof(ResultWrapper<string>).GetMethod(nameof(ResultWrapper<string>.Fail), [typeof(string), typeof(int), typeof(bool)]);
+        ResultWrapper<bool> wrapper = ResultWrapper<bool>.Fail("busy", ErrorCodes.ResourceUnavailable, true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fail?.ReturnType, Is.EqualTo(typeof(ResultWrapper<string>)));
+            Assert.That(wrapper.IsTemporary, Is.True);
+            Assert.That(wrapper.HasErrorData, Is.False);
+        }
     }
 
     [Test]

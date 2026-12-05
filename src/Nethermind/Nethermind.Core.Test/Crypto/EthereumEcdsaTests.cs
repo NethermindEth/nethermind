@@ -486,40 +486,73 @@ namespace Nethermind.Core.Test.Crypto
         /// Every recovery of a typed transaction computes its signing hash, so a sender-cache hit must allocate nothing
         /// and a miss no more than the ECDSA recovery of the address itself.
         /// </summary>
+        /// <remarks>
+        /// The cache is process-wide, so other tests can evict the entry during the hit loop. The loop allows one ECDSA
+        /// recovery for each miss it counts.
+        /// </remarks>
         [Test]
         public void RecoverAddress_allocates_no_more_than_the_ecdsa_recovery([Values] bool fromEncoding)
         {
-            EthereumEcdsa ecdsa = new(BlockchainIds.Sepolia);
+            CountingEcdsa ecdsa = new(new EthereumEcdsa(BlockchainIds.Sepolia));
             Transaction warmUp = UniqueTypedTx(ecdsa, fromEncoding ? 0xA110C6UL : 0xA110C0UL);
-            Transaction tx = UniqueTypedTx(ecdsa, fromEncoding ? 0xA110C7UL : 0xA110C1UL);
             byte[] warmUpEncoded = Encode(warmUp);
-            byte[] encoded = Encode(tx);
-            ValueHash256 signingHash = TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true, isEip155Enabled: true, BlockchainIds.Sepolia);
             Recover(warmUp, warmUpEncoded);
             Recover(warmUp, warmUpEncoded);
-            ecdsa.RecoverAddress(warmUp.Signature!, in signingHash);
 
-            long start = GC.GetAllocatedBytesForCurrentThread();
-            Address? recoveredDirectly = ecdsa.RecoverAddress(tx.Signature!, in signingHash);
-            long ecdsaRecovery = GC.GetAllocatedBytesForCurrentThread() - start;
-
-            start = GC.GetAllocatedBytesForCurrentThread();
-            Address? missed = Recover(tx, encoded);
-            long miss = GC.GetAllocatedBytesForCurrentThread() - start;
-
-            start = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; i++)
+            // On .NET 11 a background GC can count the unused part of this thread's allocation context as allocated
+            // (dotnet/runtime#134724), so each measurement runs again until it is clean. The short windows run on a new
+            // transaction each time, so that every attempt has its own miss and first hit of an entry.
+            Transaction tx = null!;
+            byte[] encoded = null!;
+            Address? recoveredDirectly = null;
+            Address? missed = null;
+            long ecdsaRecovery = 0, miss = 0, firstHit = 0, firstHitRecoveries = 0;
+            for (int attempt = 0; attempt < 3; attempt++)
             {
+                tx = UniqueTypedTx(ecdsa, (fromEncoding ? 0xA110C7UL : 0xA110C1UL) + ((ulong)attempt << 32));
+                encoded = Encode(tx);
+                ValueHash256 signingHash = TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true, isEip155Enabled: true, BlockchainIds.Sepolia);
+                ecdsa.RecoverAddress(warmUp.Signature!, in signingHash);
+
+                long windowStart = GC.GetAllocatedBytesForCurrentThread();
+                recoveredDirectly = ecdsa.RecoverAddress(tx.Signature!, in signingHash);
+                ecdsaRecovery = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+
+                windowStart = GC.GetAllocatedBytesForCurrentThread();
+                missed = Recover(tx, encoded);
+                miss = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+
+                ecdsa.Recoveries = 0;
+                windowStart = GC.GetAllocatedBytesForCurrentThread();
                 Recover(tx, encoded);
+                firstHit = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+                firstHitRecoveries = ecdsa.Recoveries;
+                if (miss == ecdsaRecovery && firstHit == firstHitRecoveries * ecdsaRecovery) break;
             }
-            long hits = GC.GetAllocatedBytesForCurrentThread() - start;
+
+            const int lookups = 1000;
+            long hits = 0;
+            long start;
+            for (int run = 0; run < 3; run++)
+            {
+                ecdsa.Recoveries = 0;
+                start = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < lookups; i++)
+                {
+                    Recover(tx, encoded);
+                }
+                hits = GC.GetAllocatedBytesForCurrentThread() - start;
+                if (hits == ecdsa.Recoveries * ecdsaRecovery) break;
+            }
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(recoveredDirectly, Is.EqualTo(TestItem.PrivateKeyA.Address), "the signing hash under test");
                 Assert.That(missed, Is.EqualTo(TestItem.PrivateKeyA.Address));
                 Assert.That(miss, Is.EqualTo(ecdsaRecovery), "a miss");
-                Assert.That(hits, Is.Zero, "cache hits");
+                Assert.That(firstHit, Is.EqualTo(firstHitRecoveries * ecdsaRecovery), "the first hit of an entry");
+                Assert.That(ecdsa.Recoveries, Is.LessThan(lookups / 2), "lookups served from the cache");
+                Assert.That(hits, Is.EqualTo(ecdsa.Recoveries * ecdsaRecovery), "cache hits");
             }
 
             Address? Recover(Transaction transaction, byte[] transactionEncoding) =>
@@ -616,6 +649,27 @@ namespace Nethermind.Core.Test.Crypto
             return ecdsa;
         }
 
+        /// <summary>Counts the address recoveries that reach the ECDSA, without allocating.</summary>
+        private sealed class CountingEcdsa(IEthereumEcdsa ecdsa) : IEthereumEcdsa
+        {
+            public int Recoveries;
+
+            public ulong ChainId => ecdsa.ChainId;
+
+            public Address? RecoverAddress(Signature signature, in ValueHash256 message)
+            {
+                Recoveries++;
+                return ecdsa.RecoverAddress(signature, in message);
+            }
+
+            public Signature Sign(PrivateKey privateKey, in ValueHash256 message) => ecdsa.Sign(privateKey, in message);
+
+            public PublicKey? RecoverPublicKey(Signature signature, in ValueHash256 message) => ecdsa.RecoverPublicKey(signature, in message);
+
+            public CompressedPublicKey? RecoverCompressedPublicKey(Signature signature, in ValueHash256 message) =>
+                ecdsa.RecoverCompressedPublicKey(signature, in message);
+        }
+
         [Test]
         [Repeat(3)]
         public void RecoverAddress_AuthorizationTupleOfDifferentSize_RecoversAddressCorrectly()
@@ -632,6 +686,47 @@ namespace Nethermind.Core.Test.Crypto
             Address? authority = ecdsa.RecoverAddress(authorizationTuple);
 
             Assert.That(authority, Is.EqualTo(signer.Address));
+        }
+
+        [Test]
+        public void RecoverAddress_AuthorizationTuple_uses_sender_cache_and_separates_fields()
+        {
+            EthereumEcdsa ecdsa = new(BlockchainIds.Sepolia);
+            PrivateKey signer = Build.A.PrivateKey.TestObject;
+            ulong nonce = TestContext.CurrentContext.Random.NextULong(ulong.MaxValue / 2);
+            AuthorizationTuple tuple = ecdsa.Sign(signer, BlockchainIds.Sepolia, TestItem.AddressB, nonce);
+            AuthorizationTuple differentNonce = new(tuple.ChainId, tuple.CodeAddress, nonce + 1, tuple.AuthoritySignature);
+
+            Address? recovered = ecdsa.RecoverAddress(tuple);
+            Address? cached = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddress(tuple);
+            Address? differentCached = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddress(differentNonce);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recovered, Is.EqualTo(signer.Address));
+                Assert.That(cached, Is.EqualTo(signer.Address));
+                Assert.That(differentCached, Is.Null);
+            }
+        }
+
+        [Test]
+        public void RecoverAddressCached_compact_signature_uses_sender_cache()
+        {
+            EthereumEcdsa ecdsa = new(BlockchainIds.Sepolia);
+            PrivateKey signer = Build.A.PrivateKey.TestObject;
+            ValueHash256 message = ValueKeccak.Compute(signer.PublicKey.Bytes);
+            Signature signature = ecdsa.Sign(signer, in message);
+
+            Address? recovered = ecdsa.RecoverAddressCached(signature.Bytes, signature.RecoveryId, in message);
+            Address? cached = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddressCached(signature.Bytes, signature.RecoveryId, in message);
+            Address? otherParity = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddressCached(signature.Bytes, (byte)(signature.RecoveryId ^ 1), in message);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recovered, Is.EqualTo(signer.Address));
+                Assert.That(cached, Is.EqualTo(signer.Address));
+                Assert.That(otherParity, Is.Null);
+            }
         }
     }
 }

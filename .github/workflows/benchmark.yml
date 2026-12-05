@@ -28,14 +28,58 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The runner service enables invariant globalization, under which the culture-bound [GeneratedRegex] in Nethermind.Core fails to compile.
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
 
 jobs:
+  create-runner:
+    name: Create benchmark runner
+    if: github.repository_owner == 'NethermindEth'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Authenticate Admin App
+        id: gh-admin-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Create a runner
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: create
+          runner_label: bdn-benchmark-${{ github.run_id }}
+          github_token: ${{ steps.gh-admin-app.outputs.token }}
+          machine_type: c2-standard-4
+          local_ssd_count: 1
+          provisioning_model: SPOT
+          spot_fallback_to_standard: true
+          max_run_duration: 4h
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
   benchmark:
     name: Benchmarks
-    if: github.repository_owner == 'NethermindEth'
-    runs-on: benchmark
+    needs: create-runner
+    # "Re-run failed jobs" keeps the earlier attempt's create result, whose VM is already deleted,
+    # so this job would wait for a runner that never registers. Skip it and let teardown explain.
+    if: github.repository_owner == 'NethermindEth' && needs.create-runner.outputs.attempt == github.run_attempt
+    runs-on: bdn-benchmark-${{ github.run_id }}
     timeout-minutes: 180
     defaults:
       run:
@@ -78,8 +122,6 @@ jobs:
             echo "head=${head}"
           } >> "${GITHUB_OUTPUT}"
 
-      # A checkout rather than a worktree: the self-hosted runner keeps its workspace between runs, and
-      # checkout cleans what a previous run left in the directory.
       - name: Check out base
         uses: actions/checkout@v6
         with:
@@ -135,3 +177,45 @@ jobs:
       - name: Fail if the head run failed
         if: steps.run-head.outcome != 'success'
         run: exit 1
+
+  destroy-runner:
+    name: Destroy benchmark runner
+    needs: [create-runner, benchmark]
+    # Also runs on cancellation. A failed create still needs teardown: creation may have got part way.
+    if: always() && needs.create-runner.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Authenticate Admin App
+        id: gh-admin-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Destroy runner
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: destroy
+          runner_label: bdn-benchmark-${{ github.run_id }}
+          github_token: ${{ steps.gh-admin-app.outputs.token }}
+          expect_instance: ${{ needs.create-runner.result == 'success' }}
+          run_attempt: ${{ needs.create-runner.outputs.attempt || github.run_attempt }}
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+      - name: Reject a partial re-run
+        if: always() && needs.benchmark.result == 'skipped' && needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error title=Benchmark::Re-run failed jobs cannot recreate the deleted runner. Use 'Re-run all jobs' instead."
+          exit 1

@@ -40,8 +40,8 @@ public class ColumnGossipRouterSubscriptionTests
 
         router.Start(id => { requested.Add(id); return topics[id] = new RecordingTopic(); }, Bpo1Digest, subnets);
         router.SubscribeDigest(Bpo2Digest);
-        router.SubscribeDigest(Bpo2Digest);
-        router.UnsubscribeDigest(Bpo1Digest);
+        router.SubscribeDigest([.. Bpo2Digest]);
+        router.UnsubscribeDigest([.. Bpo1Digest]);
         router.UnsubscribeDigest(Bpo1Digest);
 
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -49,6 +49,47 @@ public class ColumnGossipRouterSubscriptionTests
             "every digest subscribes exactly the started subnets, each once");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo1Digest, s)].IsSubscribed), Is.All.False, "the unsubscribed digest drops all its subnets");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo2Digest, s)].IsSubscribed), Is.All.True, "the other digest keeps its subnets");
+    }
+
+    [Test]
+    public void Digest_must_be_four_bytes([Values(0, 3, 5)] int length)
+    {
+        using IContainer container = BuildContainer();
+        ColumnGossipRouter router = container.Resolve<ColumnGossipRouter>();
+        router.Start(_ => new RecordingTopic(), Bpo1Digest, [0]);
+        byte[] invalid = new byte[length];
+
+        using System.IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(() => router.SubscribeDigest(invalid), Throws.ArgumentException);
+        Assert.That(() => router.UnsubscribeDigest(invalid), Throws.ArgumentException);
+    }
+
+    [Test]
+    public void Publish_digest_cache_invalidates_across_bpo_epoch_boundary()
+    {
+        ulong bpo1Slot = Bpo1Epoch * Spec.SlotsPerEpoch;
+        using IContainer container = BuildContainer();
+        ColumnGossipRouter router = container.Resolve<ColumnGossipRouter>();
+        Dictionary<string, RecordingTopic> topics = [];
+        List<string> crossSeeded = [];
+        router.Start(id => topics[id] = new RecordingTopic(), Bpo1Digest, [0], (id, _) => crossSeeded.Add(id));
+        router.SubscribeDigest(Bpo2Digest);
+
+        DataColumnSidecar bpo1Col0 = DataColumnSidecarTestFixture.BuildValidSidecar(0, bpo1Slot);
+        DataColumnSidecar bpo1Col1 = DataColumnSidecarTestFixture.BuildValidSidecar(1, bpo1Slot);
+        DataColumnSidecar bpo1NextSlotCol0 = DataColumnSidecarTestFixture.BuildValidSidecar(0, bpo1Slot + 1);
+        DataColumnSidecar bpo2Col0 = DataColumnSidecarTestFixture.BuildValidSidecar(0, Bpo2Slot);
+        DataColumnSidecar bpo2Col1 = DataColumnSidecarTestFixture.BuildValidSidecar(1, Bpo2Slot);
+
+        router.PublishLocalColumns(SszRoots.HashTreeRoot(bpo1Col0.SignedBlockHeader!.Message!), [bpo1Col0, bpo1Col1]);
+        router.PublishLocalColumns(SszRoots.HashTreeRoot(bpo1NextSlotCol0.SignedBlockHeader!.Message!), [bpo1NextSlotCol0]);
+        router.PublishLocalColumns(SszRoots.HashTreeRoot(bpo2Col0.SignedBlockHeader!.Message!), [bpo2Col0, bpo2Col1]);
+
+        using System.IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(topics[SubnetTopic(Bpo1Digest, 0)].Published, Has.Count.EqualTo(2), "same-epoch publishes reuse the BPO1 digest");
+        Assert.That(topics[SubnetTopic(Bpo2Digest, 0)].Published, Has.Count.EqualTo(1), "a BPO2 slot invalidates the cached BPO1 digest");
+        Assert.That(crossSeeded, Is.EqualTo(new[] { SubnetTopic(Bpo1Digest, 1), SubnetTopic(Bpo2Digest, 1) }),
+            "unsubscribed fanout topics also switch from the BPO1 digest to the BPO2 digest");
     }
 
     [Test]

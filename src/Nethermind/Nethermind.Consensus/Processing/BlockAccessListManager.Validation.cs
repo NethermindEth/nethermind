@@ -14,6 +14,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using static Nethermind.Consensus.Processing.BlockProcessor;
 using static Nethermind.State.BlockAccessListBasedWorldState;
@@ -61,8 +62,18 @@ public partial class BlockAccessListManager
                 // Surface the worker's original tx-rejection reason before running any
                 // downstream gas accounting. Otherwise CheckGasUsed can mask the true cause,
                 // unlike the sequential path, which never reaches accounting on a rejected tx.
-                if (gasResult.Exception is not null)
-                    throw new ParallelExecutionException(gasResult.Exception);
+                if (gasResult.Exception is { } failure)
+                {
+                    // EIP-8141: an invalid frame's accesses need not be declared. Earlier changes have passed
+                    // in-order validation, so the frame alone can distinguish its own error from a missing access.
+                    if (failure is InvalidBlockLevelAccessListException { UndeclaredAccess: true } && tx.Type == TxType.FrameTx)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        TransactionResult result = _parallelTxProcessorWithWorldStateManager!.Value.RetryFrame(block, j);
+                        if (!result) BlockValidationTransactionsExecutor.ThrowInvalidTransactionException(result, block.Header, tx, j);
+                    }
+                    throw new ParallelExecutionException(failure);
+                }
 
                 totalExecutionGas += gasResult.BlockGasUsed;
                 totalStateGas += gasResult.BlockStateGasUsed;
@@ -210,6 +221,7 @@ public partial class BlockAccessListManager
             {
                 if (!gen.ChangesAtIndexEqual(sug, index))
                 {
+                    if (gen.HasNoChangesAtIndex(index)) ThrowSurplusChanges(block, gen.Address, index);
                     ThrowIncorrectChanges(block, gen.Address, index);
                 }
                 continue;
@@ -252,37 +264,43 @@ public partial class BlockAccessListManager
             ThrowIncorrectChanges(block, overflowAddress, overflowIndex);
         }
 
-        // Pass 1: every account generated touched must match suggested at this row (lane compare)
-        // or be a tolerated generated-only entry.
+        // Membership comes from the suggested bitmap, which never changes: workers indexing later rows keep setting
+        // bits in the generated one, so two passes reading it could both skip an account. This row is final, though,
+        // so its contents decide between incorrect and surplus changes.
+        // Pass 1: every declared account must match suggested at this row.
+        foreach (int ordinal in sug.EnumerateMarkedOrdinals())
+        {
+            if (gen.Lanes.ChangesAtRowEqualForOrdinal(sug.Lanes, row, ordinal)) continue;
+            if (gen.Lanes.HasAt(row, ordinal)) ThrowIncorrectChanges(block, sug.AddressOf(ordinal), index);
+            ThrowSurplusChanges(block, sug.AddressOf(ordinal), index);
+        }
+
+        // Pass 2: accounts only generated touched must be tolerated generated-only entries. Workers only mark
+        // declared accounts, so this set is the in-order validator's alone.
         foreach (int ordinal in gen.EnumerateMarkedOrdinals())
         {
+            if (sug.HasAccount(ordinal)) continue;
+
             Address address = gen.AddressOf(ordinal);
-
-            if (sug.HasAccount(ordinal))
-            {
-                if (!gen.Lanes.ChangesAtRowEqualForOrdinal(sug.Lanes, row, ordinal)) ThrowIncorrectChanges(block, address, index);
-                continue;
-            }
-
-            // With coverage, BAL-backed storage reads reject undeclared accounts before completing.
-            // Generated-only storage-read tolerance therefore applies only to materialized reads.
-            bool hasChargeableReads = !IsSystemContract(address) && gen.HasStorageReadsForOrdinal(ordinal);
+            bool hasChargeableReads = index == 0 && address == Address.SystemUser && gen.HasStorageReadsForOrdinal(ordinal);
             if (IsToleratedGeneratedOnlyAccount(address, index, hasNoChangesAtIndex: !gen.Lanes.HasAt(row, ordinal), hasChargeableReads)) continue;
 
             ThrowMissingAccountChanges(block, address, index);
-        }
-
-        // Pass 2: accounts only in suggested must carry no changes at this row (else surplus).
-        foreach (int ordinal in sug.EnumerateMarkedOrdinals())
-        {
-            if (gen.HasAccount(ordinal)) continue; // already handled in Pass 1
-            if (sug.Lanes.HasAt(row, ordinal)) ThrowSurplusChanges(block, sug.AddressOf(ordinal), index);
         }
 
         // Storage-read gas budget — counts already tracked block-cumulative on both sides.
         ulong surplusReads = _suggestedChargeableStorageReads.SaturatingSub(_generatedChargeableStorageReads);
         ThrowIfStorageReadBudgetExceeded(block, surplusReads, validateStorageReads);
     }
+
+    /// <summary>Sizes and clears the per-transaction flags that <see cref="PrecomputeSliceValidation"/> sets.</summary>
+    private partial void PrepareSlicePrecompute(int txCount);
+
+    /// <summary>Runs on the worker, after it stashed the slice and before it publishes the transaction's gas result.</summary>
+    private partial void PrecomputeSliceValidation(uint balIndex);
+
+    /// <summary>Clears and returns whether a worker already indexed the slice at <paramref name="balIndex"/>.</summary>
+    private partial bool TryTakePrecomputedSlice(uint balIndex);
 
     /// <summary>
     /// Hook called by <see cref="ITxProcessorWithWorldStateManager.MergeAndReturnBal"/> after each
@@ -299,6 +317,14 @@ public partial class BlockAccessListManager
     {
         if (_generatedValidationIndex is null)
         {
+            return;
+        }
+
+        if (ParallelExecutionEnabled && TryTakePrecomputedSlice(slice.Index))
+        {
+            _generatedChargeableStorageReads += slice.CoveredStorageReads;
+
+            _hasGeneratedValidationIndexUpdates = true;
             return;
         }
 
@@ -330,8 +356,8 @@ public partial class BlockAccessListManager
     }
 
     /// <summary>
-    /// True iff any account in <paramref name="slice"/> has no state changes, isn't a tolerated
-    /// read-only entry (system-user at index 0 or any storage-read row), and isn't declared in
+    /// True iff any account in <paramref name="slice"/> has no state changes, isn't the tolerated
+    /// system-user read at index 0, and isn't declared in
     /// <paramref name="suggestedValidationIndex"/>. Such an account is invisible to the
     /// column-index fast path (no lane rows land for it on either side) but must still be
     /// rejected — <see cref="ValidateBlockAccessList"/>'s fallback walk catches it.
@@ -341,7 +367,7 @@ public partial class BlockAccessListManager
         foreach (AccountChangesAtIndex ac in slice.AccountChanges)
         {
             if (HasStateChanges(ac)) continue;
-            if (IsSystemUserReadAt0(ac, slice.Index) || ac.StorageReads.Count > 0) continue;
+            if (IsSystemUserReadAt0(ac, slice.Index)) continue;
             if (!suggestedValidationIndex.HasAccount(ac.Address)) return true;
         }
         return false;
@@ -386,8 +412,7 @@ public partial class BlockAccessListManager
     }
 
     private static bool IsToleratedGeneratedOnlyAccount(Address address, uint index, bool hasNoChangesAtIndex, bool hasChargeableReads)
-        => hasNoChangesAtIndex
-        && ((index == 0 && address == Address.SystemUser && !hasChargeableReads) || hasChargeableReads);
+        => hasNoChangesAtIndex && index == 0 && address == Address.SystemUser && !hasChargeableReads;
 
     /// <summary>
     /// Upper bound on the chargeable storage reads the post-execution request calls can add without spending block gas.

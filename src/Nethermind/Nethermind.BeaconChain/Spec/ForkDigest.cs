@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 using Nethermind.Core.Crypto;
+using Nethermind.Serialization.Ssz.Merkleization;
 
 namespace Nethermind.BeaconChain.Spec;
 
@@ -16,10 +16,12 @@ namespace Nethermind.BeaconChain.Spec;
 /// </remarks>
 public static class ForkDigest
 {
+    internal const int Length = 4;
+
     public static byte[] Compute(BeaconChainSpec spec, ulong epoch)
     {
         Hash256 forkDataRoot = Domains.ComputeForkDataRoot(spec.VersionForEpoch(epoch), spec.GenesisValidatorsRoot);
-        byte[] digest = forkDataRoot.Bytes[..4].ToArray();
+        byte[] digest = forkDataRoot.Bytes[..Length].ToArray();
 
         if (spec.GetBlobParameters(epoch) is not { } blobParameters)
         {
@@ -30,7 +32,7 @@ public static class ForkDigest
         BinaryPrimitives.WriteUInt64LittleEndian(input, blobParameters.Epoch);
         BinaryPrimitives.WriteUInt64LittleEndian(input[8..], blobParameters.MaxBlobsPerBlock);
         Span<byte> mask = stackalloc byte[32];
-        SHA256.HashData(input, mask);
+        ThreadSha256.HashData(input, mask);
 
         for (int i = 0; i < digest.Length; i++)
         {
@@ -38,5 +40,16 @@ public static class ForkDigest
         }
 
         return digest;
+    }
+
+    internal static uint ToKey(byte[] forkDigest)
+    {
+        ArgumentNullException.ThrowIfNull(forkDigest);
+        if (forkDigest.Length != Length)
+        {
+            throw new ArgumentException($"Fork digest must be {Length} bytes.", nameof(forkDigest));
+        }
+
+        return BinaryPrimitives.ReadUInt32LittleEndian(forkDigest);
     }
 }

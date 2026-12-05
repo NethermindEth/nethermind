@@ -68,7 +68,7 @@ public class BlockValidator(
     /// <c>false</c> to skip four keccaks: the header hash, which binds <see cref="BlockHeader.Hash"/> to the header
     /// contents, and the uncles hash, transactions root and withdrawals root, which bind the body to the header.
     /// Everything else still runs, the EIP-4895 withdrawals presence rules included. Validators overriding
-    /// <see cref="ValidateWithdrawals(Block, IReleaseSpec, bool, ref string)"/> (Optimism's does) apply their own
+    /// <see cref="ValidateWithdrawals(Block, IReleaseSpec, bool, ref string)"/> (a chain-specific validator does) apply their own
     /// withdrawals rules regardless of this flag.
     /// <para>
     /// Only pass <c>false</c> after deriving those three roots from the block's own body and verifying the header
@@ -311,12 +311,6 @@ public class BlockValidator(
         }
 
         return error;
-    }
-
-    public bool ValidateWithdrawals(Block block, out string? error)
-    {
-        error = null;
-        return ValidateWithdrawals(block, _specProvider.GetSpec(block.Header), true, ref error);
     }
 
     /// <remarks>
@@ -572,7 +566,10 @@ public class BlockValidator(
         if (bal is null) return true;
 
         uint maxAllowed = (uint)block.Transactions.Length + 1;
+        if (bal.MaxDecodedAccessIndex is { } maxIndex)
+            return maxIndex <= maxAllowed || ReportAccessIndexOutOfRange(block, maxIndex, maxAllowed, ref error);
 
+        // In-process lists can bypass decoder ordering checks.
         foreach (ReadOnlyAccountChanges accountChanges in bal.AccountChanges)
         {
             if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.BalanceChanges, maxAllowed, ref error)) return false;
@@ -593,14 +590,17 @@ public class BlockValidator(
         for (int i = 0; i < changes.Length; i++)
         {
             uint index = changes[i].Index;
-            if (index <= maxAllowed) continue;
-
-            error = BlockErrorMessages.BlockLevelAccessListIndexOutOfRange(index, maxAllowed);
-            if (_logger.IsWarn) _logger.Warn($"{Invalid(block)} {error}");
-            return false;
+            if (index > maxAllowed) return ReportAccessIndexOutOfRange(block, index, maxAllowed, ref error);
         }
 
         return true;
+    }
+
+    private bool ReportAccessIndexOutOfRange(Block block, uint index, uint maxAllowed, ref string? error)
+    {
+        error = BlockErrorMessages.BlockLevelAccessListIndexOutOfRange(index, maxAllowed);
+        if (_logger.IsWarn) _logger.Warn($"{Invalid(block)} {error}");
+        return false;
     }
 
     private bool ValidateTxRootMatchesTxs(Block block, bool validateHashes, [NotNullWhen(false)] ref string? errorMessage)

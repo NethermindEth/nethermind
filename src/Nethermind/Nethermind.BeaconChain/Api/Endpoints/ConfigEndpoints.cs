@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Text.Json.Serialization;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.Core;
@@ -12,15 +12,8 @@ using Nethermind.Core.Extensions;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary><c>/eth/v1/config/*</c>: spec constants, fork schedule, deposit contract.</summary>
-internal static class ConfigEndpoints
+internal sealed class ConfigEndpoints(BeaconChainSpec spec)
 {
-    public static void Map(WebApplication app, BeaconApiContext ctx)
-    {
-        app.MapGet("/eth/v1/config/spec", c => ContentNegotiation.JsonOnly(c, ctx, Spec));
-        app.MapGet("/eth/v1/config/fork_schedule", c => ContentNegotiation.JsonOnly(c, ctx, ForkSchedule));
-        app.MapGet("/eth/v1/config/deposit_contract", c => ContentNegotiation.JsonOnly(c, ctx, DepositContract));
-    }
-
     /// <summary>The network config's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> for a chain this driver has no network config for.</summary>
     /// <remarks>
     /// From consensus-specs v1.7.0-beta.4 <c>configs/mainnet.yaml</c> and the eth-clients <c>hoodi</c> and
@@ -36,15 +29,16 @@ internal static class ConfigEndpoints
         _ => null,
     };
 
-    private static Task DepositContract(HttpContext c, BeaconApiContext ctx)
+    [HttpGet("/eth/v1/config/deposit_contract"), Negotiated]
+    public IResult DepositContract()
     {
-        if (DepositContractAddress(ctx.Spec.ChainId) is not { } address)
+        if (DepositContractAddress(spec.ChainId) is not { } address)
         {
-            return ApiErrors.Write(c, StatusCodes.Status500InternalServerError,
-                $"No deposit contract is configured for chain {ctx.Spec.ChainId}.", c.RequestAborted);
+            return ApiResults.Error(StatusCodes.Status500InternalServerError,
+                $"No deposit contract is configured for chain {spec.ChainId}.");
         }
 
-        return BeaconApiJson.WriteDataAsync(c, new DepositContractDto(ctx.Spec.ChainId.ToString(), address), c.RequestAborted);
+        return ApiResults.Data(new DepositContractDto(spec.ChainId.ToString(), address));
     }
 
     /// <remarks>
@@ -54,9 +48,9 @@ internal static class ConfigEndpoints
     /// Constants tables come from <see cref="SpecConstants.All"/>. <c>SECONDS_PER_SLOT</c>, which that config
     /// no longer lists, stays for tooling that still reads it.
     /// </remarks>
-    private static Task Spec(HttpContext c, BeaconApiContext ctx)
+    [HttpGet("/eth/v1/config/spec"), Negotiated]
+    public IResult Spec()
     {
-        BeaconChainSpec spec = ctx.Spec;
         Dictionary<string, object> data = [with(SpecValues.Mainnet.Count + SpecConstants.All.Count + 4)];
         foreach ((string key, string value) in SpecValues.Mainnet)
         {
@@ -73,20 +67,18 @@ internal static class ConfigEndpoints
         data["SECONDS_PER_SLOT"] = spec.SecondsPerSlot.ToString();
         data["SLOT_DURATION_MS"] = (spec.SecondsPerSlot * 1000).ToString();
         data["GENESIS_FORK_VERSION"] = spec.Forks[0].Version.ToHexString(withZeroX: true);
-        string[] earlyForks = ["ALTAIR", "BELLATRIX", "CAPELLA", "DENEB"];
-        for (int i = 0; i < earlyForks.Length && i + 1 < spec.Forks.Length; i++)
+        string[] namedForks = ["ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU"];
+        for (int i = 0; i < namedForks.Length && i + 1 < spec.Forks.Length; i++)
         {
-            data[$"{earlyForks[i]}_FORK_VERSION"] = spec.Forks[i + 1].Version.ToHexString(withZeroX: true);
-            data[$"{earlyForks[i]}_FORK_EPOCH"] = spec.Forks[i + 1].Epoch.ToString();
+            data[$"{namedForks[i]}_FORK_VERSION"] = spec.Forks[i + 1].Version.ToHexString(withZeroX: true);
+            data[$"{namedForks[i]}_FORK_EPOCH"] = spec.Forks[i + 1].Epoch.ToString();
         }
 
         data["ELECTRA_FORK_EPOCH"] = spec.ElectraForkEpoch.ToString();
-        data["ELECTRA_FORK_VERSION"] = spec.VersionForEpoch(spec.ElectraForkEpoch).ToHexString(withZeroX: true);
         data["FULU_FORK_EPOCH"] = spec.FuluForkEpoch.ToString();
-        data["FULU_FORK_VERSION"] = spec.VersionForEpoch(spec.FuluForkEpoch).ToHexString(withZeroX: true);
         data["GLOAS_FORK_EPOCH"] = spec.GloasForkEpoch.ToString();
         data["GLOAS_FORK_VERSION"] = spec.GloasForkVersion.ToHexString(withZeroX: true);
-        if (spec.GloasForkEpoch == Presets.FarFutureEpoch && spec.ChainId is BlockchainIds.Gnosis or BlockchainIds.Chiado or BlockchainIds.Hoodi)
+        if (spec.GloasForkEpoch == Presets.FarFutureEpoch && spec.ChainId is BlockchainIds.Gnosis or BlockchainIds.Chiado)
         {
             data.Remove("GLOAS_FORK_EPOCH");
             data.Remove("GLOAS_FORK_VERSION");
@@ -95,11 +87,11 @@ internal static class ConfigEndpoints
         data["BLOB_SCHEDULE"] = spec.BlobSchedule
             .Select(entry => new Dictionary<string, string> { ["EPOCH"] = entry.Epoch.ToString(), ["MAX_BLOBS_PER_BLOCK"] = entry.MaxBlobsPerBlock.ToString() })
             .ToArray();
-        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId == BlockchainIds.Sepolia
-            ? new Dictionary<string, string>[] { new() { ["EPOCH"] = "353024", ["GAS_LIMIT"] = "200000000" } }
+        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId is BlockchainIds.Sepolia or BlockchainIds.Hoodi && spec.GloasForkEpoch != Presets.FarFutureEpoch
+            ? new Dictionary<string, string>[] { new() { ["EPOCH"] = spec.GloasForkEpoch.ToString(), ["GAS_LIMIT"] = "200000000" } }
             : Array.Empty<Dictionary<string, string>>();
 
-        return BeaconApiJson.WriteDataAsync(c, data, c.RequestAborted);
+        return ApiResults.Data(data);
     }
 
     /// <summary>Replaces the mainnet values of the keys that differ per network and that <see cref="BeaconChainSpec"/> does not hold.</summary>
@@ -158,9 +150,10 @@ internal static class ConfigEndpoints
         }
     }
 
-    private static Task ForkSchedule(HttpContext c, BeaconApiContext ctx)
+    [HttpGet("/eth/v1/config/fork_schedule"), Negotiated]
+    public IResult ForkSchedule()
     {
-        ForkScheduleEntry[] forks = ctx.Spec.Forks;
+        ForkScheduleEntry[] forks = spec.Forks;
         ForkDto[] data = new ForkDto[forks.Length];
         for (int i = 0; i < forks.Length; i++)
         {
@@ -171,15 +164,10 @@ internal static class ConfigEndpoints
                 forks[i].Epoch.ToString());
         }
 
-        return BeaconApiJson.WriteDataAsync(c, data, c.RequestAborted);
+        return ApiResults.Data(data);
     }
 
     private sealed record DepositContractDto(
         [property: JsonPropertyName("chain_id")] string ChainId,
         [property: JsonPropertyName("address")] string Address);
-
-    private sealed record ForkDto(
-        [property: JsonPropertyName("previous_version")] string PreviousVersion,
-        [property: JsonPropertyName("current_version")] string CurrentVersion,
-        [property: JsonPropertyName("epoch")] string Epoch);
 }

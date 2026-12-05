@@ -12,7 +12,7 @@
       <method signature="System.Boolean get_IsActive()" body="stub" value="true" />
     </type>
     <!-- What only OpenVM offers, as on the RV64 guest: the XORIN instruction Keccak absorbs aligned input with, and
-         memory the guest takes in place. MULMOD's division hint is the RV64 runner's, and stays off on 32 bits. -->
+         memory the guest takes in place. -->
     <type fullname="Nethermind.Core.OpenVmFlag">
       <method signature="System.Boolean get_IsActive()" body="stub" value="true" />
     </type>
@@ -26,11 +26,6 @@
     <!-- mul.S multiplies on the bigint extension. -->
     <type fullname="Nethermind.Evm.GuestMulFlag">
       <method signature="System.Boolean get_IsActive()" body="stub" value="true" />
-    </type>
-  </assembly>
-  <assembly fullname="Nethermind.Stateless.Executor">
-    <type fullname="Nethermind.Stateless.Execution.IO.TrustedInput">
-      <method signature="System.Boolean get_PlaceStateNodesInInput()" body="stub" value="true" />
     </type>
   </assembly>
   <assembly fullname="Nethermind.Serialization.Ssz">

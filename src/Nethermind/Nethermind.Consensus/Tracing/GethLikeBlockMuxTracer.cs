@@ -9,6 +9,7 @@ using System.Text.Json;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -25,6 +26,7 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
     private static readonly JsonSerializerOptions _snapshotOptions = new(EthereumJsonSerializer.JsonOptions) { DictionaryKeyPolicy = null };
 
     private readonly Hash256? _txHash;
+    private readonly GethTraceOptions _options;
     private readonly CompositeBlockTracer _composite = new();
     private readonly Dictionary<string, IBlockTracer<GethLikeTxTrace>> _children = [];
     private readonly List<Hash256?> _transactions = [];
@@ -35,13 +37,14 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
     internal GethLikeBlockMuxTracer(GethTraceOptions options, Func<GethTraceOptions, IBlockTracer<GethLikeTxTrace>> createChild)
     {
         _txHash = options.TxHash;
+        _options = options;
         try
         {
             foreach ((string name, JsonElement config) in ParseConfig(options.TracerConfig))
             {
                 if (name.Length == 0)
                     throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
-                IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config });
+                IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config, JavaScriptBatch = null });
                 _children.Add(name, child);
                 _composite.Add(child);
             }
@@ -58,16 +61,7 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
         if (config is null || config.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             return [];
         if (config.Value.ValueKind != JsonValueKind.Object)
-        {
-            string type = config.Value.ValueKind switch
-            {
-                JsonValueKind.Array => "array",
-                JsonValueKind.String => "string",
-                JsonValueKind.Number => "number",
-                _ => "bool"
-            };
-            throw new InvalidDataException($"json: cannot unmarshal {type} into Go value of type map[string]jsontext.Value");
-        }
+            throw new InvalidDataException($"json: cannot unmarshal {GethLikeNativeTracerFactory.GoJsonKind(config.Value.ValueKind)} into Go value of type map[string]jsontext.Value");
         return TypeInfoJsonSerializer.Deserialize<Dictionary<string, JsonElement>>(config.Value, EthereumJsonSerializer.JsonOptions)!;
     }
 
@@ -97,6 +91,7 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
                 ITxTracer tracer = child.StartNewTxTrace(tx);
                 if (tracer != NullTxTracer.Instance) started.Add(tracer);
             }
+            if (tx is not null && (_txHash is null || _txHash == tx.Hash)) _options.ResolveTimeout();
             return started.Count switch
             {
                 0 => NullTxTracer.Instance,

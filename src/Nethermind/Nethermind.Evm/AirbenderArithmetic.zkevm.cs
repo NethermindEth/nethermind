@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Int256;
 using Nethermind.Zkvm.Abstractions;
 
 namespace Nethermind.Evm;
@@ -66,6 +67,49 @@ internal static unsafe class AirbenderArithmetic
         for (int exponent = 0; exponent < 256; exponent++)
             table[exponent * Words + (exponent >> 5)] = 1u << exponent;
         s_powersOfTwo = table;
+    }
+
+    /// <summary>The delegation as the product of <see cref="WordPower"/>: a copy, a low product and an addition.</summary>
+    /// <remarks>
+    /// The delegation takes 32-byte aligned words. <see cref="WordPower"/> keeps its own words aligned; an operand or a
+    /// result of the caller that is not goes through an aligned copy. The high half is not computed:
+    /// <see cref="WordPower"/> reads none.
+    /// </remarks>
+    internal readonly struct Product : IWordProduct
+    {
+        [SkipLocalsInit]
+        public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
+        {
+            byte* buffer = stackalloc byte[3 * 32 + 31];
+            UInt256* scratch = (UInt256*)(((nuint)buffer + 31) & ~(nuint)31);
+            void* low = IsAligned(block->Low) ? block->Low : scratch;
+            void* multiplier = block->B;
+            if (!IsAligned(multiplier))
+            {
+                scratch[1] = *(UInt256*)multiplier;
+                multiplier = scratch + 1;
+            }
+
+            if (IsAligned(block->A))
+                Accelerators.AirbenderUInt256Op(low, block->A, CopyOp);
+            else
+                *(UInt256*)low = *(UInt256*)block->A;
+
+            Accelerators.AirbenderUInt256Op(low, multiplier, MultiplyLowOp);
+            void* addend = block->C;
+            if (!IsAligned(addend))
+            {
+                scratch[2] = *(UInt256*)addend;
+                addend = scratch + 2;
+            }
+
+            Accelerators.AirbenderUInt256Op(low, addend, AddOp);
+            if (low != block->Low)
+                *(UInt256*)block->Low = *scratch;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsAligned(void* word) => ((nuint)word & 31) == 0;
     }
 
     /// <summary>Copies the word at <paramref name="source"/> to <paramref name="destination"/>.</summary>
