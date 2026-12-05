@@ -8,6 +8,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -15,6 +16,7 @@ using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Eez.Sequencer;
 using Nethermind.State.Proofs;
+using Nethermind.TxPool;
 using Nethermind.TxPool.Filters;
 using NSubstitute;
 using NUnit.Framework;
@@ -130,6 +132,25 @@ public partial class RollupXGenesisTests
             Assert.That(follower.Container.IsRegistered<LiveBlockProducer>(), Is.False,
                 "RollupX builds every block itself and never opens a block producer environment (rX:crates/eez-driver/src/sequencer.rs:1093)");
             Assert.That(follower.Container.IsRegistered<SequencedBlockCommitter>(), Is.True);
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void Resolve_RollupXSequencerWithCrossChain_HoldsCrossChainTransactions([Values] bool crossChain)
+    {
+        using NativeFollowerFixture follower = new(sequencer: true, crossChain: crossChain);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(follower.Resolve<ITxSender>(), crossChain ? Is.InstanceOf<CrossChainTxSender>() : Is.Not.InstanceOf<CrossChainTxSender>(),
+                "L2 transactions that call EEZL2 are held, as the upstream L2 front holds them");
+            Assert.That(follower.Container.IsRegistered<IEezCrossChainRpcModule>(), Is.EqualTo(crossChain));
+            if (crossChain)
+            {
+                Assert.That(follower.Resolve<IEezCrossChainRpcModule>(), Is.Not.Null);
+                Assert.That(follower.Resolve<CrossChainIngress>().IsReady, Is.False, "nothing drains the pool before the sequencer starts");
+            }
         }
     }
 
