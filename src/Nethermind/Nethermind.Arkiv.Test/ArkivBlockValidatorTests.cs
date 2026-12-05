@@ -1,0 +1,359 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Linq;
+using Nethermind.Arkiv.Execution;
+using Nethermind.Consensus.Validators;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Eip2930;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Logging;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using NUnit.Framework;
+
+namespace Nethermind.Arkiv.Test;
+
+[TestFixture]
+public sealed class ArkivBlockValidatorTests
+{
+    private const ulong ChainId = TestBlockchainIds.ChainId;
+    private static readonly IReleaseSpec Spec = Prague.Instance;
+
+    [TestCase(TxType.AccessList)]
+    [TestCase(TxType.EIP1559)]
+    public void Accepts_typed_transfer_with_access_list_at_transfer_gas(TxType type)
+    {
+        Transaction transaction = BuildTypedTransfer(type);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
+            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
+        }
+    }
+
+    [Test]
+    public void Accepts_blob_transfer_with_access_list_at_transfer_gas()
+    {
+        Transaction transaction = BuildBlobTransfer();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
+            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
+        }
+    }
+
+    [Test]
+    public void Accepts_set_code_transfer_with_authorization_at_transfer_gas()
+    {
+        Transaction transaction = BuildSetCodeTransfer([new AuthorizationTuple(0, TestItem.AddressA, 0, 0, 0, 0)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
+            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
+        }
+    }
+
+    [Test]
+    public void Accepts_set_code_transfer_with_empty_authorization_list()
+    {
+        Transaction transaction = BuildSetCodeTransfer([]);
+
+        Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
+    }
+
+    [TestCase(TxType.Legacy)]
+    [TestCase(TxType.AccessList)]
+    [TestCase(TxType.EIP1559)]
+    [TestCase(TxType.SetCode)]
+    public void Rejects_contract_creation_for_supported_transaction_types(TxType type)
+    {
+        Transaction transaction = BuildContractCreation(type);
+
+        Assert.That(
+            new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).Error,
+            Is.EqualTo(TxErrorMessages.NotAllowedCreateTransaction));
+    }
+
+    [Test]
+    public void Rejects_data_that_exceeds_transfer_gas()
+    {
+        Transaction transaction = Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithChainId(ChainId)
+            .WithTo(TestItem.AddressB)
+            .WithData([1])
+            .WithAccessList(AccessList.Empty)
+            .WithMaxFeePerGas(1)
+            .WithMaxPriorityFeePerGas(1)
+            .WithGasLimit(GasCostOf.Transaction)
+            .SignedAndResolved()
+            .TestObject;
+
+        Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
+    }
+
+    [TestCase(0, 21_009UL, ExpectedResult = false)]
+    [TestCase(0, 21_010UL, ExpectedResult = true)]
+    [TestCase(1, 21_039UL, ExpectedResult = false)]
+    [TestCase(1, 21_040UL, ExpectedResult = true)]
+    public bool Floor_pricing_uses_Arkiv_data_tokens(byte data, ulong gasLimit)
+    {
+        Transaction transaction = Build.A.Transaction
+            .WithType(TxType.Legacy)
+            .WithChainId(ChainId)
+            .WithTo(TestItem.AddressB)
+            .WithData([data])
+            .WithGasLimit(gasLimit)
+            .SignedAndResolved()
+            .TestObject;
+
+        return new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool();
+    }
+
+    [Test]
+    public void Validates_typed_transfer_through_Arkiv_block_validator()
+    {
+        TestSpecProvider specProvider = new(Spec);
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        Block block = Build.A.Block
+            .WithParent(parent)
+            .WithBlobGasUsed(0)
+            .WithExcessBlobGas(0)
+            .WithWithdrawals(Array.Empty<Withdrawal>())
+            .WithTransactions(BuildTypedTransfer(TxType.AccessList))
+            .TestObject;
+        ArkivBlockValidator validator = new(specProvider, Always.Valid, Always.Valid, LimboLogs.Instance);
+
+        Assert.That(validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes: false), Is.True, error);
+    }
+
+    [Test]
+    public void Protocol_purge_requires_the_authenticated_envelope_and_block_nonce()
+    {
+        const ulong blockNumber = 1;
+        Hash256[] keys = new Hash256[4_000];
+        Array.Fill(keys, Hash256.Zero);
+        Transaction matching = ArkivPurge.Create(ChainId, blockNumber, keys);
+        matching.SenderAddress = TestItem.AddressA;
+        Transaction nearMatch = ArkivPurge.Create(ChainId, blockNumber + 1, keys);
+        ArkivTransactionValidator validator = new(ChainId);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ArkivPurge.IsProtocolPurge(matching, ChainId, blockNumber), Is.True);
+            Assert.That(ArkivPurge.IsProtocolPurge(nearMatch, ChainId, blockNumber), Is.False);
+            Assert.That(
+                validator.IsWellFormedForBlock(matching, Spec, 30_000_000, blockNumber).AsBool(),
+                Is.True);
+            Assert.That(
+                validator.IsWellFormedForBlock(nearMatch, Spec, 30_000_000, blockNumber).Error,
+                Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow));
+            Assert.That(matching.SenderAddress, Is.EqualTo(ArkivPurge.Sender));
+        }
+    }
+
+    /// <summary>
+    /// The protocol purge's gas limit is fixed at 1 000 000, below the calldata floor of a purge naming 800 keys,
+    /// and arkiv-reth v1.0.0 accepts such a block, the purge halting out of gas inside it.
+    /// </summary>
+    [Test]
+    public void Accepts_protocol_purge_below_its_calldata_floor()
+    {
+        Transaction purge = ArkivPurge.Create(ChainId, 1, ManyKeys(800));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(purge.GasLimit, Is.LessThan(CalldataFloor(purge.Data.Span)));
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormedForBlock(purge, Spec, 30_000_000, 1).AsBool(), Is.True);
+        }
+    }
+
+    /// <summary>
+    /// The controls for the purge above: below its calldata floor only the exact protocol purge is taken; every other call is refused, a
+    /// user's purgeExpired call to the Arkiv address included.
+    /// </summary>
+    [TestCase("0xad9e3f1c", "0x4400000000000000000000000000000000000044", TestName = "purgeExpired from a user to the Arkiv address")]
+    [TestCase("0xad9e3f1c", "0x0000000000000000000000000000000000000045", TestName = "purgeExpired to another address")]
+    [TestCase("0x12345678", "0x4400000000000000000000000000000000000044", TestName = "another call to the Arkiv address")]
+    [TestCase("0xad9e3f", "0x4400000000000000000000000000000000000044", TestName = "a truncated selector to the Arkiv address")]
+    public void Refuses_other_calls_below_their_calldata_floor(string selector, string to)
+    {
+        byte[] data = [.. Bytes.FromHexString(selector), .. ArkivPurge.Calldata(ManyKeys(800)).AsSpan(4)];
+        Transaction call = BuildCall(new Address(to), data);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.GasLimit, Is.LessThan(CalldataFloor(data)));
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormedForBlock(call, Spec, 30_000_000, 1).Error, Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow));
+        }
+    }
+
+    /// <summary>
+    /// A type-3 transaction with an empty list of blob versioned hashes, its destination and blob fee cap set.
+    /// arkiv-reth v1.0.0 accepts a block carrying one; Nethermind's stock rule, which the pool keeps, refuses it.
+    /// </summary>
+    [Test]
+    public void Accepts_blob_transaction_without_blobs()
+    {
+        Transaction transaction = BuildBlobTransaction([]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
+            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).Error, Is.EqualTo(TxErrorMessages.BlobTxMissingBlobs));
+        }
+    }
+
+    /// <summary>The controls for the case above: every other blob field check is the stock one.</summary>
+    [TestCase("no destination", TxErrorMessages.TxMissingTo)]
+    [TestCase("no blob fee cap", null)]
+    [TestCase("no blob list", null)]
+    [TestCase("a hash of another version", TxErrorMessages.InvalidBlobVersionedHashVersion)]
+    [TestCase("a hash of 31 bytes", null)]
+    [TestCase("more blobs than a transaction may carry", null)]
+    public void Refuses_blob_transactions_the_stock_rules_refuse(string shape, string? expected)
+    {
+        byte[] wrongVersion = new byte[32];
+        wrongVersion[0] = 2;
+        byte[] kzgVersion = new byte[32];
+        kzgVersion[0] = 1;
+        Transaction transaction = shape switch
+        {
+            "no destination" => BuildBlobTransaction([], static tx => tx.To = null),
+            "no blob fee cap" => BuildBlobTransaction([], static tx => tx.MaxFeePerBlobGas = null),
+            "no blob list" => BuildBlobTransaction([], static tx => tx.BlobVersionedHashes = null),
+            "a hash of another version" => BuildBlobTransaction([wrongVersion]),
+            "a hash of 31 bytes" => BuildBlobTransaction([new byte[31]]),
+            _ => BuildBlobTransaction([.. Enumerable.Repeat(kzgVersion, (int)Spec.MaxBlobsPerTx + 1)]),
+        };
+
+        ValidationResult stock = new TxValidator(ChainId).IsWellFormed(transaction, Spec);
+        ValidationResult arkiv = new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stock.AsBool(), Is.False);
+            Assert.That(arkiv.Error, Is.EqualTo(stock.Error));
+            if (expected is not null) Assert.That(arkiv.Error, Is.EqualTo(expected));
+        }
+    }
+
+    private static Hash256[] ManyKeys(int count) => [.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), count)];
+
+    /// <summary>EIP-7623's floor for <paramref name="data"/>: what a call carrying it must pay at least.</summary>
+    private static ulong CalldataFloor(ReadOnlySpan<byte> data)
+    {
+        ulong tokens = 0;
+        foreach (byte value in data) tokens += value == 0 ? 1UL : 4UL;
+        return GasCostOf.Transaction + tokens * 10;
+    }
+
+    /// <summary>A user's EIP-1559 call with the protocol purge's gas limit.</summary>
+    private static Transaction BuildCall(Address to, byte[] data) => Build.A.Transaction
+        .WithType(TxType.EIP1559)
+        .WithChainId(ChainId)
+        .WithTo(to)
+        .WithData(data)
+        .WithGasLimit(ArkivPurge.GasLimit)
+        .WithMaxFeePerGas(1)
+        .WithMaxPriorityFeePerGas(0)
+        .SignedAndResolved()
+        .TestObject;
+
+    /// <summary>
+    /// A signed blob transfer carrying <paramref name="blobVersionedHashes"/>, then changed by <paramref name="change"/>:
+    /// a blob transaction without a blob fee cap or a hash list has no encoding to sign.
+    /// </summary>
+    private static Transaction BuildBlobTransaction(byte[][] blobVersionedHashes, Action<Transaction>? change = null)
+    {
+        Transaction transaction = Build.A.Transaction
+            .WithType(TxType.Blob)
+            .WithChainId(ChainId)
+            .WithTo(TestItem.AddressB)
+            .WithGasLimit(GasCostOf.Transaction)
+            .WithMaxFeePerGas(1)
+            .WithMaxPriorityFeePerGas(1)
+            .WithMaxFeePerBlobGas(Unit.GWei)
+            .WithBlobVersionedHashes(blobVersionedHashes)
+            .SignedAndResolved()
+            .TestObject;
+        change?.Invoke(transaction);
+        return transaction;
+    }
+
+    private static Transaction BuildTypedTransfer(TxType type)
+    {
+        TransactionBuilder<Transaction> builder = Build.A.Transaction
+            .WithType(type)
+            .WithChainId(ChainId)
+            .WithTo(TestItem.AddressB)
+            .WithGasLimit(GasCostOf.Transaction)
+            .WithAccessList(new AccessList.Builder().AddAddress(TestItem.AddressC).Build());
+
+        if (type == TxType.EIP1559)
+        {
+            builder.WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1);
+        }
+
+        return builder.SignedAndResolved().TestObject;
+    }
+
+    private static Transaction BuildBlobTransfer() => Build.A.Transaction
+        .WithType(TxType.Blob)
+        .WithChainId(ChainId)
+        .WithTo(TestItem.AddressB)
+        .WithGasLimit(GasCostOf.Transaction)
+        .WithMaxFeePerGas(1)
+        .WithMaxPriorityFeePerGas(1)
+        .WithMaxFeePerBlobGas(1)
+        .WithBlobVersionedHashes(1)
+        .WithAccessList(new AccessList.Builder().AddAddress(TestItem.AddressC).Build())
+        .SignedAndResolved()
+        .TestObject;
+
+    private static Transaction BuildContractCreation(TxType type)
+    {
+        TransactionBuilder<Transaction> builder = Build.A.Transaction
+            .WithType(type)
+            .WithChainId(ChainId)
+            .WithTo(null)
+            .WithData(Array.Empty<byte>())
+            .WithGasLimit(100_000);
+
+        if (type is TxType.AccessList)
+        {
+            builder.WithAccessList(AccessList.Empty);
+        }
+
+        if (type is TxType.EIP1559 or TxType.SetCode)
+        {
+            builder.WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1);
+        }
+
+        if (type is TxType.SetCode)
+        {
+            builder.WithAuthorizationCode(Array.Empty<AuthorizationTuple>());
+        }
+
+        return builder.SignedAndResolved().TestObject;
+    }
+
+    private static Transaction BuildSetCodeTransfer(AuthorizationTuple[] authorizations) => Build.A.Transaction
+        .WithType(TxType.SetCode)
+        .WithChainId(ChainId)
+        .WithTo(TestItem.AddressB)
+        .WithGasLimit(GasCostOf.Transaction)
+        .WithMaxFeePerGas(1)
+        .WithMaxPriorityFeePerGas(1)
+        .WithAuthorizationCode(authorizations)
+        .SignedAndResolved()
+        .TestObject;
+}

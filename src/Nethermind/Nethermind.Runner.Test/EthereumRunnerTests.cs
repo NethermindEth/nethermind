@@ -47,6 +47,7 @@ using Nethermind.Core;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Memory;
 using Nethermind.Core.ServiceStopper;
 using Nethermind.Core.Test.Blockchain;
@@ -974,6 +975,12 @@ public class EthereumRunnerTests
         if (testCase.file.Contains("none.json")) Assert.Ignore("engine port missing");
         if (testCase.file.Contains("radius_testnet-sepolia.json")) Assert.Ignore("sequencer url not specified");
 
+        if (ArkivNativeIsUnavailable(testCase.file))
+        {
+            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30330));
+            return;
+        }
+
         await SmokeTest(testCase.configProvider, testIndex, 30330);
     }
 
@@ -987,6 +994,12 @@ public class EthereumRunnerTests
         }
 
         if (testCase.file.Contains("none.json")) Assert.Ignore("engine port missing");
+
+        if (ArkivNativeIsUnavailable(testCase.file))
+        {
+            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30430));
+            return;
+        }
 
         await SmokeTest(testCase.configProvider, testIndex, 30430, true);
     }
@@ -1306,6 +1319,10 @@ public class EthereumRunnerTests
                 }
             }
         }
+        catch (Exception exception) when (ArkivNativeIsUnavailable(testCase.file))
+        {
+            AssertArkivNativeFailure(exception);
+        }
         finally
         {
             await runner.StopAsync().WaitAsync(RunnerTimeout);
@@ -1443,6 +1460,47 @@ public class EthereumRunnerTests
 
             LogPhase("teardown", phaseTimer);
         }
+    }
+
+    private static bool ArkivNativeIsUnavailable(string file) =>
+        file is "rabdi.json" or "rabdi_archive.json"
+        && !File.Exists(Path.Combine(Path.GetDirectoryName(typeof(NethermindPlugins).Assembly.Location)!, "libarkiv_ffi.so"));
+
+    private static async Task AssertArkivNativeFailure(Func<Task> action)
+    {
+        Exception? actual = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception exception)
+        {
+            actual = exception;
+        }
+
+        AssertArkivNativeFailure(actual);
+    }
+
+    private static void AssertArkivNativeFailure(Exception? actual)
+    {
+        InvalidConfigurationException? configuration = actual is null ? null : UnwrapConfigurationException(actual);
+        Assert.That(configuration, Is.Not.Null, actual?.ToString() ?? "Arkiv startup unexpectedly succeeded without its native library.");
+        Assert.That(configuration!.Message, Does.Contain("Arkiv is enabled").And.Contain("Arkiv.NativeLibrary"));
+    }
+
+    private static InvalidConfigurationException? UnwrapConfigurationException(Exception exception)
+    {
+        while (true)
+        {
+            if (exception is DependencyResolutionException { InnerException: { } innerException })
+                exception = innerException;
+            else if (exception is StepDependencyException { InnerException: { } stepInnerException })
+                exception = stepInnerException;
+            else
+                break;
+        }
+
+        return exception as InvalidConfigurationException;
     }
 
     /// <summary>Reports how long a smoke test phase took, so a slow case names the phase that stalled.</summary>

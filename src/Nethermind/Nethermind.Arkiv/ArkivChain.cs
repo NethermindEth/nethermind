@@ -1,0 +1,2490 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Abstractions;
+using System.Linq;
+using System.Runtime.ExceptionServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Nethermind.Api;
+using Nethermind.Arkiv.Execution;
+using Nethermind.Arkiv.Native;
+using Nethermind.Arkiv.Rpc;
+using Nethermind.Blockchain;
+using Nethermind.Core;
+using Nethermind.Core.Caching;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Extensions;
+using Nethermind.Crypto;
+using Nethermind.Db;
+using Nethermind.Int256;
+using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
+using Testably.Abstractions;
+
+namespace Nethermind.Arkiv;
+
+/// <summary>
+/// The node's one handle on Arkiv's state: the native GolemDB store, executed and committed block by block.
+/// </summary>
+/// <remarks>
+/// <para>
+/// GolemDB has no rewind and reads at its head only, so Nethermind and the store must agree on which block the store
+/// holds. Three things keep them in step:
+/// </para>
+/// <list type="bullet">
+/// <item>Each committed block's native result is kept under its hash. A block Nethermind processes again — after a
+/// restart that lost its last blocks, or when a multi-block branch is retried — is answered from it, not executed
+/// twice.</item>
+/// <item>A block is held, executed but not committed, until a block builds on it (<see cref="IArkivConfig.HoldHeadBlock"/>):
+/// a competing block at the tip executes over the same parent, and whichever one the chain goes on from commits.</item>
+/// <item>A store behind Nethermind's chain is brought forward by committing the held block and executing any other
+/// missing blocks from Nethermind's own block tree.</item>
+/// <item>A reorg below the store's head restores the newest usable store copy (<see cref="IArkivConfig.CheckpointInterval"/>)
+/// on the new branch's ancestry and replays forward from it.</item>
+/// </list>
+/// Alongside, it keeps what GolemDB cannot: the map from each GolemDB state root to the local account trie's root, and
+/// every entity's state after every block that touched it.
+/// </remarks>
+public sealed class ArkivChain : IDisposable
+{
+    private const string CallHeadOnly = "Arkiv serves state at the chain head only";
+    private const byte ResultPrefix = 0x01;
+    private const byte RootPrefix = 0x02;
+    private const byte EntityIndexPrefix = 0x03;
+    private const byte EntityPrefix = 0x04;
+    private const int EntityIndexKeyLength = 1 + Hash256.Size;
+    private const int EntityKeyLength = 1 + Hash256.Size + sizeof(ulong);
+    private const string RestoreBackupSuffix = ".restore-backup";
+    private const string RestoreStagingSuffix = ".restore-staging";
+    private const byte RestoreJournalPending = 1;
+    private const byte RestoreJournalPublished = 2;
+    private const byte HistoryTrackingVersion = 1;
+    private static readonly byte[] HeadKey = [0x05, (byte)'H'];
+    private static readonly byte[] PendingKey = [0x05, (byte)'P'];
+    private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
+    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
+    private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
+    private static readonly byte[] Tombstone = [0x00];
+
+    private readonly IArkivConfig _config;
+    private readonly IDb _db;
+    private readonly Lazy<IBlockTree> _blockTree;
+    private readonly IEthereumEcdsa _ecdsa;
+    private readonly ILogger _logger;
+    private readonly string _storeDirectory;
+    // With the default location in use: what earlier versions left where they resolved that default against the working
+    // directory (a store, a restore's directories), found from the files alone before anything is opened.
+    private readonly (string Store, string Found)[] _formerStoreEvidence;
+    private readonly string _genesisJson;
+    private readonly Func<string, long?> _availableSpace;
+    private readonly ClockCache<ValueHash256, Hash256> _roots = new(1 << 16);
+    private readonly object _lock = new();
+    private ulong _handle;
+    private bool _publishedRestorePending;
+    // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
+    // under the execution lock, and past entity reads are refused until then.
+    private volatile bool _unstampedHistoryCheck;
+    // The rebuild found that this database cannot delete rows or scan keys in order (a read-only overlay): it published
+    // nothing, and past entity reads stay refused for this process.
+    private volatile bool _historyRebuildRefused;
+
+    private sealed record EntityHistoryRepair(
+        ulong PreserveThrough,
+        List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
+        ulong? UnknownFrom);
+
+    private sealed class CheckpointCandidateException(string path, Exception innerException)
+        : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
+
+    public ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager)
+        : this(config, initConfig, arkivDb, blockTree, ecdsa, logManager, AvailableFreeSpace)
+    {
+    }
+
+    /// <param name="availableSpace">The free bytes on the drive holding a directory, or null when unknown.</param>
+    internal ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager, Func<string, long?> availableSpace)
+    {
+        _availableSpace = availableSpace;
+        _config = config;
+        _db = arkivDb;
+        _blockTree = blockTree;
+        _ecdsa = ecdsa;
+        _logger = logManager.GetClassLogger<ArkivChain>();
+        // The network's published genesis file is the chain spec too, so it is the default.
+        string genesisFile = config.GenesisFile ?? initConfig.ChainSpecPath;
+        _genesisJson = File.ReadAllText(ResolveGenesisFile(genesisFile));
+        _storeDirectory = ConfiguredStoreDirectory(config, initConfig);
+        _formerStoreEvidence = config.StoreDirectory is null ? FormerStoreEvidence(initConfig.BaseDbPath, _storeDirectory) : [];
+        ArkivNative.Configure(config.NativeLibrary);
+        Open();
+    }
+
+    /// <summary>
+    /// The refusal of the default location that opening an <see cref="ArkivChain"/> makes (see
+    /// <see cref="RefuseFormerStores"/>), decided from the files alone, for the node to make before it resolves the
+    /// arkiv database, which resolving creates on disk. Nothing is opened, created or written.
+    /// </summary>
+    internal static void RefuseFormerStoreLocations(IArkivConfig config, IInitConfig initConfig)
+    {
+        if (config.StoreDirectory is not null) return;
+        string storeDirectory = ConfiguredStoreDirectory(config, initConfig);
+        ThrowForFormerStores(FormerStoreEvidence(initConfig.BaseDbPath, storeDirectory), storeDirectory, restore: string.Empty);
+    }
+
+    /// <summary>The store directory in one absolute form without a trailing separator, so the sibling copy roots never land inside the store.</summary>
+    private static string ConfiguredStoreDirectory(IArkivConfig config, IInitConfig initConfig)
+    {
+        string storeDirectory = config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath);
+        return NormalizeStoreDirectoryIfSafe(storeDirectory) ?? Path.GetFullPath(storeDirectory);
+    }
+
+    /// <summary>
+    /// A relative path is taken from the working directory when it exists there, otherwise from Nethermind's own
+    /// directory, as <c>Init.ChainSpecPath</c> is: <c>chainspec/rabdi.json</c> ships beside the Runner.
+    /// </summary>
+    private static string ResolveGenesisFile(string path) =>
+        Path.IsPathRooted(path) || File.Exists(path) ? path : Path.Combine(AppContext.BaseDirectory, path);
+
+    /// <summary>GolemDB's root over the genesis accounts: block 0's state root.</summary>
+    public Hash256 GenesisRoot { get; private set; } = Keccak.Zero;
+
+    /// <summary>Block 0's hash, with <see cref="GenesisRoot"/> in its header.</summary>
+    public Hash256 GenesisHash { get; private set; } = Keccak.Zero;
+
+    /// <summary>
+    /// The head recorded in the managed arkiv database. After a restart over blocks that changed nothing, the store's own
+    /// head commit can hold an earlier block.
+    /// </summary>
+    public (ulong Number, Hash256 Hash) Head
+    {
+        get
+        {
+            byte[]? head = _db.Get(HeadKey);
+            return head is null ? (0, GenesisHash) : (BinaryPrimitives.ReadUInt64BigEndian(head), new Hash256(head.AsSpan(8)));
+        }
+    }
+
+    internal ulong Handle => _handle;
+
+    /// <summary>
+    /// <c>arkiv_golemdb</c> beside the plugin's <c>arkiv</c> database. Early builds put the store inside that database's
+    /// directory (<c>arkiv/golemdb</c>); a store found there (its data file, or a restore's directories beside it) is
+    /// kept where it is. An empty directory there, or one holding other files, is not a store.
+    /// </summary>
+    /// <remarks>
+    /// A relative database path resolves as Nethermind's databases resolve it: against Nethermind's directory unless it
+    /// starts with <c>./</c> or <c>../</c>, so the store stays beside the <c>arkiv</c> database whatever the working directory.
+    /// </remarks>
+    public static string DefaultStoreDirectory(string baseDbPath) => DefaultStoreDirectoryIn(DatabaseDirectory(baseDbPath));
+
+    private static string DatabaseDirectory(string baseDbPath) => Path.GetFullPath(string.Empty.GetApplicationResourcePath(baseDbPath));
+
+    private static string DefaultStoreDirectoryIn(string databaseDirectory)
+    {
+        string early = EarlyStoreDirectoryIn(databaseDirectory);
+        // A process can stop after renaming the live directory to its restore backup, so a restore's directories keep
+        // the early location selected too.
+        return HoldsStore(early) || HasRestoreDirectories(early) ? early : Path.Combine(databaseDirectory, "arkiv_golemdb");
+    }
+
+    private static string EarlyStoreDirectoryIn(string databaseDirectory) => Path.Combine(databaseDirectory, ArkivModule.DbName, "golemdb");
+
+    /// <summary>
+    /// For a relative <paramref name="baseDbPath"/> that earlier versions resolved against the working directory, to a
+    /// different directory than Nethermind's databases: the stores and restore directories at either default layout
+    /// there (<c>arkiv_golemdb</c>, and the early <c>arkiv/golemdb</c>), each with the store directory it belongs to.
+    /// Decided from the files alone: nothing is opened.
+    /// </summary>
+    private static (string Store, string Found)[] FormerStoreEvidence(string baseDbPath, string storeDirectory)
+    {
+        if (string.IsNullOrEmpty(baseDbPath)) return [];
+        string workingDirectoryBase = Path.GetFullPath(baseDbPath);
+        if (string.Equals(workingDirectoryBase, DatabaseDirectory(baseDbPath), StringComparison.Ordinal)) return [];
+        List<(string, string)> found = [];
+        foreach (string store in (string[])[Path.Combine(workingDirectoryBase, "arkiv_golemdb"), EarlyStoreDirectoryIn(workingDirectoryBase)])
+        {
+            if (string.Equals(store, storeDirectory, StringComparison.Ordinal)) continue;
+            if (HoldsStore(store)) found.Add((store, $"a store at {store}"));
+            if (Directory.Exists(store + RestoreBackupSuffix)) found.Add((store, $"a restore's backup at {store + RestoreBackupSuffix}"));
+            if (Directory.Exists(store + RestoreStagingSuffix)) found.Add((store, $"a restore's staging directory at {store + RestoreStagingSuffix}"));
+        }
+        return [.. found];
+    }
+
+    /// <summary>Whether <paramref name="directory"/> holds a GolemDB store: its data file, not just any entry.</summary>
+    private static bool HoldsStore(string directory) => File.Exists(Path.Combine(directory, StoreDataFile));
+
+    /// <summary>The GolemDB store's data file (MDBX), at the top of the store directory.</summary>
+    private const string StoreDataFile = "mdbx.dat";
+
+    /// <summary>Whether a restore left its backup or staging directory beside <paramref name="directory"/>.</summary>
+    private static bool HasRestoreDirectories(string directory) =>
+        Directory.Exists(directory + RestoreBackupSuffix) || Directory.Exists(directory + RestoreStagingSuffix);
+
+    private void Open()
+    {
+        RefuseFormerStores();
+        RecoverRestore();
+        EnsureStoreCanBeOpened();
+        OpenNative();
+    }
+
+    /// <summary>
+    /// With the default location in use, refuses to start while a store or a restore's directories sit where earlier
+    /// versions put the default store, whatever the default location holds: which store the arkiv database's progress
+    /// belongs to is for the operator to say. Decided from the files alone, before either store location is opened,
+    /// created or recovered and before the restore journal changes; the journal is only read, to add advice. The node
+    /// makes the same decision before it resolves the arkiv database (<see cref="RefuseFormerStoreLocations"/>).
+    /// </summary>
+    private void RefuseFormerStores()
+    {
+        if (_formerStoreEvidence.Length == 0) return;
+        string restore = _db.Get(RestoreKey) is null
+            ? string.Empty
+            : "; the unfinished restore the arkiv database records is finished or undone at the location set";
+        ThrowForFormerStores(_formerStoreEvidence, _storeDirectory, restore);
+    }
+
+    private static void ThrowForFormerStores((string Store, string Found)[] evidence, string storeDirectory, string restore)
+    {
+        if (evidence.Length == 0) return;
+        string setting = $"Arkiv.{nameof(IArkivConfig.StoreDirectory)}";
+        string former = string.Join(" or ", evidence.Select(e => e.Store).Distinct());
+        string defaultHolds = HoldsStore(storeDirectory) ? ", which holds a store too" : ", which holds no store";
+        throw new InvalidDataException(
+            $"Arkiv: {setting} is not set, and earlier versions, which resolved the default store directory against the working directory, left " +
+            $"{string.Join(" and ", evidence.Select(e => e.Found))}; the default store directory is now {storeDirectory}{defaultHolds}. " +
+            $"Neither location was opened or changed. Set {setting} to {former} to keep the store an earlier version used, or to {storeDirectory} to use the default location{restore}");
+    }
+
+    private void OpenNative(bool recoverStartup = true)
+    {
+        Directory.CreateDirectory(_storeDirectory);
+        byte[] opened = ArkivNative.Open(_genesisJson, _storeDirectory);
+        _handle = BinaryPrimitives.ReadUInt64LittleEndian(opened);
+        try
+        {
+            GenesisRoot = new Hash256(opened.AsSpan(8, 32));
+            GenesisHash = new Hash256(opened.AsSpan(40, 32));
+            byte[] head = ArkivNative.Head(_handle);
+            Hash256 tag = NativeHeadHash(head);
+            if (_logger.IsInfo) _logger.Info($"Arkiv store at {_storeDirectory}: genesis {GenesisHash} (root {GenesisRoot}), head commit {BinaryPrimitives.ReadUInt64LittleEndian(head)} block {tag}");
+            if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
+            if (recoverStartup) RecoverPending(tag);
+            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
+            if (recoverStartup) EnsureHistoryTracking(tag);
+        }
+        catch
+        {
+            if (_handle != 0) ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+            throw;
+        }
+    }
+
+    private void EnsureStoreCanBeOpened()
+    {
+        bool exists = Directory.Exists(_storeDirectory);
+        bool hasEntries = exists && Directory.EnumerateFileSystemEntries(_storeDirectory).Any();
+        if (exists && hasEntries) return;
+
+        bool recordedBeyondGenesis = RecordedHeadBeyondGenesis();
+        string? backup = RestoreBackupPathIfSafe(_storeDirectory);
+        string? staging = RestoreStagingPathIfSafe(_storeDirectory);
+        if (recordedBeyondGenesis || (backup is not null && Directory.Exists(backup)) || (staging is not null && Directory.Exists(staging)))
+        {
+            throw new InvalidDataException(
+                $"Arkiv: the store at {_storeDirectory} is missing, but managed state or a restore artifact remains; " +
+                "refusing to create a new genesis store; restore from a known-good backup or use a fresh data directory");
+        }
+    }
+
+    private bool RecordedHeadBeyondGenesis()
+    {
+        byte[]? head = _db.Get(HeadKey);
+        if (head is null) return false;
+        if (head.Length != sizeof(ulong) + Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: managed head has {head.Length} bytes");
+        }
+        return BinaryPrimitives.ReadUInt64BigEndian(head) > 0;
+    }
+
+    private void RecoverRestore()
+    {
+        _publishedRestorePending = false;
+        byte[]? encoded = _db.Get(RestoreKey);
+        if (encoded is null)
+        {
+            // A staging directory is never a live store. It is safe to remove one left by a crash before the journal
+            // was persisted; a recorded non-genesis head is rejected by EnsureStoreCanBeOpened below.
+            string? abandonedStaging = RestoreStagingPathIfSafe(_storeDirectory);
+            if (abandonedStaging is not null && Directory.Exists(abandonedStaging) && Directory.Exists(_storeDirectory)) Directory.Delete(abandonedStaging, recursive: true);
+            return;
+        }
+
+        if (encoded.Length != 1 || (encoded[0] != RestoreJournalPending && encoded[0] != RestoreJournalPublished))
+        {
+            throw new InvalidDataException("Arkiv: restore journal has an unsupported format");
+        }
+
+        string live = StoreDirectoryPath;
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        bool liveExists = Directory.Exists(live);
+        bool backupExists = Directory.Exists(backup);
+        bool stagingExists = Directory.Exists(staging);
+
+        if (encoded[0] == RestoreJournalPublished)
+        {
+            if (!liveExists)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: published restore has no live store at {live}; retaining its backup at {backup}");
+            }
+            if (stagingExists)
+            {
+                throw new InvalidDataException("Arkiv: published restore still has a staging directory");
+            }
+            _publishedRestorePending = true;
+            return;
+        }
+
+        if (!backupExists)
+        {
+            // No rename has happened yet. Discard only the uncommitted candidate and leave the live store untouched.
+            if (!liveExists)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: restore journal for {live} has neither the live store nor its backup");
+            }
+            if (stagingExists) Directory.Delete(staging, recursive: true);
+            ClearRestoreJournal();
+            return;
+        }
+
+        // A backup proves that the old store was preserved. If the new directory was already installed, move it back
+        // to staging first; the following steps are idempotent if this recovery itself is interrupted.
+        if (liveExists)
+        {
+            if (stagingExists)
+            {
+                throw new InvalidDataException("Arkiv: restore journal has both an installed candidate and a staging directory");
+            }
+            Directory.Move(live, staging);
+        }
+
+        if (!Directory.Exists(live)) Directory.Move(backup, live);
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        ClearRestoreJournal();
+    }
+
+    private void PersistRestoreJournal()
+    {
+        using (IWriteBatch batch = _db.StartWriteBatch()) batch.Set(RestoreKey, [RestoreJournalPending]);
+        _db.SyncWal();
+    }
+
+    private void ClearRestoreJournal()
+    {
+        using IWriteBatch batch = _db.StartWriteBatch();
+        batch.Set(RestoreKey, null);
+    }
+
+    private void CompletePublishedRestore(Hash256 nativeTag)
+    {
+        Hash256 managedHash = Head.Hash;
+        if (nativeTag != managedHash)
+        {
+            throw new InvalidDataException(
+                $"Arkiv: published restore live store has native head {nativeTag}, not managed head {managedHash}");
+        }
+
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        if (Directory.Exists(backup))
+        {
+            try
+            {
+                Directory.Delete(backup, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove old store backup {backup}; keeping the live store usable and refusing later restores until it is removed: {e}");
+            }
+        }
+
+        ClearRestoreJournal();
+        _db.SyncWal();
+        _publishedRestorePending = false;
+    }
+
+    private static string RestoreBackupPath(string storeDirectory) => NormalizeStoreDirectory(storeDirectory) + RestoreBackupSuffix;
+
+    private static string RestoreStagingPath(string storeDirectory) => NormalizeStoreDirectory(storeDirectory) + RestoreStagingSuffix;
+
+    private static string? RestoreBackupPathIfSafe(string storeDirectory)
+    {
+        string? live = NormalizeStoreDirectoryIfSafe(storeDirectory);
+        return live is null ? null : live + RestoreBackupSuffix;
+    }
+
+    private static string? RestoreStagingPathIfSafe(string storeDirectory)
+    {
+        string? live = NormalizeStoreDirectoryIfSafe(storeDirectory);
+        return live is null ? null : live + RestoreStagingSuffix;
+    }
+
+    private string StoreDirectoryPath => NormalizeStoreDirectory(_storeDirectory);
+
+    internal string IncomingStoreDirectory => StoreDirectoryPath + ".incoming";
+
+    private static string NormalizeStoreDirectory(string storeDirectory) =>
+        NormalizeStoreDirectoryIfSafe(storeDirectory)
+            ?? throw new InvalidDataException($"Arkiv: store directory '{storeDirectory}' has no parent for restore staging");
+
+    private static string? NormalizeStoreDirectoryIfSafe(string storeDirectory)
+    {
+        string full = Path.GetFullPath(storeDirectory);
+        string trimmed = Path.TrimEndingDirectorySeparator(full);
+        string root = Path.TrimEndingDirectorySeparator(Path.GetPathRoot(full)!);
+        return string.Equals(trimmed, root, StringComparison.OrdinalIgnoreCase) ? null : trimmed;
+    }
+
+    /// <summary>
+    /// Executes <paramref name="block"/> on the store's head and, when <paramref name="commit"/> is set and its state
+    /// root is the header's, applies it: committed, or held until a block builds on it (<see cref="IArkivConfig.HoldHeadBlock"/>).
+    /// Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses.
+    /// </summary>
+    public ArkivBlockResult Execute(Block block, bool commit)
+    {
+        if (block.IsGenesis) return ArkivBlockResult.Genesis(GenesisRoot);
+        // arkiv-reth refuses any block carrying consensus-layer withdrawals (ArkivPayloadValidator): a withdrawal credits
+        // an account outside Arkiv's executor, so GolemDB's balance would never see it. Refused here as there, before
+        // anything runs, or the two clients would part ways on such a block.
+        if (block.Withdrawals is { Length: > 0 } withdrawals)
+        {
+            throw new InvalidBlockException(block, $"Arkiv does not support consensus-layer withdrawals; the block carries {withdrawals.Length}");
+        }
+        lock (_lock)
+        {
+            RecoverPending();
+            CheckUnstampedEntityHistory();
+            if (TryGetResult(block.Hash!, out ArkivBlockResult? replayed)) return replayed;
+            try
+            {
+                return ExecuteForChain(block, commit);
+            }
+            catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
+            {
+                BringHeadTo(block.Header);
+                return ExecuteForChain(block, commit);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Makes the store's head the parent of the block <paramref name="header"/> describes, committing it if it is held:
+    /// a block is built over committed state.
+    /// </summary>
+    public void PrepareBuild(BlockHeader header)
+    {
+        lock (_lock)
+        {
+            RecoverPending();
+            CheckUnstampedEntityHistory();
+            if (Head.Hash != header.ParentHash) BringHeadTo(header);
+        }
+    }
+
+    private ArkivBlockResult ExecuteOnHead(Block block, ArkivApply apply, bool durableIntent = false)
+    {
+        byte[] senders = new byte[block.Transactions.Length * Address.Size];
+        for (int i = 0; i < block.Transactions.Length; i++)
+        {
+            Transaction tx = block.Transactions[i];
+            Address sender = tx.SenderAddress ??= _ecdsa.RecoverAddress(tx)
+                ?? throw new InvalidBlockException(block, $"transaction {i} has no recoverable sender");
+            sender.Bytes.CopyTo(senders.AsSpan(i * Address.Size));
+        }
+
+        byte[] encoded;
+        try
+        {
+            encoded = ArkivNative.ExecuteBlock(_handle, Rlp.Encode(block), senders, apply);
+        }
+        catch (ArkivNativeException e) when (e.Status is ArkivStatus.StateRootMismatch)
+        {
+            throw new InvalidBlockException(block, $"Arkiv state root mismatch: executed to {e.NativeMessage}, the header has {block.StateRoot}");
+        }
+        catch (ArkivNativeException e) when (e.Status == ArkivStatus.InvalidBlock)
+        {
+            throw new InvalidBlockException(block, $"Arkiv refused the block: {e.NativeMessage}");
+        }
+
+        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
+        if (apply != ArkivApply.DryRun)
+        {
+            if (durableIntent) StagePending(block.Header, encoded);
+            else _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), encoded);
+        }
+        return result;
+    }
+
+    private ArkivBlockResult ExecuteForChain(Block block, bool commit)
+    {
+        if (!commit) return ExecuteOnHead(block, ArkivApply.DryRun);
+        return _config.HoldHeadBlock ? ExecuteOnHead(block, ArkivApply.Hold) : ExecuteAndAdopt(block);
+    }
+
+    private ArkivBlockResult ExecuteAndAdopt(Block block)
+    {
+        ArkivBlockResult result = ExecuteOnHead(block, ArkivApply.Hold, durableIntent: true);
+        Adopt(block.Header, result);
+        return result;
+    }
+
+    /// <summary>Records what the store's head moving to <paramref name="header"/>'s block entails beside it.</summary>
+    private void Committed(BlockHeader header, ArkivBlockResult result)
+    {
+        CommitMetadata(header.Number, header.Hash!, result);
+        MaybeCheckpoint(header.Number, header.Hash!);
+    }
+
+    private void CommitMetadata(ulong number, Hash256 hash, ArkivBlockResult result)
+    {
+        ulong? unknownBefore = null, unknownAfter = null;
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            // The native side reports each touched entity once per block, so no key repeats within a batch.
+            if (_config.EntityHistory) RecordEntities(batch, number, result.Entities);
+            else
+            {
+                ulong? unknown = UnknownEntityHistoryFrom();
+                if (unknown is null || number < unknown.Value) batch.Set(UnknownEntityHistoryKey, HeightValue(number));
+                (unknownBefore, unknownAfter) = (unknown, EarliestUnknown(unknown, number));
+            }
+            batch.Set(HeadKey, HeadValue(number, hash));
+            batch.Set(PendingKey, null);
+        }
+        // The operator turned history off, so this is Info. The reason is formatted only for a new or earlier cutoff,
+        // whether or not Info is enabled.
+        if (IsNewCutoff(unknownBefore, unknownAfter))
+        {
+            ReportEntityHistoryCutoff(unknownBefore, unknownAfter, $"{nameof(IArkivConfig.EntityHistory)} is off, so block {number}'s entity changes are not archived", warn: false);
+        }
+    }
+
+    private static bool IsNewCutoff(ulong? before, ulong? after) => after is { } cutoff && !(before <= cutoff);
+
+    /// <summary>Logs an unknown-history height once it is durable, when it is new or earlier than the one before.</summary>
+    private void ReportEntityHistoryCutoff(ulong? before, ulong? after, string reason, bool warn = true)
+    {
+        if (!IsNewCutoff(before, after)) return;
+        ulong cutoff = after!.Value;
+        string message = $"Arkiv: entity history is unknown from block {cutoff}: {reason}. Past arkiv_getEntity and " +
+            $"arkiv_debugEntityExists reads at block {cutoff} or later answer -32006; reads at the committed head are unaffected. Complete " +
+            "history needs a checkpoint restore whose replay finds every later block's cached result, or a rebuild with " +
+            $"Arkiv.{nameof(IArkivConfig.EntityHistory)}=true from genesis or from a matching backup of both the store and the arkiv database.";
+        if (warn)
+        {
+            if (_logger.IsWarn) _logger.Warn(message);
+        }
+        else if (_logger.IsInfo)
+        {
+            _logger.Info(message);
+        }
+    }
+
+    /// <summary>Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not.</summary>
+    private bool TryAdopt(BlockHeader header)
+    {
+        if (!TryGetResultBytes(header.Hash!, out byte[]? encoded)) return false;
+        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
+        StagePending(header, encoded);
+        try
+        {
+            Adopt(header, result);
+        }
+        catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private void Adopt(BlockHeader header, ArkivBlockResult result)
+    {
+        try
+        {
+            ArkivNative.Adopt(_handle, header.Hash!.Bytes);
+        }
+        catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
+        {
+            ClearPending(header.Hash!);
+            throw;
+        }
+        Committed(header, result);
+    }
+
+    /// <summary>
+    /// The block the store's head commit holds, from the store itself: after a restart it can be behind the recorded
+    /// head, which counts blocks that changed nothing and are known to the store only in memory.
+    /// </summary>
+    private void ReadHeadFromStore()
+    {
+        Hash256 tag = NativeHeadHash(ArkivNative.Head(_handle));
+        if (tag == Head.Hash) return;
+        if (_blockTree.Value.FindHeader(tag, BlockTreeLookupOptions.None) is { } header) WriteHead(header.Number, tag);
+    }
+
+    /// <summary>Makes the store's head <paramref name="target"/>'s parent: forward along its ancestry, or back through a copy.</summary>
+    private void BringHeadTo(BlockHeader target)
+    {
+        ReadHeadFromStore();
+        IBlockTree tree = _blockTree.Value;
+        (ulong headNumber, Hash256 headHash) = Head;
+        List<BlockHeader> ancestry = [];
+        BlockHeader? cursor = tree.FindHeader(target.ParentHash!, BlockTreeLookupOptions.None)
+            ?? throw new InvalidOperationException($"Arkiv: block {target.ToString(BlockHeader.Format.Short)} has no known parent");
+        while (cursor.Number > headNumber)
+        {
+            ancestry.Add(cursor);
+            cursor = tree.FindHeader(cursor.ParentHash!, BlockTreeLookupOptions.None)
+                ?? throw new InvalidOperationException($"Arkiv: missing ancestor {cursor.ParentHash}");
+        }
+
+        if (cursor.Hash != headHash)
+        {
+            // A fork below the store's head: GolemDB cannot rewind, so restart from a copy taken on this ancestry.
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: block {target.ToString(BlockHeader.Format.Short)} forks below the store's head {headNumber} ({headHash}); restoring a store copy");
+            BlockHeader from = RestoreCheckpointOnAncestry(cursor, ancestry);
+            headNumber = from.Number;
+            ancestry.Clear();
+            cursor = tree.FindHeader(target.ParentHash!, BlockTreeLookupOptions.None)!;
+            while (cursor.Number > from.Number)
+            {
+                ancestry.Add(cursor);
+                cursor = tree.FindHeader(cursor.ParentHash!, BlockTreeLookupOptions.None)!;
+            }
+        }
+
+        // The block right above the head is usually held: then it only commits. Anything else executes from the tree.
+        int executed = 0;
+        for (int i = ancestry.Count - 1; i >= 0; i--)
+        {
+            if (TryAdopt(ancestry[i])) continue;
+            Block block = tree.FindBlock(ancestry[i].Hash!, BlockTreeLookupOptions.None)
+                ?? throw new InvalidOperationException($"Arkiv: block {ancestry[i].ToString(BlockHeader.Format.Short)} has no body to replay");
+            ExecuteAndAdopt(block);
+            executed++;
+        }
+        if (executed > 0 && _logger.IsWarn)
+        {
+            _logger.Warn($"Arkiv: the store's head {headNumber} was {ancestry.Count} blocks behind block {target.ToString(BlockHeader.Format.Short)}'s parent; executed {executed} of them from the block tree");
+        }
+    }
+
+    public bool TryGetResult(Hash256 blockHash, out ArkivBlockResult result)
+    {
+        if (TryGetResultBytes(blockHash, out byte[]? bytes))
+        {
+            result = ArkivBlockResult.Decode(bytes);
+            return true;
+        }
+        result = null!;
+        return false;
+    }
+
+    private bool TryGetResultBytes(Hash256 blockHash, out byte[] bytes)
+    {
+        bytes = _db.Get(Key(ResultPrefix, blockHash.Bytes))!;
+        return bytes is not null;
+    }
+
+    private void StagePending(BlockHeader header, byte[] encoded)
+    {
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            batch.Set(Key(ResultPrefix, header.Hash!.Bytes), encoded);
+            batch.Set(PendingKey, HeadValue(header.Number, header.Hash));
+        }
+        _db.SyncWal();
+    }
+
+    private void RecoverPending(Hash256? nativeTag = null)
+    {
+        byte[]? pending = _db.Get(PendingKey);
+        if (pending is null) return;
+        if (pending.Length != 8 + Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: pending block marker has {pending.Length} bytes");
+        }
+
+        ulong number = BinaryPrimitives.ReadUInt64BigEndian(pending);
+        Hash256 hash = new(pending.AsSpan(8));
+        Hash256 actualTag = nativeTag ?? NativeHeadHash(ArkivNative.Head(_handle));
+        if (actualTag != hash)
+        {
+            ClearPending(hash);
+            return;
+        }
+
+        if (!TryGetResultBytes(hash, out byte[]? encoded))
+        {
+            throw new InvalidDataException($"Arkiv: native head {hash} has no staged block result");
+        }
+
+        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
+        CommitMetadata(number, hash, result);
+        MaybeCheckpoint(number, hash);
+    }
+
+    private void ClearPending(Hash256 hash)
+    {
+        using IWriteBatch batch = _db.StartWriteBatch();
+        batch.Set(PendingKey, null);
+        batch.Set(Key(ResultPrefix, hash.Bytes), null);
+    }
+
+    private static Hash256 NativeHeadHash(ReadOnlySpan<byte> head)
+    {
+        if (head.Length < sizeof(ulong) + 2 * Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: native head response has {head.Length} bytes");
+        }
+        return new Hash256(head.Slice(sizeof(ulong), Hash256.Size));
+    }
+
+    private static Hash256 NativeHeadRoot(ReadOnlySpan<byte> head)
+    {
+        _ = NativeHeadHash(head);
+        return new Hash256(head.Slice(sizeof(ulong) + Hash256.Size, Hash256.Size));
+    }
+
+    /// <summary>
+    /// The block the native head commit is tagged with: what the store's files hold, and so what a copy of them reopens
+    /// at. After a block that changed nothing it is older than <see cref="NativeHeadHash"/>, which names that block.
+    /// </summary>
+    private static Hash256 NativeCommittedHash(ReadOnlySpan<byte> head)
+    {
+        if (head.Length < sizeof(ulong) + 3 * Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: native head response has {head.Length} bytes");
+        }
+        return new Hash256(head.Slice(sizeof(ulong) + 2 * Hash256.Size, Hash256.Size));
+    }
+
+    // ---- block building ------------------------------------------------------------------------------------------
+
+    /// <summary>The keys the purge of block <paramref name="number"/> names, chosen at the store's head (its parent) as arkiv-reth chooses them.</summary>
+    public IReadOnlyList<Hash256> PurgeKeys(ulong number)
+    {
+        byte[] bytes;
+        lock (_lock) bytes = ArkivNative.PurgeKeys(_handle, number);
+        Hash256[] keys = new Hash256[bytes.Length / 32];
+        for (int i = 0; i < keys.Length; i++) keys[i] = new Hash256(bytes.AsSpan(32 * i, 32));
+        return keys;
+    }
+
+    /// <summary>Opens a native build of the block <paramref name="header"/> describes; its parent must be the store's head.</summary>
+    public ArkivBuild BeginBuild(BlockHeader header)
+    {
+        lock (_lock) return new ArkivBuild(ArkivNative.BuildBegin(_handle, Rlp.Encode(header)));
+    }
+
+    // ---- state root map -------------------------------------------------------------------------------------------
+
+    /// <summary>Records that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>.</summary>
+    public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
+    {
+        _roots.Set(blockHash, trieRoot);
+        _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
+    }
+
+    /// <summary>The local account trie root for a header's GolemDB root, if this node processed that block.</summary>
+    public Hash256? TrieRootOf(Hash256? blockHash)
+    {
+        if (blockHash is null) return null;
+        if (_roots.TryGet(blockHash, out Hash256? cached)) return cached;
+        byte[]? stored = _db.Get(Key(RootPrefix, blockHash.Bytes));
+        if (stored is null) return null;
+        Hash256 root = new(stored);
+        _roots.Set(blockHash, root);
+        return root;
+    }
+
+    // ---- entity history -------------------------------------------------------------------------------------------
+
+    private void EnsureHistoryTracking(Hash256 nativeTag)
+    {
+        bool hasStamp = _db.Get(HistoryTrackingKey) is { Length: 1 } stamp && stamp[0] == HistoryTrackingVersion;
+        // A native head can lag managed metadata after restart over no-op blocks; a stamped non-genesis managed head
+        // proves continuity without requiring the two heads to have the same tag.
+        bool missingNonGenesisCoverage = nativeTag != GenesisHash && !RecordedHeadBeyondGenesis();
+        bool shouldMarkFromGenesis = nativeTag != GenesisHash && (!hasStamp || missingNonGenesisCoverage);
+        if (hasStamp && !missingNonGenesisCoverage) return;
+        if (shouldMarkFromGenesis && !hasStamp && !missingNonGenesisCoverage && _config.EntityHistory)
+        {
+            // Kept before the stamp existed: what of it each cached block result proves is checked against the
+            // canonical headers, which the block tree has only once the node runs (CheckUnstampedEntityHistory).
+            _unstampedHistoryCheck = true;
+            return;
+        }
+
+        ulong? unknown = UnknownEntityHistoryFrom();
+        bool markFromGenesis = shouldMarkFromGenesis && (unknown is null || unknown.Value > 1);
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            if (!hasStamp) batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
+            if (markFromGenesis) batch.Set(UnknownEntityHistoryKey, HeightValue(1));
+        }
+        if (markFromGenesis)
+        {
+            // A missing managed head is named first: with it, the setting plays no part.
+            ReportEntityHistoryCutoff(unknown, 1, missingNonGenesisCoverage
+                ? "the store is past genesis, but the arkiv database records no head beyond it"
+                : $"the arkiv database was written without entity-history tracking (by an earlier version), and with {nameof(IArkivConfig.EntityHistory)} off it is not checked against the cached block results");
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds, once, the archive of a database kept before the history-tracking stamp existed. What that archive holds
+    /// is not trusted: an earlier version could leave behind an abandoned branch's snapshots, at heights the recorded
+    /// branch never touched. So every entity-history row is removed, and the blocks from the recorded head down to 1 are
+    /// recorded again from their cached results: those below the lowest block whose cached result is missing or does
+    /// not reach its header's state root (below 1, so none, when a header is missing). History stays unknown from that
+    /// block. The stamp is written last, in one batch with that height: a rebuild that stops halfway leaves no stamp, and
+    /// the next start removes the rows again and starts over. Past entity reads are refused until then. The work is
+    /// linear in the rows: snapshots are written as the walk finds them, and each entity's index is built afterwards in
+    /// one pass over them in key order. Writes go in batches of at most a few thousand rows (rows, not bytes); the pass
+    /// holds one entity's recorded heights at a time, so its memory grows with the most often changed entity, besides
+    /// what the database's ordered scan holds (an in-memory database sorts all its keys). The rebuild relies on the
+    /// database: a removed row must read back absent and a key scan must come in strictly ascending order. A database
+    /// that does neither (the read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>) gets no stamp and one Warn,
+    /// and past entity reads stay refused. The caller holds the execution lock.
+    /// </summary>
+    private void CheckUnstampedEntityHistory()
+    {
+        if (!_unstampedHistoryCheck) return;
+        (ulong head, Hash256 headHash) = Head;
+        if (_logger.IsInfo) _logger.Info($"Arkiv: the arkiv database predates entity-history tracking; rebuilding the entity history of blocks 1 to {head} from the cached block results");
+        if (RemoveEntityHistory() is { } removed && _db.Get(removed) is not null)
+        {
+            RefuseHistoryRebuild("a removed row still reads back");
+            return;
+        }
+
+        IBlockTree tree = _blockTree.Value;
+        BlockHeader? cursor = tree.FindHeader(headHash, BlockTreeLookupOptions.None);
+        ulong? unproven = null;
+        bool headerMissing = false;
+        ulong walked = 0;
+        using (BoundedWriteBatch rows = new(_db))
+        {
+            while (true)
+            {
+                if (cursor is null)
+                {
+                    // Nothing below a missing header can be tied to the recorded branch.
+                    (unproven, headerMissing) = (1, true);
+                    break;
+                }
+                if (cursor.Number == 0) break;
+                if (cursor.Hash is { } hash && TryGetCachedEntities(cursor, hash, out ArkivBlockResult result))
+                {
+                    // The native side reports each touched entity once per block. Rows at or above the lowest unproven
+                    // block, which the walk finds last, are removed again when the indexes are built.
+                    foreach (ArkivEntitySnapshot entity in result.Entities) rows.Set(EntityKey(entity.Key, cursor.Number), entity.Json ?? Tombstone);
+                }
+                else
+                {
+                    unproven = cursor.Number;
+                }
+                if (++walked % 100_000 == 0 && _logger.IsInfo) _logger.Info($"Arkiv: entity history rebuilt from block {head} down to block {cursor.Number}");
+                if (cursor.Number == 1) break;
+                cursor = ParentHeader(tree, cursor);
+            }
+        }
+        if (!IndexEntityHistory(unproven))
+        {
+            RefuseHistoryRebuild("its key scan is not in strictly ascending order");
+            return;
+        }
+
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            batch.Set(UnknownEntityHistoryKey, unproven is { } from ? HeightValue(from) : null);
+            batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
+        }
+        _unstampedHistoryCheck = false;
+        if (unproven is { } gap)
+        {
+            ReportEntityHistoryCutoff(null, gap, headerMissing
+                ? "the arkiv database predates entity-history tracking, and a header between its recorded head and genesis is missing"
+                : $"the arkiv database predates entity-history tracking, and block {gap}'s cached result is missing or does not reach its header's state root");
+        }
+        else if (_logger.IsInfo)
+        {
+            _logger.Info($"Arkiv: the entity history of blocks 1 to {head} is complete: rebuilt from cached results that each reach their header's state root");
+        }
+    }
+
+    /// <summary>
+    /// Ends a rebuild the database cannot support without the stamp: nothing claims the archive complete, and past
+    /// entity reads stay refused. A later start tries again.
+    /// </summary>
+    private void RefuseHistoryRebuild(string reason)
+    {
+        _historyRebuildRefused = true;
+        _unstampedHistoryCheck = false;
+        if (_logger.IsWarn) _logger.Warn($"Arkiv: the entity history of the arkiv database cannot be rebuilt: {reason}, as in a read-only database. Past arkiv_getEntity and arkiv_debugEntityExists reads answer -32006 until the node runs over a writable database; reads at the committed head are unaffected.");
+    }
+
+    /// <summary>Removes every entity-history row: the indexes and the snapshots. Returns the first removed key, if any.</summary>
+    private byte[]? RemoveEntityHistory()
+    {
+        byte[]? first = null;
+        using (BoundedWriteBatch writes = new(_db))
+        {
+            foreach (byte[] key in KeysInRange(EntityIndexPrefix, EntityPrefix + 1))
+            {
+                if (key.Length is not (EntityIndexKeyLength or EntityKeyLength)) continue;
+                writes.Set(key, null);
+                first ??= key;
+            }
+        }
+        return first;
+    }
+
+    /// <summary>
+    /// Writes each entity's index from its snapshot rows, which key order gives grouped by entity and in block order,
+    /// and removes the rows at or above <paramref name="unknownFrom"/>, whose blocks the archive does not cover. False,
+    /// with the work left unfinished, when the scan is not in strictly ascending key order.
+    /// </summary>
+    private bool IndexEntityHistory(ulong? unknownFrom)
+    {
+        using BoundedWriteBatch writes = new(_db);
+        byte[]? entity = null;
+        byte[]? previous = null;
+        List<ulong> numbers = [];
+        foreach (byte[] key in KeysInRange(EntityPrefix, EntityPrefix + 1))
+        {
+            if (previous is not null && key.AsSpan().SequenceCompareTo(previous) <= 0) return false;
+            previous = key;
+            if (key.Length != EntityKeyLength) continue;
+            ulong number = BinaryPrimitives.ReadUInt64BigEndian(key.AsSpan(1 + Hash256.Size));
+            if (number >= unknownFrom)
+            {
+                writes.Set(key, null);
+                continue;
+            }
+            ReadOnlySpan<byte> owner = key.AsSpan(1, Hash256.Size);
+            if (entity is null || !owner.SequenceEqual(entity))
+            {
+                if (entity is not null) writes.Set(Key(EntityIndexPrefix, entity), EncodeEntityIndex(numbers));
+                entity = owner.ToArray();
+                numbers.Clear();
+            }
+            numbers.Add(number);
+        }
+        if (entity is not null) writes.Set(Key(EntityIndexPrefix, entity), EncodeEntityIndex(numbers));
+        return true;
+    }
+
+    /// <summary>
+    /// The keys whose first byte is from <paramref name="first"/> up to, not including, <paramref name="end"/>, in key
+    /// order: through a range view where the database has one, otherwise by reading all its keys in order.
+    /// </summary>
+    private IEnumerable<byte[]> KeysInRange(byte first, int end)
+    {
+        if (_db is ISortedKeyValueStore sorted)
+        {
+            using ISortedView view = sorted.GetViewBetween([first], [(byte)end]);
+            while (view.MoveNext()) yield return view.CurrentKey.ToArray();
+            yield break;
+        }
+        foreach (byte[] key in _db.GetAllKeys(ordered: true))
+        {
+            if (key.Length > 0 && key[0] >= first && key[0] < end) yield return key;
+        }
+    }
+
+    /// <summary>Writes through batches of at most a few thousand rows, so that a long rebuild does not hold all its writes at once.</summary>
+    private sealed class BoundedWriteBatch(IDb db) : IDisposable
+    {
+        private const int MaxRows = 4096;
+        private IWriteBatch _batch = db.StartWriteBatch();
+        private int _rows;
+
+        public void Set(ReadOnlySpan<byte> key, byte[]? value)
+        {
+            _batch.Set(key, value);
+            if (++_rows < MaxRows) return;
+            _batch.Dispose();
+            _batch = db.StartWriteBatch();
+            _rows = 0;
+        }
+
+        public void Dispose() => _batch.Dispose();
+    }
+
+    private EntityHistoryRepair BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)
+    {
+        ulong? previousUnknown = UnknownEntityHistoryFrom();
+        BlockHeader? previousManaged = tree.FindHeader(previousManagedHash, BlockTreeLookupOptions.None);
+        BlockHeader? common = previousManaged is null ? null : FindCommonAncestor(tree, previousManaged, actualHead);
+        if (common is null)
+        {
+            return new EntityHistoryRepair(0, [], EarliestUnknown(previousUnknown, 1));
+        }
+
+        ulong? preservedUnknown = previousUnknown is { } previousNumber && previousNumber <= common.Number
+            ? previousNumber
+            : null;
+        if (!_config.EntityHistory)
+        {
+            ulong? disabledUnknown = actualHead.Number > common.Number
+                ? EarliestUnknown(preservedUnknown, NextHeight(common.Number))
+                : preservedUnknown;
+            return new EntityHistoryRepair(common.Number, [], disabledUnknown);
+        }
+
+        List<BlockHeader>? path = RestorePath(tree, common, actualHead);
+        if (path is null)
+        {
+            return new EntityHistoryRepair(common.Number, [], EarliestUnknown(preservedUnknown, NextHeight(common.Number)));
+        }
+
+        List<(ulong Number, ArkivEntitySnapshot[] Entities)> suffix = [];
+        ulong? missing = null;
+        foreach (BlockHeader block in path)
+        {
+            if (block.Hash is not { } hash || !TryGetCachedEntities(block, hash, out ArkivBlockResult result))
+            {
+                missing = block.Number;
+                break;
+            }
+            suffix.Add((block.Number, result.Entities));
+        }
+
+        ulong? unknown = missing is { } missingNumber
+            ? EarliestUnknown(preservedUnknown, missingNumber)
+            : preservedUnknown;
+        return new EntityHistoryRepair(common.Number, suffix, unknown);
+    }
+
+    private EntityHistoryRepair BuildInstalledEntityHistoryCoverage((ulong Number, Hash256 Hash) previousManaged, BlockHeader incoming)
+    {
+        ulong? previousUnknown = UnknownEntityHistoryFrom();
+        if (previousManaged.Number == 0)
+        {
+            ulong? unknownFromGenesis = incoming.Number > 0 ? 1 : previousUnknown is 0 ? 0 : null;
+            return new EntityHistoryRepair(0, [], unknownFromGenesis);
+        }
+
+        IBlockTree tree = _blockTree.Value;
+        BlockHeader? previousManagedHeader = tree.FindHeader(previousManaged.Hash, BlockTreeLookupOptions.None);
+        BlockHeader? common = previousManagedHeader is null ? null : FindCommonAncestor(tree, previousManagedHeader, incoming);
+        if (common is null)
+        {
+            return new EntityHistoryRepair(0, [], EarliestUnknown(previousUnknown, 1));
+        }
+
+        ulong? preservedUnknown = previousUnknown is { } previousNumber && previousNumber <= common.Number
+            ? previousNumber
+            : null;
+        ulong? unknown = incoming.Number > common.Number
+            ? EarliestUnknown(preservedUnknown, NextHeight(common.Number))
+            : preservedUnknown;
+        return new EntityHistoryRepair(common.Number, [], unknown);
+    }
+
+    private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, out ArkivBlockResult result)
+    {
+        result = null!;
+        if (header.StateRoot is not { } expectedRoot || !TryGetResultBytes(hash, out byte[]? encoded)) return false;
+        try
+        {
+            result = ArkivBlockResult.Decode(encoded);
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or IndexOutOfRangeException)
+        {
+            return false;
+        }
+        return result.StateRoot == expectedRoot;
+    }
+
+    private static BlockHeader? FindCommonAncestor(IBlockTree tree, BlockHeader left, BlockHeader right)
+    {
+        while (left.Number > right.Number)
+        {
+            BlockHeader? parent = ParentHeader(tree, left);
+            if (parent is null) return null;
+            left = parent;
+        }
+        while (right.Number > left.Number)
+        {
+            BlockHeader? parent = ParentHeader(tree, right);
+            if (parent is null) return null;
+            right = parent;
+        }
+        while (left.Hash != right.Hash)
+        {
+            BlockHeader? leftParent = ParentHeader(tree, left);
+            BlockHeader? rightParent = ParentHeader(tree, right);
+            if (leftParent is null || rightParent is null) return null;
+            left = leftParent;
+            right = rightParent;
+        }
+        return left;
+    }
+
+    private static List<BlockHeader>? RestorePath(IBlockTree tree, BlockHeader common, BlockHeader actualHead)
+    {
+        if (actualHead.Number < common.Number) return null;
+        List<BlockHeader> reverse = [];
+        BlockHeader cursor = actualHead;
+        while (cursor.Number > common.Number)
+        {
+            reverse.Add(cursor);
+            BlockHeader? parent = ParentHeader(tree, cursor);
+            if (parent is null) return null;
+            cursor = parent;
+        }
+        if (cursor.Hash != common.Hash) return null;
+        reverse.Reverse();
+        return reverse;
+    }
+
+    private static BlockHeader? ParentHeader(IBlockTree tree, BlockHeader header) =>
+        header.Number == 0 || header.ParentHash is not { } parentHash
+            ? null
+            : tree.FindHeader(parentHash, BlockTreeLookupOptions.None);
+
+    private static ulong NextHeight(ulong height) => height == ulong.MaxValue ? height : height + 1;
+
+    private static ulong EarliestUnknown(ulong? existing, ulong candidate) =>
+        existing is { } value ? Math.Min(value, candidate) : candidate;
+
+    private ulong? UnknownEntityHistoryFrom()
+    {
+        byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
+        if (encoded is null) return null;
+        return encoded.Length == sizeof(ulong) ? BinaryPrimitives.ReadUInt64BigEndian(encoded) : 0;
+    }
+
+    private void ApplyEntityHistoryRepair(IWriteBatch batch, EntityHistoryRepair repair)
+    {
+        Dictionary<Hash256, List<(ulong Number, byte[]? Json)>> events = [];
+        foreach ((ulong number, ArkivEntitySnapshot[] entities) in repair.Suffix)
+        {
+            foreach (ArkivEntitySnapshot entity in entities)
+            {
+                if (!events.TryGetValue(entity.Key, out List<(ulong Number, byte[]? Json)>? snapshots))
+                {
+                    snapshots = [];
+                    events.Add(entity.Key, snapshots);
+                }
+                if (snapshots.Count > 0 && snapshots[^1].Number == number)
+                    snapshots[^1] = (number, entity.Json);
+                else
+                    snapshots.Add((number, entity.Json));
+            }
+        }
+
+        foreach (KeyValuePair<byte[], byte[]> entry in _db.GetAll())
+        {
+            if (entry.Key.Length != 1 + Hash256.Size || entry.Key[0] != EntityIndexPrefix) continue;
+            Hash256 entity = new(entry.Key.AsSpan(1));
+            int keep = EntityHistoryUpperBound(entry.Value, repair.PreserveThrough);
+            if (!events.Remove(entity, out List<(ulong Number, byte[]? Json)>? snapshots) &&
+                keep * sizeof(ulong) == entry.Value.Length)
+                continue;
+
+            List<ulong> numbers = DecodeEntityIndex(entry.Value[..(keep * sizeof(ulong))]);
+            for (int offset = keep * sizeof(ulong); offset < entry.Value.Length; offset += sizeof(ulong))
+            {
+                ulong number = BinaryPrimitives.ReadUInt64BigEndian(entry.Value.AsSpan(offset));
+                batch.Set(EntityKey(entity, number), null);
+            }
+            if (snapshots is not null)
+            {
+                foreach ((ulong number, byte[]? json) in snapshots)
+                {
+                    if (numbers.Count == 0 || numbers[^1] != number) numbers.Add(number);
+                    batch.Set(EntityKey(entity, number), json ?? Tombstone);
+                }
+            }
+            batch.Set(entry.Key, numbers.Count == 0 ? null : EncodeEntityIndex(numbers));
+        }
+
+        foreach ((Hash256 entity, List<(ulong Number, byte[]? Json)> snapshots) in events)
+        {
+            List<ulong> numbers = [];
+            foreach ((ulong number, byte[]? json) in snapshots)
+            {
+                numbers.Add(number);
+                batch.Set(EntityKey(entity, number), json ?? Tombstone);
+            }
+            batch.Set(Key(EntityIndexPrefix, entity.Bytes), EncodeEntityIndex(numbers));
+        }
+
+        batch.Set(UnknownEntityHistoryKey, repair.UnknownFrom is { } unknown ? HeightValue(unknown) : null);
+    }
+
+    private static List<ulong> DecodeEntityIndex(ReadOnlySpan<byte> index)
+    {
+        if (index.Length % sizeof(ulong) != 0) throw new InvalidDataException("Arkiv: entity history index is malformed");
+        List<ulong> numbers = [];
+        for (int offset = 0; offset < index.Length; offset += sizeof(ulong))
+            numbers.Add(BinaryPrimitives.ReadUInt64BigEndian(index[offset..]));
+        return numbers;
+    }
+
+    private static byte[] EncodeEntityIndex(IReadOnlyList<ulong> numbers)
+    {
+        byte[] encoded = new byte[numbers.Count * sizeof(ulong)];
+        for (int i = 0; i < numbers.Count; i++) BinaryPrimitives.WriteUInt64BigEndian(encoded.AsSpan(i * sizeof(ulong)), numbers[i]);
+        return encoded;
+    }
+
+    private static byte[] HeightValue(ulong height)
+    {
+        byte[] value = new byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(value, height);
+        return value;
+    }
+
+    private void RecordEntities(IWriteBatch batch, ulong number, ArkivEntitySnapshot[] entities)
+    {
+        Span<byte> numberBytes = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt64BigEndian(numberBytes, number);
+        foreach (ArkivEntitySnapshot entity in entities)
+        {
+            byte[] indexKey = Key(EntityIndexPrefix, entity.Key.Bytes);
+            byte[] index = _db.Get(indexKey) ?? [];
+            int position = EntityHistoryUpperBound(index, number);
+            if (position == 0 || BinaryPrimitives.ReadUInt64BigEndian(index.AsSpan((position - 1) * 8)) != number)
+            {
+                byte[] grown = new byte[index.Length + 8];
+                int offset = position * 8;
+                index.AsSpan(0, offset).CopyTo(grown);
+                numberBytes.CopyTo(grown.AsSpan(offset));
+                index.AsSpan(offset).CopyTo(grown.AsSpan(offset + 8));
+                batch.Set(indexKey, grown);
+            }
+            batch.Set(EntityKey(entity.Key, number), entity.Json ?? Tombstone);
+        }
+    }
+
+    /// <summary>
+    /// The entity's <c>arkiv_getEntity</c> JSON as of the end of block <paramref name="number"/>, from the archive this
+    /// node keeps. <c>Found</c> is false when no block up to <paramref name="number"/> touched it.
+    /// </summary>
+    public (bool Found, JsonElement? Entity) EntityAt(Hash256 key, ulong number)
+    {
+        byte[]? index = _db.Get(Key(EntityIndexPrefix, key.Bytes));
+        if (index is null) return (false, null);
+        int found = EntityHistoryUpperBound(index, number) - 1;
+        if (found < 0) return (false, null);
+        ulong touched = BinaryPrimitives.ReadUInt64BigEndian(index.AsSpan(found * 8));
+        byte[]? json = _db.Get(EntityKey(key, touched));
+        if (json is null || json.AsSpan().SequenceEqual(Tombstone)) return (true, null);
+        return (true, JsonDocument.Parse(json).RootElement.Clone());
+    }
+
+    internal bool IsEntityHistoryUnavailable(ulong number)
+    {
+        if (!_config.EntityHistory || _unstampedHistoryCheck || _historyRebuildRefused) return true;
+        byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
+        if (encoded is null) return false;
+        return encoded.Length != sizeof(ulong) || number >= BinaryPrimitives.ReadUInt64BigEndian(encoded);
+    }
+
+    // ---- reads ----------------------------------------------------------------------------------------------------
+
+    /// <summary>Reads Arkiv state only while the managed store head is the canonical tip (or its held parent).</summary>
+    /// <remarks>
+    /// The callback runs under the execution lock and receives the committed store height, which is also returned, read
+    /// or refused. When the canonical tip is a held block, that height is its direct parent, whose state the native store
+    /// still serves. A refused read changes nothing: the one-time rebuild of an older database's entity history runs only
+    /// for a read that is answered, so a block tree that is briefly behind cannot fix a cutoff in the archive.
+    /// </remarks>
+    internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
+    {
+        lock (_lock)
+        {
+            (ulong committedNumber, Hash256 committedHash) = Head;
+            if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
+            CheckUnstampedEntityHistory();
+            return (true, committedNumber, read(committedNumber));
+        }
+    }
+
+    /// <summary>
+    /// Whether the managed head is the canonical tip, or the parent of a canonical tip that is held over it, with no
+    /// adoption pending. The caller holds the execution lock.
+    /// </summary>
+    private bool IsCanonicalView(ulong committedNumber, Hash256 committedHash)
+    {
+        Block? canonical = _blockTree.Value.Head;
+        bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
+            ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
+        return matchesCanonical && !AdoptionUnrecorded();
+    }
+
+    /// <summary>
+    /// Whether the native store may hold a block whose adoption the arkiv database has not recorded yet: native adoption
+    /// can precede managed publication, and the marker is written before the native change, so it can also be there
+    /// while the store still holds the managed head. Until recovery records the adoption it blocks the registered
+    /// <c>arkiv_*</c> state reads (<see cref="TryReadAtCanonical{T}"/>, after their parameters are checked), every
+    /// <see cref="Rpc"/> call, and making a new served copy. Copies made earlier can still be served, and
+    /// <c>arkiv_getBlockTiming</c> reads the header. <see cref="Call"/> refuses on its own native head check.
+    /// <see cref="Account"/> is not guarded: it names no block. The caller holds the execution lock.
+    /// </summary>
+    private bool AdoptionUnrecorded() => _db.Get(PendingKey) is not null;
+
+    private bool IsHeldChild(Block canonical, ulong committedNumber, Hash256 committedHash) =>
+        _config.HoldHeadBlock && canonical.Number > committedNumber && canonical.Number - committedNumber == 1 && canonical.ParentHash == committedHash;
+
+    /// <summary>An <c>arkiv_*</c> method answered natively at the store's head; the JSON holds <c>result</c> or <c>error</c>.</summary>
+    /// <remarks>
+    /// Reads and calls take the execution lock: a commit invalidates every view over the head it replaces, so a read
+    /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it). A call at the exact
+    /// canonical child held over the head carries that child's hash and still reads the preserved committed state.
+    /// While an adoption is unrecorded the store may hold a block the managed head does not name, so every method is
+    /// refused with <c>-32006</c> until recovery records it. For valid parameters of the registered state methods the
+    /// error names the same requested and latest blocks as their refusal: the block the parameters ask for (the managed
+    /// head when no supported block can be read from them) and the managed head as latest. Unlike the registered
+    /// methods, it does not first reject invalid parameters, and it refuses <c>arkiv_getBlockTiming</c> too.
+    /// </remarks>
+    public JsonElement Rpc(string method, string parametersJson)
+    {
+        byte[] response;
+        lock (_lock)
+        {
+            ulong committed = Head.Number;
+            if (AdoptionUnrecorded())
+            {
+                // Reported as the registered method reports it: the block the parameters ask for, the head when none.
+                ulong requested = ArkivRpcModule.RequestedBlock(method, parametersJson) ?? committed;
+                string message = $"block {requested} is unavailable: state for this block is not retained";
+                return JsonSerializer.SerializeToElement(new { error = new { code = -32006, message, data = new { requested, latest = committed, message } } });
+            }
+            response = ArkivNative.Rpc(_handle, method, parametersJson, committed);
+        }
+        return JsonDocument.Parse(response).RootElement.Clone();
+    }
+
+    /// <summary>A non-committing call at the native store's current head or its live held child.</summary>
+    public JsonElement Call(BlockHeader header, object request)
+    {
+        Hash256? heldBlockHash;
+        lock (_lock) heldBlockHash = ValidateCallHead(header);
+        byte[] payload = SerializeCallRequest(request, heldBlockHash);
+
+        byte[] response;
+        lock (_lock)
+        {
+            if (!Equals(heldBlockHash, ValidateCallHead(header)))
+            {
+                throw CallHeadError(header, Head.Number, Head.Hash);
+            }
+            Hash256 expectedNativeHead = heldBlockHash is null ? header.Hash! : header.ParentHash!;
+            byte[] nativeHead = ArkivNative.Head(_handle);
+            if (nativeHead.Length < sizeof(ulong) + Hash256.Size ||
+                !nativeHead.AsSpan(sizeof(ulong), Hash256.Size).SequenceEqual(expectedNativeHead.Bytes))
+            {
+                throw NativeHeadError(expectedNativeHead);
+            }
+            response = ArkivNative.Call(_handle, payload);
+        }
+        return JsonDocument.Parse(response).RootElement.Clone();
+    }
+
+    private Hash256? ValidateCallHead(BlockHeader header)
+    {
+        (ulong committedNumber, Hash256 committedHash) = Head;
+        BlockHeader? canonical = _blockTree.Value.Head?.Header;
+        if (canonical is null)
+        {
+            if (header.Hash is not { } requestedHash || requestedHash != committedHash)
+            {
+                throw CallHeadError(header, committedNumber, committedHash);
+            }
+            return null;
+        }
+
+        if (canonical.Hash is not { } canonicalHash)
+        {
+            throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The canonical head has no recorded hash.");
+        }
+        // Number is the call's execution-environment override; hash and parent identify the managed block state.
+        if (header.Hash is not { } requestedCanonicalHash ||
+            requestedCanonicalHash != canonicalHash ||
+            header.ParentHash != canonical.ParentHash)
+        {
+            throw CallHeadError(header, canonical.Number, canonicalHash);
+        }
+
+        if (canonical.Number == committedNumber && canonicalHash == committedHash) return null;
+        if (_config.HoldHeadBlock && canonical.Number == committedNumber + 1 && canonical.ParentHash == committedHash)
+        {
+            return canonicalHash;
+        }
+        throw CallHeadError(header, committedNumber, committedHash);
+    }
+
+    private static byte[] SerializeCallRequest(object request, Hash256? heldBlockHash)
+    {
+        if (heldBlockHash is null) return JsonSerializer.SerializeToUtf8Bytes(request);
+        JsonObject requestJson = JsonSerializer.SerializeToNode(request)?.AsObject()
+            ?? throw new InvalidOperationException("Arkiv call request must be a JSON object");
+        requestJson["heldBlockHash"] = heldBlockHash.ToString();
+        return JsonSerializer.SerializeToUtf8Bytes(requestJson);
+    }
+
+    private static ArkivNativeException CallHeadError(BlockHeader header, ulong number, Hash256 hash) =>
+        new(ArkivStatus.BadInput, $"{CallHeadOnly}: requested {header.ToString(BlockHeader.Format.FullHashAndNumber)}, head {number} ({hash})");
+
+    private static ArkivNativeException NativeHeadError(Hash256 expected) =>
+        new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the expected state head {expected}.");
+
+    /// <summary>An account at the store's head, as GolemDB holds it.</summary>
+    /// <remarks>
+    /// It names no block, so it is not refused while an adoption is unrecorded: it then answers from the block the store
+    /// holds, which can be one past <see cref="Head"/>.
+    /// </remarks>
+    public (bool Exists, UInt256 Balance, ulong Nonce) Account(Address address)
+    {
+        byte[] bytes;
+        lock (_lock) bytes = ArkivNative.Account(_handle, address.Bytes);
+        return (bytes[0] != 0, new UInt256(bytes.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(33)));
+    }
+
+    // ---- store copies ---------------------------------------------------------------------------------------------
+
+    private string CheckpointRoot => StoreDirectoryPath + ".checkpoints";
+
+    private void MaybeCheckpoint(ulong number, Hash256 hash)
+    {
+        ulong interval = _config.CheckpointInterval;
+        if (interval == 0 || number % interval != 0) return;
+        try
+        {
+            Checkpoint(number, hash);
+        }
+        catch (Exception e)
+        {
+            // A copy is a recovery aid; the block is committed either way, and a failed copy must not fail it.
+            if (_logger.IsError) _logger.Error($"Arkiv: store copy at block {number} ({hash.ToShortString()}) failed", e);
+        }
+    }
+
+    private void Checkpoint(ulong number, Hash256 hash)
+    {
+        string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
+        // Under the execution lock no commit runs, so the store's files are those of this head commit.
+        CopyStore(CheckpointRoot, target);
+        // Two copies: the newest, and the one before it should a reorg reach behind the newest.
+        foreach (string old in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d).Skip(2))
+        {
+            Directory.Delete(old, recursive: true);
+        }
+        if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
+    }
+
+    /// <summary>
+    /// Restores the newest usable store copy on the new branch's ancestry. A copy that is too large for the free space
+    /// beside the store is skipped without copying (the check reserves nothing), and one that cannot be read or fails
+    /// validation is skipped too: an older copy may serve. A failure to write the staging copy is the node's own and ends
+    /// the restore. So does a failed open of the staged copy (other than invalid data) after which a test file cannot be
+    /// created, written and flushed in a staged directory, or the staging cannot be listed; any other failed open,
+    /// whatever its cause, counts as the copy's. A staging copy that could not be removed after a failure (the removal is
+    /// attempted and its failure logged) ends the restore too.
+    /// When no copy is restored, the error is that of the last copy that could not be read, prepared or validated, even
+    /// when older ones were then skipped for space; only when every copy was skipped for space is it the space the
+    /// smallest needs.
+    /// </summary>
+    private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
+    {
+        IBlockTree tree = _blockTree.Value;
+        List<(string Copy, BlockHeader Header)> candidates = CheckpointsOnAncestry(tree, forkCursor, ancestry);
+        if (candidates.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "Arkiv: a reorg reaches below the GolemDB store's head and no store copy lies on the new branch. GolemDB cannot rewind; " +
+                $"resync the Arkiv store, or restore a backup taken on the new branch. {nameof(IArkivConfig)}.{nameof(IArkivConfig.CheckpointInterval)} " +
+                "makes copies for later reorgs.");
+        }
+
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        string stagingParent = Path.GetDirectoryName(staging)!;
+        // A staging directory left by a stopped restore takes the space the copies below are checked against.
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+
+        CheckpointCandidateException? lastFailure = null;
+        (long Required, long Available)? smallestShortfall = null;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            (string copy, BlockHeader header) = candidates[i];
+            string next = i + 1 < candidates.Count ? "; trying an older store copy" : string.Empty;
+            long required;
+            try
+            {
+                required = StoreBytes(copy);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                lastFailure = new CheckpointCandidateException(copy, e);
+                if (_logger.IsWarn) _logger.Warn($"{lastFailure.Message}{next}: {e}");
+                continue;
+            }
+
+            if (_availableSpace(stagingParent) is { } available && available < required)
+            {
+                if (smallestShortfall is not { } shortfall || required < shortfall.Required) smallestShortfall = (required, available);
+                if (_logger.IsWarn) _logger.Warn($"Arkiv: checkpoint store at {copy} needs {required} bytes, but {stagingParent} has {available} bytes free; skipped without copying{next}");
+                continue;
+            }
+
+            try
+            {
+                return RestoreCheckpoint(copy, header, tree);
+            }
+            catch (CheckpointCandidateException e)
+            {
+                lastFailure = e;
+                // Staging that could not be removed leaves no room to stage another copy.
+                bool stagingLeft = Directory.Exists(staging);
+                if (_logger.IsWarn) _logger.Warn($"{e.Message}{(stagingLeft ? string.Empty : next)}: {e.InnerException}");
+                if (stagingLeft) break;
+            }
+        }
+
+        // Rethrown with its own stack trace and cause, not one reset here.
+        if (lastFailure is not null) ExceptionDispatchInfo.Throw(lastFailure);
+        (long smallest, long free) = smallestShortfall!.Value;
+        throw new IOException(
+            $"Arkiv: no store copy on the new branch's ancestry fits beside the store: the smallest needs {smallest} bytes, but {stagingParent} has {free} bytes free");
+    }
+
+    /// <summary>The store copies whose block is on the new branch's ancestry, newest first.</summary>
+    private List<(string Copy, BlockHeader Header)> CheckpointsOnAncestry(IBlockTree tree, BlockHeader forkCursor, List<BlockHeader> ancestry)
+    {
+        List<(string, BlockHeader)> candidates = [];
+        if (!Directory.Exists(CheckpointRoot)) return candidates;
+        foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d))
+        {
+            string[] parts = Path.GetFileName(copy).Split('-', 2);
+            if (parts.Length != 2 || !ulong.TryParse(parts[0], out ulong number)) continue;
+            Hash256 hash;
+            try
+            {
+                hash = new Hash256(parts[1]);
+            }
+            catch (Exception e) when (e is FormatException or ArgumentException)
+            {
+                continue;
+            }
+            BlockHeader? onAncestry = number <= forkCursor.Number ? FindAncestor(tree, forkCursor, number) : ancestry.Find(h => h.Number == number);
+            if (onAncestry is not null && onAncestry.Hash == hash) candidates.Add((copy, onAncestry));
+        }
+        return candidates;
+    }
+
+    private BlockHeader RestoreCheckpoint(string copy, BlockHeader header, IBlockTree tree)
+    {
+        if (header.Hash is null || header.StateRoot is null)
+        {
+            throw new InvalidDataException("Arkiv: checkpoint ancestry header has no hash or state root");
+        }
+
+        string live = StoreDirectoryPath;
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        Hash256 previousManagedHash = Head.Hash;
+
+        BlockHeader actualHead = PrepareCheckpointCandidate(copy, header, tree, staging);
+        try
+        {
+            EntityHistoryRepair historyRepair = BuildEntityHistoryRepair(previousManagedHash, actualHead, tree);
+            // A leftover backup from a previously published restore is never safe to reinterpret as this restore's
+            // predecessor. Reject it before the journal or the live handle changes.
+            if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
+            PersistRestoreJournal();
+
+            if (_handle != 0) ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+
+            try
+            {
+                Directory.Move(live, backup);
+                Directory.Move(staging, live);
+                // The candidate was validated before either rename. Open it without startup recovery so no managed
+                // metadata changes can precede the publication batch below.
+                OpenNative(recoverStartup: false);
+                Hash256 reopenedTag = NativeHeadHash(ArkivNative.Head(_handle));
+                if (reopenedTag != actualHead.Hash)
+                {
+                    throw new InvalidDataException($"Arkiv: restored store head changed from {actualHead.Hash} to {reopenedTag}");
+                }
+                PublishReplacementHead(actualHead.Number, actualHead.Hash!, trieRoot: null, historyRepair: historyRepair,
+                    $"restoring the store copy at block {actualHead.Number} could not rebuild every restored block's entity history from cached results");
+                CompletePublishedRestore(reopenedTag);
+            }
+            catch
+            {
+                ReopenAfterRestoreFailure();
+                throw;
+            }
+
+            return actualHead;
+        }
+        catch
+        {
+            // Failures before publication leave the live handle usable. Swap failures are recovered above; a process
+            // stop after a rename leaves the journal for the next process start.
+            if (_handle != 0) DeleteStaging(staging);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Copies <paramref name="copy"/> to <paramref name="staging"/> and validates it. A copy that cannot be read or
+    /// fails validation throws <see cref="CheckpointCandidateException"/>; a staging directory that cannot be written,
+    /// while copying or while the staged store is opened to validate it, throws the node's own <see cref="IOException"/>.
+    /// Either way the staging is removed; a failure to remove it is logged and never replaces the error that ended the
+    /// attempt.
+    /// </summary>
+    private BlockHeader PrepareCheckpointCandidate(string copy, BlockHeader expected, IBlockTree tree, string staging)
+    {
+        bool prepared = false;
+        try
+        {
+            // The candidate is copied beside the live directory, so each subsequent Directory.Move is a same-filesystem
+            // rename. The old live directory remains open and untouched while this copy is completed and checked.
+            CopyCandidate(copy, staging);
+            try
+            {
+                BlockHeader actualHead = ValidateCheckpointStore(staging, expected, tree);
+                prepared = true;
+                return actualHead;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
+            {
+                // Opening the staged store creates its lock files beside its data. When a test file then cannot be
+                // created, written and flushed in a staged directory (out of space or inodes, or not writable), the
+                // failure is taken as the node's own, as a failed staging write is, and the restore ends with the
+                // native cause. A check that passes does not show why the open failed: a local cause it does not
+                // reproduce (descriptor pressure, say) still counts as the copy's, and an older copy is tried.
+                if (e is not InvalidDataException && StagingRefusesFiles(staging) is { } refused)
+                {
+                    throw new IOException(
+                        $"Arkiv: the staged copy of the checkpoint store at {copy} could not be opened, and a test file could not be written in {refused.Directory} ({refused.Error.Message}): {e.Message}", e);
+                }
+                throw new CheckpointCandidateException(copy, e);
+            }
+        }
+        finally
+        {
+            if (!prepared) DeleteStaging(staging);
+        }
+    }
+
+    /// <summary>
+    /// The first directory of the staged store that does not take a new file of a few kilobytes (the size of a store's
+    /// lock file), with the error, or null when each does. Each test file has a name of its own and is removed as it is
+    /// closed; a file already under that name is left alone, and as it says nothing about the directory, the check
+    /// then reports none, so the validation error decides. This is evidence about the test file's own creation and
+    /// write only, not about what made the validation open fail.
+    /// </summary>
+    private static (string Directory, Exception Error)? StagingRefusesFiles(string staging)
+    {
+        string current = staging;
+        try
+        {
+            // Only after a failed validation: the buffer is not worth pooling, and it must not carry stale bytes.
+            byte[] contents = new byte[StagingCheckBytes];
+            string name = $".arkiv-write-check-{Guid.NewGuid():N}";
+            foreach (string directory in Directory.EnumerateDirectories(staging, "*", SearchOption.AllDirectories).Prepend(staging))
+            {
+                current = directory;
+                string path = Path.Combine(directory, name);
+                FileStream file;
+                try
+                {
+                    file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0, FileOptions.DeleteOnClose);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    return null;
+                }
+                using (file)
+                {
+                    file.Write(contents);
+                    file.Flush(flushToDisk: true);
+                }
+            }
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return (current, e);
+        }
+    }
+
+    private const int StagingCheckBytes = 64 * 1024;
+
+    /// <summary>
+    /// Copies the store copy <paramref name="copy"/> to <paramref name="staging"/>, telling the two sides apart: a copy
+    /// that cannot be read is the candidate's failure (<see cref="CheckpointCandidateException"/>), while a destination
+    /// that cannot be created or written, out of space or otherwise, is the node's own and no other copy avoids it.
+    /// </summary>
+    private static void CopyCandidate(string copy, string staging)
+    {
+        EnsureOutside(copy, staging);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+        try
+        {
+            CopyCandidateTree(copy, copy, staging, buffer);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <remarks>
+    /// On Unix each staged file is created asking for its source's read, write and execute bits (special bits are not
+    /// copied), so a copy readable by its owner alone stays so; each staged directory asks for its source's plus its
+    /// owner's, so its owner can fill it (the copy, then the store's lock files). The process umask can narrow either.
+    /// </remarks>
+    private static void CopyCandidateTree(string copy, string from, string to, byte[] buffer)
+    {
+        string[] files, directories;
+        UnixFileMode directoryMode = default;
+        try
+        {
+            files = Directory.GetFiles(from);
+            directories = Directory.GetDirectories(from);
+            if (!OperatingSystem.IsWindows()) directoryMode = (File.GetUnixFileMode(from) & PermissionBits) | UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new CheckpointCandidateException(copy, e);
+        }
+
+        try
+        {
+            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(to);
+            else Directory.CreateDirectory(to, directoryMode);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw StagingWriteFailure(copy, to, e);
+        }
+
+        foreach (string file in files)
+        {
+            string name = Path.GetFileName(file);
+            if (IsLockFile(name)) continue;
+            FileStreamOptions staged = new() { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 0 };
+            FileStream source;
+            try
+            {
+                if (!OperatingSystem.IsWindows()) staged.UnixCreateMode = File.GetUnixFileMode(file) & PermissionBits;
+                source = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 0, FileOptions.SequentialScan);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw new CheckpointCandidateException(copy, e);
+            }
+
+            using (source)
+            {
+                string target = Path.Combine(to, name);
+                FileStream destination;
+                try
+                {
+                    destination = new FileStream(target, staged);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    throw StagingWriteFailure(copy, target, e);
+                }
+
+                using (destination)
+                {
+                    while (true)
+                    {
+                        int read;
+                        try
+                        {
+                            read = source.Read(buffer);
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            throw new CheckpointCandidateException(copy, e);
+                        }
+                        if (read == 0) break;
+                        try
+                        {
+                            destination.Write(buffer, 0, read);
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            throw StagingWriteFailure(copy, target, e);
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (string directory in directories) CopyCandidateTree(copy, directory, Path.Combine(to, Path.GetFileName(directory)), buffer);
+    }
+
+    private const UnixFileMode PermissionBits =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+    private static IOException StagingWriteFailure(string copy, string target, Exception e) =>
+        new($"Arkiv: could not write {target} while staging the checkpoint store at {copy}: {e.Message}", e);
+
+    private BlockHeader ValidateCheckpointStore(string directory, BlockHeader expected, IBlockTree tree)
+    {
+        ulong candidate = 0;
+        try
+        {
+            byte[] opened = ArkivNative.Open(_genesisJson, directory);
+            candidate = BinaryPrimitives.ReadUInt64LittleEndian(opened);
+            Hash256 genesisRoot = new(opened.AsSpan(8, Hash256.Size));
+            Hash256 genesisHash = new(opened.AsSpan(8 + Hash256.Size, Hash256.Size));
+            byte[] head = ArkivNative.Head(candidate);
+            Hash256 tag = NativeHeadHash(head);
+            Hash256 root = NativeHeadRoot(head);
+            if (expected.Hash is null || expected.StateRoot is not { } expectedRoot || root != expectedRoot)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: checkpoint store at {directory} has head ({tag}) with root {root}, not " +
+                    $"block {expected.ToString(BlockHeader.Format.Short)} with root {expected.StateRoot}");
+            }
+            if (genesisHash != GenesisHash && GenesisHash != Keccak.Zero || genesisRoot != GenesisRoot && GenesisRoot != Keccak.Zero)
+            {
+                throw new InvalidDataException($"Arkiv: checkpoint store at {directory} belongs to another genesis");
+            }
+            BlockHeader actual = tree.FindHeader(tag, BlockTreeLookupOptions.None)
+                ?? throw new InvalidDataException($"Arkiv: checkpoint store head {tag} is not in the block tree");
+            BlockHeader? expectedAncestor = actual.Number <= expected.Number ? FindAncestor(tree, expected, actual.Number) : null;
+            if (actual.Hash is not { } actualHash || actualHash != tag || expectedAncestor?.Hash != actualHash || actual.StateRoot != root)
+            {
+                throw new InvalidDataException($"Arkiv: checkpoint store head {tag} is not the persisted head of checkpoint {expected.Hash}");
+            }
+            return actual;
+        }
+        finally
+        {
+            if (candidate != 0) ArkivNative.arkiv_close(candidate);
+        }
+    }
+
+    private void ReopenAfterRestoreFailure()
+    {
+        if (_handle != 0)
+        {
+            ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+        }
+
+        try
+        {
+            RecoverRestore();
+            OpenNative();
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error("Arkiv: failed to roll back checkpoint restore", e);
+        }
+    }
+
+    private static BlockHeader? FindAncestor(IBlockTree tree, BlockHeader from, ulong number)
+    {
+        BlockHeader? cursor = from;
+        while (cursor is not null && cursor.Number > number) cursor = tree.FindHeader(cursor.ParentHash!, BlockTreeLookupOptions.None);
+        return cursor;
+    }
+
+    /// <summary>
+    /// Copies the live store to <paramref name="target"/> in <paramref name="root"/> through a staging sibling. Where the
+    /// drive reports its free space, a known shortfall stops the copy before it starts; on a failed copy the staging is
+    /// removed, and a failure to remove it is logged. The caller holds the execution lock.
+    /// </summary>
+    private void CopyStore(string root, string target)
+    {
+        string staging = target + ".partial";
+        EnsureOutside(_storeDirectory, staging);
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        Directory.CreateDirectory(root);
+        long required = StoreBytes(_storeDirectory);
+        if (_availableSpace(root) is { } available && available < required)
+        {
+            throw new IOException($"Arkiv: a store copy needs {required} bytes, but {root} has {available} bytes free");
+        }
+
+        try
+        {
+            CopyDirectory(_storeDirectory, staging);
+            Directory.Move(staging, target);
+        }
+        catch
+        {
+            DeleteStaging(staging);
+            throw;
+        }
+    }
+
+    private void DeleteStaging(string staging)
+    {
+        try
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove the unfinished store copy {staging}: {e.Message}");
+        }
+    }
+
+    /// <summary>The bytes a copy of the store takes: every file but the lock files, which are not copied.</summary>
+    private static long StoreBytes(string directory)
+    {
+        long total = 0;
+        foreach (FileInfo file in new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            if (!IsLockFile(file.Name)) total += file.Length;
+        }
+        return total;
+    }
+
+    private static readonly IFileSystem Disk = new RealFileSystem();
+
+    private static long? AvailableFreeSpace(string directory) =>
+        Disk.GetDriveInfos(directory).FirstOrDefault()?.AvailableFreeSpace;
+
+    /// <summary>Copies <paramref name="from"/> to <paramref name="to"/>, which must not be the source or lie inside it.</summary>
+    internal static void CopyDirectory(string from, string to)
+    {
+        EnsureOutside(from, to);
+        CopyDirectoryTree(from, to);
+    }
+
+    /// <summary>
+    /// Refuses a copy destination equal to or inside its source before anything is created: the copy would enumerate
+    /// its own output. Both paths are compared with their directory links resolved, so an alias of the source counts as
+    /// the source.
+    /// </summary>
+    private static void EnsureOutside(string source, string destination)
+    {
+        string relative = Path.GetRelativePath(ResolveLinks(source), ResolveLinks(destination));
+        bool outside = Path.IsPathRooted(relative) || relative == ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        if (!outside) throw new IOException($"Arkiv: refusing to copy {source} to {destination}, which is the source itself or lies inside it");
+    }
+
+    /// <summary>
+    /// The absolute form of <paramref name="path"/> with every link among its existing components replaced by its
+    /// target; the components past the deepest existing one are kept as they are.
+    /// </summary>
+    private static string ResolveLinks(string path, int depth = 0)
+    {
+        // Gives up past 40 nested link resolutions, the kernel's limit, whether the chain loops or not.
+        if (depth > 40) throw new IOException($"Arkiv: too many levels of links in {path}");
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        string resolved = Path.GetPathRoot(full)!;
+        string[] parts = full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string next = Path.Combine(resolved, parts[i]);
+            FileSystemInfo entry = new DirectoryInfo(next);
+            if (!entry.Exists && !File.Exists(next)) return Path.Combine([next, .. parts[(i + 1)..]]);
+            // A relative link target is taken from the directory holding the link.
+            resolved = entry.LinkTarget is { } target ? ResolveLinks(Path.Combine(resolved, target), depth + 1) : next;
+        }
+        return resolved;
+    }
+
+    private static void CopyDirectoryTree(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (string file in Directory.GetFiles(from))
+        {
+            // Lock files (MDBX's mdbx.lck, the immutable-data .lock) belong to the running store and hold no data.
+            string name = Path.GetFileName(file);
+            if (IsLockFile(name)) continue;
+            File.Copy(file, Path.Combine(to, name));
+        }
+        foreach (string dir in Directory.GetDirectories(from)) CopyDirectoryTree(dir, Path.Combine(to, Path.GetFileName(dir)));
+    }
+
+    private static bool IsLockFile(string name) => name is ".lock" or "mdbx.lck";
+
+    // ---- state sync -----------------------------------------------------------------------------------------------
+
+    private string ServedRoot => StoreDirectoryPath + ".served";
+    // Beside each served copy's directory: written once the copy was made from files shown to hold its block.
+    private const string ServedLabelSuffix = ".label";
+    private readonly object _servedLock = new();
+    private ArkivStoreCopy? _served;
+    // The copy before the newest, kept readable for peers still fetching it.
+    private ArkivStoreCopy? _servedBefore;
+    private bool _servedLoaded;
+    // Where the last copy attempt is charged: the head it was queued at, then the block it copied or tried to copy.
+    private ulong? _lastCopyAttempt;
+    private Task _copying = Task.CompletedTask;
+
+    /// <summary>
+    /// The copy of the store this node serves to peers that state-sync, or null when it has none at
+    /// <paramref name="minNumber"/> or later yet.
+    /// </summary>
+    /// <remarks>
+    /// A copy older than an asker can use is replaced by one made at the head in the background, and the asker asks again.
+    /// A copy is several gigabytes, so a new one is started at most once every <see cref="IArkivConfig.ServedCopyAge"/>
+    /// blocks, whether the last one succeeded or failed, and only one runs at a time: peers asking for ever newer ones, or
+    /// asking again after a failure, cannot keep the node copying. An attempt is charged at the head when it is queued.
+    /// One that passes the head checks is charged instead, as it ends, at the block it copied or tried to copy, which a
+    /// reorg can have taken below the queued head, even when the free-space check then refused it with nothing written;
+    /// one refused by the head checks keeps its queued charge. That gate lives as long as the process: the first serving
+    /// request after a restart rebuilds it from the newest labelled copy on disk alone, so a failed attempt before the
+    /// restart does not delay the next.
+    /// </remarks>
+    public ArkivStoreCopy? ServedCopy(ulong minNumber)
+    {
+        if (!_config.ServeState) return null;
+        lock (_servedLock)
+        {
+            if (!_servedLoaded)
+            {
+                LoadServedCopies();
+                _servedLoaded = true;
+            }
+            if (_served is not null && _served.Number >= minNumber) return _served;
+
+            ulong head = Head.Number;
+            // A copy is made at the head, so one asked for past it could not serve the asker: neither start nor charge it.
+            bool couldServe = head > 0 && minNumber <= head;
+            bool intervalPassed = _lastCopyAttempt is not { } last || (head >= last && head - last >= _config.ServedCopyAge);
+            if (couldServe && intervalPassed && _copying.IsCompleted)
+            {
+                _lastCopyAttempt = head;
+                _copying = Task.Run(() => CopyForServing(minNumber));
+            }
+            return null;
+        }
+    }
+
+    private void CopyForServing(ulong minNumber)
+    {
+        ulong? attempted = null;
+        try
+        {
+            string target;
+            lock (_lock)
+            {
+                // The execution lock keeps native writes out while the files are copied; the checks below make sure
+                // they are the recorded head's before the copy is labelled with it.
+                (ulong number, Hash256 hash) = Head;
+                if (number < minNumber)
+                {
+                    // A reorg took the head below the request since it was queued: a copy here could not serve it.
+                    if (_logger.IsDebug) _logger.Debug($"Arkiv: not copying the store to serve: its head {number} is below the requested block {minNumber}");
+                    return;
+                }
+                // A copy reopens at the block the store's head commit is tagged with, so it is made only when that is
+                // the recorded head, at its header's state root, no adoption is unrecorded, and the recorded head is
+                // the canonical tip or the parent of a held canonical tip (as for the registered reads). After a block
+                // that changed nothing the commit is still tagged with an earlier block (the native side keeps
+                // unchanged blocks in memory only), and no copy is made until a block commits state.
+                byte[] native = ArkivNative.Head(_handle);
+                Hash256 committed = NativeCommittedHash(native);
+                string? refusal = AdoptionUnrecorded() ? "the arkiv database has not recorded the block the store adopted yet"
+                    : !IsCanonicalView(number, hash) ? $"the recorded head {number} ({hash}) is not the canonical tip or the parent of a held canonical tip"
+                    : committed != hash ? $"its files hold block {committed}, not the recorded head {number} ({hash})"
+                    : _blockTree.Value.FindHeader(hash, BlockTreeLookupOptions.None)?.StateRoot != NativeHeadRoot(native) ? $"its state root is not the one block {number} ({hash}) names"
+                    : null;
+                if (refusal is not null)
+                {
+                    if (_logger.IsInfo) _logger.Info($"Arkiv: not copying the store to serve: {refusal}");
+                    return;
+                }
+                attempted = number;
+                target = Path.Combine(ServedRoot, $"{number:D12}-{hash}");
+                if (!File.Exists(target + ServedLabelSuffix))
+                {
+                    // A directory without the label file was not shown to hold its block (an earlier build made it, or
+                    // the process stopped before labelling it): it is made again.
+                    if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+                    CopyStore(ServedRoot, target);
+                    File.WriteAllText(target + ServedLabelSuffix, $"{hash}\n");
+                }
+            }
+            ArkivStoreCopy copy = DescribeCopy(target);
+            lock (_servedLock)
+            {
+                if (_served?.Hash != copy.Hash) _servedBefore = _served;
+                _served = copy;
+                _lastCopyAttempt = copy.Number;
+                foreach (string old in Directory.GetDirectories(ServedRoot))
+                {
+                    if (old == _served.Directory || old == _servedBefore?.Directory || !IsServedGeneration(old, out _)) continue;
+                    Directory.Delete(old, recursive: true);
+                    File.Delete(old + ServedLabelSuffix);
+                }
+            }
+            if (_logger.IsInfo) _logger.Info($"Arkiv: serving a store copy at block {copy.Number} ({copy.Hash}) to peers that state-sync");
+        }
+        catch (Exception e)
+        {
+            // Charged at the block it tried to copy, past the head it was queued at or, after a reorg, below it: the next
+            // attempt waits ServedCopyAge blocks from there. Set before this attempt ends, so no request in between starts
+            // another. One that failed before it reached the copy keeps the head it was queued at; a failed free-space
+            // check has reached it.
+            if (attempted is { } height)
+            {
+                lock (_servedLock) _lastCopyAttempt = height;
+            }
+            if (_logger.IsError) _logger.Error($"Arkiv: making a store copy to serve{(attempted is { } at ? $" at block {at}" : string.Empty)} failed", e);
+        }
+    }
+
+    /// <summary>
+    /// Offers the copies already on disk, at the first serving request after a start: only those labelled once they were
+    /// shown to hold their block. A staging
+    /// directory, or a copy without its label file (published by an earlier build, which labelled a copy by the live
+    /// head, or left by a process that stopped before labelling it), is removed. Only names a copy or its staging
+    /// directory has are touched: anything else under the directory stays.
+    /// </summary>
+    private void LoadServedCopies()
+    {
+        if (!Directory.Exists(ServedRoot)) return;
+        List<string> copies = [];
+        foreach (string directory in Directory.GetDirectories(ServedRoot))
+        {
+            if (!IsServedGeneration(directory, out bool staging)) continue;
+            if (!staging && File.Exists(directory + ServedLabelSuffix)) copies.Add(directory);
+            else Directory.Delete(directory, recursive: true);
+        }
+        foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
+        {
+            string directory = label[..^ServedLabelSuffix.Length];
+            if (IsServedGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) File.Delete(label);
+        }
+        copies.Sort(StringComparer.Ordinal);
+        if (copies.Count > 0) _served = DescribeCopy(copies[^1]);
+        if (copies.Count > 1) _servedBefore = DescribeCopy(copies[^2]);
+        _lastCopyAttempt = _served?.Number;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> names a served copy (<c>{number:D12}-0x{hash}</c>), or its staging directory when
+    /// <paramref name="staging"/> is set: the only entries under the served directory this node creates or removes.
+    /// </summary>
+    private static bool IsServedGeneration(string path, out bool staging)
+    {
+        ReadOnlySpan<char> name = Path.GetFileName(path.AsSpan());
+        staging = name.EndsWith(PartialSuffix, StringComparison.Ordinal);
+        if (staging) name = name[..^PartialSuffix.Length];
+        return name.Length == 12 + 1 + 2 + 2 * Hash256.Size
+            && !name[..12].ContainsAnyExceptInRange('0', '9')
+            && name[12..15] is "-0x"
+            && !name[15..].ContainsAnyExcept(LowerHexDigits);
+    }
+
+    private const string PartialSuffix = ".partial";
+    private static readonly SearchValues<char> LowerHexDigits = SearchValues.Create("0123456789abcdef");
+
+    private static ArkivStoreCopy DescribeCopy(string directory)
+    {
+        string[] parts = Path.GetFileName(directory).Split('-', 2);
+        List<(string, long)> files = Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
+            .Select(f => (Path.GetRelativePath(directory, f).Replace(Path.DirectorySeparatorChar, '/'), new FileInfo(f).Length))
+            .OrderBy(f => f.Item1, StringComparer.Ordinal)
+            .ToList();
+        return new ArkivStoreCopy(ulong.Parse(parts[0]), new Hash256(parts[1]), directory, files);
+    }
+
+    /// <summary>
+    /// Up to <paramref name="length"/> bytes at <paramref name="offset"/> of file <paramref name="file"/> of the served copy
+    /// at block <paramref name="hash"/>; null when this node no longer serves that copy or the range is outside the file.
+    /// </summary>
+    public byte[]? ReadServedChunk(Hash256 hash, int file, long offset, int length)
+    {
+        ArkivStoreCopy? copy;
+        lock (_servedLock) copy = _served?.Hash == hash ? _served : _servedBefore?.Hash == hash ? _servedBefore : null;
+        if (copy is null || (uint)file >= (uint)copy.Files.Count) return null;
+        (string path, long size) = copy.Files[file];
+        if (offset < 0 || offset > size) return null;
+        int count = (int)Math.Min(length, size - offset);
+        byte[] data = new byte[count];
+        try
+        {
+            using FileStream stream = new(Path.Combine(copy.Directory, path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            stream.Seek(offset, SeekOrigin.Begin);
+            stream.ReadExactly(data);
+        }
+        catch (IOException)
+        {
+            // Replaced between the lookup and the read.
+            return null;
+        }
+        return data;
+    }
+
+    internal IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(
+        BlockHeader header,
+        Func<IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)>, Hash256> prepare)
+    {
+        ArgumentNullException.ThrowIfNull(prepare);
+        if (header.Hash is not { } expectedTag || header.StateRoot is not { } expectedRoot)
+            throw new InvalidDataException("Arkiv: state-sync header has no hash or state root");
+
+        string live = StoreDirectoryPath;
+        string incoming = IncomingStoreDirectory;
+
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        Hash256 expectedGenesisHash = GenesisHash;
+        Hash256 expectedGenesisRoot = GenesisRoot;
+        lock (_lock)
+        {
+            (ulong previousManagedNumber, Hash256 previousManagedHash) = Head;
+            EntityHistoryRepair historyCoverage = BuildInstalledEntityHistoryCoverage((previousManagedNumber, previousManagedHash), header);
+
+            // A backup is evidence for a different restore. Never reinterpret it as this install's predecessor.
+            if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
+            if (Directory.Exists(staging)) throw new IOException($"Arkiv: restore staging already exists at {staging}");
+
+            // StoreAccounts requires the candidate to be closed. Keep the current native handle and live directory
+            // untouched while the candidate is opened, checked, and materialized.
+            byte[] listed = ArkivNative.StoreAccounts(incoming);
+            IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = ReadCandidateAccounts(
+                incoming,
+                expectedTag,
+                expectedRoot,
+                listed);
+            Hash256 trieRoot = prepare(accounts);
+            bool nativeClosed = false;
+
+            try
+            {
+                // The journal is durable before any directory rename. Moving the downloaded sibling to the deterministic
+                // restore staging name makes the subsequent swap recoverable by the same startup path as local restores.
+                PersistRestoreJournal();
+                Directory.Move(incoming, staging);
+                if (_handle != 0) ArkivNative.arkiv_close(_handle);
+                _handle = 0;
+                nativeClosed = true;
+
+                Directory.Move(live, backup);
+                Directory.Move(staging, live);
+                OpenNative(recoverStartup: false);
+                Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
+                PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage,
+                    $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips");
+                CompletePublishedRestore(reopenedTag);
+            }
+            catch
+            {
+                // Before the live handle is closed, the candidate is still only the downloaded sibling. After a
+                // failed swap ReopenAfterRestoreFailure has either restored it or left a durable marker for startup.
+                if (nativeClosed) ReopenAfterRestoreFailure();
+                else RecoverRestore();
+                if (_handle != 0 && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+                throw;
+            }
+
+            return accounts;
+        }
+    }
+
+    private IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> ReadCandidateAccounts(
+        string directory,
+        Hash256 expectedTag,
+        Hash256 expectedRoot,
+        byte[] listed)
+    {
+        if (listed.Length % Address.Size != 0)
+            throw new InvalidDataException($"Arkiv: native store account listing has {listed.Length} bytes");
+
+        ulong candidate = 0;
+        try
+        {
+            byte[] opened = ArkivNative.Open(_genesisJson, directory);
+            candidate = BinaryPrimitives.ReadUInt64LittleEndian(opened);
+            Hash256 candidateGenesisRoot = new(opened.AsSpan(sizeof(ulong), Hash256.Size));
+            Hash256 candidateGenesisHash = new(opened.AsSpan(sizeof(ulong) + Hash256.Size, Hash256.Size));
+            if (candidateGenesisHash != GenesisHash || candidateGenesisRoot != GenesisRoot)
+                throw new InvalidDataException($"Arkiv: state-sync store at {directory} belongs to another genesis");
+
+            byte[] head = ArkivNative.Head(candidate);
+            Hash256 tag = NativeHeadHash(head);
+            Hash256 root = NativeHeadRoot(head);
+            if (tag != expectedTag || root != expectedRoot)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: state-sync store's head is block {tag} with root {root}, not block {expectedTag} with root {expectedRoot}");
+            }
+
+            List<(Address, UInt256, ulong)> accounts = [with(listed.Length / Address.Size)];
+            for (int i = 0; i < listed.Length; i += Address.Size)
+            {
+                Address address = new(listed.AsSpan(i, Address.Size));
+                byte[] account = ArkivNative.Account(candidate, address.Bytes);
+                if (account.Length != 1 + 32 + sizeof(ulong))
+                    throw new InvalidDataException($"Arkiv: native account {address} has {account.Length} bytes");
+                if (account[0] == 0) continue;
+                accounts.Add((address, new UInt256(account.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(account.AsSpan(33))));
+            }
+            return accounts;
+        }
+        finally
+        {
+            if (candidate != 0) ArkivNative.arkiv_close(candidate);
+        }
+    }
+
+    private Hash256 ValidateInstalledStore(BlockHeader expected, Hash256 expectedRoot, Hash256 expectedGenesisHash, Hash256 expectedGenesisRoot)
+    {
+        if (GenesisHash != expectedGenesisHash || GenesisRoot != expectedGenesisRoot)
+            throw new InvalidDataException("Arkiv: installed state-sync store belongs to another genesis");
+        byte[] head = ArkivNative.Head(_handle);
+        Hash256 tag = NativeHeadHash(head);
+        Hash256 root = NativeHeadRoot(head);
+        if (tag != expected.Hash! || root != expectedRoot)
+        {
+            throw new InvalidDataException(
+                $"Arkiv: installed state-sync store's head is block {tag} with root {root}, not block {expected.ToString(BlockHeader.Format.Short)} with root {expectedRoot}");
+        }
+        return tag;
+    }
+
+    // ---- keys -----------------------------------------------------------------------------------------------------
+
+    private void WriteHead(ulong number, Hash256 hash, bool clearUnknownHistory = true)
+    {
+        using IWriteBatch batch = _db.StartWriteBatch();
+        WriteHead(batch, number, hash, clearUnknownHistory: clearUnknownHistory);
+    }
+
+    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason)
+    {
+        ulong? unknownBefore = UnknownEntityHistoryFrom();
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            try
+            {
+                ApplyEntityHistoryRepair(batch, historyRepair);
+                WriteHead(batch, number, hash, truncateEntityHistory: false);
+                if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+                batch.Set(RestoreKey, [RestoreJournalPublished]);
+            }
+            catch
+            {
+                batch.Clear();
+                throw;
+            }
+        }
+        _db.SyncWal();
+        if (trieRoot is not null) _roots.Set(hash, trieRoot);
+        _publishedRestorePending = true;
+        ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
+    }
+
+    private void WriteHead(
+        IWriteBatch batch,
+        ulong number,
+        Hash256 hash,
+        bool truncateEntityHistory = true,
+        bool clearUnknownHistory = true)
+    {
+        bool rewound = truncateEntityHistory && number < Head.Number;
+        if (rewound)
+        {
+            foreach (KeyValuePair<byte[], byte[]> entry in _db.GetAll())
+            {
+                if (entry.Key.Length != 1 + Hash256.Size || entry.Key[0] != EntityIndexPrefix) continue;
+                int keep = EntityHistoryUpperBound(entry.Value, number);
+                if (keep * sizeof(ulong) == entry.Value.Length) continue;
+                Hash256 entity = new(entry.Key.AsSpan(1));
+                for (int offset = keep * sizeof(ulong); offset < entry.Value.Length; offset += sizeof(ulong))
+                    batch.Set(EntityKey(entity, BinaryPrimitives.ReadUInt64BigEndian(entry.Value.AsSpan(offset))), null);
+                batch.Set(entry.Key, keep == 0 ? null : entry.Value.AsSpan(0, keep * sizeof(ulong)).ToArray());
+            }
+        }
+        if (rewound && clearUnknownHistory && UnknownEntityHistoryFrom() is { } unknown && unknown > number)
+            batch.Set(UnknownEntityHistoryKey, null);
+        batch.Set(HeadKey, HeadValue(number, hash));
+    }
+
+    private static int EntityHistoryUpperBound(ReadOnlySpan<byte> index, ulong number)
+    {
+        int lo = 0, hi = index.Length / 8;
+        while (lo < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (BinaryPrimitives.ReadUInt64BigEndian(index[(mid * 8)..]) <= number) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    private static byte[] HeadValue(ulong number, Hash256 hash)
+    {
+        byte[] value = new byte[40];
+        BinaryPrimitives.WriteUInt64BigEndian(value, number);
+        hash.Bytes.CopyTo(value.AsSpan(8));
+        return value;
+    }
+
+    private static byte[] Key(byte prefix, ReadOnlySpan<byte> id)
+    {
+        byte[] key = new byte[1 + id.Length];
+        key[0] = prefix;
+        id.CopyTo(key.AsSpan(1));
+        return key;
+    }
+
+    private static byte[] EntityKey(Hash256 entity, ulong number)
+    {
+        byte[] key = new byte[1 + 32 + 8];
+        key[0] = EntityPrefix;
+        entity.Bytes.CopyTo(key.AsSpan(1));
+        BinaryPrimitives.WriteUInt64BigEndian(key.AsSpan(33), number);
+        return key;
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_handle != 0) ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+        }
+    }
+
+    /// <summary>The directory the node's GolemDB store lives in.</summary>
+    public string StoreDirectory => _storeDirectory;
+
+    public override string ToString() => $"Arkiv store {_storeDirectory} at block {Head.Number}";
+}
+
+/// <summary>A copy of the GolemDB store at block <see cref="Number"/> (<see cref="Hash"/>), served to peers that state-sync.</summary>
+public sealed record ArkivStoreCopy(ulong Number, Hash256 Hash, string Directory, IReadOnlyList<(string Path, long Size)> Files);

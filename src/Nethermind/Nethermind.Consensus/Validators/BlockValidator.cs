@@ -355,7 +355,7 @@ public class BlockValidator(
         {
             Transaction transaction = transactions[txIndex];
 
-            ValidationResult isWellFormed = _txValidator.IsWellFormed(transaction, spec, block.Header.GasLimit);
+            ValidationResult isWellFormed = ValidateTransaction(transaction, spec, block.Header.Number, block.Header.GasLimit);
 
             // The EIP-2780 self-transfer discount makes intrinsic gas sender-dependent, but an unknown sender is
             // priced as a transfer to someone else, the higher charge: a transaction that is well formed without
@@ -366,7 +366,7 @@ public class BlockValidator(
             if (!isWellFormed && isEip2780Enabled && transaction.Signature is not null)
             {
                 transaction.SenderAddress ??= _ecdsa.RecoverAddress(transaction, !spec.ValidateChainId);
-                isWellFormed = _txValidator.IsWellFormed(transaction, spec, block.Header.GasLimit);
+                isWellFormed = ValidateTransaction(transaction, spec, block.Header.Number, block.Header.GasLimit);
             }
 
             if (!isWellFormed)
@@ -390,6 +390,19 @@ public class BlockValidator(
 
         return true;
     }
+
+    /// <summary>Validates one transaction in the context of its containing block.</summary>
+    /// <param name="transaction">The transaction to validate.</param>
+    /// <param name="spec">The release rules active at the block.</param>
+    /// <param name="blockNumber">The containing block's number.</param>
+    /// <param name="blockGasLimit">The containing block's gas limit.</param>
+    /// <returns>The transaction validation result.</returns>
+    protected virtual ValidationResult ValidateTransaction(
+        Transaction transaction,
+        IReleaseSpec spec,
+        ulong blockNumber,
+        ulong blockGasLimit) =>
+        _txValidator.IsWellFormed(transaction, spec, blockGasLimit);
 
     /// <summary>The least execution-dimension block gas <paramref name="tx"/> can charge, known before it runs.</summary>
     /// <remarks>
