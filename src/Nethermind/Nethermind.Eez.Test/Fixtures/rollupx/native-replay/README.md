@@ -11,21 +11,25 @@ four posting transactions with their slot blobs, and the hashes of L2 blocks 0..
 
 The files are copied unchanged from the artifact, except `replay.json`. Do not edit them by hand.
 
-`replay.json` keeps only the keys that `RollupX/NativeReplay.cs` reads. A script deleted the other keys and wrote
-the file again with the capture's own formatting (`json.dumps(doc, indent=1)` and a final newline). It changed no
-value. The deleted keys are:
+`replay.json` is a reduced copy. A script deleted keys and wrote the file again with the capture's own formatting
+(`json.dumps(doc, indent=1)` and a final newline). It changed no value. These keys remain:
 
-- top level: `settledHead`, `window`, `beaconGenesis`, `beaconSpec`, `beaconGenesisTime`, `secondsPerSlot`,
-  `historyImports`, `nativeTransactions`;
-- `logs[]`: `blockTimestamp`, `removed`;
-- `l1Blocks[]`: `transactions`, `uncles`, `withdrawals`, `size` (the header fields stay, so each block hash still
-  verifies);
-- `batches[]`: every key except `l1Number`, `blobFile` and `transactions`;
-- `batches[].transactions[]`: every key except `hash`, `to`, `input`, `blobVersionedHashes`, `transactionIndex`.
+- top level, read by `RollupX/NativeReplay.cs`: `logs`, `l1Blocks`, `batches`, `l2Hashes`;
+- top level, not read by any test: `format`, `l1ChainId`, `l2ChainId`, `registry`, `rollupId`, `registryDeployBlock`,
+  `initialBlockHash`. They identify the capture, and the constants in `RollupX/NativeReplay.cs` must match them;
+- `logs[]`: `address`, `topics`, `data`, `blockNumber`, `blockHash`, `transactionHash`, `transactionIndex`, `logIndex`;
+- `l1Blocks[]`: every header field (`hash`, `parentHash`, `sha3Uncles`, `miner`, `stateRoot`, `transactionsRoot`,
+  `receiptsRoot`, `logsBloom`, `difficulty`, `number`, `gasLimit`, `gasUsed`, `timestamp`, `extraData`, `mixHash`,
+  `nonce`, `baseFeePerGas`, `withdrawalsRoot`, `blobGasUsed`, `excessBlobGas`, `parentBeaconBlockRoot`,
+  `requestsHash`), so each block hash still verifies;
+- `batches[]`: `l1Number`, `blobFile`, `transactions`;
+- `batches[].transactions[]`: `hash`, `to`, `input`, `blobVersionedHashes`, `transactionIndex`.
+
+Every other key of the capture was deleted.
 
 `l1-genesis.json` stays complete: the L1 rules compute the genesis hash from all of it, `alloc` included.
 
 To capture a new window, start the `EEZ live L1/L2 integration` workflow (`eez-devnet-tests.yml`) with
 `workflow_dispatch` and `capture=true`. Copy the `capture/` folder of the `eez-live-rollupx-wave-mixed` artifact
-here, delete the same keys from `replay.json`, then update the run, the revision above and the constants in
+here, reduce `replay.json` to the keys above, then update the run, the revision above and the constants in
 `RollupX/NativeReplay.cs`.

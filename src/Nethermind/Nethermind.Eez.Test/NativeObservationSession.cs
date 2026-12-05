@@ -70,13 +70,14 @@ internal sealed class NativeObservationSession : IDisposable
     }
 
     /// <summary>Commits every block frame up to the next finalization and returns its operation, or null at the end of the capture.</summary>
-    public SessionOperation? NextFinalize()
+    public SessionOperation? NextFinalize(Action<ClientFrame>? changeFinalize = null)
     {
         while (_input.Position < _input.Length)
         {
             ClientFrame frame = ClientFrame.Parser.ParseDelimitedFrom(_input);
             frame.SessionId = _previous.SessionId;
             frame.Epoch = _previous.Epoch;
+            if (frame.Block is null) changeFinalize?.Invoke(frame);
             SessionOperation operation = _connection.Dispatch(frame).Operation!;
             Assert.That(operation, Is.Not.Null);
             if (frame.Block is null)

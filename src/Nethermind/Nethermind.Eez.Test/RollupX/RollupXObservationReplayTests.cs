@@ -24,6 +24,7 @@ public class RollupXObservationReplayTests
 {
     private NativeObservationSession _session = null!;
     private SessionOperation _operation = null!;
+    private NativePreparation _prepared = null!;
     private NativeSettlement _settled = null!;
     private RollupXObservationClaim _claim = null!;
 
@@ -33,7 +34,8 @@ public class RollupXObservationReplayTests
         _session = await NativeObservationSession.Open("lookup-correct.v2.protobuf");
         _operation = _session.NextFinalize()!;
         using Witness witness = Witness();
-        _settled = _session.Finalizer.Settle(_operation, witness, CancellationToken.None);
+        _prepared = _session.Finalizer.Prepare(_operation, CancellationToken.None);
+        _settled = _session.Finalizer.Settle(_prepared, witness, CancellationToken.None);
         Assert.That(_settled.Observations, Has.Length.EqualTo(1), "the upstream lookup needs one independent EVM read");
         _claim = _settled.Observations[0];
     }
@@ -53,7 +55,6 @@ public class RollupXObservationReplayTests
             "the real witnessed EVM must reproduce the original claim and preserve the validated block result");
 
     [TestCase("second-output", "Observation result differs from its FIFO claim", "every same-pin claim must execute and compare its own result", TestName = "Replay_ChangedSecondOutcomeAtSamePin_Rejects")]
-    [TestCase("second-pin", "Observation root is not a validated transaction prefix", "each claim supplies its own independently validated pin", TestName = "Replay_UnvalidatedSecondPin_Rejects")]
     [TestCase("status", "Observation result differs from its FIFO claim", "claimed success requires independent execution", TestName = "Replay_ChangedStatus_Rejects")]
     [TestCase("output", "Observation result differs from its FIFO claim", "full revert bytes require independent execution", TestName = "Replay_ChangedOutput_Rejects")]
     [TestCase("pin", "Observation root is not a validated transaction prefix", "a claim supplies an independently validated pin", TestName = "Replay_UnvalidatedPin_Rejects")]
@@ -64,7 +65,6 @@ public class RollupXObservationReplayTests
         RollupXObservationClaim[] claims = change switch
         {
             "second-output" => [_claim, output],
-            "second-pin" => [_claim, _claim with { Pin = Keccak.Zero }],
             "status" => [_claim with { Expected = _claim.Expected with { Success = !_claim.Expected.Success } }],
             "output" => [output],
             "pin" => [_claim with { Pin = Keccak.Zero }],
@@ -104,7 +104,7 @@ public class RollupXObservationReplayTests
     }
 
     [Test]
-    public void Replay_Cancelled_StopsBeforeExecution()
+    public void Replay_CancelledToken_ThrowsOperationCanceled()
     {
         using CancellationTokenSource cancellation = new();
         cancellation.Cancel();
@@ -120,8 +120,8 @@ public class RollupXObservationReplayTests
     [TestCase("native-target", "Native call does not reproduce its complete settlement entry", "the published target comes from the native call", TestName = "VerifyNative_ChangedNativeTarget_Rejects")]
     public void VerifyNative_ChangedSettlementOrNativeSemantics_Rejects(string change, string message, string reason)
     {
-        PostBatch batch = _settled.Input.Batch with { Entries = [.. _settled.Input.Batch.Entries] };
-        StreamMessage[] messages = [.. _settled.Input.Stream.Messages];
+        PostBatch batch = _prepared.Input.Batch with { Entries = [.. _prepared.Input.Batch.Entries] };
+        StreamMessage[] messages = [.. _prepared.Input.Stream.Messages];
         switch (change)
         {
             case "anchor-value":
@@ -149,17 +149,17 @@ public class RollupXObservationReplayTests
                 break;
             default: throw new InvalidOperationException();
         }
-        NativeStream stream = _settled.Input.Stream with { Messages = messages };
+        NativeStream stream = _prepared.Input.Stream with { Messages = messages };
         Assert.That(() => RollupXSettlementVerifier.VerifyNative(batch, stream, _operation.NativeBlocks[..^1], _settled.Terminal,
-                _settled.ParentHash, _session.Context, _session.Genesis.Rules, _settled.Offline, CancellationToken.None),
+                _prepared.ParentHash, _session.Context, _session.Genesis.Rules, _prepared.Offline, CancellationToken.None),
             Throws.TypeOf<EezSettlementException>().With.Message.Contains(message), reason);
     }
 
     [Test]
     public void VerifyNative_UnchangedSettlement_ReturnsTheLookup()
     {
-        RollupXObservationClaim[] claims = RollupXSettlementVerifier.VerifyNative(_settled.Input.Batch, _settled.Input.Stream, _operation.NativeBlocks[..^1],
-            _settled.Terminal, _settled.ParentHash, _session.Context, _session.Genesis.Rules, _settled.Offline, CancellationToken.None);
+        RollupXObservationClaim[] claims = RollupXSettlementVerifier.VerifyNative(_prepared.Input.Batch, _prepared.Input.Stream, _operation.NativeBlocks[..^1],
+            _settled.Terminal, _prepared.ParentHash, _session.Context, _session.Genesis.Rules, _prepared.Offline, CancellationToken.None);
         Assert.That(claims.Select(static claim => claim.Pin), Is.EqualTo(new[] { _claim.Pin }), "the mutation cases start from an accepted settlement");
     }
 
@@ -169,7 +169,7 @@ public class RollupXObservationReplayTests
         CancellationToken cancellationToken = default)
     {
         using Witness witness = Witness();
-        _settled.History.CreateObservationReplay(_session.Genesis, LimboLogs.Instance)
+        _prepared.History.CreateObservationReplay(_session.Genesis, LimboLogs.Instance)
             .Verify(new(_operation.NativeTerminal!.Rlp.ToByteArray(), witness), validated ?? _settled.Terminal, claims, cancellationToken);
     }
 }

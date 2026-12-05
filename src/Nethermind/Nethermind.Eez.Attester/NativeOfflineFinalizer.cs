@@ -61,16 +61,16 @@ internal sealed class NativeOfflineFinalizer
     private Proof Validate(SessionOperation operation, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        BlockWitness terminalInput = operation.NativeTerminal ?? throw Rejected();
+        NativePreparation prepared = Prepare(operation, cancellation);
         try
         {
-            using Witness witness = StreamingBlockExecutor.ToL2Witness(terminalInput.Witness);
-            NativeSettlement settled = Settle(operation, witness, cancellation);
+            using Witness witness = StreamingBlockExecutor.ToL2Witness(prepared.Terminal.Witness);
+            NativeSettlement settled = Settle(prepared, witness, cancellation);
             if (settled.Observations.Length != 0)
-                settled.History.CreateObservationReplay(_profile.Genesis, _logs)
-                    .Verify(new(terminalInput.Rlp.ToByteArray(), witness), settled.Terminal, settled.Observations, cancellation);
-            ValueHash256 publicInputs = RollupXPostBatchProfile.PublicInputsHash(settled.Input.Batch, _context.RollupId,
-                _context.VerificationKey, settled.Input.BlobHashes, settled.Offline.CustomData);
+                prepared.History.CreateObservationReplay(_profile.Genesis, _logs)
+                    .Verify(new(prepared.Terminal.Rlp.ToByteArray(), witness), settled.Terminal, settled.Observations, cancellation);
+            ValueHash256 publicInputs = RollupXPostBatchProfile.PublicInputsHash(prepared.Input.Batch, _context.RollupId,
+                _context.VerificationKey, prepared.Input.BlobHashes, prepared.Offline.CustomData);
             cancellation.ThrowIfCancellationRequested();
             return operation.SignCurrent(_signer, publicInputs, cancellation);
         }
@@ -78,15 +78,14 @@ internal sealed class NativeOfflineFinalizer
         {
             throw Invalid();
         }
-        catch (Exception exception) when (exception is EezSettlementException or EezStatelessException or
-            WitnessValidationException or RlpReaderException or ArgumentException or OverflowException)
+        catch (Exception exception) when (IsRejection(exception))
         {
             throw Rejected();
         }
     }
 
-    /// <summary>Replays the terminal block and checks the settlement against the window, before the observations run.</summary>
-    internal NativeSettlement Settle(SessionOperation operation, Witness witness, CancellationToken cancellation)
+    /// <summary>Checks and decodes the settlement before the terminal witness is read, so malformed input is reported first.</summary>
+    internal NativePreparation Prepare(SessionOperation operation, CancellationToken cancellation)
     {
         if (!ReferenceEquals(operation.NativeProfile, _profile) || operation.NativeHistory is not { } retained)
             throw Rejected();
@@ -95,25 +94,46 @@ internal sealed class NativeOfflineFinalizer
         ReadOnlySpan<ValidatedRollupXBlock> blocks = operation.NativeBlocks;
         BlockWitness terminalInput = operation.NativeTerminal ?? throw Rejected();
         if (blocks.IsEmpty) throw Rejected();
-        ref readonly ValidatedRollupXBlock terminalBlock = ref blocks[^1];
-        NativeStreamingEvidence history = retained.Prefix(terminalBlock.L1CheckpointLength);
-        PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(settlement.AbiCalldata.Span);
-        NativeOfflineContext offline = Context(batch, settlement.PostingContext, history);
-        ulong eligibility = offline.Anchor.TargetTimestamp ?? history.Endpoint.Timestamp;
-        Begin predecessor = operation.Predecessor ?? throw Rejected();
-        ValueHash256 parentHash = new(predecessor.AnchorHash.Span);
-        ValidateBlocks(blocks, predecessor, history, cancellation);
-        if (blocks[0].ParentTimestamp != _profile.Genesis.Rules.Schedule!.Timestamp(predecessor.AnchorNumber) ||
-            predecessor.AnchorNumber == 0 && parentHash != _profile.Genesis.GenesisHash) throw Rejected();
-        ValidateRange(predecessor.AnchorNumber, selection.ToBlock, eligibility, false, offline);
-        RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _profile.L1, offline, eligibility,
-            cancellation, batch, _profile.Genesis.Rules.TransactionDecoder);
-        EezStatelessBlockResult terminal = ReplayTerminal(terminalInput.Rlp.Span, witness, in terminalBlock, history, cancellation);
-        ValidateRange(predecessor.AnchorNumber, terminal.Block.Number, eligibility, input.Stream.Messages.Length != 0, offline);
-        RollupXObservationClaim[] observations = RollupXSettlementVerifier.VerifyNative(input.Batch, input.Stream, blocks[..^1], terminal,
-            parentHash, _context, _profile.Genesis.Rules, offline, cancellation);
-        return new(input, offline, history, terminal, parentHash, observations);
+        try
+        {
+            ref readonly ValidatedRollupXBlock terminalBlock = ref blocks[^1];
+            NativeStreamingEvidence history = retained.Prefix(terminalBlock.L1CheckpointLength);
+            PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(settlement.AbiCalldata.Span);
+            NativeOfflineContext offline = Context(batch, settlement.PostingContext, history);
+            ulong eligibility = offline.Anchor.TargetTimestamp ?? history.Endpoint.Timestamp;
+            Begin predecessor = operation.Predecessor ?? throw Rejected();
+            ValueHash256 parentHash = new(predecessor.AnchorHash.Span);
+            ValidateBlocks(blocks, predecessor, history, cancellation);
+            if (blocks[0].ParentTimestamp != _profile.Genesis.Rules.Schedule!.Timestamp(predecessor.AnchorNumber) ||
+                predecessor.AnchorNumber == 0 && parentHash != _profile.Genesis.GenesisHash) throw Rejected();
+            ValidateRange(predecessor.AnchorNumber, selection.ToBlock, eligibility, false, offline);
+            RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _profile.L1, offline, eligibility,
+                cancellation, batch, _profile.Genesis.Rules.TransactionDecoder);
+            return new(operation, terminalInput, history, offline, input, eligibility, predecessor.AnchorNumber, parentHash);
+        }
+        catch (EezAbiException)
+        {
+            throw Invalid();
+        }
+        catch (Exception exception) when (IsRejection(exception))
+        {
+            throw Rejected();
+        }
     }
+
+    /// <summary>Replays the terminal block and checks the settlement against the window, before the observations run.</summary>
+    internal NativeSettlement Settle(NativePreparation prepared, Witness witness, CancellationToken cancellation)
+    {
+        ReadOnlySpan<ValidatedRollupXBlock> blocks = prepared.Operation.NativeBlocks;
+        EezStatelessBlockResult terminal = ReplayTerminal(prepared.Terminal.Rlp.Span, witness, in blocks[^1], prepared.History, cancellation);
+        ValidateRange(prepared.PredecessorNumber, terminal.Block.Number, prepared.Eligibility, prepared.Input.Stream.Messages.Length != 0, prepared.Offline);
+        RollupXObservationClaim[] observations = RollupXSettlementVerifier.VerifyNative(prepared.Input.Batch, prepared.Input.Stream, blocks[..^1],
+            terminal, prepared.ParentHash, _context, _profile.Genesis.Rules, prepared.Offline, cancellation);
+        return new(terminal, observations);
+    }
+
+    private static bool IsRejection(Exception exception) => exception is EezSettlementException or EezStatelessException or
+        WitnessValidationException or RlpReaderException or ArgumentException or OverflowException;
 
     private NativeOfflineContext Context(PostBatch batch, L1PostingContext? posting, NativeStreamingEvidence history)
     {
@@ -183,5 +203,7 @@ internal sealed class NativeOfflineFinalizer
     private static RpcException Invalid() => new(new Status(StatusCode.InvalidArgument, "invalid RollupX settlement input"));
 }
 
-internal sealed record NativeSettlement(RollupXSettlementInput Input, NativeOfflineContext Offline, NativeStreamingEvidence History,
-    EezStatelessBlockResult Terminal, ValueHash256 ParentHash, RollupXObservationClaim[] Observations);
+internal sealed record NativePreparation(SessionOperation Operation, BlockWitness Terminal, NativeStreamingEvidence History,
+    NativeOfflineContext Offline, RollupXSettlementInput Input, ulong Eligibility, ulong PredecessorNumber, ValueHash256 ParentHash);
+
+internal sealed record NativeSettlement(EezStatelessBlockResult Terminal, RollupXObservationClaim[] Observations);

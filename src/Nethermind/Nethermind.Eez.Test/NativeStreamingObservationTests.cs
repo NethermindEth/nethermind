@@ -3,6 +3,7 @@
 
 using System.Threading;
 using System.Threading.Tasks;
+using Google.Protobuf;
 using Grpc.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
@@ -49,5 +50,20 @@ public sealed class NativeStreamingObservationTests
         }
         finally { session.Finish(operation); }
         Assert.That(session.NextFinalize(), Is.Null, "the capture finalizes exactly once");
+    }
+
+    [Test]
+    public async Task Finalize_MalformedCalldataAndWitness_ReportsTheCalldataFirst()
+    {
+        using NativeObservationSession session = await NativeObservationSession.Open("lookup-correct.v2.protobuf");
+        SessionOperation operation = session.NextFinalize(static frame => frame.Finalize.Settlement.AbiCalldata = ByteString.CopyFrom(0x01, 0x02, 0x03))!;
+        try
+        {
+            operation.NativeTerminal!.Witness.State.Clear();
+            RpcException? rejected = await Assert.ThrowsAsync<RpcException>(() => session.Finalizer.Finalize(operation, CancellationToken.None));
+            Assert.That(rejected!.StatusCode, Is.EqualTo(StatusCode.InvalidArgument),
+                "malformed settlement input is reported before the terminal witness is read");
+        }
+        finally { session.Finish(operation); }
     }
 }
