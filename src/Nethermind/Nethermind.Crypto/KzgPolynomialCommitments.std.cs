@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.IO;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using CkzgLib;
@@ -40,35 +39,36 @@ public static partial class KzgPolynomialCommitments
         return false;
     }
 
-    static partial void LoadPointEvaluationLines(string trustedSetupPath)
+    static partial void LoadPointEvaluationLines(nint setup)
     {
-        // c-kzg reads the file with fscanf, so only the order of the whitespace-separated tokens counts, not
-        // the line layout. The tokens are the G1 and G2 point counts, the G1 Lagrange points, the G2 monomial
-        // points [tau^i]G2 and the G1 monomial points [tau^i]G1.
-        string[] tokens = File.ReadAllText(trustedSetupPath).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        int g1Count = int.Parse(tokens[0]);
-        int g2Count = int.Parse(tokens[1]);
+        // For the polynomial X opened at zero, the commitment is [tau]G1 and the proof is G1.
+        // Checking that opening binds the ceremony constants to the setup c-kzg actually loaded.
+        byte[] tauG1 = Convert.FromHexString("ad3eb50121139aa34db1d545093ac9374ab7bca2c0f3bf28e27c8dcd8fc7cb42d25926fc0c97b336e9f0fb35e5a04c81");
+        Span<byte> zero = stackalloc byte[Ckzg.BytesPerFieldElement];
+        zero.Clear();
+        if (!Ckzg.VerifyKzgProof(tauG1, zero, zero, G1Affine.Generator(stackalloc long[G1Affine.Sz]).Compress(), setup))
+        {
+            // Other ceremonies use c-kzg directly. Check that their commitment and verification keys agree.
+            byte[] blob = new byte[Ckzg.BytesPerBlob];
+            blob[Ckzg.BytesPerFieldElement - 1] = 1;
+            Span<byte> commitment = stackalloc byte[Ckzg.BytesPerCommitment];
+            Span<byte> proof = stackalloc byte[Ckzg.BytesPerProof];
+            Span<byte> y = stackalloc byte[Ckzg.BytesPerFieldElement];
+            Ckzg.BlobToKzgCommitment(commitment, blob, setup);
+            Ckzg.ComputeKzgProof(proof, y, blob, zero, setup);
+            if (!Ckzg.VerifyKzgProof(commitment, zero, y, proof, setup))
+                throw new InvalidOperationException("The trusted setup's commitment and verification keys do not match");
+            return;
+        }
 
         G2Affine tauG2 = new(stackalloc long[G2Affine.Sz]);
-        G1Affine tauG1 = new(stackalloc long[G1Affine.Sz]);
-        if (!tauG2.TryDecode(Convert.FromHexString(tokens[2 + g1Count + 1]), out _)
-            || !tauG1.TryDecode(Convert.FromHexString(tokens[2 + g1Count + g2Count + 1]), out _))
-            throw new InvalidOperationException("Invalid [tau] point in the trusted setup");
+        if (!tauG2.TryDecode(Convert.FromHexString("b5bfd7dd8cdeb128843bc287230af38926187075cbfbefa81009a2ce615ac53d2914e5870cb452d2afaaab24f3499f72185cbfee53492714734429b7b38608e23926c911cceceac9a36851477ba4c60b087041de621000edc98edada20c1def2"), out _))
+            throw new InvalidOperationException("Invalid ceremony [tau]G2 point");
 
-        long[] tauG2Lines = new long[MillerLoopLinesLength];
-        tauG2.PrecomputeLines(tauG2Lines);
-
-        long[] g2GeneratorLines = new long[MillerLoopLinesLength];
-        G2Affine.Generator(stackalloc long[G2Affine.Sz]).PrecomputeLines(g2GeneratorLines);
-
-        // e([tau]G1, G2) == e(G1, [tau]G2) holds only if both points are the ones the setup's tau defines
-        if (!GT.FinalVerify(
-                MillerLoop(g2GeneratorLines, tauG1, stackalloc long[GT.Sz]),
-                MillerLoop(tauG2Lines, G1Affine.Generator(stackalloc long[G1Affine.Sz]), stackalloc long[GT.Sz])))
-            throw new InvalidOperationException("The [tau]G1 and [tau]G2 points of the trusted setup do not match");
-
-        _tauG2Lines = tauG2Lines;
-        _g2GeneratorLines = g2GeneratorLines;
+        _tauG2Lines = new long[MillerLoopLinesLength];
+        tauG2.PrecomputeLines(_tauG2Lines);
+        _g2GeneratorLines = new long[MillerLoopLinesLength];
+        G2Affine.Generator(stackalloc long[G2Affine.Sz]).PrecomputeLines(_g2GeneratorLines);
     }
 
     /// <remarks>
@@ -85,7 +85,18 @@ public static partial class KzgPolynomialCommitments
         ReadOnlySpan<byte> proof)
     {
         // read first: blocks until the setup, and with it the lines, is loaded, or throws when it never will be
-        _ = CkzgSetup;
+        nint setup = CkzgSetup;
+        if (_tauG2Lines is null)
+        {
+            try
+            {
+                return Ckzg.VerifyKzgProof(commitment, z, y, proof, setup);
+            }
+            catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+            {
+                return false;
+            }
+        }
 
         if (commitment.Length != Ckzg.BytesPerCommitment || proof.Length != Ckzg.BytesPerProof
             || !IsCanonicalFieldElement(z) || !IsCanonicalFieldElement(y))
@@ -106,7 +117,7 @@ public static partial class KzgPolynomialCommitments
 
         return GT.FinalVerify(
             MillerLoop(_g2GeneratorLines!, lhs.ToAffine(), stackalloc long[GT.Sz]),
-            MillerLoop(_tauG2Lines!, proofPoint, stackalloc long[GT.Sz]));
+            MillerLoop(_tauG2Lines, proofPoint, stackalloc long[GT.Sz]));
     }
 
     private static bool IsCanonicalFieldElement(ReadOnlySpan<byte> element) =>

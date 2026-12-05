@@ -107,6 +107,8 @@ public class KzgPolynomialCommitmentsTests
     {
         string[] lines = File.ReadAllLines(DefaultSetupPath);
         using TempPath setupPath = TempPath.GetTempFile();
+        int tauG2Line = 3 + int.Parse(lines[0]);
+        lines[tauG2Line] = lines[tauG2Line].Insert(2, " ");
         // counts on one line, blank lines between points and two points on some lines
         File.WriteAllText(setupPath.Path, $"{lines[0]} {lines[1]}\n" + string.Concat(lines.Skip(2).Select((line, i) => i % 3 == 0 ? $"\n{line} " : $"\n\n{line}\n")));
 

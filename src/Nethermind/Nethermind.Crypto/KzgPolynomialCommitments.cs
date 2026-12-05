@@ -108,8 +108,16 @@ public static partial class KzgPolynomialCommitments
             if (setup == nint.Zero)
                 throw new InvalidOperationException("Failed to load trusted setup");
 
-            // before the setup is published, so a reader that sees the setup also sees the lines
-            LoadPointEvaluationLines(trustedSetupTextFileLocation);
+            try
+            {
+                LoadPointEvaluationLines(setup);
+            }
+            catch
+            {
+                Ckzg.FreeTrustedSetup(setup);
+                throw;
+            }
+
             Volatile.Write(ref _ckzgSetup, setup);
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException or IOException or UnauthorizedAccessException)
@@ -120,8 +128,7 @@ public static partial class KzgPolynomialCommitments
     }
 
     /// <summary>Prepares the trusted setup data that <see cref="VerifyProof"/> needs besides the c-kzg setup.</summary>
-    /// <param name="trustedSetupPath">The trusted setup file, already validated by c-kzg.</param>
-    static partial void LoadPointEvaluationLines(string trustedSetupPath);
+    static partial void LoadPointEvaluationLines(nint setup);
 
     /// <param name="commitment">Hash256 to calculate hash from.</param>
     /// <param name="hashBuffer">Holds the output, can safely contain any data before the call.</param>
