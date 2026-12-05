@@ -67,5 +67,32 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <remarks>Every create output gets its own array.</remarks>
     private partial bool IsUndeployableCreateOutput(int length, bool isRevert) => false;
 
+    /// <summary>Whether <see cref="RunStagedFrameInCaller"/> is running a child, so no frame under it nests one more.</summary>
+    private bool _runningStagedFrameInCaller;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Only a CALL to a leaf (<see cref="CodeAnalysis.CodeInfo.IsLeaf"/>), and only from a frame that does not already run
+    /// nested. A leaf stages no frame of its own, but <see cref="TryExecuteFrameInitialization"/> can still stage one for
+    /// it; the flag keeps native recursion one level deep in that case too. CREATE stays on the frame loop: its initcode
+    /// gets a new <see cref="CodeAnalysis.CodeInfo"/> each time, so the leaf scan would run for every create.
+    /// </remarks>
+    private partial EvmExceptionType RunStagedFrameInCaller(ref EvmStack stack)
+    {
+        VmState<TGasPolicy> child = Unsafe.As<VmState<TGasPolicy>>(ReturnData!);
+        if (_runningStagedFrameInCaller || IsTracingActions || !child.ExecutionType.IsAnyCall() || !child.Env.CodeInfo.IsLeaf)
+            return EvmExceptionType.Suspend;
+
+        _runningStagedFrameInCaller = true;
+        try
+        {
+            return RunStagedFrameNested(ref stack);
+        }
+        finally
+        {
+            _runningStagedFrameInCaller = false;
+        }
+    }
+
     public object? ReturnData { get; set; }
 }

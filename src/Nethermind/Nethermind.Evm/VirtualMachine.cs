@@ -2082,8 +2082,18 @@ public partial class VirtualMachine<TGasPolicy>(
 
         // May not be zero when resuming after a call.
         nint programCounter = VmState.ProgramCounter;
-        EvmExceptionType exceptionType =
-            RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+        EvmExceptionType exceptionType;
+        // One RunFrameCode call site, so its inlined dispatch entry is in this frame only once.
+        while (true)
+        {
+            exceptionType = RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+            if (TTracingInst.IsActive || exceptionType != EvmExceptionType.Suspend)
+                break;
+
+            exceptionType = RunStagedFrameInCaller(ref stack);
+            if (exceptionType != EvmExceptionType.None)
+                break;
+        }
 
         if (TTracingInst.IsActive
             && exceptionType == EvmExceptionType.None
@@ -2150,6 +2160,55 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         return GetFailureReturn(TGasPolicy.GetRemainingGas(in gas), exceptionType);
+    }
+
+    /// <summary>
+    /// Runs the child frame just staged in <see cref="RunByteCode{TTracingInst, TCancelable}"/>'s caller through
+    /// <see cref="RunStagedFrameNested"/> when the build allows it.
+    /// </summary>
+    /// <returns><c>Suspend</c> if the child stays staged for the frame loop; otherwise what <see cref="RunStagedFrameNested"/> returned.</returns>
+    /// <remarks>Called only in untraced runs.</remarks>
+    private partial EvmExceptionType RunStagedFrameInCaller(ref EvmStack stack);
+
+    /// <summary>
+    /// Runs the frame a CALL or CREATE staged to completion, then resumes the caller as
+    /// <see cref="ExecuteCall{TTracingInst}"/> would: the result pushed and the output copied.
+    /// </summary>
+    /// <param name="stack">The caller's stack, its head current.</param>
+    /// <returns>What resuming the caller came to; anything but <c>None</c> halts it.</returns>
+    /// <remarks>
+    /// The frame loop would otherwise take the caller off its dispatch, enter the child, and on its return restore
+    /// the caller's stack and enter its dispatch again. Only an untraced run nests: tracers observe the loop's order
+    /// of events.
+    /// </remarks>
+    private EvmExceptionType RunStagedFrameNested(ref EvmStack stack)
+    {
+        VmState<TGasPolicy> child = Unsafe.As<VmState<TGasPolicy>>(ReturnData!);
+        ReturnData = null;
+        _stateStack.Push(_currentState);
+        _currentState = child;
+        _previousCallResult = default;
+        nuint previousCallOutputLength = 0;
+        RunFrames<OffFlag>(_stateStack.Count, ref previousCallOutputLength, out _);
+
+        // As RunByteCode starts the caller again: nothing staged yet.
+        ReturnData = null;
+        _returnDataScratch.ResetStaged();
+
+        if (_previousCallResult.Success.HasValue)
+        {
+            EvmExceptionType pushResult = _previousCallResult.CreatedAddress is { } createdAddress
+                ? stack.PushAddress<OffFlag>(createdAddress)
+                : stack.PushUInt32<OffFlag, OnFlag>(_previousCallResult.Success.GetValueOrDefault() ? 1u : 0u);
+            if (pushResult != EvmExceptionType.None)
+                return pushResult;
+        }
+
+        // CALL already expanded this range; returned output is clipped to the requested length.
+        if (previousCallOutputLength > 0)
+            _currentState.Memory.SaveAfterGas(in _previousCallOutputDestination, ReturnDataBuffer.Span[..(int)previousCallOutputLength]);
+
+        return EvmExceptionType.None;
     }
 
 

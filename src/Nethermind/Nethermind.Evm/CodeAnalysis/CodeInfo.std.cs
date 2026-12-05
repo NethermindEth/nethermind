@@ -30,6 +30,45 @@ public sealed partial class CodeInfo
     /// <summary>The attached frame code runner's opaque state for this code, shared by every machine that runs it; core never reads it.</summary>
     internal object? FrameCodeRunnerState;
 
+    private const byte LeafUnknown = 0;
+    private const byte LeafYes = 1;
+    private const byte LeafNo = 2;
+
+    // A byte, so threads that read it first race benignly: each computes and stores the same value.
+    private byte _leaf;
+
+    /// <summary>Whether a frame that runs this code can never stage a child frame.</summary>
+    /// <remarks>
+    /// True for a precompile, and for bytecode with no CALL, CALLCODE, DELEGATECALL, STATICCALL, CREATE or CREATE2
+    /// outside PUSH data. Computed on first read.
+    /// </remarks>
+    internal bool IsLeaf
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            byte leaf = _leaf;
+            if (leaf == LeafUnknown)
+                _leaf = leaf = IsPrecompile || !HasCallOrCreate(CodeSpan) ? LeafYes : LeafNo;
+            return leaf == LeafYes;
+        }
+    }
+
+    private static bool HasCallOrCreate(ReadOnlySpan<byte> code)
+    {
+        for (int i = 0; i < code.Length; i++)
+        {
+            Instruction instruction = (Instruction)code[i];
+            if (instruction is >= Instruction.PUSH1 and <= Instruction.PUSH32)
+                i += instruction - Instruction.PUSH1 + 1;
+            else if (instruction is Instruction.CALL or Instruction.CALLCODE or Instruction.DELEGATECALL
+                or Instruction.STATICCALL or Instruction.CREATE or Instruction.CREATE2)
+                return true;
+        }
+
+        return false;
+    }
+
     partial void InitializeCode(ReadOnlyMemory<byte> code)
     {
         _codeLength = code.Length;
