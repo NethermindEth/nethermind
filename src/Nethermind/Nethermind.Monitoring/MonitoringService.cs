@@ -74,6 +74,8 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
 
     public async Task StartAsync()
     {
+        MetricsController.SuppressPrometheusEventCounters();
+
         if (_prometheusEnabled && _pushGatewayUrl is not null)
         {
             MetricPusherOptions pusherOptions = new()

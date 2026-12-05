@@ -1,0 +1,535 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.Diagnostics.Tracing;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Nethermind.Evm.GasPolicy;
+
+namespace Nethermind.Evm;
+
+/// <summary>
+/// Resolves CoreCLR x64 and ARM64 precode stubs in EVM dispatch tables to their verified final-tier native handler
+/// addresses so <c>tail. calli</c> dispatches without an extra indirect jump.
+/// </summary>
+/// <remarks>
+/// Under Tiered Compilation + Dynamic PGO, <c>ldftn</c> permanently returns a method's stable precode stub
+/// (<c>jmp qword ptr [rip + disp32]</c> on x64; <c>ldr Xt, #imm19; br Xt</c> on ARM64) paired with a data slot at
+/// CoreCLR's page stride (<c>max(16 KiB, OS page size)</c>) so function-pointer identity stays invariant across tier
+/// promotions. Blindly dereferencing the stub target slot before final compilation would capture the prestub or a
+/// call-counting stub and stall tier promotion, so an entry is replaced only once CoreCLR's <c>MethodLoadVerbose_V2</c>
+/// JIT event reports that exact target address at a final optimized tier (<c>Optimized</c> / <c>FullOpts</c> or
+/// <c>OptimizedTier1</c>). NativeAOT, non-x64/ARM64 architectures, collectible load contexts, hosts that disable
+/// <see cref="EventSource"/> (<c>System.Diagnostics.Tracing.EventSource.IsSupported = false</c>), and processes with
+/// startup profiling enabled (<c>DOTNET_ENABLE_PROFILING</c> or <c>CORECLR_ENABLE_PROFILING</c>) skip resolution; a
+/// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
+/// The process-wide EventPipe listener stays active until <see cref="OnTransactionPrepared"/> has observed the
+/// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko) and is
+/// then permanently disposed via <see cref="StopListening"/>. Already-verified addresses remain cached for future
+/// tables; handlers compiled for the first time after the listener stops remain on their stubs.
+/// </remarks>
+internal static unsafe class PrecodeStubResolver
+{
+    private const string DotNetRuntimeEventSourceName = "Microsoft-Windows-DotNETRuntime";
+    private const EventKeywords JitKeyword = (EventKeywords)0x10;
+    private const string MethodLoadVerboseV2EventName = "MethodLoadVerbose_V2";
+    private const string MethodUnloadVerboseV2EventName = "MethodUnloadVerbose_V2";
+    private const string RawCalliHelperNamespacePrefix = "Nethermind.Evm.VirtualMachine`1+RawCalliHelper";
+
+    // CoreCLR ClrEtwAll.man MethodFlags encoding:
+    //   bit 3 (0x008): Jitted
+    //   bits 7..9 ((flags >> 7) & 0x7): NativeCodeVersion::OptimizationTier
+    //     2 = Optimized (FullOpts / Tier-0 switched to FullOpts)
+    //     4 = OptimizedTier1 (Tier-1)
+    private const uint MethodFlagJitted = 0x008;
+    private const int OptimizationTierShift = 7;
+    private const uint OptimizationTierMask = 0x7;
+    private const uint OptimizationTierOptimized = 2;
+    private const uint OptimizationTierOptimizedTier1 = 4;
+
+    private const byte X64JmpIndirectOpcode = 0xFF;
+    private const byte X64JmpRipRelativeModRm = 0x25;
+    private const int X64JmpRipRelativeLength = 6;
+
+    // ARM64 FixupPrecode: LDR Xt, #imm19 (0x58000000) followed by BR Xt (0xD61F0000).
+    private const uint Arm64LdrLiteralOpcodeMask = 0xFF000000u;
+    private const uint Arm64LdrLiteralOpcode = 0x58000000u;
+    private const uint Arm64BrOpcodeMask = 0xFFFFFC1Fu;
+    private const uint Arm64BrOpcode = 0xD61F0000u;
+    private const uint Arm64RegisterMask = 0x1Fu;
+    private const uint Arm64ZeroRegister = 31u;
+
+    // CoreCLR 11.0 FixupPrecode uses a 16 KiB stub stride on x64 and Windows ARM64,
+    // and max(16 KiB, OS page size) on Unix ARM64.
+    private const int BasePrecodePageStride = 16 * 1024;
+
+    internal const int ListenerUninitialized = 0;
+    internal const int ListenerActive = 1;
+    internal const int ListenerStopped = 2;
+    internal const int BackpatchRetryBudget = 2;
+
+    internal sealed class ResolvedSlot(object handlers, int version, int remainingRetries)
+    {
+        public readonly object Handlers = handlers;
+        public readonly int Version = version;
+        private int _remainingRetries = remainingRetries;
+
+        internal bool TryConsumeRetry()
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref _remainingRetries);
+                if (current <= 0)
+                    return false;
+
+                if (Interlocked.CompareExchange(ref _remainingRetries, current - 1, current) == current)
+                    return true;
+            }
+        }
+    }
+
+    // Initialized before JitMethodListener can be constructed, avoiding EventListener's base-ctor callback race.
+    private static readonly ConcurrentDictionary<nint, byte> _verifiedFinalTierAddresses = new();
+    private static readonly Lock _listenerLock = new();
+    private static int _verifiedVersion;
+    private static long _observedTransactions;
+    private static int _listenerState;
+    private static JitMethodListener? _listener;
+
+    internal static int ExpectedPrecodePageStride { get; } =
+        OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture == Architecture.X64
+            ? BasePrecodePageStride
+            : Math.Max(BasePrecodePageStride, Environment.SystemPageSize);
+
+    internal static bool IsSupported { get; } =
+        RuntimeFeature.IsDynamicCodeSupported
+        && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
+        && !typeof(PrecodeStubResolver).Assembly.IsCollectible
+        && (!AppContext.TryGetSwitch("System.Diagnostics.Tracing.EventSource.IsSupported", out bool isEventSourceSupported) || isEventSourceSupported)
+        && !IsStartupProfilerEnabled(Environment.GetEnvironmentVariable);
+
+    internal static int VerifiedVersion => Volatile.Read(ref _verifiedVersion);
+
+    internal static long ObservedTransactions => Volatile.Read(ref _observedTransactions);
+
+    internal static bool IsListenerActive => Volatile.Read(ref _listenerState) == ListenerActive;
+
+    internal static void EnsureInitialized()
+    {
+        if (!IsSupported || Volatile.Read(ref _listenerState) != ListenerUninitialized)
+            return;
+
+        // Serialize first-time attachment so concurrent builders wait until the listener is subscribed before JITting.
+        lock (_listenerLock)
+        {
+            if (Volatile.Read(ref _listenerState) != ListenerUninitialized)
+                return;
+
+            _listener = new JitMethodListener();
+            Volatile.Write(ref _listenerState, ListenerActive);
+        }
+    }
+
+    /// <summary>Counts prepared transactions across all tracing modes and disposes the JIT listener past <paramref name="stopAfterTransactions"/>.</summary>
+    internal static void OnTransactionPrepared(long stopAfterTransactions)
+    {
+        if (TryObserveTransaction(Volatile.Read(ref _listenerState), ref _observedTransactions, stopAfterTransactions))
+            StopListening();
+    }
+
+    internal static bool TryObserveTransaction(int listenerState, ref long observedTransactions, long stopAfterTransactions) =>
+        listenerState == ListenerActive && Interlocked.Increment(ref observedTransactions) > stopAfterTransactions;
+
+    /// <summary>
+    /// Permanently stops and disposes the runtime JIT <see cref="EventListener"/> once the transaction budget ends.
+    /// Already-verified handler addresses remain cached for future tables.
+    /// </summary>
+    internal static void StopListening()
+    {
+        if (Volatile.Read(ref _listenerState) == ListenerStopped)
+            return;
+
+        JitMethodListener? toDispose;
+        lock (_listenerLock)
+        {
+            if (Volatile.Read(ref _listenerState) == ListenerStopped)
+                return;
+
+            Volatile.Write(ref _listenerState, ListenerStopped);
+            toDispose = _listener;
+            _listener = null;
+        }
+
+        toDispose?.Dispose();
+    }
+
+    internal static void ResolveIfNeeded<TGasPolicy>(
+        ref ResolvedSlot? slot,
+        delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy> =>
+        ResolveIfNeeded(ref slot, handlers, VerifiedVersion, static table => ResolveTable(table));
+
+    internal static void ResolveIfNeeded<THandlers>(
+        ref ResolvedSlot? slot,
+        THandlers handlers,
+        int currentVersion,
+        Func<THandlers, bool> resolveTable)
+        where THandlers : class
+    {
+        if (currentVersion == 0)
+            return;
+
+        ResolvedSlot? resolved = Volatile.Read(ref slot);
+        if (resolved is not null && ReferenceEquals(resolved.Handlers, handlers) && resolved.Version == currentVersion)
+        {
+            // CoreCLR can emit MethodLoadVerbose_V2 before updating the precode slot; retry a bounded number of times
+            // at the same version and republish the slot token only if a backpatched target is actually written.
+            if (!resolved.TryConsumeRetry())
+                return;
+
+            if (resolveTable(handlers))
+                Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
+            return;
+        }
+
+        // Update slots atomically in place so cached table identity stays stable between refresh intervals.
+        resolveTable(handlers);
+        Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
+    }
+
+    internal static bool ResolveTable<TGasPolicy>(
+        delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    {
+        if (!IsSupported)
+            return false;
+
+        EnsureInitialized();
+        if (_verifiedFinalTierAddresses.IsEmpty)
+            return false;
+
+        Architecture architecture = RuntimeInformation.ProcessArchitecture;
+        ref nint entries = ref Unsafe.As<byte, nint>(ref MemoryMarshal.GetArrayDataReference(handlers));
+        bool updated = false;
+        for (int i = 0; i < handlers.Length; i++)
+        {
+            ref nint slot = ref Unsafe.Add(ref entries, i);
+            nint entry = Volatile.Read(ref slot);
+            nint resolved = ResolveEntry(entry, architecture, static addr => _verifiedFinalTierAddresses.ContainsKey(addr));
+            if (resolved != entry)
+            {
+                Volatile.Write(ref slot, resolved);
+                updated = true;
+            }
+        }
+
+        return updated;
+    }
+
+    internal static bool IsVerifiedFinalTier(nint address) =>
+        address != 0 && _verifiedFinalTierAddresses.ContainsKey(address);
+
+    internal static nint ResolveEntry(nint entry) =>
+        ResolveEntry(entry, RuntimeInformation.ProcessArchitecture, static addr => _verifiedFinalTierAddresses.ContainsKey(addr));
+
+    internal static nint ResolveEntry(nint entry, Architecture architecture, Func<nint, bool> isVerifiedFinalTier) =>
+        ResolveEntry(entry, architecture, ExpectedPrecodePageStride, isVerifiedFinalTier);
+
+    internal static nint ResolveEntry(
+        nint entry,
+        Architecture architecture,
+        int expectedStride,
+        Func<nint, bool> isVerifiedFinalTier)
+    {
+        if (entry == 0 || isVerifiedFinalTier(entry))
+            return entry;
+
+        nint target = 0;
+        bool decoded = architecture switch
+        {
+            Architecture.X64 => TryDecodeX64PrecodeStub(entry, expectedStride, out target),
+            Architecture.Arm64 => TryDecodeArm64PrecodeStub(entry, expectedStride, out target),
+            _ => false
+        };
+
+        return decoded && isVerifiedFinalTier(target) ? target : entry;
+    }
+
+    internal static bool TryDecodeX64PrecodeStub(nint stubAddress, int expectedStride, out nint targetAddress)
+    {
+        if (stubAddress == 0 || !IsValidPrecodePageStride(expectedStride))
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        // Safety: stubAddress is an executable dispatch entry; once validated as `jmp qword ptr [rip + expectedStride]`,
+        // slotAddress is the pointer-aligned word the CPU itself loads when executing that jump.
+        byte* ptr = (byte*)stubAddress;
+        if (ptr[0] != X64JmpIndirectOpcode || ptr[1] != X64JmpRipRelativeModRm)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        int displacement = Unsafe.ReadUnaligned<int>(ptr + 2);
+        long stride = (long)X64JmpRipRelativeLength + displacement;
+        if (stride != expectedStride)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        nint slotAddress = stubAddress + (nint)stride;
+        if ((slotAddress & (nint.Size - 1)) != 0)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        targetAddress = Volatile.Read(ref *(nint*)slotAddress);
+        return targetAddress != 0;
+    }
+
+    internal static bool TryDecodeArm64PrecodeStub(nint stubAddress, int expectedStride, out nint targetAddress)
+    {
+        if (stubAddress == 0 || (stubAddress & 3) != 0 || !IsValidPrecodePageStride(expectedStride))
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        // Safety: stubAddress is a 4-byte-aligned executable entry; word 0 is validated as `ldr Xt, #expectedStride`
+        // before reading word 1 (`br Xt`), and slotAddress is the pointer-aligned word word 0 loads.
+        uint* words = (uint*)stubAddress;
+        uint ldr = words[0];
+        if ((ldr & Arm64LdrLiteralOpcodeMask) != Arm64LdrLiteralOpcode)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        uint rt = ldr & Arm64RegisterMask;
+        if (rt == Arm64ZeroRegister)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        // Sign-extend 19-bit word offset in bits [23:5] and scale by 4 bytes before touching the next word.
+        int byteOffset = ((int)(ldr >> 5) << 13) >> 11;
+        if (byteOffset != expectedStride)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        uint br = words[1];
+        if ((br & Arm64BrOpcodeMask) != Arm64BrOpcode || ((br >> 5) & Arm64RegisterMask) != rt)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        nint slotAddress = stubAddress + byteOffset;
+        if ((slotAddress & (nint.Size - 1)) != 0)
+        {
+            targetAddress = 0;
+            return false;
+        }
+
+        targetAddress = Volatile.Read(ref *(nint*)slotAddress);
+        return targetAddress != 0;
+    }
+
+    internal static bool IsValidPrecodePageStride(long stride) =>
+        stride is BasePrecodePageStride or (64 * 1024);
+
+    internal static bool IsFinalOptimizedJitMethod(uint methodFlags, ulong versionId = 0)
+    {
+        if ((methodFlags & MethodFlagJitted) == 0)
+            return false;
+
+        uint optimizationTier = (methodFlags >> OptimizationTierShift) & OptimizationTierMask;
+        // CoreCLR writes NativeCodeVersion.GetVersionId() into the ReJITID payload field:
+        // original Optimized (FullOpts) bodies have versionId == 0, while ordinary OptimizedTier1
+        // promotions allocate a new native version with versionId >= 1.
+        return optimizationTier switch
+        {
+            OptimizationTierOptimized => versionId == 0,
+            OptimizationTierOptimizedTier1 => true,
+            _ => false
+        };
+    }
+
+    internal static bool IsStartupProfilerEnabled(Func<string, string?> getEnvironmentVariable)
+    {
+        // Match CoreCLR CLRConfig precedence (DOTNET_ENABLE_PROFILING overrides CORECLR_ENABLE_PROFILING) and
+        // conservatively treat unparseable non-empty values as enabled (CoreCLR's hex parser defaults them to 0).
+        string? effective = getEnvironmentVariable("DOTNET_ENABLE_PROFILING");
+        if (string.IsNullOrEmpty(effective))
+            effective = getEnvironmentVariable("CORECLR_ENABLE_PROFILING");
+
+        if (string.IsNullOrWhiteSpace(effective))
+            return false;
+
+        ReadOnlySpan<char> trimmed = effective.AsSpan().Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return !ulong.TryParse(trimmed[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong hexValue) || hexValue != 0;
+
+        return !ulong.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong intValue) || intValue != 0;
+    }
+
+    internal static bool ProcessMethodEvent(
+        string? eventName,
+        ReadOnlyCollection<string>? names,
+        ReadOnlyCollection<object?>? payload,
+        ConcurrentDictionary<nint, byte> verifiedAddresses,
+        ref int verifiedVersion)
+    {
+        if (eventName is not (MethodLoadVerboseV2EventName or MethodUnloadVerboseV2EventName))
+            return false;
+
+        if (payload is null || names is null || payload.Count != names.Count)
+            return false;
+
+        if (!TryGetPayloadValue(payload, names, JitMethodListener.MethodNamespaceIndex, "MethodNamespace", out object? rawNamespace)
+            || rawNamespace is not string methodNamespace
+            || !methodNamespace.StartsWith(RawCalliHelperNamespacePrefix, StringComparison.Ordinal))
+            return false;
+
+        if (!TryGetPayloadValue(payload, names, JitMethodListener.StartAddressIndex, "MethodStartAddress", out object? rawStartAddress)
+            || !TryReadUInt64(rawStartAddress, out ulong startAddress)
+            || startAddress == 0)
+            return false;
+
+        if (eventName == MethodUnloadVerboseV2EventName)
+            return verifiedAddresses.TryRemove((nint)startAddress, out _);
+
+        if (!TryGetPayloadValue(payload, names, JitMethodListener.MethodFlagsIndex, "MethodFlags", out object? rawFlags)
+            || !TryReadUInt32(rawFlags, out uint methodFlags))
+            return false;
+
+        ulong versionId = 0;
+        if (TryGetPayloadValue(payload, names, JitMethodListener.ReJitIdIndex, "ReJITID", out object? rawReJitId)
+            && rawReJitId is not null)
+        {
+            if (!TryReadVersionId(rawReJitId, out versionId))
+                return false;
+        }
+
+        if (IsFinalOptimizedJitMethod(methodFlags, versionId) && verifiedAddresses.TryAdd((nint)startAddress, 0))
+        {
+            Interlocked.Increment(ref verifiedVersion);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryGetPayloadValue(
+        ReadOnlyCollection<object?> payload,
+        ReadOnlyCollection<string> names,
+        int expectedIndex,
+        string fieldName,
+        out object? value)
+    {
+        if (expectedIndex < names.Count && names[expectedIndex] == fieldName)
+        {
+            value = payload[expectedIndex];
+            return true;
+        }
+
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (names[i] == fieldName)
+            {
+                value = payload[i];
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
+    private static bool TryReadUInt64(object? raw, out ulong value)
+    {
+        if (raw is ulong u64)
+        {
+            value = u64;
+            return true;
+        }
+
+        if (raw is long i64)
+        {
+            value = (ulong)i64;
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
+    private static bool TryReadUInt32(object? raw, out uint value)
+    {
+        if (raw is uint u32)
+        {
+            value = u32;
+            return true;
+        }
+
+        if (raw is int i32)
+        {
+            value = (uint)i32;
+            return true;
+        }
+
+        if (raw is ushort u16)
+        {
+            value = u16;
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
+    private static bool TryReadVersionId(object raw, out ulong value)
+    {
+        if (TryReadUInt64(raw, out value))
+            return true;
+
+        if (TryReadUInt32(raw, out uint u32))
+        {
+            value = u32;
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
+    private sealed class JitMethodListener : EventListener
+    {
+        internal const int StartAddressIndex = 2;
+        internal const int MethodFlagsIndex = 5;
+        internal const int MethodNamespaceIndex = 6;
+        internal const int ReJitIdIndex = 10;
+
+        protected override void OnEventSourceCreated(EventSource eventSource)
+        {
+            // MethodLoadVerbose_V2 (which carries MethodNamespace) requires EventLevel.Verbose.
+            if (eventSource.Name == DotNetRuntimeEventSourceName)
+                EnableEvents(eventSource, EventLevel.Verbose, JitKeyword);
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs eventData) =>
+            ProcessMethodEvent(eventData.EventName, eventData.PayloadNames, eventData.Payload, _verifiedFinalTierAddresses, ref _verifiedVersion);
+    }
+}

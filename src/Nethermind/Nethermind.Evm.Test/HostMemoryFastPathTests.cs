@@ -352,6 +352,9 @@ public class HostMemoryFastPathTests
         using DispatchingVirtualMachine vm = new(ReleaseSpec);
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] noTrace = vm.GetOpcodeHandlers<OffFlag, OffFlag>();
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] noTraceCancelable = vm.GetOpcodeHandlers<OffFlag, OnFlag>();
+        // Compare raw generated tables on both sides so precode-stub resolution on cached tables cannot mask a missing fast path.
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] rawNoTrace = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(ReleaseSpec);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] rawNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OnFlag>(ReleaseSpec);
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] plainNoTrace = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OffFlag>(ReleaseSpec);
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] plainNoTraceCancelable = VirtualMachine<EthereumGasPolicy>.GeneratePlainOpcodeHandlers<OnFlag>(ReleaseSpec);
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] traced = vm.GetOpcodeHandlers<OnFlag, OffFlag>();
@@ -367,8 +370,17 @@ public class HostMemoryFastPathTests
 
             foreach (byte opcode in (byte[])[MLOAD, MSTORE, MSTORE8, MCOPY, CALLDATALOAD])
             {
-                Assert.That((nint)noTrace[opcode], Is.Not.EqualTo((nint)plainNoTrace[opcode]), $"NoTrace fast path for {(Instruction)opcode}");
-                Assert.That((nint)noTraceCancelable[opcode], Is.Not.EqualTo((nint)plainNoTraceCancelable[opcode]), $"NoTraceCancelable fast path for {(Instruction)opcode}");
+                nint cachedNoTraceEntry = (nint)noTrace[opcode];
+                nint rawNoTraceEntry = (nint)rawNoTrace[opcode];
+                nint resolvedNoTraceEntry = PrecodeStubResolver.ResolveEntry(rawNoTraceEntry);
+                nint cachedNoTraceCancelableEntry = (nint)noTraceCancelable[opcode];
+                nint rawNoTraceCancelableEntry = (nint)rawNoTraceCancelable[opcode];
+                nint resolvedNoTraceCancelableEntry = PrecodeStubResolver.ResolveEntry(rawNoTraceCancelableEntry);
+
+                Assert.That(rawNoTraceEntry, Is.Not.EqualTo((nint)plainNoTrace[opcode]), $"NoTrace fast path for {(Instruction)opcode}");
+                Assert.That(rawNoTraceCancelableEntry, Is.Not.EqualTo((nint)plainNoTraceCancelable[opcode]), $"NoTraceCancelable fast path for {(Instruction)opcode}");
+                Assert.That(cachedNoTraceEntry, Is.EqualTo(rawNoTraceEntry).Or.EqualTo(resolvedNoTraceEntry), $"Cached NoTrace fast path for {(Instruction)opcode}");
+                Assert.That(cachedNoTraceCancelableEntry, Is.EqualTo(rawNoTraceCancelableEntry).Or.EqualTo(resolvedNoTraceCancelableEntry), $"Cached NoTraceCancelable fast path for {(Instruction)opcode}");
             }
         }
     }

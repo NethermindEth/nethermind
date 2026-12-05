@@ -1,0 +1,864 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Nethermind.Core;
+using Nethermind.Core.Specs;
+using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.Tracing;
+using Nethermind.Int256;
+using Nethermind.Specs;
+using NUnit.Framework;
+
+namespace Nethermind.Evm.Test;
+
+[Parallelizable(ParallelScope.Self)]
+public class PrecodeStubResolverTests : VirtualMachineTestsBase
+{
+    private const string ValidRawCalliHelperNamespace =
+        "Nethermind.Evm.VirtualMachine`1+RawCalliHelper[Nethermind.Evm.GasPolicy.EthereumGasPolicy]";
+
+    private static readonly ReadOnlyCollection<string> StandardPayloadNames = new(
+    [
+        "MethodID", "ModuleID", "MethodStartAddress", "MethodSize", "MethodToken",
+        "MethodFlags", "MethodNamespace", "MethodName", "MethodSignature", "ClrInstanceID", "ReJITID"
+    ]);
+
+    protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
+    protected override ulong Timestamp => MainnetSpecProvider.OsakaBlockTimestamp;
+
+    [TestCase(0u, false, false, TestName = "Unknown tier")]
+    [TestCase(1u, false, false, TestName = "MinOptJitted tier")]
+    [TestCase(2u, true, false, TestName = "Optimized (FullOpts) tier")]
+    [TestCase(3u, false, false, TestName = "QuickJitted (Tier0) tier")]
+    [TestCase(4u, true, true, TestName = "OptimizedTier1 (Tier1) tier")]
+    [TestCase(5u, false, false, TestName = "OptimizedTier1OSR tier")]
+    [TestCase(6u, false, false, TestName = "InstrumentedTier")]
+    [TestCase(7u, false, false, TestName = "InstrumentedTierOptimized")]
+    public void IsFinalOptimizedJitMethod_accepts_only_jitted_final_optimized_tiers(
+        uint tier, bool expectedVersionZero, bool expectedVersionNonZero)
+    {
+        const uint jittedFlag = 0x008u;
+        const uint genericFlag = 0x002u;
+
+        uint jittedFlags = (tier << 7) | jittedFlag;
+        uint genericJittedFlags = jittedFlags | genericFlag;
+        uint nonJittedFlags = tier << 7;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(PrecodeStubResolver.IsFinalOptimizedJitMethod(jittedFlags, versionId: 0), Is.EqualTo(expectedVersionZero));
+            Assert.That(PrecodeStubResolver.IsFinalOptimizedJitMethod(genericJittedFlags, versionId: 0), Is.EqualTo(expectedVersionZero));
+            Assert.That(PrecodeStubResolver.IsFinalOptimizedJitMethod(jittedFlags, versionId: 1), Is.EqualTo(expectedVersionNonZero));
+            Assert.That(PrecodeStubResolver.IsFinalOptimizedJitMethod(nonJittedFlags, versionId: 0), Is.False);
+            Assert.That(PrecodeStubResolver.IsFinalOptimizedJitMethod(nonJittedFlags, versionId: 1), Is.False);
+        }
+    }
+
+    [Test]
+    public void IsValidPrecodePageStride_accepts_only_coreclr_supported_strides()
+    {
+        int expectedHostStride = OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture == Architecture.X64
+            ? 16 * 1024
+            : Math.Max(16 * 1024, Environment.SystemPageSize);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(PrecodeStubResolver.ExpectedPrecodePageStride, Is.EqualTo(expectedHostStride));
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(16 * 1024), Is.True);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(64 * 1024), Is.True);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(0), Is.False);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(-16 * 1024), Is.False);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(4 * 1024), Is.False);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(8 * 1024), Is.False);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(12 * 1024), Is.False);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(32 * 1024), Is.False);
+            Assert.That(PrecodeStubResolver.IsValidPrecodePageStride(128 * 1024), Is.False);
+        }
+    }
+
+    [Test]
+    public unsafe void TryDecodeX64PrecodeStub_decodes_valid_coreclr_page_strides([Values(16384, 65536)] int pageStride)
+    {
+        byte[] buffer = GC.AllocateArray<byte>(pageStride + 64, pinned: true);
+        fixed (byte* basePtr = buffer)
+        {
+            nint stubAddr = ((nint)basePtr + 16) & ~(nint)(nint.Size - 1);
+            nint slotAddr = stubAddr + pageStride;
+            nint expectedTarget = 0x1234_5678;
+            *(nint*)slotAddr = expectedTarget;
+
+            WriteSyntheticPrecodeStub(stubAddr, pageStride, Architecture.X64);
+
+            bool decoded = PrecodeStubResolver.TryDecodeX64PrecodeStub(stubAddr, pageStride, out nint actualTarget);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(decoded, Is.True);
+                Assert.That(actualTarget, Is.EqualTo(expectedTarget));
+            }
+        }
+    }
+
+    [Test]
+    public unsafe void TryDecodeX64PrecodeStub_rejects_invalid_strides_and_unaligned_stubs()
+    {
+        const int expectedStride = 16384;
+        byte[] buffer = GC.AllocateArray<byte>(expectedStride + 128, pinned: true);
+        fixed (byte* basePtr = buffer)
+        {
+            nint alignedAddr = ((nint)basePtr + 64) & ~(nint)(nint.Size - 1);
+            byte* stub = (byte*)alignedAddr;
+
+            // Non-stub prologue bytes (push rbx; sub rsp, ...)
+            stub[0] = 0x53;
+            stub[1] = 0x48;
+            bool nonStub = PrecodeStubResolver.TryDecodeX64PrecodeStub(alignedAddr, expectedStride, out nint nonStubTarget);
+
+            // Invalid or mismatched strides must be rejected before touching slotAddress
+            stub[0] = 0xFF;
+            stub[1] = 0x25;
+            int[] rejectedStrides = [32, -32, 4096, 8192, 12288, 32768, 65536, 131072];
+            bool[] strideResults = new bool[rejectedStrides.Length];
+            for (int i = 0; i < rejectedStrides.Length; i++)
+            {
+                Unsafe.WriteUnaligned(stub + 2, rejectedStrides[i] - 6);
+                strideResults[i] = PrecodeStubResolver.TryDecodeX64PrecodeStub(alignedAddr, expectedStride, out _);
+            }
+
+            // Invalid expectedStride arguments are rejected even when disp32 matches
+            Unsafe.WriteUnaligned(stub + 2, 8192 - 6);
+            bool invalidExpected8K = PrecodeStubResolver.TryDecodeX64PrecodeStub(alignedAddr, 8192, out _);
+            Unsafe.WriteUnaligned(stub + 2, 4096 - 6);
+            bool invalidExpected4K = PrecodeStubResolver.TryDecodeX64PrecodeStub(alignedAddr, 4096, out _);
+            Unsafe.WriteUnaligned(stub + 2, 32768 - 6);
+            bool invalidExpected32K = PrecodeStubResolver.TryDecodeX64PrecodeStub(alignedAddr, 32768, out _);
+
+            // Misaligned stub address (+1 makes the page-strided slot misaligned too)
+            byte* misalignedStub = (byte*)(alignedAddr + 1);
+            misalignedStub[0] = 0xFF;
+            misalignedStub[1] = 0x25;
+            Unsafe.WriteUnaligned(misalignedStub + 2, expectedStride - 6);
+            bool misaligned = PrecodeStubResolver.TryDecodeX64PrecodeStub(alignedAddr + 1, expectedStride, out _);
+
+            // Aligned valid stride holding zero target
+            nint slotAddr = alignedAddr + expectedStride;
+            *(nint*)slotAddr = 0;
+            stub[0] = 0xFF;
+            stub[1] = 0x25;
+            Unsafe.WriteUnaligned(stub + 2, expectedStride - 6);
+            bool zeroTarget = PrecodeStubResolver.TryDecodeX64PrecodeStub(alignedAddr, expectedStride, out nint zeroTargetValue);
+
+            bool zeroAddr = PrecodeStubResolver.TryDecodeX64PrecodeStub(0, expectedStride, out nint zeroAddrTarget);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(nonStub, Is.False);
+                Assert.That(nonStubTarget, Is.EqualTo((nint)0));
+                for (int i = 0; i < rejectedStrides.Length; i++)
+                    Assert.That(strideResults[i], Is.False, $"stride {rejectedStrides[i]} must be rejected");
+                Assert.That(invalidExpected8K, Is.False);
+                Assert.That(invalidExpected4K, Is.False);
+                Assert.That(invalidExpected32K, Is.False);
+                Assert.That(misaligned, Is.False);
+                Assert.That(zeroTarget, Is.False);
+                Assert.That(zeroTargetValue, Is.EqualTo((nint)0));
+                Assert.That(zeroAddr, Is.False);
+                Assert.That(zeroAddrTarget, Is.EqualTo((nint)0));
+            }
+        }
+    }
+
+    [Test]
+    public unsafe void TryDecodeArm64PrecodeStub_decodes_valid_coreclr_page_strides([Values(16384, 65536)] int pageStride)
+    {
+        byte[] buffer = GC.AllocateArray<byte>(pageStride + 64, pinned: true);
+        fixed (byte* basePtr = buffer)
+        {
+            nint stubAddr = ((nint)basePtr + 16) & ~(nint)(nint.Size - 1);
+            nint slotAddr = stubAddr + pageStride;
+            nint expectedTarget = 0x1234_5678;
+            *(nint*)slotAddr = expectedTarget;
+
+            WriteSyntheticPrecodeStub(stubAddr, pageStride, Architecture.Arm64);
+
+            bool decoded = PrecodeStubResolver.TryDecodeArm64PrecodeStub(stubAddr, pageStride, out nint actualTarget);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(decoded, Is.True);
+                Assert.That(actualTarget, Is.EqualTo(expectedTarget));
+            }
+        }
+    }
+
+    [Test]
+    public unsafe void TryDecodeArm64PrecodeStub_rejects_invalid_strides_mismatched_registers_xzr_and_unaligned_addresses()
+    {
+        const int expectedStride = 16384;
+        byte[] buffer = GC.AllocateArray<byte>(expectedStride + 128, pinned: true);
+        fixed (byte* basePtr = buffer)
+        {
+            nint alignedAddr = ((nint)basePtr + 64) & ~(nint)(nint.Size - 1);
+            *(nint*)(alignedAddr + expectedStride) = 0x1234_5678;
+            uint* words = (uint*)alignedAddr;
+            uint validImm19 = (uint)(expectedStride >> 2);
+
+            // Invalid or mismatched strides must be rejected before touching slotAddress
+            words[1] = 0xD61F0000u | (11u << 5);
+            int[] rejectedStrides = [32, -32, 4096, 8192, 12288, 32768, 65536, 131072];
+            bool[] strideResults = new bool[rejectedStrides.Length];
+            for (int i = 0; i < rejectedStrides.Length; i++)
+            {
+                words[0] = 0x58000000u | ((uint)((rejectedStrides[i] >> 2) & 0x7FFFF) << 5) | 11u;
+                strideResults[i] = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr, expectedStride, out _);
+            }
+
+            // Invalid expectedStride arguments are rejected even when imm19 matches
+            words[0] = 0x58000000u | ((8192u >> 2) << 5) | 11u;
+            bool invalidExpected8K = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr, 8192, out _);
+            words[0] = 0x58000000u | ((4096u >> 2) << 5) | 11u;
+            bool invalidExpected4K = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr, 4096, out _);
+            words[0] = 0x58000000u | ((32768u >> 2) << 5) | 11u;
+            bool invalidExpected32K = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr, 32768, out _);
+
+            // Mismatched registers: ldr x11, #expectedStride; br x12
+            words[0] = 0x58000000u | (validImm19 << 5) | 11u;
+            words[1] = 0xD61F0000u | (12u << 5);
+            bool mismatchedReg = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr, expectedStride, out _);
+
+            // Zero register (xzr = 31)
+            words[0] = 0x58000000u | (validImm19 << 5) | 31u;
+            words[1] = 0xD61F0000u | (31u << 5);
+            bool zeroReg = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr, expectedStride, out _);
+
+            // Valid 4-byte-aligned stub at +4 makes the page-strided slot only 4-byte aligned (not 8-byte aligned)
+            uint* fourByteAligned = (uint*)(alignedAddr + 4);
+            fourByteAligned[0] = 0x58000000u | (validImm19 << 5) | 11u;
+            fourByteAligned[1] = 0xD61F0000u | (11u << 5);
+            bool misalignedSlot = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr + 4, expectedStride, out _);
+
+            // Unaligned stub address (+2)
+            bool unalignedStub = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr + 2, expectedStride, out _);
+
+            // Zero target in aligned slot
+            *(nint*)(alignedAddr + expectedStride) = 0;
+            words[0] = 0x58000000u | (validImm19 << 5) | 11u;
+            words[1] = 0xD61F0000u | (11u << 5);
+            bool zeroTarget = PrecodeStubResolver.TryDecodeArm64PrecodeStub(alignedAddr, expectedStride, out _);
+
+            bool zeroAddr = PrecodeStubResolver.TryDecodeArm64PrecodeStub(0, expectedStride, out _);
+
+            using (Assert.EnterMultipleScope())
+            {
+                for (int i = 0; i < rejectedStrides.Length; i++)
+                    Assert.That(strideResults[i], Is.False, $"stride {rejectedStrides[i]} must be rejected");
+                Assert.That(invalidExpected8K, Is.False);
+                Assert.That(invalidExpected4K, Is.False);
+                Assert.That(invalidExpected32K, Is.False);
+                Assert.That(mismatchedReg, Is.False);
+                Assert.That(zeroReg, Is.False);
+                Assert.That(misalignedSlot, Is.False);
+                Assert.That(unalignedStub, Is.False);
+                Assert.That(zeroTarget, Is.False);
+                Assert.That(zeroAddr, Is.False);
+            }
+        }
+    }
+
+    [Test]
+    public unsafe void ResolveEntry_replaces_only_verified_final_tier_targets([Values(Architecture.X64, Architecture.Arm64)] Architecture arch)
+    {
+        const int pageStride = 16384;
+        byte[] buffer = GC.AllocateArray<byte>(pageStride + 64, pinned: true);
+        fixed (byte* basePtr = buffer)
+        {
+            nint stubAddr = ((nint)basePtr + 16) & ~(nint)(nint.Size - 1);
+            nint slotAddr = stubAddr + pageStride;
+            nint targetAddr = 0x7777_8888;
+            *(nint*)slotAddr = targetAddr;
+
+            WriteSyntheticPrecodeStub(stubAddr, pageStride, arch);
+
+            nint verifiedTarget = PrecodeStubResolver.ResolveEntry(stubAddr, arch, pageStride, addr => addr == targetAddr);
+            nint unverifiedTarget = PrecodeStubResolver.ResolveEntry(stubAddr, arch, pageStride, static _ => false);
+            nint alreadyVerified = PrecodeStubResolver.ResolveEntry(stubAddr, arch, pageStride, addr => addr == stubAddr);
+            nint unsupportedArch = PrecodeStubResolver.ResolveEntry(stubAddr, Architecture.Wasm, pageStride, addr => addr == targetAddr);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verifiedTarget, Is.EqualTo(targetAddr));
+                Assert.That(unverifiedTarget, Is.EqualTo(stubAddr), "unverified or Tier-0 targets must remain on the stub");
+                Assert.That(alreadyVerified, Is.EqualTo(stubAddr), "already-verified direct entries must not be decoded again");
+                Assert.That(unsupportedArch, Is.EqualTo(stubAddr));
+            }
+        }
+    }
+
+    [Test]
+    public unsafe void ResolveIfNeeded_retries_bounded_times_when_stub_target_is_backpatched_after_first_scan(
+        [Values(Architecture.X64, Architecture.Arm64)] Architecture arch)
+    {
+        const int pageStride = 16384;
+        const int constantVersion = 1;
+        nint unverifiedTarget = 0x1111_0000;
+        nint verifiedTarget = 0x2222_0000;
+
+        byte[] buffer = GC.AllocateArray<byte>(pageStride + 64, pinned: true);
+        fixed (byte* basePtr = buffer)
+        {
+            nint stubAddr = ((nint)basePtr + 16) & ~(nint)(nint.Size - 1);
+            nint slotAddr = stubAddr + pageStride;
+            *(nint*)slotAddr = unverifiedTarget;
+
+            WriteSyntheticPrecodeStub(stubAddr, pageStride, arch);
+
+            nint[] table = [stubAddr];
+            PrecodeStubResolver.ResolvedSlot? slot = null;
+            int scans = 0;
+
+            bool ScanTable(nint[] entries)
+            {
+                scans++;
+                nint resolved = PrecodeStubResolver.ResolveEntry(entries[0], arch, pageStride, addr => addr == verifiedTarget);
+                if (resolved == entries[0])
+                    return false;
+
+                entries[0] = resolved;
+                return true;
+            }
+
+            // First scan sees the unverified pre-backpatch target while VerifiedVersion is already constantVersion.
+            PrecodeStubResolver.ResolveIfNeeded(ref slot, table, constantVersion, ScanTable);
+            PrecodeStubResolver.ResolvedSlot? slotAfterFirstScan = slot;
+            nint entryAfterFirstScan = table[0];
+
+            // CoreCLR backpatches the precode data slot AFTER emitting the JIT event (VerifiedVersion stays constant).
+            *(nint*)slotAddr = verifiedTarget;
+            PrecodeStubResolver.ResolveIfNeeded(ref slot, table, constantVersion, ScanTable);
+            PrecodeStubResolver.ResolvedSlot? slotAfterBackpatch = slot;
+            nint entryAfterBackpatch = table[0];
+
+            // Further calls at the same version perform at most BackpatchRetryBudget no-op retries and never replace the token.
+            for (int i = 0; i < 10; i++)
+                PrecodeStubResolver.ResolveIfNeeded(ref slot, table, constantVersion, ScanTable);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(entryAfterFirstScan, Is.EqualTo(stubAddr));
+                Assert.That(slotAfterFirstScan, Is.Not.Null);
+                Assert.That(entryAfterBackpatch, Is.EqualTo(verifiedTarget), "bounded retry must pick up a target backpatched after the first scan");
+                Assert.That(slotAfterBackpatch, Is.Not.Null);
+                Assert.That(slotAfterBackpatch, Is.Not.SameAs(slotAfterFirstScan), "picking up a backpatched target must publish a fresh token for filtered caches");
+                Assert.That(slot, Is.SameAs(slotAfterBackpatch), "no-op retries must not churn the slot token");
+                Assert.That(scans, Is.EqualTo(2 + PrecodeStubResolver.BackpatchRetryBudget), "retries must stop after BackpatchRetryBudget no-op scans");
+            }
+        }
+    }
+
+    [TestCase(null, null, false, TestName = "No profiler env vars")]
+    [TestCase("", "", false, TestName = "Empty profiler env vars")]
+    [TestCase("0", null, false, TestName = "DOTNET_ENABLE_PROFILING=0")]
+    [TestCase("00", null, false, TestName = "DOTNET_ENABLE_PROFILING=00")]
+    [TestCase("0x0", null, false, TestName = "DOTNET_ENABLE_PROFILING=0x0")]
+    [TestCase("0", "1", false, TestName = "DOTNET_ENABLE_PROFILING=0 overrides CORECLR_ENABLE_PROFILING=1")]
+    [TestCase("1", null, true, TestName = "DOTNET_ENABLE_PROFILING=1")]
+    [TestCase("1", "0", true, TestName = "DOTNET_ENABLE_PROFILING=1 overrides CORECLR_ENABLE_PROFILING=0")]
+    [TestCase("2", null, true, TestName = "DOTNET_ENABLE_PROFILING=2")]
+    [TestCase("0x1", null, true, TestName = "DOTNET_ENABLE_PROFILING=0x1")]
+    [TestCase("01", null, true, TestName = "DOTNET_ENABLE_PROFILING=01")]
+    [TestCase("true", null, true, TestName = "Non-numeric DOTNET_ENABLE_PROFILING conservatively disables resolution")]
+    [TestCase(null, "1", true, TestName = "CORECLR_ENABLE_PROFILING=1")]
+    [TestCase("", "1", true, TestName = "Empty DOTNET falls back to CORECLR_ENABLE_PROFILING=1")]
+    [TestCase(null, "2", true, TestName = "CORECLR_ENABLE_PROFILING=2")]
+    [TestCase(null, "0", false, TestName = "CORECLR_ENABLE_PROFILING=0")]
+    [TestCase(null, "0x0", false, TestName = "CORECLR_ENABLE_PROFILING=0x0")]
+    public void IsStartupProfilerEnabled_matches_coreclr_precedence_and_conservatively_handles_non_numeric_values(
+        string? dotnetEnableProfiling, string? coreclrEnableProfiling, bool expected)
+    {
+        bool actual = PrecodeStubResolver.IsStartupProfilerEnabled(name => name switch
+        {
+            "DOTNET_ENABLE_PROFILING" => dotnetEnableProfiling,
+            "CORECLR_ENABLE_PROFILING" => coreclrEnableProfiling,
+            _ => null
+        });
+
+        Assert.That(actual, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void TryObserveTransaction_bounds_listener_lifetime_only_while_active()
+    {
+        const long limit = 3;
+        long observed = 0;
+
+        bool uninitialized = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerUninitialized, ref observed, limit);
+        bool stopped = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerStopped, ref observed, limit);
+        long afterInactive = observed;
+
+        bool tx1 = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerActive, ref observed, limit);
+        bool tx2 = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerActive, ref observed, limit);
+        bool tx3 = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerActive, ref observed, limit);
+        bool tx4 = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerActive, ref observed, limit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(uninitialized, Is.False);
+            Assert.That(stopped, Is.False);
+            Assert.That(afterInactive, Is.EqualTo(0L));
+            Assert.That(tx1, Is.False);
+            Assert.That(tx2, Is.False);
+            Assert.That(tx3, Is.False);
+            Assert.That(tx4, Is.True);
+            Assert.That(observed, Is.EqualTo(limit + 1));
+        }
+    }
+
+    [Test]
+    public void ProcessMethodEvent_filters_namespace_tiers_rejit_unloads_and_reordered_payloads()
+    {
+        ConcurrentDictionary<nint, byte> verified = new();
+        int version = 0;
+
+        // Valid Optimized (FullOpts, tier=2, Jitted=0x8, ReJITID=null)
+        bool addedOptimized = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            StandardPayloadNames,
+            BuildStandardPayload(0x1000UL, (2u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: null),
+            verified,
+            ref version);
+
+        // Duplicate load of same address does not increment version again
+        bool addedDuplicate = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            StandardPayloadNames,
+            BuildStandardPayload(0x1000UL, (2u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: null),
+            verified,
+            ref version);
+
+        // Optimized (tier=2) with non-zero ReJITID is rejected (profiler ReJIT of an Optimized body)
+        bool rejectedOptimizedReJit = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            StandardPayloadNames,
+            BuildStandardPayload(0x2000UL, (2u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: 1UL),
+            verified,
+            ref version);
+
+        // Ordinary OptimizedTier1 (tier=4) promotion carries non-zero NativeCodeVersionId in ReJITID and is accepted
+        bool addedTier1Promotion = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            StandardPayloadNames,
+            BuildStandardPayload(0x3000UL, (4u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: 2UL),
+            verified,
+            ref version);
+
+        // Wrong namespace is rejected
+        bool rejectedNamespace = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            StandardPayloadNames,
+            BuildStandardPayload(0x4000UL, (2u << 7) | 0x8u, "Nethermind.Evm.VirtualMachine`1", reJitId: null),
+            verified,
+            ref version);
+
+        // Non-final tier (QuickJitted = 3) is rejected
+        bool rejectedTier0 = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            StandardPayloadNames,
+            BuildStandardPayload(0x5000UL, (3u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: null),
+            verified,
+            ref version);
+
+        // Reordered field names fall back to name scan and succeed
+        ReadOnlyCollection<string> reorderedNames = new(["MethodFlags", "MethodNamespace", "MethodStartAddress"]);
+        ReadOnlyCollection<object?> reorderedPayload = new([(2u << 7) | 0x8u, ValidRawCalliHelperNamespace, 0x6000UL]);
+        bool addedReordered = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            reorderedNames,
+            reorderedPayload,
+            verified,
+            ref version);
+
+        // Unload removes address without throwing
+        bool removedOnUnload = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodUnloadVerbose_V2",
+            StandardPayloadNames,
+            BuildStandardPayload(0x1000UL, 0u, ValidRawCalliHelperNamespace, reJitId: null),
+            verified,
+            ref version);
+
+        // Malformed / mismatched / unknown events are safely ignored
+        bool ignoredMismatch = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
+            reorderedNames,
+            new ReadOnlyCollection<object?>([(2u << 7) | 0x8u]),
+            verified,
+            ref version);
+        bool ignoredEvent = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodJittingStarted",
+            StandardPayloadNames,
+            BuildStandardPayload(0x7000UL, (2u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: null),
+            verified,
+            ref version);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(addedOptimized, Is.True);
+            Assert.That(addedDuplicate, Is.False);
+            Assert.That(rejectedOptimizedReJit, Is.False);
+            Assert.That(addedTier1Promotion, Is.True);
+            Assert.That(rejectedNamespace, Is.False);
+            Assert.That(rejectedTier0, Is.False);
+            Assert.That(addedReordered, Is.True);
+            Assert.That(removedOnUnload, Is.True);
+            Assert.That(ignoredMismatch, Is.False);
+            Assert.That(ignoredEvent, Is.False);
+            Assert.That(version, Is.EqualTo(3));
+            Assert.That(verified.ContainsKey((nint)0x1000), Is.False);
+            Assert.That(verified.ContainsKey((nint)0x2000), Is.False);
+            Assert.That(verified.ContainsKey((nint)0x3000), Is.True);
+            Assert.That(verified.ContainsKey((nint)0x6000), Is.True);
+        }
+    }
+
+    [Test]
+    public unsafe void Live_dispatch_table_resolves_executed_opcodes_to_verified_native_handlers()
+    {
+        if (!PrecodeStubResolver.IsSupported)
+            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
+
+        PrecodeStubResolver.EnsureInitialized();
+        if (!PrecodeStubResolver.IsListenerActive)
+            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+
+        Instruction[] opcodes = [Instruction.PUSH1, Instruction.ADD, Instruction.MSTORE, Instruction.MLOAD, Instruction.SSTORE, Instruction.RETURN];
+        byte[] code = Prepare.EvmCode
+            .PushData(3)
+            .PushData(4)
+            .Op(Instruction.ADD)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .PushData(0)
+            .Op(Instruction.MLOAD)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .PushData(32)
+            .PushData(0)
+            .Op(Instruction.RETURN)
+            .Done;
+
+        // First run with NullTxTracer compiles the untraced NoTrace (OffFlag, OffFlag) handlers.
+        Execute(NullTxTracer.Instance, code);
+
+        IReleaseSpec spec = SpecProvider.GetSpec(Activation);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] raw =
+            VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+        VirtualMachine<EthereumGasPolicy> vm = (VirtualMachine<EthereumGasPolicy>)Machine;
+
+        bool optimizerDisabled = typeof(VirtualMachine<EthereumGasPolicy>).Assembly
+            .GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true;
+
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] table =
+            vm.GetOpcodeHandlers<OffFlag, OffFlag>();
+
+        if (!optimizerDisabled)
+        {
+            // EventPipe delivers MethodLoadVerbose_V2 asynchronously on a background dispatcher thread;
+            // poll with a bounded timeout until all executed handlers resolve before running the verified table.
+            Stopwatch deadline = Stopwatch.StartNew();
+            while (deadline.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                table = vm.GetOpcodeHandlers<OffFlag, OffFlag>();
+                bool allResolved = true;
+                foreach (Instruction opcode in opcodes)
+                {
+                    nint resolved = (nint)table[(int)opcode];
+                    if (resolved == (nint)raw[(int)opcode] || !PrecodeStubResolver.IsVerifiedFinalTier(resolved))
+                    {
+                        allResolved = false;
+                        break;
+                    }
+                }
+
+                if (allResolved)
+                    break;
+
+                Thread.Sleep(5);
+            }
+        }
+        else
+        {
+            // Allow EventPipe's dispatcher one cycle to confirm MinOptJitted events are never accepted.
+            Thread.Sleep(30);
+            table = vm.GetOpcodeHandlers<OffFlag, OffFlag>();
+        }
+
+        // Execute again AFTER resolution so the test exercises the resolved direct native handlers end to end.
+        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+        Execute(NullTxTracer.Instance, code);
+        AssertStorage((UInt256)0, (UInt256)7);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (Instruction opcode in opcodes)
+            {
+                nint resolved = (nint)table[(int)opcode];
+                nint stub = (nint)raw[(int)opcode];
+                if (optimizerDisabled)
+                {
+                    Assert.That(resolved, Is.EqualTo(stub), $"{opcode} should stay on its stub when JIT optimizations are disabled (MinOptJitted)");
+                    Assert.That(PrecodeStubResolver.IsVerifiedFinalTier(resolved), Is.False, $"{opcode} MinOptJitted code must not be marked final optimized");
+                }
+                else
+                {
+                    Assert.That(resolved, Is.Not.EqualTo(stub), $"{opcode} should bypass its precode stub after compilation");
+                    Assert.That(PrecodeStubResolver.IsVerifiedFinalTier(resolved), Is.True, $"{opcode} must point to a verified final-tier handler");
+                }
+            }
+
+            if (!optimizerDisabled)
+            {
+                delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] singleVerified =
+                    [raw[(int)Instruction.ADD]];
+                Assert.That(PrecodeStubResolver.ResolveTable(singleVerified), Is.True, "ResolveTable must return true when resolving a verified stub");
+                Assert.That(PrecodeStubResolver.ResolveTable(singleVerified), Is.False, "ResolveTable must return false when no entries change");
+            }
+        }
+    }
+
+    private static unsafe void WriteSyntheticPrecodeStub(nint stubAddr, int pageStride, Architecture arch)
+    {
+        if (arch == Architecture.X64)
+        {
+            byte* stub = (byte*)stubAddr;
+            stub[0] = 0xFF;
+            stub[1] = 0x25;
+            Unsafe.WriteUnaligned(stub + 2, pageStride - 6);
+        }
+        else
+        {
+            uint* words = (uint*)stubAddr;
+            words[0] = 0x58000000u | ((uint)(pageStride >> 2) << 5) | 11u;
+            words[1] = 0xD61F0000u | (11u << 5);
+        }
+    }
+
+    private static ReadOnlyCollection<object?> BuildStandardPayload(
+        ulong startAddress, uint methodFlags, string methodNamespace, object? reJitId) =>
+        new([0UL, 0UL, startAddress, 64u, 0x06000001u, methodFlags, methodNamespace, "OpAdd", "void ()", (ushort)1, reJitId]);
+}
+
+[NonParallelizable]
+public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
+{
+    protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
+    protected override ulong Timestamp => MainnetSpecProvider.OsakaBlockTimestamp;
+
+    private sealed class ActionOnlyTracer : TestAllTracerWithOutput
+    {
+        public override bool IsTracingActions => true;
+        public override bool IsTracingInstructions => false;
+    }
+
+    private sealed class FilteredInstructionTracer(UInt256 mask) : TestAllTracerWithOutput, IInstructionTracingFilter
+    {
+        public UInt256 InstructionMask { get; } = mask;
+    }
+
+    [Test]
+    public void Traced_and_action_only_transactions_advance_listener_transaction_budget([Values] bool instructionTraced)
+    {
+        if (!PrecodeStubResolver.IsSupported)
+            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
+
+        PrecodeStubResolver.EnsureInitialized();
+        if (!PrecodeStubResolver.IsListenerActive)
+            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+
+        long before = PrecodeStubResolver.ObservedTransactions;
+        byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        ITxTracer tracer = instructionTraced ? new TestAllTracerWithOutput() : new ActionOnlyTracer();
+
+        Execute(tracer, code);
+
+        Assert.That(PrecodeStubResolver.ObservedTransactions, Is.EqualTo(before + 1));
+    }
+
+    [Test]
+    public unsafe void Filtered_dispatch_table_refreshes_when_source_tables_resolve()
+    {
+        if (!PrecodeStubResolver.IsSupported)
+            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
+
+        PrecodeStubResolver.EnsureInitialized();
+        if (!PrecodeStubResolver.IsListenerActive)
+            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+
+        UInt256 mask = UInt256.One << (int)Instruction.ADDMOD;
+        byte[] code = Prepare.EvmCode
+            .PushData(5)
+            .PushData(4)
+            .PushData(3)
+            .Op(Instruction.ADDMOD)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Op(Instruction.STOP)
+            .Done;
+
+        VirtualMachine<EthereumGasPolicy> vm = (VirtualMachine<EthereumGasPolicy>)Machine;
+        FilteredInstructionTracer tracer = new(mask);
+
+        // First transaction builds _filteredOpcodeHandlers and compiles traced ADDMOD + silent PUSH1/SSTORE/STOP.
+        Execute(tracer, code);
+        AssertStorage((UInt256)0, (UInt256)2);
+
+        IReleaseSpec spec = SpecProvider.GetSpec(Activation);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] rawTraced =
+            VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec);
+
+        Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
+        FieldInfo filteredField = vmType.GetField("_filteredOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        FieldInfo silentSourceField = vmType.GetField("_filteredSilentSource", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        FieldInfo tracedResolvedField = vmType.GetField("_filteredTracedResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        FieldInfo silentResolvedField = vmType.GetField("_filteredSilentResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        MethodInfo getOpcodeTableMethod = vmType.GetMethod("GetOpcodeTable", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]? filtered =
+            (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]?)filteredField.GetValue(vm);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]? silentSource =
+            (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]?)silentSourceField.GetValue(vm);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(filtered, Is.Not.Null);
+            Assert.That(silentSource, Is.Not.Null);
+        }
+
+        bool optimizerDisabled = typeof(VirtualMachine<EthereumGasPolicy>).Assembly
+            .GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true;
+
+        nint rawAddMod = (nint)rawTraced[(int)Instruction.ADDMOD];
+        if (!optimizerDisabled)
+        {
+            Stopwatch deadline = Stopwatch.StartNew();
+            while (deadline.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                nint resolvedTracedAddMod = PrecodeStubResolver.ResolveEntry(rawAddMod);
+                nint resolvedSilentPush1 = PrecodeStubResolver.ResolveEntry((nint)silentSource![(int)Instruction.PUSH1]);
+                if (resolvedTracedAddMod != rawAddMod
+                    && PrecodeStubResolver.IsVerifiedFinalTier(resolvedTracedAddMod)
+                    && PrecodeStubResolver.IsVerifiedFinalTier(resolvedSilentPush1))
+                {
+                    break;
+                }
+
+                Thread.Sleep(5);
+            }
+        }
+        else
+        {
+            Thread.Sleep(30);
+        }
+
+        // Second transaction with the same VM and identical mask must refresh _filteredOpcodeHandlers after source resolution.
+        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+        Execute(tracer, code);
+        AssertStorage((UInt256)0, (UInt256)2);
+
+        if (optimizerDisabled)
+        {
+            Assert.That((nint)filtered![(int)Instruction.ADDMOD], Is.EqualTo(rawAddMod));
+            return;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((nint)filtered![(int)Instruction.ADDMOD], Is.Not.EqualTo(rawAddMod), "filtered traced slot must resolve on subsequent tx with same VM and mask");
+            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.ADDMOD]), Is.True);
+            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.PUSH1]), Is.True, "filtered silent slot must resolve on subsequent tx with same VM and mask");
+        }
+
+        // Traced-source reset: assert immediately after the traced-reset tx before touching the silent slot.
+        filtered![(int)Instruction.ADDMOD] = rawTraced[(int)Instruction.ADDMOD];
+        tracedResolvedField.SetValue(vm, null);
+        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+        Execute(tracer, code);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage((UInt256)0, (UInt256)2);
+            Assert.That((nint)filtered[(int)Instruction.ADDMOD], Is.Not.EqualTo(rawAddMod), "traced token mismatch must rebuild filtered table");
+            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.ADDMOD]), Is.True);
+        }
+
+        // Silent-source reset: use a callable unverified stub sentinel (rawTraced[PUSH1]) so a missed refresh fails cleanly without crashing.
+        nint callableUnverifiedSentinel = (nint)rawTraced[(int)Instruction.PUSH1];
+        filtered[(int)Instruction.PUSH1] = rawTraced[(int)Instruction.PUSH1];
+        silentResolvedField.SetValue(vm, null);
+        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+        Execute(tracer, code);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage((UInt256)0, (UInt256)2);
+            Assert.That((nint)filtered[(int)Instruction.PUSH1], Is.Not.EqualTo(callableUnverifiedSentinel), "silent token mismatch must rebuild filtered table");
+            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.PUSH1]), Is.True);
+        }
+
+        // Concurrent publication order: OpcodeTable._tracedResolved holds a ResolvedSlot for a different array at the
+        // current VerifiedVersion, and this VM captured that same token before its own array resolved in place.
+        object opcodeTable = getOpcodeTableMethod.Invoke(vm, null)!;
+        Type opcodeTableType = opcodeTable.GetType();
+        FieldInfo tableTracedResolvedField = opcodeTableType.GetField("_tracedResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        PrecodeStubResolver.ResolvedSlot foreignResolvedSlot =
+            new(new object(), PrecodeStubResolver.VerifiedVersion, PrecodeStubResolver.BackpatchRetryBudget);
+        tableTracedResolvedField.SetValue(opcodeTable, foreignResolvedSlot);
+        tracedResolvedField.SetValue(vm, foreignResolvedSlot);
+        filtered[(int)Instruction.ADDMOD] = rawTraced[(int)Instruction.ADDMOD];
+
+        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+        Execute(tracer, code);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage((UInt256)0, (UInt256)2);
+            Assert.That((nint)filtered[(int)Instruction.ADDMOD], Is.Not.EqualTo(rawAddMod), "foreign ResolvedSlot at same version must still trigger rebuild once array resolves");
+            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.ADDMOD]), Is.True);
+        }
+
+        // Cache reuse: retry while queued/background events or same-version backpatch retries publish a new token,
+        // and require an untouched unexecuted slot sentinel to survive once both source token identities stay unchanged.
+        nint reuseSentinel = (nint)rawTraced[(int)Instruction.MULMOD];
+        Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.Not.EqualTo(reuseSentinel));
+        bool reuseVerified = false;
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+            Execute(tracer, code);
+
+            object? tracedTokenBefore = tracedResolvedField.GetValue(vm);
+            object? silentTokenBefore = silentResolvedField.GetValue(vm);
+            filtered[(int)Instruction.MULMOD] = rawTraced[(int)Instruction.MULMOD];
+
+            TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+            Execute(tracer, code);
+            AssertStorage((UInt256)0, (UInt256)2);
+
+            object? tracedTokenAfter = tracedResolvedField.GetValue(vm);
+            object? silentTokenAfter = silentResolvedField.GetValue(vm);
+            if (ReferenceEquals(tracedTokenAfter, tracedTokenBefore) && ReferenceEquals(silentTokenAfter, silentTokenBefore))
+            {
+                Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.EqualTo(reuseSentinel), "filtered table must be reused when source tokens have not changed");
+                reuseVerified = true;
+                break;
+            }
+
+            filtered[(int)Instruction.MULMOD] = silentSource![(int)Instruction.MULMOD];
+            Thread.Sleep(15);
+        }
+
+        Assert.That(reuseVerified, Is.True, "Source resolution tokens kept changing across all cache-reuse attempts");
+    }
+}

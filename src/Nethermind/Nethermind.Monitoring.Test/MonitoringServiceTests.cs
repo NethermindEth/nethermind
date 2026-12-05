@@ -151,6 +151,19 @@ public class MonitoringServiceTests
         return false;
     }
 
+    [Test]
+    public async Task Default_prometheus_registry_suppresses_event_counters()
+    {
+        _ = new MetricsController(new MetricsConfig { InitializeStaticLabels = false }, LimboLogs.Instance);
+
+        await using MemoryStream stream = new();
+        await Prometheus.Metrics.DefaultRegistry.CollectAndExportAsTextAsync(stream);
+        string exported = Encoding.UTF8.GetString(stream.ToArray());
+
+        // prometheus-net synchronously registers this metric when constructing EventCounterAdapter on first collect.
+        Assert.That(exported, Does.Not.Contain("prometheus_net_eventcounteradapter_sources_connected_total"));
+    }
+
     [TestCase("user", "pass")]
     [TestCase("user", "p@ss:word")]
     public void Basic_auth_header_encodes_credentials(string username, string password)

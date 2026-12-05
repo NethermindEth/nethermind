@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
@@ -104,6 +105,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>Whether the lazy action-tracing tables should be cleared before the coming action-only transaction.</summary>
     private partial bool ShouldRefreshActionOpcodes();
 
+    /// <summary>Ensures any runtime JIT event listener for precode-stub resolution is attached before handlers compile.</summary>
+    static partial void EnsureOpcodeStubResolverInitialized();
+
+    /// <summary>Notifies the precode-stub resolver that a transaction is starting, bounding its listener lifetime across all tracing modes.</summary>
+    static partial void OnOpcodeTransactionPrepared();
+
     /// <summary>Resolves the dispatch table the coming transaction runs on.</summary>
     /// <remarks>
     /// Once per transaction rather than once per frame: the tracing and cancellation flags hold for the
@@ -130,6 +137,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // Per transaction, not per table build: a cached table would otherwise let a later block
         // outside the compiled fork range run against rules that do not describe it.
         SpecFlags.Validate(spec);
+        OnOpcodeTransactionPrepared();
         OpcodeTable table = GetOpcodeTable();
 
         // Instruction-traced tables are left alone: such runs are short, and rebuilding them would cost more
@@ -154,22 +162,35 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             UInt256 mask = filter.InstructionMask;
             if (mask != UInt256.MaxValue)
-                PrepareFilteredOpcodes(mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
+                PrepareFilteredOpcodes<TTracingInst, TCancelable>(table, mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
         }
     }
 
     /// <summary>Resolves what an attached frame code runner needs for the coming transaction; nothing in builds without one.</summary>
     partial void PrepareFrameCodeRunner<TTracingInst>(IReleaseSpec spec) where TTracingInst : struct, IFlag;
 
-    private void PrepareFilteredOpcodes(UInt256 mask,
+    partial void CheckFilteredOpcodesStale<TTracingInst, TCancelable>(OpcodeTable table, ref bool rebuild)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag;
+
+    partial void CaptureFilteredOpcodesResolved<TTracingInst, TCancelable>(OpcodeTable table)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag;
+
+    private void PrepareFilteredOpcodes<TTracingInst, TCancelable>(OpcodeTable table, UInt256 mask,
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] silent)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
     {
-        if (_filteredTracedSource != _opcodeHandlers || _filteredSilentSource != silent || _filteredInstructionMask != mask)
+        bool rebuild = _filteredTracedSource != _opcodeHandlers || _filteredSilentSource != silent || _filteredInstructionMask != mask;
+        CheckFilteredOpcodesStale<TTracingInst, TCancelable>(table, ref rebuild);
+        if (rebuild)
         {
             _filteredOpcodeHandlers ??= new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[256];
             _filteredTracedSource = _opcodeHandlers;
             _filteredSilentSource = silent;
             _filteredInstructionMask = mask;
+            CaptureFilteredOpcodesResolved<TTracingInst, TCancelable>(table);
             for (int opcode = 0; opcode < _filteredOpcodeHandlers.Length; opcode++)
             {
                 _filteredOpcodeHandlers[opcode] = (mask & (UInt256.One << opcode)) != UInt256.Zero
@@ -181,7 +202,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    private sealed unsafe class OpcodeTable(bool opcodeHooks)
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }
 
@@ -204,6 +225,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return System.Threading.Interlocked.CompareExchange(ref _executionHandlers, handlers, null) ?? handlers;
         }
 
+        partial void ResolveHandlersIfNeeded<TTracingInst, TCancelable>(
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers)
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag;
+
+        private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
+            BuildHandlers<TTracingInst, TCancelable>(IReleaseSpec spec)
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag
+        {
+            EnsureOpcodeStubResolverInitialized();
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
+                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
+            ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);
+            return handlers;
+        }
+
         /// <summary>The table for this combination of flags, built on first use.</summary>
         /// <param name="spec">The fork whose opcode set the table describes.</param>
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
@@ -220,7 +258,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     ? ref (TCancelable.IsActive ? ref TracedCancelable : ref Traced)
                     : ref (TCancelable.IsActive ? ref NoTraceCancelable : ref NoTrace);
 
-            return table ??= GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? handlers = table;
+            if (handlers is not null)
+            {
+                ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);
+                return handlers;
+            }
+
+            handlers = BuildHandlers<TTracingInst, TCancelable>(spec);
+            Volatile.Write(ref table, handlers);
+            return handlers;
         }
 
         /// <summary>Rebuilds both ordinary non-traced tables and clears lazy action-tracing tables so subsequent runs pick up newly promoted JIT code.</summary>
@@ -228,6 +275,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// A captured function pointer keeps pointing at the code it was taken from. Both ordinary non-traced
         /// tables share one cadence, so a rebuild covers both: which one a given transaction asks for follows
         /// the node's mix of block processing and RPC, and block processing is what the cadence exists for.
+        /// Rebuilding also serves as the periodic backstop for precode-stub resolution and recaptures frame-level
+        /// <see cref="ExecutionHandlers"/> after Tier-1 promotion.
         /// Action-tracing tables are cleared rather than eagerly rebuilt so nodes that never trace actions pay
         /// nothing, while action-tracing runs also clear them on their own cadence via <see cref="RefreshActions"/>.
         /// The tracing flag is fixed to off here rather than taken from the caller, so a caller inside a
@@ -235,8 +284,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </remarks>
         public void RefreshNonTraced(IReleaseSpec spec)
         {
-            NoTrace = GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, opcodeHooks);
-            NoTraceCancelable = GenerateOpcodeHandlers<OffFlag, OnFlag>(spec, opcodeHooks);
+            Volatile.Write(ref NoTrace, BuildHandlers<OffFlag, OffFlag>(spec));
+            Volatile.Write(ref NoTraceCancelable, BuildHandlers<OffFlag, OnFlag>(spec));
             Actions = null;
             ActionsCancelable = null;
             System.Threading.Volatile.Write(ref _executionHandlers, null);

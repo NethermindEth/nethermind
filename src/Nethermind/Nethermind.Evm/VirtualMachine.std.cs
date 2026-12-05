@@ -75,6 +75,67 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         return true;
     }
 
+    static partial void EnsureOpcodeStubResolverInitialized() => PrecodeStubResolver.EnsureInitialized();
+
+    static partial void OnOpcodeTransactionPrepared() => PrecodeStubResolver.OnTransactionPrepared(OpcodeRefreshLimit);
+
+    private object? _filteredTracedResolved;
+    private object? _filteredSilentResolved;
+
+    partial void CheckFilteredOpcodesStale<TTracingInst, TCancelable>(OpcodeTable table, ref bool rebuild)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
+        if (!rebuild
+            && (!ReferenceEquals(_filteredTracedResolved, table.GetResolvedSlotToken<TTracingInst, TCancelable>())
+                || !ReferenceEquals(_filteredSilentResolved, table.GetResolvedSlotToken<SilentInstructionFlag, TCancelable>())))
+        {
+            rebuild = true;
+        }
+    }
+
+    partial void CaptureFilteredOpcodesResolved<TTracingInst, TCancelable>(OpcodeTable table)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
+        _filteredTracedResolved = table.GetResolvedSlotToken<TTracingInst, TCancelable>();
+        _filteredSilentResolved = table.GetResolvedSlotToken<SilentInstructionFlag, TCancelable>();
+    }
+
+    private sealed unsafe partial class OpcodeTable
+    {
+        private PrecodeStubResolver.ResolvedSlot? _noTraceResolved;
+        private PrecodeStubResolver.ResolvedSlot? _noTraceCancelableResolved;
+        private PrecodeStubResolver.ResolvedSlot? _actionsResolved;
+        private PrecodeStubResolver.ResolvedSlot? _actionsCancelableResolved;
+        private PrecodeStubResolver.ResolvedSlot? _tracedResolved;
+        private PrecodeStubResolver.ResolvedSlot? _tracedCancelableResolved;
+        private PrecodeStubResolver.ResolvedSlot? _silentResolved;
+        private PrecodeStubResolver.ResolvedSlot? _silentCancelableResolved;
+
+        public object? GetResolvedSlotToken<TTracingInst, TCancelable>()
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag =>
+            Volatile.Read(ref GetResolvedSlot<TTracingInst, TCancelable>());
+
+        private ref PrecodeStubResolver.ResolvedSlot? GetResolvedSlot<TTracingInst, TCancelable>()
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag =>
+            ref typeof(TTracingInst) == typeof(SilentInstructionFlag)
+                ? ref (TCancelable.IsActive ? ref _silentCancelableResolved : ref _silentResolved)
+                : ref typeof(TTracingInst) == typeof(ActionTracingFlag)
+                ? ref (TCancelable.IsActive ? ref _actionsCancelableResolved : ref _actionsResolved)
+                : ref TTracingInst.IsActive
+                ? ref (TCancelable.IsActive ? ref _tracedCancelableResolved : ref _tracedResolved)
+                : ref (TCancelable.IsActive ? ref _noTraceCancelableResolved : ref _noTraceResolved);
+
+        partial void ResolveHandlersIfNeeded<TTracingInst, TCancelable>(
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers)
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag =>
+            PrecodeStubResolver.ResolveIfNeeded(ref GetResolvedSlot<TTracingInst, TCancelable>(), handlers);
+    }
+
     /// <summary>The largest nested RETURN/REVERT output the VM keeps a scratch buffer for between transactions.</summary>
     private const int MaxRetainedReturnDataLength = 32 * 1024;
 

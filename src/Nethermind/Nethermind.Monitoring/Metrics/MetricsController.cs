@@ -36,6 +36,22 @@ namespace Nethermind.Monitoring.Metrics
 
         private readonly int _intervalMilliseconds;
         private static bool _staticLabelsInitialized;
+        private static int _eventCountersSuppressed;
+
+        static MetricsController() => SuppressPrometheusEventCounters();
+
+        internal static void SuppressPrometheusEventCounters()
+        {
+            // The Runner enables EventSource for EVM stub resolution; without this call prometheus-net attaches
+            // a permanent Informational listener on System.Runtime / Kestrel / System.Net.
+            if (Interlocked.Exchange(ref _eventCountersSuppressed, 1) == 0)
+            {
+                Prometheus.Metrics.SuppressDefaultMetrics(new SuppressDefaultMetricOptions
+                {
+                    SuppressEventCounters = true
+                });
+            }
+        }
 
         private readonly ILogger _logger;
         private readonly Lock _reportedFailuresLock = new();
