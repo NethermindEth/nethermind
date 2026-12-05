@@ -15,6 +15,7 @@ using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Eez.Rpc;
+using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
 
 namespace Nethermind.Eez;
@@ -34,7 +35,10 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
                 $"{nameof(IEezConfig.FollowerEnabled)} is required for native RollupX execution",
             { FollowerEnabled: true, L1ChainConfigPath: null or "" } =>
                 $"{nameof(IEezConfig.L1ChainConfigPath)} is required for a native RollupX follower",
-            { SequencerEnabled: true } => $"{nameof(IEezConfig.SequencerEnabled)} is not supported on a RollupX chain yet",
+            { SequencerEnabled: true, ComposerEnabled: true } =>
+                $"{nameof(IEezConfig.SequencerEnabled)} excludes {nameof(IEezConfig.ComposerEnabled)}",
+            { SequencerEnabled: true } when RollupXTiming.From(config, schedule).FindViolation() is { } timing =>
+                $"{nameof(IEezConfig.SequencerEnabled)} needs a timing where {timing}",
             { P2PEnabled: true } => $"{nameof(IEezConfig.P2PEnabled)} is not supported on a RollupX chain",
             { FollowerEnabled: true } when !Uri.TryCreate(config.L1BeaconUrl, UriKind.Absolute, out _) =>
                 $"{nameof(IEezConfig.FollowerEnabled)} on a RollupX chain requires a valid {nameof(IEezConfig.L1BeaconUrl)}, its batches being in blobs",
@@ -62,6 +66,7 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
         LoadNativeFollower(builder);
         LoadRollupXDerivation(builder);
         if (config.ComposerEnabled) LoadRollupXComposer(builder);
+        if (config.SequencerEnabled) LoadRollupXSequencer(builder);
     }
 
     /// <summary>RollupX derives from the blobs a beacon node serves, under its genesis-pinned grid and seeds.</summary>

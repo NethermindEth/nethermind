@@ -1,0 +1,227 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Nethermind.Blockchain;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Follower;
+using Nethermind.Eez.Posting;
+using Nethermind.Eez.Sequencer;
+using Nethermind.Logging;
+using NSubstitute;
+using NUnit.Framework;
+
+namespace Nethermind.Eez.Test.RollupX;
+
+public class RollupXSequencerTests
+{
+    private const ulong Genesis = 1_000;
+
+    /// <summary>Chiado-fast: 5 s L1 slots of five 1 s blocks, settlement prepared after position 2.</summary>
+    private static readonly RollupXTiming Chiado = new(5_000, 1_000, 750, 700, 2, 0);
+
+    [TestCase(12_000u, 2_000u, 4_000u, 1_500u, 3u, 0u, 6u, 2u, 6_000, TestName = "Mainnet")]
+    [TestCase(5_000u, 1_000u, 750u, 700u, 2u, 0u, 5u, 2u, 2_000, TestName = "Chiado")]
+    [TestCase(4_000u, 2_000u, 1_500u, 100u, 1u, 0u, 2u, 0u, 2_000, TestName = "ChiadoSlow")]
+    [TestCase(5_000u, 1_000u, 750u, 700u, 2u, 300u, 5u, 2u, 2_300, TestName = "DelayMovesOnlyTheTrigger")]
+    public void Timing_UpstreamWorkedExamples_MatchTheLayout(uint l1, uint l2, uint proof, uint slack, uint start, uint delay, uint k, uint future, int triggerMs)
+    {
+        RollupXTiming timing = new(l1, l2, proof, slack, start, delay);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((timing.K, timing.FutureCount, timing.ProofWindowOpen), Is.EqualTo((k, future, TimeSpan.FromMilliseconds(triggerMs))),
+                "rX:crates/eez-driver/src/timing.rs:36-40");
+            Assert.That(timing.FindViolation(), Is.Null);
+        }
+    }
+
+    [TestCase(5_000u, 1_000u, 0u, 700u, 2u, 0u, "must be positive")]
+    [TestCase(5_000u, 1_500u, 750u, 700u, 2u, 0u, "whole seconds")]
+    [TestCase(5_000u, 2_000u, 750u, 700u, 1u, 0u, "multiple of the L2 block time")]
+    [TestCase(2_000u, 2_000u, 750u, 700u, 1u, 0u, "at least 2 L2 blocks")]
+    [TestCase(5_000u, 1_000u, 750u, 700u, 0u, 0u, "start position")]
+    [TestCase(5_000u, 1_000u, 750u, 700u, 5u, 0u, "start position")]
+    [TestCase(5_000u, 1_000u, 750u, 700u, 2u, 1_000u, "start delay")]
+    [TestCase(5_000u, 1_000u, 4_500u, 700u, 2u, 0u, "below the L1 block time")]
+    [TestCase(10_000u, 5_000u, 5_500u, 100u, 1u, 0u, "of blocks before the Sync block")]
+    [TestCase(5_000u, 1_000u, 2_500u, 700u, 3u, 0u, "preparation time")]
+    public void Timing_Invalid_IsRefused(uint l1, uint l2, uint proof, uint slack, uint start, uint delay, string rule) =>
+        Assert.That(new RollupXTiming(l1, l2, proof, slack, start, delay).FindViolation(), Does.Contain(rule), "rX:crates/eez-driver/src/timing.rs:204");
+
+    [TestCase(9_100UL, false)]
+    [TestCase(9_549UL, false)]
+    [TestCase(9_550UL, true)]
+    [TestCase(9_551UL, true)]
+    public void TooLate_OneAbsoluteSubmissionDeadline(ulong nowMs, bool late) =>
+        Assert.That(new RollupXTiming(5_000, 1_000, 450, 450, 4, 0).TooLate(10, nowMs), Is.EqualTo(late), "rX:crates/eez-driver/src/sequencer.rs:55");
+
+    [TestCase(0UL, 5UL, SlotCompositionKind.Slot, 2UL, 2UL)]
+    [TestCase(3UL, 5UL, SlotCompositionKind.Slot, 0UL, 1UL)]
+    [TestCase(1UL, 10UL, SlotCompositionKind.Catchup, 8UL, 0UL)]
+    [TestCase(5UL, 5UL, SlotCompositionKind.Idle, 0UL, 0UL)]
+    public void Compose_FutureFromTheStartPosition(ulong head, ulong sync, SlotCompositionKind kind, ulong live, ulong future) =>
+        Assert.That(Chiado.Compose(head, sync, RollupTiming.MaxBlocksPerCatchup), Is.EqualTo(new SlotComposition(kind, live, future)),
+            "rX:crates/eez-driver/src/timing.rs:347");
+
+    [Test]
+    public void Slot_ReplacementsAreBoundedAndKeepTheL1Parent()
+    {
+        RollupXTiming timing = Chiado with { ProofTimeMs = 1_000, StartDelayMs = 800 };
+        RollupXSlot first = RollupXSlot.For(L1(7, 100), timing, 1);
+        Assert.That((first.Timestamp, first.TriggerAtMs, first.Height), Is.EqualTo((105UL, 102_800UL, 104UL)), "rX:crates/eez-driver/src/slot.rs:247");
+
+        RollupXSlot last = first;
+        for (ulong count = 1; count <= RollupXSlot.MaxReplacements; count++)
+        {
+            last = last.Replacement(timing)!.Value;
+            Assert.That((last.Timestamp, last.TriggerAtMs, last.Height, last.Parent.Number, last.Replacements),
+                Is.EqualTo((105 + 5 * count, 102_800 + 5_000 * count, 104 + 5 * count, 7UL, count)));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(last.Replacement(timing), Is.Null, "rX:crates/eez-driver/src/slot.rs:267");
+            Assert.That((first with { TriggerAtMs = ulong.MaxValue }).Replacement(timing), Is.Null, "an overflow is no opportunity");
+        }
+    }
+
+    [TestCase(1_000UL, 3_000UL)]
+    [TestCase(1_500UL, 3_000UL)]
+    [TestCase(2_999UL, 3_000UL)]
+    [TestCase(3_000UL, 5_000UL)]
+    [TestCase(0UL, 3_000UL)]
+    public void NextGridTick_FollowsTheGenesisPhase(ulong nowMs, ulong tickMs) =>
+        Assert.That(RollupXSlot.NextGridTickMs(nowMs, 1, new RollupXTiming(12_000, 2_000, 100, 100, 3, 0)), Is.EqualTo(tickMs), "rX:crates/eez-driver/src/slot.rs:419");
+
+    [Test]
+    public async Task Advance_OrdinaryClock_ProducesDueBlocksWithEmptySyncPositions()
+    {
+        Fixture fixture = new(Genesis + 7.5);
+
+        await fixture.Advance(L1(1, Genesis + 100));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Produced, Is.EqualTo(new[] { (1UL, false), (2UL, false), (3UL, false), (4UL, false), (5UL, true), (6UL, false), (7UL, false) }),
+                "rX:crates/eez-driver/src/sequencer.rs:1093");
+            Assert.That(fixture.Settled, Is.Empty, "the ordinary clock never settles");
+        }
+    }
+
+    [Test]
+    public async Task Advance_OrdinaryClockFarBehind_ProducesAtMostOneCatchupBurst()
+    {
+        Fixture fixture = new(Genesis + 1_000);
+
+        await fixture.Advance(L1(1, Genesis + 10_000));
+
+        Assert.That(fixture.Heads.Head.Number, Is.EqualTo(RollupTiming.MaxBlocksPerCatchup));
+    }
+
+    [Test]
+    public async Task Advance_SlotTriggered_ProducesFutureAndSyncAheadAndSettlesToTheNextL1Block()
+    {
+        Fixture fixture = new(Genesis + 2);
+        EezL1Block l1 = L1(7, Genesis);
+
+        DateTimeOffset wake = await fixture.Advance(l1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Produced, Is.EqualTo(new[] { (1UL, false), (2UL, false), (3UL, false), (4UL, false), (5UL, true) }),
+                "two due Live blocks, two Future blocks ahead, then the empty Sync block");
+            Assert.That(fixture.Settled, Is.EqualTo(new[] { (0UL, 5UL, l1.Hash, new BundleTarget(8, Genesis + 5)) }), "rX:crates/eez-driver/src/sequencer.rs:1580");
+            Assert.That(wake, Is.EqualTo(DateTimeOffset.FromUnixTimeSeconds((long)Genesis + 6)), "the next grid tick follows the Sync block");
+        }
+    }
+
+    [Test]
+    public async Task Advance_SlotThatMayNotPost_LeavesTheRestToTheOrdinaryClock()
+    {
+        Fixture fixture = new(Genesis + 2, mayPost: false);
+
+        await fixture.Advance(L1(7, Genesis));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Heads.Head.Number, Is.EqualTo(2UL), "no block is produced ahead of the clock");
+            Assert.That(fixture.Settled, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Advance_AtTheSpeculativeDepth_ProducesNothingAhead()
+    {
+        Fixture fixture = new(Genesis + 2, maxSpeculativeDepth: 1);
+
+        await fixture.Advance(L1(7, Genesis));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Heads.Head.Number, Is.EqualTo(2UL), "the ordinary clock is not bounded, the slot's Future and Sync blocks are");
+            Assert.That(fixture.Settled, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task Advance_SlotTooLateForItsProof_PostsNothing()
+    {
+        Fixture fixture = new(Genesis + 4.95);
+
+        await fixture.Advance(L1(7, Genesis));
+
+        Assert.That(fixture.Settled, Is.Empty, "the batch cannot reach the builder before L1 block 8");
+    }
+
+    private static EezL1Block L1(ulong number, ulong timestamp) => new()
+    {
+        Number = number,
+        Hash = Keccak.Compute($"l1 {number} {timestamp}"),
+        ParentHash = Keccak.Compute($"l1 {number - 1}"),
+        Timestamp = timestamp,
+        MixHash = Keccak.Zero,
+    };
+
+    private sealed class Fixture : IRollupXBlocks
+    {
+        private readonly ManualTimestamper _clock;
+        private readonly RollupXSequencer _sequencer;
+
+        public Fixture(double nowSeconds, bool mayPost = true, ulong maxSpeculativeDepth = 0)
+        {
+            _clock = new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)(nowSeconds * 1000)).UtcDateTime);
+            BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithTimestamp(Genesis).TestObject;
+            Heads = new FollowerHeads(Substitute.For<IEezL2Engine>(), Substitute.For<IBlockTree>(), genesis);
+            IRollupXSlotSettlement settlement = Substitute.For<IRollupXSlotSettlement>();
+            settlement.BeginSlot(Arg.Any<FollowerHeads>(), Arg.Any<ulong>()).Returns(mayPost);
+            settlement.Settle(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    Settled.Add((call.ArgAt<BlockHeader>(0).Number, call.ArgAt<BlockHeader>(1).Number, call.ArgAt<EezL1Block>(2).Hash, call.ArgAt<BundleTarget>(3)));
+                    return Task.CompletedTask;
+                });
+            _sequencer = new RollupXSequencer(Chiado, this, settlement, _clock, Genesis, maxSpeculativeDepth, LimboLogs.Instance);
+        }
+
+        public FollowerHeads Heads { get; }
+
+        public List<(ulong Number, bool Empty)> Produced { get; } = [];
+
+        public List<(ulong Cursor, ulong Sync, Hash256 Parent, BundleTarget Target)> Settled { get; } = [];
+
+        public Task<DateTimeOffset> Advance(EezL1Block l1) => _sequencer.Advance(Heads, l1, CancellationToken.None);
+
+        public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token)
+        {
+            BlockHeader block = Build.A.BlockHeader.WithParent(parent).WithTimestamp(parent.Timestamp + 1).TestObject;
+            Produced.Add((block.Number, empty));
+            await heads.SetHead(block);
+            return block;
+        }
+    }
+}

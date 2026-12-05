@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Eez.Follower;
+using Nethermind.Eez.Posting;
+using Nethermind.Logging;
+
+namespace Nethermind.Eez.Sequencer;
+
+/// <summary>
+/// The RollupX sequencer. An ordinary clock on the genesis-phased L2 grid produces every block whose timestamp has come,
+/// up to <see cref="RollupTiming.MaxBlocksPerCatchup"/> a tick, with Sync positions empty; it never waits for L1,
+/// settlement or the speculative depth. Each new L1 block N arms a slot whose Sync block has the timestamp of N + 1; at
+/// N's timestamp plus the proof window the slot's due blocks are completed up to its cutoff and, when a batch may be
+/// posted, its Future blocks and Sync block are produced ahead and the batch settling them is proven and posted to
+/// N + 1 in the background. While no new L1 block arrives the slot is retried a bounded number of L1 slots later on the
+/// same parent. A slot too late for its proof gets an empty Sync block and no batch; a head off the slot's grid skips it.
+/// </summary>
+internal sealed class RollupXSequencer(
+    RollupXTiming timing,
+    IRollupXBlocks blocks,
+    IRollupXSlotSettlement settlement,
+    ITimestamper clock,
+    ulong genesisTimestamp,
+    ulong maxSpeculativeDepth,
+    ILogManager logManager) : IEezSequencer, IAsyncDisposable
+{
+    private const int OffGridAlarm = 3;
+
+    /// <summary>The time a proven batch still needs to be signed and delivered.</summary>
+    private const ulong PostProofReserveMs = 150;
+
+    private readonly ILogger _logger = logManager.GetClassLogger<RollupXSequencer>();
+    private RollupXSlot? _pending;
+    private Hash256? _l1Seen;
+    private ulong _nextTickMs;
+    private Task _settling = Task.CompletedTask;
+    private int _offGridSkips;
+
+    /// <summary>The batch being settled, completed when there is none.</summary>
+    internal Task Settling => _settling;
+
+    public async Task<DateTimeOffset> Advance(FollowerHeads heads, EezL1Block? latestL1, CancellationToken token)
+    {
+        if (latestL1 is not { } l1)
+        {
+            return clock.UtcNowOffset + TimeSpan.FromMilliseconds(timing.L2BlockTimeMs);
+        }
+
+        if (l1.Hash != _l1Seen)
+        {
+            _l1Seen = l1.Hash;
+            Arm(l1);
+        }
+
+        if (_pending is { } slot && NowMs >= slot.TriggerAtMs)
+        {
+            _pending = slot.Replacement(timing);
+            if (_pending is null && _logger.IsInfo) _logger.Info($"The slots anchored at L1 block {slot.Parent.Number} are spent; the next L1 block arms the next one.");
+            await Position(slot, heads, l1, token);
+        }
+
+        ulong now = NowMs;
+        if (now >= _nextTickMs)
+        {
+            await Ordinary(now, heads, l1, token);
+            _nextTickMs = RollupXSlot.NextGridTickMs(NowMs, heads.Head.Timestamp, timing);
+        }
+
+        ulong wake = _pending is { } next && next.TriggerAtMs < _nextTickMs ? next.TriggerAtMs : _nextTickMs;
+        return DateTimeOffset.FromUnixTimeMilliseconds((long)wake);
+    }
+
+    private ulong NowMs => (ulong)clock.UtcNowOffset.ToUnixTimeMilliseconds();
+
+    private void Arm(EezL1Block l1)
+    {
+        if (_pending is { Replacements: 0 } superseded && _logger.IsWarn)
+        {
+            _logger.Warn($"L1 block {l1.Number} arrived before the slot of Sync block {superseded.Height} was prepared; the newest L1 block wins.");
+        }
+
+        _pending = RollupXSlot.For(l1, timing, genesisTimestamp);
+    }
+
+    /// <summary>Every block whose timestamp has come, with Sync positions empty.</summary>
+    private async Task Ordinary(ulong nowMs, FollowerHeads heads, EezL1Block l1, CancellationToken token)
+    {
+        for (ulong i = 0; i < RollupTiming.MaxBlocksPerCatchup; i++)
+        {
+            if (heads.Head.Timestamp + timing.L2BlockSeconds > nowMs / 1000) return;
+            await Produce(heads, l1, token);
+        }
+    }
+
+    /// <summary>Completes the slot up to its cutoff, then decides whether it settles and, if so, produces the rest ahead.</summary>
+    private async Task Position(RollupXSlot slot, FollowerHeads heads, EezL1Block l1, CancellationToken token)
+    {
+        if (slot.Parent.Hash != l1.Hash) return;
+        BlockHeader parent = heads.Head;
+        if (parent.Number >= slot.Height) return;
+
+        ulong reserved = timing.FutureCount + 1UL;
+        ulong cutoff = slot.Height > reserved ? slot.Height - reserved : 0;
+        ulong steadyFrom = slot.Height > timing.K ? slot.Height - timing.K : 0;
+        for (ulong i = 0; i < RollupTiming.MaxBlocksPerCatchup && heads.Head.Number < cutoff; i++)
+        {
+            if (heads.Head.Timestamp + timing.L2BlockSeconds > NowMs / 1000 || heads.Head.Number >= steadyFrom && AtDepthCap(heads))
+            {
+                return;
+            }
+
+            await Produce(heads, l1, token);
+        }
+
+        parent = heads.Head;
+        if (parent.Number < cutoff || parent.Number >= slot.Height) return;
+        if (parent.Timestamp + (slot.Height - parent.Number) * timing.L2BlockSeconds != slot.Timestamp)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Block {parent.Number} is not on the grid of Sync block {slot.Height} at {slot.Timestamp}; the slot is not prepared.");
+            return;
+        }
+
+        bool prepare = _settling.IsCompleted && NowMs + PostProofReserveMs < timing.DeadlineMs(slot.Timestamp) && settlement.BeginSlot(heads, l1.Number);
+        if (_logger.IsInfo) _logger.Info($"The slot of Sync block {slot.Height} is decided at block {parent.Number}: {(prepare ? "it settles" : "it posts nothing")}.");
+        if (prepare && !timing.TooLate(slot.Timestamp, NowMs))
+        {
+            await Suffix(slot, heads, l1, token);
+        }
+    }
+
+    private async Task Suffix(RollupXSlot slot, FollowerHeads heads, EezL1Block l1, CancellationToken token)
+    {
+        BlockHeader head = heads.Head;
+        SlotComposition composition = timing.Compose(head.Number, slot.Height, RollupTiming.MaxBlocksPerCatchup);
+        switch (composition.Kind)
+        {
+            case SlotCompositionKind.Idle:
+                return;
+            case SlotCompositionKind.Catchup:
+                ulong terminal = head.Number + composition.Blocks;
+                for (ulong i = 0; i < composition.Live; i++)
+                {
+                    head = await Produce(heads, l1, token);
+                }
+
+                if (head.Number + 1 != terminal)
+                {
+                    SkipOffGrid(slot, $"the head moved to {head.Number} during the catch-up to {terminal}");
+                    return;
+                }
+
+                ulong syncTimestamp = head.Timestamp + timing.L2BlockSeconds;
+                bool steady = terminal == slot.Height && syncTimestamp == slot.Timestamp && !timing.TooLate(syncTimestamp, NowMs) && !AtDepthCap(heads);
+                await Sync(heads, l1, steady ? (slot.Parent, new BundleTarget(slot.Parent.Number + 1, slot.Timestamp)) : (l1, Next(l1)), token);
+                return;
+            default:
+                for (ulong i = 0; i < composition.Live + composition.Future; i++)
+                {
+                    if (AtDepthCap(heads)) return;
+                    head = await Produce(heads, l1, token);
+                }
+
+                if (AtDepthCap(heads)) return;
+                if (head.Timestamp + timing.L2BlockSeconds != slot.Timestamp)
+                {
+                    SkipOffGrid(slot, $"the head's child would have timestamp {head.Timestamp + timing.L2BlockSeconds}, not {slot.Timestamp}");
+                    return;
+                }
+
+                bool late = timing.TooLate(slot.Timestamp, NowMs);
+                if (late && _logger.IsWarn) _logger.Warn($"The slot of Sync block {slot.Height} is too late for L1 block {slot.Parent.Number + 1}; it posts nothing.");
+                await Sync(heads, l1, late ? null : (slot.Parent, new BundleTarget(slot.Parent.Number + 1, slot.Timestamp)), token);
+                return;
+        }
+    }
+
+    /// <summary>The empty Sync block, then the batch settling up to it in the background when <paramref name="posting"/> is set.</summary>
+    private async Task Sync(FollowerHeads heads, EezL1Block l1, (EezL1Block Parent, BundleTarget Target)? posting, CancellationToken token)
+    {
+        BlockHeader cursor = heads.Safe;
+        BlockHeader sync = await blocks.Produce(heads.Head, true, l1, heads, token);
+        _offGridSkips = 0;
+        if (posting is { } post)
+        {
+            _settling = Settle(cursor, sync, post.Parent, post.Target, token);
+        }
+    }
+
+    private async Task Settle(BlockHeader cursor, BlockHeader sync, EezL1Block parent, BundleTarget target, CancellationToken token)
+    {
+        try
+        {
+            await settlement.Settle(cursor, sync, parent, target, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsWarn) _logger.Warn($"L2 blocks {cursor.Number + 1}-{sync.Number} were not posted this slot: {e.Message}");
+        }
+    }
+
+    /// <summary>The first L1 block after <paramref name="l1"/>, which a catch-up batch posted now aims at.</summary>
+    private BundleTarget Next(EezL1Block l1) => new(l1.Number + 1, l1.Timestamp + timing.L1BlockTimeMs / 1000);
+
+    private Task<BlockHeader> Produce(FollowerHeads heads, EezL1Block l1, CancellationToken token) =>
+        blocks.Produce(heads.Head, (heads.Head.Number + 1) % timing.K == 0, l1, heads, token);
+
+    /// <summary>Whether the head is as far above what L1 settled as a slot may build ahead.</summary>
+    private bool AtDepthCap(FollowerHeads heads) => maxSpeculativeDepth != 0 && heads.Head.Number - heads.Safe.Number >= maxSpeculativeDepth;
+
+    private void SkipOffGrid(RollupXSlot slot, string reason)
+    {
+        _offGridSkips++;
+        if (_offGridSkips >= OffGridAlarm)
+        {
+            if (_logger.IsError) _logger.Error($"{_offGridSkips} slots in a row were skipped off the grid; the last, for Sync block {slot.Height}, because {reason}.");
+        }
+        else if (_logger.IsWarn)
+        {
+            _logger.Warn($"Skipping the Sync block of slot {slot.Height}: {reason}.");
+        }
+    }
+
+    /// <summary>Waits for the batch being settled to stop, which cancelling the driver ends.</summary>
+    public async ValueTask DisposeAsync() => await _settling;
+}
