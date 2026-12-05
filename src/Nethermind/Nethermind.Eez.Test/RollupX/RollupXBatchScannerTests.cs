@@ -62,6 +62,8 @@ public class RollupXBatchScannerTests
             Assert.That(scanned[0].Batch.DaStream.ToArray(), Is.EqualTo(first.Stream), "the first batch carries the stream of its own blobs");
             Assert.That(scanned[1].Batch.DaStream.ToArray(), Is.EqualTo(second.Stream), "the second batch carries the stream of its own blobs");
         }
+        await Scan(blobs, first, second);
+        Assert.That(blobs.Reads, Is.EqualTo(2), "no blob is kept from one scan to the next");
     }
 
     [Test]
@@ -74,19 +76,6 @@ public class RollupXBatchScannerTests
         Assert.That(async () => await Scan(blobs, first, second), Throws.TypeOf<L1SourceIncompleteException>(),
             "a blob the slot does not serve leaves the block for a later retry");
         Assert.That(blobs.Reads, Is.EqualTo(1), "a later batch selects from the slot already read in this scan");
-    }
-
-    [Test]
-    public async Task Scan_EachScan_ReadsTheSlotAgain()
-    {
-        RecordedBatch first = Record(0, 0);
-        RecordedBatch second = Record(6, 1);
-        CountingBlobs blobs = new([.. first.SlotBlobs, .. second.SlotBlobs]);
-
-        await Scan(blobs, first, second);
-        await Scan(blobs, first, second);
-
-        Assert.That(blobs.Reads, Is.EqualTo(2), "no blob is kept from one scan to the next");
     }
 
     [TestCase(Undecodable, new[] { RollupId }, true, TestName = "Scan_OurPostThatDoesNotDecode_Halts")]
@@ -222,12 +211,9 @@ public class RollupXBatchScannerTests
             };
             if (Quantity(log.GetProperty("transactionIndex")) == recordedIndex && settled.Topics[0] == L1BatchScanner.L2ExecutionPerformedTopic
                 && L1BatchScanner.SettledRootOf(settled) is { } root)
-            {
                 roots.Add(new SettledRoot(BlockNumber, BlockHash, index, Quantity(log.GetProperty("logIndex")), root));
-            }
         }
-
-        byte[][] slotBlobs = [.. record.GetProperty("slotBlobs").EnumerateArray().Select(static b => Blob(b.GetString()!))];
+        byte[][] slotBlobs = [.. record.GetProperty("slotBlobs").EnumerateArray().Select(static b => RollupXSettlementInputTests.PhysicalBlob(b.GetString()!))];
         byte[][] carried = BlobSelection.Select(slotBlobs, transaction.BlobVersionedHashes)!;
         EezL1Log batchLog = new()
         {
@@ -244,14 +230,6 @@ public class RollupXBatchScannerTests
 
     private static ulong Quantity(JsonElement value) =>
         value.ValueKind == JsonValueKind.Number ? value.GetUInt64() : Convert.ToUInt64(value.GetString(), 16);
-
-    private static byte[] Blob(string trimmedHex)
-    {
-        byte[] blob = new byte[BlobStream.BytesPerBlob];
-        string hex = trimmedHex[2..];
-        Bytes.FromHexString(hex.Length % 2 == 0 ? hex : hex + "0").CopyTo(blob, 0);
-        return blob;
-    }
 
     private sealed record RecordedBatch(ulong Index, EezL1Transaction Transaction, EezL1Log BatchLog, SettledRoot[] Roots, byte[][] SlotBlobs, byte[] Stream);
 

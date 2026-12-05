@@ -61,12 +61,8 @@ public class EezDevReplayTests
         await KzgPolynomialCommitments.InitializeAsync();
         string genesisPath = StatelessFixtures.PathOf(Fixture, "genesis.json");
         EezChainRules rules = EezChainRules.FromGenesisFile(genesisPath);
-        ChainSpec chainSpec;
-        using (FileStream file = File.OpenRead(genesisPath))
-        {
-            chainSpec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(file);
-        }
-
+        using FileStream file = File.OpenRead(genesisPath);
+        ChainSpec chainSpec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(file);
         _container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(new ConfigProvider(
                 new FlatDbConfig { Enabled = TestStateBackend.UseFlatDb },
@@ -89,10 +85,7 @@ public class EezDevReplayTests
     public async Task TearDown()
     {
         await _container.Resolve<IMainProcessingContext>().BlockProcessingQueue.StopAsync();
-        foreach (Witness witness in _witnesses.Values)
-        {
-            witness.Dispose();
-        }
+        foreach (Witness witness in _witnesses.Values) witness.Dispose();
         _witnesses.Clear();
         _container.Dispose();
     }
@@ -103,19 +96,12 @@ public class EezDevReplayTests
         Assert.That(_chain.Genesis!.Hash, Is.EqualTo(_expected[0]), "precondition: the genesis is the testnet's");
 
         await _follower.Boot(CancellationToken.None);
-        while (await _follower.Poll(CancellationToken.None) == FollowerProgress.Behind)
-        {
-        }
+        while (await _follower.Poll(CancellationToken.None) == FollowerProgress.Behind) { }
 
         Hash256?[] derived = [.. Enumerable.Range(0, _expected.Length).Select(n => _chain.FindHeader((ulong)n, BlockTreeLookupOptions.RequireCanonical)?.Hash)];
         int firstMismatch = Array.FindIndex(derived, n => n is null);
         for (int i = 0; i < derived.Length && firstMismatch < 0; i++)
-        {
-            if (derived[i] != _expected[i])
-            {
-                firstMismatch = i;
-            }
-        }
+            if (derived[i] != _expected[i]) firstMismatch = i;
 
         using (Assert.EnterMultipleScope())
         {
@@ -149,19 +135,11 @@ public class EezDevReplayTests
 
     private void CaptureWitness(Block block)
     {
-        if (block.Number is not (1 or 1950 or 1968 or 1969))
-        {
-            return;
-        }
-
+        if (block.Number is not (1 or 1950 or 1968 or 1969)) return;
         BlockHeader parent = _chain.FindHeader(block.ParentHash!, BlockTreeLookupOptions.None)!;
         using IWitnessGeneratingBlockProcessingEnvScope scope = _witnessFactory.CreateScope();
         Witness witness = scope.Env.CreateExistingBlockWitnessCollector().GetWitnessForExistingBlock(parent, block);
-        if (_witnesses.Remove(block.Number, out Witness? previous))
-        {
-            previous.Dispose();
-        }
-
+        if (_witnesses.Remove(block.Number, out Witness? previous)) previous.Dispose();
         _witnesses[block.Number] = witness;
     }
 
@@ -240,7 +218,7 @@ public class EezDevReplayTests
                     });
                 }
 
-                SlotBlobs[block.Number] = [.. batch.GetProperty("slotBlobs").EnumerateArray().Select(static b => Blob(b.GetString()!))];
+                SlotBlobs[block.Number] = [.. batch.GetProperty("slotBlobs").EnumerateArray().Select(static b => RollupXSettlementInputTests.PhysicalBlob(b.GetString()!))];
             }
 
             _head = _blocks.Keys.Max() + 1;
@@ -263,13 +241,8 @@ public class EezDevReplayTests
         public Task<EezL1Transaction?> GetTransactionByBlockHashAndIndex(Hash256 blockHash, ulong index, CancellationToken token)
         {
             foreach (EezL1Block block in _blocks.Values)
-            {
                 if (block.Hash == blockHash && _transactions.TryGetValue(block.Number, out (EezL1Transaction Transaction, ulong Index) posted) && posted.Index == index)
-                {
                     return Task.FromResult<EezL1Transaction?>(posted.Transaction);
-                }
-            }
-
             return Task.FromResult<EezL1Transaction?>(null);
         }
 
@@ -284,16 +257,6 @@ public class EezDevReplayTests
 
         private static ulong Quantity(JsonElement element, string property) =>
             element.GetProperty(property) is { ValueKind: JsonValueKind.Number } number ? number.GetUInt64() : Convert.ToUInt64(element.GetProperty(property).GetString(), 16);
-
-        private static byte[] Blob(string trimmedHex)
-        {
-            byte[] blob = new byte[BlobStreamBytes];
-            string hex = trimmedHex[2..];
-            Bytes.FromHexString(hex.Length % 2 == 0 ? hex : hex + "0").CopyTo(blob, 0);
-            return blob;
-        }
-
-        private const int BlobStreamBytes = 131_072;
     }
 
     /// <summary>The node's engine: a block it is given is processed by the main processor and becomes the head.</summary>
@@ -304,18 +267,12 @@ public class EezDevReplayTests
             TaskCompletionSource processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnHead(object? sender, BlockEventArgs args)
             {
-                if (args.Block.Hash == block.Hash)
-                {
-                    processed.TrySetResult();
-                }
+                if (args.Block.Hash == block.Hash) processed.TrySetResult();
             }
 
             void OnInvalid(object? sender, IBlockProcessingQueue.InvalidBlockEventArgs args)
             {
-                if (args.InvalidBlock.Hash == block.Hash)
-                {
-                    processed.TrySetException(new EezFollowerException($"The node finds block {block.Number} invalid."));
-                }
+                if (args.InvalidBlock.Hash == block.Hash) processed.TrySetException(new EezFollowerException($"The node finds block {block.Number} invalid."));
             }
 
             chain.NewHeadBlock += OnHead;
@@ -339,9 +296,7 @@ public class EezDevReplayTests
             return Task.CompletedTask;
         }
 
-        public void EnsureSoleDriver()
-        {
-        }
+        public void EnsureSoleDriver() { }
     }
 
     /// <summary>The beacon node as the recorded slots served it.</summary>

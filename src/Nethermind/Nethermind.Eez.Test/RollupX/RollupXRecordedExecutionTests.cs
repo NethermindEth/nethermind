@@ -448,24 +448,33 @@ public class RollupXRecordedObservationTests
         _claim = _recording.RecordedLookup();
     }
 
-    [Test]
-    public void Replay_OriginalLookupAtPublishedPin_MatchesFullRevertData() =>
-        Assert.That(() => _recording.ReplayObservations([_claim]), Throws.Nothing,
+    [TestCase(1, TestName = "Replay_OriginalLookupAtPublishedPin_MatchesFullRevertData")]
+    [TestCase(2, TestName = "Replay_RepeatedLookupAtSamePin_RestoresSyntheticStateBetweenCalls")]
+    [TestCase(0, TestName = "Replay_NoObservations_PreservesCanonicalExecution")]
+    public void Replay_ValidClaims_PreservesCanonicalExecution(int count) =>
+        Assert.That(() => _recording.ReplayObservations(Enumerable.Repeat(_claim, count).ToArray()), Throws.Nothing,
             "the real witnessed EVM must reproduce the original claim and preserve the validated block result");
 
-    [Test]
-    public void Replay_RepeatedLookupAtSamePin_RestoresSyntheticStateBetweenCalls() =>
-        Assert.That(() => _recording.ReplayObservations([_claim, _claim]), Throws.Nothing);
-
-    [Test]
-    public void Replay_ChangedSecondOutcomeAtSamePin_Rejects() =>
-        Assert.That(() => _recording.ReplayObservations([_claim, _claim with { Expected = _claim.Expected with { Output = [.. _claim.Expected.Output, 0] } }]),
-            Throws.TypeOf<EezSettlementException>(), "every same-pin claim must execute and compare its own result");
-
-    [Test]
-    public void Replay_UnvalidatedSecondPin_Rejects() =>
-        Assert.That(() => _recording.ReplayObservations([_claim, _claim with { Pin = Keccak.Zero }]),
-            Throws.TypeOf<EezSettlementException>(), "each claim supplies its own independently validated pin");
+    [TestCase("second-output", "every same-pin claim must execute and compare its own result", TestName = "Replay_ChangedSecondOutcomeAtSamePin_Rejects")]
+    [TestCase("second-pin", "each claim supplies its own independently validated pin", TestName = "Replay_UnvalidatedSecondPin_Rejects")]
+    [TestCase("status", "claimed success and full revert bytes require independent execution", TestName = "Replay_ChangedStatus_Rejects")]
+    [TestCase("output", "claimed success and full revert bytes require independent execution", TestName = "Replay_ChangedOutput_Rejects")]
+    [TestCase("pin", "each claim supplies its own independently validated pin", TestName = "Replay_UnvalidatedPin_Rejects")]
+    [TestCase("mode", "only observation modes replay", TestName = "Replay_NonObservationMode_Rejects")]
+    public void Replay_ChangedClaim_Rejects(string change, string reason)
+    {
+        RollupXObservationClaim output = _claim with { Expected = _claim.Expected with { Output = [.. _claim.Expected.Output, 0] } };
+        RollupXObservationClaim[] claims = change switch
+        {
+            "second-output" => [_claim, output],
+            "second-pin" => [_claim, _claim with { Pin = Keccak.Zero }],
+            "status" => [_claim with { Expected = _claim.Expected with { Success = !_claim.Expected.Success } }],
+            "output" => [output],
+            "pin" => [_claim with { Pin = Keccak.Zero }],
+            _ => [_claim with { Mode = ObservationMode.Proxy }],
+        };
+        Assert.That(() => _recording.ReplayObservations(claims), Throws.TypeOf<EezSettlementException>(), reason);
+    }
 
     [Test]
     public void Replay_ChangedValidatedPreStateRoot_Rejects()
@@ -477,24 +486,6 @@ public class RollupXRecordedObservationTests
     }
 
     [Test]
-    public void Replay_NoObservations_PreservesCanonicalExecution() =>
-        Assert.That(() => _recording.ReplayObservations([]), Throws.Nothing);
-
-    [Test]
-    public void Replay_ChangedOutcome_Rejects([Values] bool changeStatus)
-    {
-        ObservationOutcome expected = changeStatus
-            ? _claim.Expected with { Success = !_claim.Expected.Success }
-            : _claim.Expected with { Output = [.. _claim.Expected.Output, 0] };
-        Assert.That(() => _recording.ReplayObservations([_claim with { Expected = expected }]),
-            Throws.TypeOf<EezSettlementException>(), "claimed success and full revert bytes require independent execution");
-    }
-
-    [Test]
-    public void Replay_UnvalidatedPin_Rejects() =>
-        Assert.That(() => _recording.ReplayObservations([_claim with { Pin = Keccak.Zero }]), Throws.TypeOf<EezSettlementException>());
-
-    [Test]
     public void Replay_ChangedPrefixRoot_Rejects()
     {
         EezStatelessBlockResult original = _recording.TerminalResult;
@@ -502,10 +493,6 @@ public class RollupXRecordedObservationTests
         Assert.That(() => _recording.ReplayObservations([_claim], original with { Checkpoints = checkpoints }),
             Throws.TypeOf<EezSettlementException>(), "a pin is insufficient without the validated prefix state");
     }
-
-    [Test]
-    public void Replay_NonObservationMode_Rejects() =>
-        Assert.That(() => _recording.ReplayObservations([_claim with { Mode = ObservationMode.Proxy }]), Throws.TypeOf<EezSettlementException>());
 
     [Test]
     public void Replay_Cancelled_StopsBeforeExecution()

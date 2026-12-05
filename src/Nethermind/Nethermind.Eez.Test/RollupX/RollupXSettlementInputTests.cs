@@ -53,8 +53,8 @@ public class RollupXSettlementInputTests
     [SetUp]
     public void SetUp() => _input = Recorded(0, out _, out _);
 
-    [TestCaseSource(nameof(RecordedBatches))]
-    public void Decode_RecordedPhysicalBlobs_BindsOriginalHashesAndAcceptedProof(int index)
+    [Test]
+    public void Decode_RecordedPhysicalBlobs_BindsOriginalHashesAndAcceptedProof([Range(0, 13)] int index)
     {
         SettlementInput input = Recorded(index, out Hash256[] expected, out byte[] proof);
         RollupXSettlementInput decoded = Decode(input);
@@ -70,9 +70,8 @@ public class RollupXSettlementInputTests
         }
     }
 
-    [TestCase(0)]
-    [TestCase(1)]
-    public void Decode_ProoflessCarrier_PreservesPublicInputs(int slots)
+    [Test]
+    public void Decode_ProoflessCarrier_PreservesPublicInputs([Values(0, 1)] int slots)
     {
         RollupXSettlementInput original = Decode(_input);
         Rewrite(_input, batch => batch with { Proofs = slots == 0 ? [] : [[]] });
@@ -131,8 +130,7 @@ public class RollupXSettlementInputTests
         NativeNetworkProfile.Inputs profile = new(rules.Specs.ChainId, _context.ChainId, TestItem.KeccakB.ValueHash256, 120, 1, 5, 0,
             rules.ConfigHash, TestItem.AddressC);
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, null);
-        NativeOfflineContext offline = new(in profile, TestItem.AddressA, TestItem.AddressB,
-            _context.RollupId, in anchor, endpoint);
+        NativeOfflineContext offline = new(in profile, TestItem.AddressA, TestItem.AddressB, _context.RollupId, in anchor, endpoint);
         _input.PostingContext = null;
         Rewrite(_input, batch => batch with
         {
@@ -150,12 +148,8 @@ public class RollupXSettlementInputTests
     }
 
     [Test]
-    public void Decode_L1Before4844_IsInvalidArgument()
-    {
-        ReleaseSpec spec = new() { MaxBlobCount = 2 };
-        spec.IsEip4844Enabled = false;
-        Invalid(_input, Provider(spec));
-    }
+    public void Decode_L1Before4844_IsInvalidArgument() =>
+        Invalid(_input, Provider(new ReleaseSpec { MaxBlobCount = 2, IsEip4844Enabled = false }));
 
     [Test]
     public void Decode_AtTimestampFork_UsesTargetTimestampAllowance()
@@ -257,11 +251,7 @@ public class RollupXSettlementInputTests
         using CancellationTokenSource cancellation = new();
         ISpecProvider provider = Substitute.For<ISpecProvider>();
         provider.ChainId.Returns(L1ChainId);
-        provider.GetSpec(Arg.Any<ForkActivation>()).Returns(_ =>
-        {
-            cancellation.Cancel();
-            return Spec(2, 2);
-        });
+        provider.GetSpec(Arg.Any<ForkActivation>()).Returns(_ => { cancellation.Cancel(); return Spec(2, 2); });
         Assert.That(() => RollupXSettlementInput.Decode(_input, _context, provider, cancellation.Token),
             Throws.TypeOf<OperationCanceledException>(), "controlled cancellation after spec lookup wins before malformed physical packing and native work");
     }
@@ -317,7 +307,7 @@ public class RollupXSettlementInputTests
         return input;
     }
 
-    private static byte[] PhysicalBlob(string trimmed)
+    internal static byte[] PhysicalBlob(string trimmed)
     {
         string hex = trimmed[2..];
         byte[] blob = new byte[BlobStream.BytesPerBlob];
@@ -334,11 +324,6 @@ public class RollupXSettlementInputTests
 
     private static IReleaseSpec Spec(ulong blockCap, ulong transactionCap) =>
         new BlobLimitsSpec(new ReleaseSpec { IsEip4844Enabled = true, MaxBlobCount = blockCap }, transactionCap);
-
-    private static IEnumerable<TestCaseData> RecordedBatches()
-    {
-        for (int i = 0; i < 14; i++) yield return new TestCaseData(i).SetName($"Decode_RecordedBatch{i}_BindsHashesAndAcceptedProof");
-    }
 
     private static IEnumerable<TestCaseData> InvalidInputs()
     {
@@ -420,5 +405,4 @@ public class RollupXSettlementInputTests
     {
         public override ulong MaxBlobsPerTx => transactionCap;
     }
-
 }

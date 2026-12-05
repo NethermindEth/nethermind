@@ -182,22 +182,17 @@ public partial class RollupXGenesisTests
             await _preparation.Received(1).Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>());
         }
 
-        [Test]
-        public async Task Restore_NativeEvidenceDisagrees_DoesNotEnqueue([Values(UnsafeBlockPreparationResult.ParentReorganized, UnsafeBlockPreparationResult.SourceNotCanonical)] UnsafeBlockPreparationResult result)
+        [TestCase(UnsafeBlockPreparationResult.ParentReorganized, TestName = "Restore_NativeEvidenceDisagrees_DoesNotEnqueue(ParentReorganized)")]
+        [TestCase(UnsafeBlockPreparationResult.SourceNotCanonical, TestName = "Restore_NativeEvidenceDisagrees_DoesNotEnqueue(SourceNotCanonical)")]
+        [TestCase(UnsafeBlockPreparationResult.Ready, TestName = "Restore_InvalidSuggestedBlock_DoesNotEnqueue")]
+        public async Task Restore_RejectedBlock_DoesNotEnqueue(UnsafeBlockPreparationResult result)
         {
             _preparation.Prepare(Arg.Any<BlockHeader>(), Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(result);
+            if (result == UnsafeBlockPreparationResult.Ready)
+                _validator.ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out _, true).Returns(false);
 
-            await Assert.ThrowsAsync<L1SourceIncompleteException>(() => _recovery.Restore(Header(1), CancellationToken.None));
-
-            await _queue.DidNotReceiveWithAnyArgs().Enqueue(default!, default);
-        }
-
-        [Test]
-        public async Task Restore_InvalidSuggestedBlock_DoesNotEnqueue()
-        {
-            _validator.ValidateSuggestedBlock(Arg.Any<Block>(), Arg.Any<BlockHeader>(), out _, true).Returns(false);
-
-            await Assert.ThrowsAsync<EezFollowerException>(() => _recovery.Restore(Header(1), CancellationToken.None));
+            Assert.That(() => _recovery.Restore(Header(1), CancellationToken.None),
+                result == UnsafeBlockPreparationResult.Ready ? Throws.TypeOf<EezFollowerException>() : Throws.TypeOf<L1SourceIncompleteException>());
 
             await _queue.DidNotReceiveWithAnyArgs().Enqueue(default!, default);
         }
@@ -239,14 +234,8 @@ public partial class RollupXGenesisTests
             }
         }
 
-        private IContainer Container(IBlockTree tree) => NativeFollowerContainer(_source, FollowerRules(_source), configure: builder =>
-            builder.AddSingleton(tree)
-                .AddSingleton(_state)
-                .AddSingleton(_queue)
-                .AddSingleton(_validator)
-                .AddSingleton(_headers)
-                .AddSingleton(_preparation)
-                .AddSingleton<IReceiptConfig>(_receipts));
+        private IContainer Container(IBlockTree tree) => NativeFollowerContainer(_source, FollowerRules(_source), configure: builder => builder.AddSingleton(tree)
+            .AddSingleton(_state).AddSingleton(_queue).AddSingleton(_validator).AddSingleton(_headers).AddSingleton(_preparation).AddSingleton<IReceiptConfig>(_receipts));
 
         private BlockHeader Header(ulong number) => _tree.FindHeader(number)!;
     }

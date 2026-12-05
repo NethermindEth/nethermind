@@ -78,10 +78,7 @@ public class RollupXComposerTests
     [Test]
     public async Task Advance_Due_PostsTheAttestedBlobBatchInTheSlotAfterTheNextL1Block()
     {
-        RollupXComposer composer = Composer(settleBlocks: 6);
-
-        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
-        await composer.Settling;
+        await AdvanceAndSettle();
 
         BundleTarget target = new(12, L1Block(11).Timestamp + 12);
         using (Assert.EnterMultipleScope())
@@ -103,13 +100,9 @@ public class RollupXComposerTests
             await _heads.AdvanceSafe(_chain.FindHeader(6, BlockTreeLookupOptions.None)!);
             return new SignedPostBatch([0x03], Keccak.Compute("batch"), 0, default, default);
         });
-        RollupXComposer composer = Composer(settleBlocks: 6);
+        await AdvanceAndSettle();
 
-        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
-        await composer.Settling;
-
-        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
-        await _poster.DidNotReceive().Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await AssertSignedButDropped();
     }
 
     [Test]
@@ -118,23 +111,16 @@ public class RollupXComposerTests
         Block replaced = Build.A.Block.WithNumber(12).WithParent(_chain.FindBlock(11, BlockTreeLookupOptions.None)!).WithExtraData([0x01]).TestObject;
         _windows.Prepare(Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<SessionLimits>(), Arg.Any<CancellationToken>()).Returns(call =>
             Window(call.ArgAt<BlockHeader>(0), 11) with { Blocks = [.. Window(call.ArgAt<BlockHeader>(0), 11).Blocks, replaced] });
-        RollupXComposer composer = Composer(settleBlocks: 6);
+        await AdvanceAndSettle();
 
-        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
-        await composer.Settling;
-
-        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
-        await _poster.DidNotReceive().Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await AssertSignedButDropped();
     }
 
     [Test]
     public async Task Advance_ParentSettledPastTheAnchorBeforeTheFollowerSawIt_ProvesNothing()
     {
         RegistryHolds(_chain.FindHeader(6, BlockTreeLookupOptions.None)!.Hash!);
-        RollupXComposer composer = Composer(settleBlocks: 6);
-
-        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
-        await composer.Settling;
+        await AdvanceAndSettle();
 
         using (Assert.EnterMultipleScope())
         {
@@ -235,6 +221,19 @@ public class RollupXComposerTests
         await composer.Settling.WaitAsync(TimeSpan.FromSeconds(10));
 
         await _poster.Received(1).Observe(Arg.Any<Hash256>(), 12, Arg.Any<BundleTarget>(), Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>());
+    }
+
+    private async Task AdvanceAndSettle()
+    {
+        RollupXComposer composer = Composer(settleBlocks: 6);
+        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
+        await composer.Settling;
+    }
+
+    private async Task AssertSignedButDropped()
+    {
+        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
+        await _poster.DidNotReceive().Submit(Arg.Any<SignedPostBatch>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
     }
 
     /// <returns>The token the batch is then observed with, until it is cancelled.</returns>

@@ -98,49 +98,27 @@ public partial class RollupXSettlementVerifierTests
         Assert.That(() => Verify(fixture), Throws.TypeOf<EezSettlementException>(), "a proposer cannot turn a failed recorded value into a signed debit");
     }
 
-    [Test]
-    public void Verify_InboundRootRange_CannotBeHiddenByOffsettingValues()
+    [TestCase("inbound-range", "Inbound root value", "", TestName = "Verify_InboundRootRange_CannotBeHiddenByOffsettingValues")]
+    [TestCase("outbound-range", "Outbound recorded call value", "", TestName = "Verify_FailedOutboundRoot_StillRequiresRecordedValueRange")]
+    [TestCase("nested-source", "reserved L2 system source", "", TestName = "Verify_ReservedNestedL2Source_Rejects")]
+    [TestCase("outbound-source", "reserved L2 system source", "", TestName = "Verify_ReservedOutboundRootSource_Rejects")]
+    [TestCase("callback-value", "Outbound load must carry zero native value",
+        "the published builder funds positive callbacks, but the signer refuses funded loads; do not silently choose a third behavior",
+        TestName = "Verify_OutboundCallbacks_RequiresZeroLoadValue")]
+    public void Verify_BoundaryClaim_AcceptsOnlyTheValidSide(string change, string error, string reason)
     {
         UInt256 limit = UInt256.One << 191;
-        Assert.That(Verify(NestedInbound(false, limit - 1, limit - 1)), Is.Empty);
+        (Fixture valid, Fixture invalid) = change switch
+        {
+            "inbound-range" => (NestedInbound(false, limit - 1, limit - 1), NestedInbound(false, limit, limit)),
+            "outbound-range" => (FailedOutbound(limit), FailedOutbound(limit + 1)),
+            "nested-source" => (NestedInbound(false), NestedInbound(false, childSource: EezConstants.SystemAddress)),
+            "outbound-source" => (FailedOutbound(), FailedOutbound(source: EezConstants.SystemAddress)),
+            _ => (NestedOutbound(0), NestedOutbound(7)),
+        };
+        Assert.That(Verify(valid), Is.Empty, "the valid side, including zero-value callbacks, matches both the published builder and signer");
 
-        Assert.That(() => Verify(NestedInbound(false, limit, limit)), Throws.TypeOf<EezSettlementException>().With.Message.Contains("Inbound root value"));
-    }
-
-    [Test]
-    public void Verify_FailedOutboundRoot_StillRequiresRecordedValueRange()
-    {
-        UInt256 limit = UInt256.One << 191;
-        Assert.That(Verify(FailedOutbound(limit)), Is.Empty);
-
-        Assert.That(() => Verify(FailedOutbound(limit + 1)), Throws.TypeOf<EezSettlementException>().With.Message.Contains("Outbound recorded call value"));
-    }
-
-    [Test]
-    public void Verify_ReservedNestedL2Source_Rejects()
-    {
-        Assert.That(Verify(NestedInbound(false)), Is.Empty);
-
-        Assert.That(() => Verify(NestedInbound(false, childSource: EezConstants.SystemAddress)),
-            Throws.TypeOf<EezSettlementException>().With.Message.Contains("reserved L2 system source"));
-    }
-
-    [Test]
-    public void Verify_ReservedOutboundRootSource_Rejects()
-    {
-        Assert.That(Verify(FailedOutbound()), Is.Empty);
-
-        Assert.That(() => Verify(FailedOutbound(source: EezConstants.SystemAddress)),
-            Throws.TypeOf<EezSettlementException>().With.Message.Contains("reserved L2 system source"));
-    }
-
-    [Test]
-    public void Verify_OutboundCallbacks_RequiresZeroLoadValue()
-    {
-        Assert.That(Verify(NestedOutbound(0)), Is.Empty, "zero-value callbacks match both the published builder and signer");
-
-        Assert.That(() => Verify(NestedOutbound(7)), Throws.TypeOf<EezSettlementException>().With.Message.Contains("Outbound load must carry zero native value"),
-            "the published builder funds positive callbacks, but the signer refuses funded loads; do not silently choose a third behavior");
+        Assert.That(() => Verify(invalid), Throws.TypeOf<EezSettlementException>().With.Message.Contains(error), reason);
     }
 
     private static Fixture NestedInbound(bool reverted, UInt256? rootValue = null, UInt256? childValue = null, Address? childSource = null)

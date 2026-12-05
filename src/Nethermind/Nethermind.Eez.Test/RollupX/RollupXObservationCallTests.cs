@@ -33,6 +33,7 @@ public partial class RollupXObservationCallTests
     private ICodeInfoRepository _code = null!;
     private BlockHeader _header = null!;
     private RollupXObservationCall _calls = null!;
+    private UInt256 _callerBalance;
 
     [SetUp]
     public void SetUp()
@@ -54,14 +55,22 @@ public partial class RollupXObservationCallTests
         _code = _processing.Resolve<ICodeInfoRepository>();
         _machine.SetTxExecutionContext(new TxExecutionContext(TestItem.AddressD, _code, null, UInt256.One));
         _calls = new RollupXObservationCall(_specs, _state, _machine, _code, LimboLogs.Instance);
+        _callerBalance = UInt256.Zero;
     }
 
     [TearDown]
     public void TearDown()
     {
-        _scope.Dispose();
-        _processing.Dispose();
-        _container.Dispose();
+        try
+        {
+            AssertRestored();
+        }
+        finally
+        {
+            _scope.Dispose();
+            _processing.Dispose();
+            _container.Dispose();
+        }
     }
 
     [Test]
@@ -83,7 +92,6 @@ public partial class RollupXObservationCallTests
             Assert.That(outcome.Success, Is.True, "a static read executes with an unfunded contract caller and positive block base fee");
             Assert.That(outcome.Output, Is.EqualTo(expected), "the EVM sees the actual proxy caller, origin and calldata");
         }
-        AssertRestored();
     }
 
     [TestCase((int)ObservationMode.Lookup, true, TestName = "LookupExecutesWriteThenRestores")]
@@ -102,7 +110,6 @@ public partial class RollupXObservationCallTests
         Assert.That(outcome.Success, Is.EqualTo(success), "static execution must halt rather than merely discard a successful write");
         _state.Get(in cell, out UInt256 value);
         Assert.That(value, Is.EqualTo(UInt256.One), "the probe restores the exact persistent-storage value at its pin");
-        AssertRestored();
     }
 
     [TestCase((int)ObservationMode.Lookup, TestName = "LookupRevertData")]
@@ -118,7 +125,6 @@ public partial class RollupXObservationCallTests
             Assert.That(outcome.Success, Is.False, "a REVERT is a failed target call");
             Assert.That(outcome.Output, Is.EqualTo(new byte[] { 0x45 }), "failure preserves the full revert data");
         }
-        AssertRestored();
     }
 
     [TestCase(0x55, TestName = "StaticRejectsPersistentStore")]
@@ -131,7 +137,6 @@ public partial class RollupXObservationCallTests
         ObservationOutcome outcome = Execute([], ObservationMode.Static);
 
         Assert.That(outcome.Success, Is.False, "the EVM enforces its static instruction restrictions");
-        AssertRestored();
     }
 
     [TestCase(0xf1, TestName = "UnregisteredLocalCallExecutes")]
@@ -142,7 +147,6 @@ public partial class RollupXObservationCallTests
         Deploy([.. arguments, 0x73, .. TestItem.AddressD.Bytes, 0x5a, opcode, 0x50, 0x5f, 0x5f, 0xf3]);
 
         Assert.That(Execute([], ObservationMode.Lookup).Success, Is.True);
-        AssertRestored();
     }
 
     [Test]
@@ -161,7 +165,6 @@ public partial class RollupXObservationCallTests
             Assert.That(first.Output, Is.EqualTo(expected), "the first simulation observes the pinned storage");
             Assert.That(second.Output, Is.EqualTo(expected), "the second simulation starts from the same pinned storage");
         }
-        AssertRestored();
     }
 
     [Test]
@@ -170,7 +173,6 @@ public partial class RollupXObservationCallTests
         Deploy([0x00]);
         Assert.That(() => _calls.ExecuteAtTransactionBoundary(TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty,
             UInt256.One, ObservationMode.Static), Throws.TypeOf<EezSettlementException>());
-        AssertRestored();
     }
 
     [Test]
@@ -182,7 +184,6 @@ public partial class RollupXObservationCallTests
         Assert.That(() => _calls.ExecuteAtTransactionBoundary(TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty,
             UInt256.Zero, ObservationMode.Static, cancellation.Token), Throws.TypeOf<OperationCanceledException>(),
             "cancelled work performs no EVM simulation");
-        AssertRestored();
     }
 
     [TestCase((int)ObservationMode.Lookup, 29_978_998UL, TestName = "LookupUsesThirtyMillionTransactionGas")]
@@ -201,7 +202,6 @@ public partial class RollupXObservationCallTests
             Assert.That(outcome.Success, Is.True, "a successful view also exercises proxy-mode execution");
             Assert.That(outcome.Output, Is.EqualTo(expected), "GAS subtracts the 21,000 intrinsic transaction cost and its own two gas");
         }
-        AssertRestored();
     }
 
     [Test]
@@ -210,7 +210,6 @@ public partial class RollupXObservationCallTests
         Deploy([0x00]);
         Assert.That(() => Execute([], (ObservationMode)99), Throws.TypeOf<EezSettlementException>(),
             "unknown modes cannot silently select mutable or static execution");
-        AssertRestored();
     }
 
     [Test]
@@ -220,7 +219,6 @@ public partial class RollupXObservationCallTests
         _machine.SetBlockExecutionContext(new BlockExecutionContext(_header, new StateGasSpec()));
         Assert.That(() => Execute([], ObservationMode.Static), Throws.TypeOf<EezSettlementException>(),
             "unimplemented state-gas frame accounting cannot be accepted");
-        AssertRestored();
     }
 
     [Test]
@@ -235,7 +233,6 @@ public partial class RollupXObservationCallTests
 
         _state.GetTransientState(in cell, out UInt256 value);
         Assert.That(value, Is.EqualTo(UInt256.One), "rejection preserves the active transaction's transient value");
-        AssertRestored();
     }
 
     [TestCase(0xf4, TestName = "LocalDelegateCallRemainsSupported")]
@@ -254,7 +251,6 @@ public partial class RollupXObservationCallTests
             Assert.That(outcome.Success, Is.True, "local implementation frames inherit static execution");
             Assert.That(outcome.Output, Is.EqualTo(expected), "local delegation is not treated as cross-chain dispatch");
         }
-        AssertRestored();
     }
 
     [Test]
@@ -264,10 +260,8 @@ public partial class RollupXObservationCallTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_state.GetBalance(TestItem.AddressB), Is.EqualTo(UInt256.Zero), "precondition: the child value transfer cannot pass the balance check");
-
             Assert.That(Execute([], ObservationMode.Lookup).Success, Is.True);
         }
-        AssertRestored();
     }
 
     [Test]
@@ -283,7 +277,6 @@ public partial class RollupXObservationCallTests
             Throws.TypeOf<OperationCanceledException>(), "cancellation after setup interrupts the EVM before its first state write");
 
         Assert.That(state.Writes, Is.Zero, "checking cancellation only after execution would execute SSTORE before rollback");
-        AssertRestored();
     }
 
     [Test]
@@ -295,7 +288,6 @@ public partial class RollupXObservationCallTests
         Assert.That(() => calls.ExecuteAtTransactionBoundary(TestItem.AddressA, TestItem.AddressB,
             ReadOnlyMemory<byte>.Empty, UInt256.Zero, ObservationMode.Static), Throws.TypeOf<InvalidOperationException>(),
             "a failed restore prevents a successful observation");
-        AssertRestored();
     }
 
     [TestCase((int)ObservationMode.Lookup, true)]
@@ -311,7 +303,6 @@ public partial class RollupXObservationCallTests
             "complete claim verification must distinguish static failure from successful mutable execution");
         Assert.That(() => _calls.VerifyClaim(claim with { Expected = new ObservationOutcome(!success, []) }, TestItem.AddressE, default),
             Throws.TypeOf<EezSettlementException>(), "a claimed status cannot override the actual EVM mode");
-        AssertRestored();
     }
 
     [TestCase(0, false)]
@@ -327,7 +318,6 @@ public partial class RollupXObservationCallTests
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.TypeOf<EezSettlementException>(),
             "the proxy view must return exactly one canonical ABI address word");
-        AssertRestored();
     }
 
     [Test]
@@ -339,13 +329,14 @@ public partial class RollupXObservationCallTests
             [], UInt256.Zero, ObservationMode.Lookup, new ObservationOutcome(true, []));
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.TypeOf<EezSettlementException>());
-        AssertRestored();
     }
 
-    private void DeployManager(byte[] code)
+    private void DeployManager(byte[] code) => DeployAt(TestItem.AddressE, code);
+
+    private void DeployAt(Address address, byte[] code)
     {
-        _state.CreateAccount(TestItem.AddressE, 0);
-        _state.InsertCode(TestItem.AddressE, code, Osaka.Instance);
+        _state.CreateAccount(address, 0);
+        _state.InsertCode(address, code, Osaka.Instance);
         _state.Commit(Osaka.Instance);
         _state.CommitTree(0);
     }
@@ -355,10 +346,7 @@ public partial class RollupXObservationCallTests
 
     private void Deploy(byte[] code)
     {
-        _state.CreateAccount(TestItem.AddressB, 0);
-        _state.InsertCode(TestItem.AddressB, code, Osaka.Instance);
-        _state.Commit(Osaka.Instance);
-        _state.CommitTree(0);
+        DeployAt(TestItem.AddressB, code);
         Assert.That(_state.GetNonce(TestItem.AddressA), Is.EqualTo(7), "precondition: the pinned caller has an existing nonce");
     }
 
@@ -367,7 +355,7 @@ public partial class RollupXObservationCallTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_state.GetNonce(TestItem.AddressA), Is.EqualTo(7), "probe nonce changes never alter canonical execution");
-            Assert.That(_state.GetBalance(TestItem.AddressA), Is.EqualTo(UInt256.Zero), "the unfunded caller remains unfunded");
+            Assert.That(_state.GetBalance(TestItem.AddressA), Is.EqualTo(_callerBalance), "the caller keeps its pinned balance");
             Assert.That(_state.GetBalance(TestItem.AddressC), Is.EqualTo(UInt256.Zero), "simulation pays no beneficiary fee");
             Assert.That(_header.GasUsed, Is.EqualTo(21_000), "simulation consumes no canonical block gas");
             Assert.That(_machine.BlockExecutionContext.Header, Is.SameAs(_header), "the canonical block context remains installed");

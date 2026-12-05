@@ -27,7 +27,6 @@ public partial class RollupXObservationCallTests
         claim = claim with { Callbacks = [claim.Callbacks[0] with { Success = success }] };
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
-        AssertRestored();
     }
 
     [Test]
@@ -46,7 +45,6 @@ public partial class RollupXObservationCallTests
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
         Assert.That(() => _calls.VerifyClaim(claim with { Callbacks = original.Callbacks }, TestItem.AddressE, default),
             success ? Throws.Nothing : Throws.TypeOf<EezSettlementException>());
-        AssertRestored();
     }
 
     [TestCase("caller")]
@@ -76,7 +74,6 @@ public partial class RollupXObservationCallTests
         };
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.TypeOf<EezSettlementException>());
-        AssertRestored();
     }
 
     [Test]
@@ -93,9 +90,7 @@ public partial class RollupXObservationCallTests
             Callbacks = reverse ? [second, first] : [first, second],
         };
 
-        if (reverse) Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.TypeOf<EezSettlementException>());
-        else Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
-        AssertRestored();
+        Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), reverse ? Throws.TypeOf<EezSettlementException>() : Throws.Nothing);
     }
 
     [TestCase(0xf1)]
@@ -104,14 +99,10 @@ public partial class RollupXObservationCallTests
     {
         Deploy([.. ProxyCall(opcode, 0x11, 0), 0x60, 32, 0x5f, 0xf3]);
         DeployManager([0x73, .. TestItem.AddressA.Bytes, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3]);
-        _state.CreateAccount(TestItem.AddressD, 0);
-        _state.InsertCode(TestItem.AddressD, new byte[] { 0x60, 0x45, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3 }, Osaka.Instance);
-        _state.Commit(Osaka.Instance);
-        _state.CommitTree(0);
+        DeployAt(TestItem.AddressD, [0x60, 0x45, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3]);
         RollupXObservationClaim claim = CallbackClaim() with { Callbacks = [] };
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
-        AssertRestored();
     }
 
     [TestCase(0xf2)]
@@ -120,14 +111,10 @@ public partial class RollupXObservationCallTests
     {
         Deploy([.. ProxyCall(opcode, 0x11, 0), 0x60, 32, 0x5f, 0xf3]);
         RegisterProxy();
-        _state.CreateAccount(TestItem.AddressD, 0);
-        _state.InsertCode(TestItem.AddressD, new byte[] { 0x60, 0x45, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3 }, Osaka.Instance);
-        _state.Commit(Osaka.Instance);
-        _state.CommitTree(0);
+        DeployAt(TestItem.AddressD, [0x60, 0x45, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3]);
         RollupXObservationClaim claim = CallbackClaim() with { Callbacks = [] };
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
-        AssertRestored();
     }
 
     [Test]
@@ -135,21 +122,18 @@ public partial class RollupXObservationCallTests
     {
         Deploy([0x73, .. TestItem.AddressD.Bytes, 0x3b, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3]);
         RegisterProxy();
-        _state.CreateAccount(TestItem.AddressD, 0);
-        _state.InsertCode(TestItem.AddressD, new byte[] { 0x00 }, Osaka.Instance);
-        _state.Commit(Osaka.Instance);
-        _state.CommitTree(0);
+        DeployAt(TestItem.AddressD, [0x00]);
         RollupXObservationClaim claim = CallbackClaim() with { Callbacks = [], Expected = new(true, Word(1)) };
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
-        AssertRestored();
     }
 
     [Test]
     public void Execute_ValueTransfer_PreservesSimulationBalanceAndRestores([Values(0, 5, 20)] int originalBalance)
     {
         Deploy([0x34, 0x5f, 0x52, 0x47, 0x60, 32, 0x52, 0x33, 0x31, 0x60, 64, 0x52, 0x60, 96, 0x5f, 0xf3]);
-        _state.AddToBalance(TestItem.AddressA, (UInt256)(uint)originalBalance, Osaka.Instance, out _);
+        _callerBalance = (uint)originalBalance;
+        _state.AddToBalance(TestItem.AddressA, _callerBalance, Osaka.Instance, out _);
         _state.Commit(Osaka.Instance);
         _state.CommitTree(0);
 
@@ -161,9 +145,7 @@ public partial class RollupXObservationCallTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(outcome.Output, Is.EqualTo(expected));
-            Assert.That(_state.GetBalance(TestItem.AddressA), Is.EqualTo((UInt256)(uint)originalBalance));
             Assert.That(_state.GetBalance(TestItem.AddressB), Is.EqualTo(UInt256.Zero));
-            Assert.That(_state.GetNonce(TestItem.AddressA), Is.EqualTo(7));
         }
     }
 
@@ -176,7 +158,6 @@ public partial class RollupXObservationCallTests
         RollupXObservationClaim claim = CallbackClaim() with { Callbacks = [], Expected = new(false, []) };
 
         Assert.That(() => calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.TypeOf<WitnessValidationException>());
-        AssertRestored();
     }
 
     private sealed class MissingProxyState(IWorldState inner) : WorldStateDecorator(inner)
@@ -191,14 +172,9 @@ public partial class RollupXObservationCallTests
         Deploy([0x5a, 0x5f, 0x52, 0x73, .. TestItem.AddressE.Bytes, 0x31, 0x50,
             0x5a, 0x60, 32, 0x52, 0x60, 64, 0x5f, 0xf3]);
         DeployManager([0x73, .. TestItem.AddressA.Bytes, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3]);
-        RollupXObservationClaim claim = CallbackClaim() with
-        {
-            Callbacks = [],
-            Expected = new(true, GasSamples(29_978_998, 29_978_883)),
-        };
+        RollupXObservationClaim claim = CallbackClaim() with { Callbacks = [], Expected = new(true, GasSamples(29_978_998, 29_978_883)) };
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
-        AssertRestored();
     }
 
     [Test]
@@ -215,23 +191,12 @@ public partial class RollupXObservationCallTests
         byte[] manager = [0x36, 0x60, 68, 0x14, 0x60, (byte)(7 + storageRead.Length), 0x57, .. storageRead,
             0x5b, 0x73, .. TestItem.AddressA.Bytes, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3];
         DeployManager(manager);
-        if (revertedChild)
-        {
-            _state.CreateAccount(TestItem.AddressD, 0);
-            _state.InsertCode(TestItem.AddressD, new byte[] { 0x5f, 0x5f, 0xfd }, Osaka.Instance);
-            _state.Commit(Osaka.Instance);
-            _state.CommitTree(0);
-        }
+        if (revertedChild) DeployAt(TestItem.AddressD, [0x5f, 0x5f, 0xfd]);
         ulong available = RollupXObservationCall.TargetGasLimit - 21_000 - (revertedChild ? 2619UL : 0) - 14 - 100 - 6;
         ulong firstSample = available - available / 64 - 23;
-        RollupXObservationClaim claim = CallbackClaim() with
-        {
-            Callbacks = [],
-            Expected = new(true, GasSamples(firstSample, firstSample - 115)),
-        };
+        RollupXObservationClaim claim = CallbackClaim() with { Callbacks = [], Expected = new(true, GasSamples(firstSample, firstSample - 115)) };
 
         Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing);
-        AssertRestored();
     }
 
     private static byte[] GasSamples(ulong first, ulong second)

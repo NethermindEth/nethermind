@@ -69,8 +69,8 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_CompleteCanonicalRange_PublishesOwnedSnapshot()
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>(), "history starts unavailable");
-        NativeL1HeaderChain result = await fixture.History.Prepare(0, fixture.Anchor(3), CancellationToken.None);
+        fixture.AssertNotReady("history starts unavailable");
+        NativeL1HeaderChain result = await fixture.Prepare(0, 3);
         fixture.Headers[1].MixHash = Keccak.Zero;
         using (Assert.EnterMultipleScope())
         {
@@ -85,8 +85,8 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_CanonicalExtension_ReusesHeadersWithoutMutatingBorrowedRoot()
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain before = await fixture.History.Prepare(0, fixture.Anchor(2), CancellationToken.None);
-        NativeL1HeaderChain after = await fixture.History.Prepare(1, fixture.Anchor(5), CancellationToken.None);
+        NativeL1HeaderChain before = await fixture.Prepare(0, 2);
+        NativeL1HeaderChain after = await fixture.Prepare(1, 5);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(before.Count, Is.EqualTo(3), "an in-flight executor retains its immutable snapshot");
@@ -100,10 +100,10 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_ExpandEarlierOrigin_ReadsTheRangeAgain([Values(3UL, 5UL)] ulong through)
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain borrowed = await fixture.History.Prepare(2, fixture.Anchor(5), CancellationToken.None);
+        NativeL1HeaderChain borrowed = await fixture.Prepare(2, 5);
         List<ulong> reads = [];
         fixture.OnRead = reads.Add;
-        NativeL1HeaderChain expanded = await fixture.History.Prepare(0, fixture.Anchor(through), CancellationToken.None);
+        NativeL1HeaderChain expanded = await fixture.Prepare(0, through);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(expanded.FirstNumber, Is.Zero);
@@ -119,10 +119,8 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_ReorganizedOverlap_ReadsTheRangeAgain([Values(1UL, 3UL)] ulong forkFrom)
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain borrowed = await fixture.History.Prepare(0, fixture.Anchor(4), CancellationToken.None);
-        for (ulong number = forkFrom; number <= 6; number++)
-            fixture.Headers[number] = RpcHeader(L1HeaderBytes(number, (ulong)fixture.Headers[number].Timestamp,
-                fixture.Headers[number - 1].Hash!.ValueHash256, 21, 12, Rlp.Encode(new byte[] { 7 })), 21);
+        NativeL1HeaderChain borrowed = await fixture.Prepare(0, 4);
+        for (ulong number = forkFrom; number <= 6; number++) fixture.Fork(number);
         L1Anchor anchor = fixture.Anchor(5);
 
         NativeL1HeaderChain rebuilt = await fixture.History.Prepare(1, anchor, CancellationToken.None);
@@ -140,12 +138,10 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_ReadyHistoryFromAnotherFork_IsReplaced()
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain stale = await fixture.History.Prepare(0, fixture.Anchor(5), CancellationToken.None);
-        for (ulong number = 2; number <= 5; number++)
-            fixture.Headers[number] = RpcHeader(L1HeaderBytes(number, (ulong)fixture.Headers[number].Timestamp,
-                fixture.Headers[number - 1].Hash!.ValueHash256, 21, 12, Rlp.Encode(new byte[] { 7 })), 21);
+        NativeL1HeaderChain stale = await fixture.Prepare(0, 5);
+        for (ulong number = 2; number <= 5; number++) fixture.Fork(number);
 
-        NativeL1HeaderChain rebuilt = await fixture.History.Prepare(1, fixture.Anchor(3), CancellationToken.None);
+        NativeL1HeaderChain rebuilt = await fixture.Prepare(1, 3);
 
         using (Assert.EnterMultipleScope())
         {
@@ -164,18 +160,14 @@ public partial class RollupXGenesisTests
         int endpointReads = 0;
         fixture.OnRead = number =>
         {
-            if (failure == "join" && number == 1)
-                fixture.Headers[1] = RpcHeader(L1HeaderBytes(1, (ulong)fixture.Headers[1].Timestamp,
-                    fixture.Headers[0].Hash!.ValueHash256, 21, 12, Rlp.Encode(new byte[] { 7 })), 21);
-            if (failure == "endpoint" && number == 5 && ++endpointReads == 2)
-                fixture.Headers[5] = RpcHeader(L1HeaderBytes(5, (ulong)fixture.Headers[5].Timestamp,
-                    fixture.Headers[4].Hash!.ValueHash256, 21, 12, Rlp.Encode(new byte[] { 7 })), 21);
+            if (failure == "join" && number == 1) fixture.Fork(1);
+            if (failure == "endpoint" && number == 5 && ++endpointReads == 2) fixture.Fork(5);
             if (failure == "invalidated" && number == 1) fixture.History.Invalidate();
         };
         await Assert.ThrowsAsync<L1SourceIncompleteException>(async () => await fixture.History.Prepare(0, anchor, CancellationToken.None));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>());
+            fixture.AssertNotReady();
             Assert.That(borrowed.FirstNumber, Is.EqualTo(2UL));
             Assert.That(borrowed.Count, Is.EqualTo(4));
             Assert.That(borrowed.Endpoint.Hash, Is.EqualTo(anchor.Hash.ValueHash256));
@@ -186,10 +178,10 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_CanceledExpansion_KeepsTheOldSnapshot()
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain borrowed = await fixture.History.Prepare(2, fixture.Anchor(5), CancellationToken.None);
+        NativeL1HeaderChain borrowed = await fixture.Prepare(2, 5);
         using CancellationTokenSource cancellation = new();
         fixture.OnRead = number => { if (number == 1) cancellation.Cancel(); };
-        await Assert.CatchAsync<OperationCanceledException>(async () => await fixture.History.Prepare(0, fixture.Anchor(5), cancellation.Token));
+        await Assert.CatchAsync<OperationCanceledException>(async () => await fixture.Prepare(0, 5, cancellation.Token));
         Assert.That(fixture.History.Read(), Is.SameAs(borrowed), "cancelled preparation cannot replace or mutate published evidence");
     }
 
@@ -197,7 +189,7 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_HistoricalRangeBeforeRetainedHeaders_RebuildsExactRequestedAnchor()
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain borrowed = await fixture.History.Prepare(4, fixture.Anchor(5), CancellationToken.None);
+        NativeL1HeaderChain borrowed = await fixture.Prepare(4, 5);
         L1Anchor anchor = fixture.Anchor(2);
         NativeL1HeaderChain earlier = await fixture.History.Prepare(0, anchor, CancellationToken.None);
         using (Assert.EnterMultipleScope())
@@ -216,49 +208,43 @@ public partial class RollupXGenesisTests
         using NativeHistoryTestSource fixture = CreateHistorySource();
         L1Anchor through = fixture.Anchor(4);
         if (failure == "missing") fixture.Headers.Remove(3);
-        if (failure == "parent") fixture.Headers[3] = RpcHeader(L1HeaderBytes(3, (ulong)fixture.Headers[3].Timestamp, default, 21), 21);
+        if (failure == "parent") fixture.Detach(3);
         if (failure == "anchor") through = through with { Hash = Keccak.Zero };
         if (failure == "genesis") fixture.Headers[0] = RpcHeader(L1HeaderBytes(0, 1, default, 21), 21);
         await Assert.CatchAsync(async () => await fixture.History.Prepare(failure == "genesis" ? 1UL : 0UL, through, CancellationToken.None));
-        Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>(), "partial or wrong-branch evidence is never ready");
+        fixture.AssertNotReady("partial or wrong-branch evidence is never ready");
     }
 
-    [Test]
-    public async Task NativeCanonicalHistory_EndpointReorg_InvalidatesNewReadersButPreservesBorrowedRoot()
+    [TestCase(4UL, 2, "an endpoint reorg retires the ready branch", TestName = "NativeCanonicalHistory_EndpointReorg_InvalidatesNewReadersButPreservesBorrowedRoot")]
+    [TestCase(3UL, 1, "contradictory ancestry retires the ready branch", TestName = "NativeCanonicalHistory_AncestryChangesAfterBoundaryRead_InvalidatesReadyHistory")]
+    public async Task NativeCanonicalHistory_ChangedBranchDuringRead_InvalidatesReadyHistory(ulong changed, int onRead, string reason)
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain borrowed = await fixture.History.Prepare(0, fixture.Anchor(2), CancellationToken.None);
-        int endpointReads = 0;
-        fixture.OnRead = number =>
-        {
-            if (number == 4 && ++endpointReads == 2)
-                fixture.Headers[4] = RpcHeader(L1HeaderBytes(4, (ulong)fixture.Headers[4].Timestamp, default, 21), 21);
-        };
-        await Assert.ThrowsAsync<L1SourceIncompleteException>(async () => await fixture.History.Prepare(0, fixture.Anchor(4), CancellationToken.None));
+        NativeL1HeaderChain borrowed = await fixture.Prepare(0, 2);
+        int reads = 0;
+        fixture.OnRead = number => { if (number == changed && ++reads == onRead) fixture.Detach(changed); };
+        await Assert.ThrowsAsync<L1SourceIncompleteException>(async () => await fixture.Prepare(0, 4));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>());
+            fixture.AssertNotReady(reason);
             Assert.That(borrowed.Endpoint.Number, Is.EqualTo(2UL), "retired snapshots stay intact for existing execution scopes");
         }
     }
 
-    [Test]
-    public async Task NativeCanonicalHistory_InvalidationDuringRead_FencesPublication()
-    {
-        using NativeHistoryTestSource fixture = CreateHistorySource();
-        fixture.OnRead = number => { if (number == 3) fixture.History.Invalidate(); };
-        await Assert.ThrowsAsync<L1SourceIncompleteException>(async () => await fixture.History.Prepare(0, fixture.Anchor(4), CancellationToken.None));
-        Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>(), "a stale preparation cannot republish invalidated evidence");
-    }
-
-    [Test]
-    public async Task NativeCanonicalHistory_CanceledRead_DoesNotPublish()
+    [TestCase(true, TestName = "NativeCanonicalHistory_InvalidationDuringRead_FencesPublication")]
+    [TestCase(false, TestName = "NativeCanonicalHistory_CanceledRead_DoesNotPublish")]
+    public void NativeCanonicalHistory_InterruptedRead_DoesNotPublish(bool invalidate)
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
         using CancellationTokenSource cancellation = new();
-        fixture.OnRead = number => { if (number == 2) cancellation.Cancel(); };
-        await Assert.CatchAsync<OperationCanceledException>(async () => await fixture.History.Prepare(0, fixture.Anchor(4), cancellation.Token));
-        Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>());
+        fixture.OnRead = number =>
+        {
+            if (invalidate && number == 3) fixture.History.Invalidate();
+            if (!invalidate && number == 2) cancellation.Cancel();
+        };
+        Assert.That(async () => await fixture.Prepare(0, 4, cancellation.Token),
+            invalidate ? Throws.TypeOf<L1SourceIncompleteException>() : Throws.InstanceOf<OperationCanceledException>());
+        fixture.AssertNotReady("a stale preparation cannot republish invalidated evidence");
     }
 
     [Test]
@@ -272,29 +258,11 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public async Task NativeCanonicalHistory_AncestryChangesAfterBoundaryRead_InvalidatesReadyHistory()
-    {
-        using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain borrowed = await fixture.History.Prepare(0, fixture.Anchor(2), CancellationToken.None);
-        fixture.OnRead = number =>
-        {
-            if (number == 3)
-                fixture.Headers[3] = RpcHeader(L1HeaderBytes(3, (ulong)fixture.Headers[3].Timestamp, default, 21), 21);
-        };
-        await Assert.ThrowsAsync<L1SourceIncompleteException>(async () => await fixture.History.Prepare(0, fixture.Anchor(4), CancellationToken.None));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>(), "contradictory ancestry retires the ready branch");
-            Assert.That(borrowed.Endpoint.Number, Is.EqualTo(2UL));
-        }
-    }
-
-    [Test]
     public async Task NativeCanonicalHistory_HistoricalReplay_KeepsTheReadySuperset()
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
-        NativeL1HeaderChain latest = await fixture.History.Prepare(0, fixture.Anchor(5), CancellationToken.None);
-        NativeL1HeaderChain historical = await fixture.History.Prepare(1, fixture.Anchor(2), CancellationToken.None);
+        NativeL1HeaderChain latest = await fixture.Prepare(0, 5);
+        NativeL1HeaderChain historical = await fixture.Prepare(1, 2);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(historical.Endpoint.Number, Is.EqualTo(2UL), "the caller receives the exact older anchor");
@@ -324,10 +292,10 @@ public partial class RollupXGenesisTests
             try { await Task.Delay(Timeout.Infinite, token); }
             finally { blocked = false; }
         };
-        Task<NativeL1HeaderChain> preparation = fixture.History.Prepare(0, fixture.Anchor(4), cancellation.Token);
+        Task<NativeL1HeaderChain> preparation = fixture.Prepare(0, 4, cancellation.Token);
         await entered.Task.WaitAsync(testToken);
 
-        Task<NativeL1HeaderChain> waiting = fixture.History.Prepare(1, fixture.Anchor(4), testToken);
+        Task<NativeL1HeaderChain> waiting = fixture.Prepare(1, 4, testToken);
 
         Assert.That(waiting.IsCompleted, Is.False, "a second preparation waits for the running one instead of failing");
         cancellation.Cancel();
@@ -355,9 +323,9 @@ public partial class RollupXGenesisTests
             entered.TrySetResult();
             await release.Task.WaitAsync(token);
         };
-        Task<NativeL1HeaderChain> preparation = fixture.History.Prepare(0, fixture.Anchor(4), running.Token);
+        Task<NativeL1HeaderChain> preparation = fixture.Prepare(0, 4, running.Token);
         await entered.Task.WaitAsync(testToken);
-        Task<NativeL1HeaderChain> waiting = fixture.History.Prepare(1, fixture.Anchor(4), waiter.Token);
+        Task<NativeL1HeaderChain> waiting = fixture.Prepare(1, 4, waiter.Token);
 
         waiter.Cancel();
 
@@ -378,8 +346,8 @@ public partial class RollupXGenesisTests
                 ? new ByteArrayContent(new byte[NativeL1Rpc.MaxResponseBytes + 1])
                 : new UnknownLengthContent(NativeL1Rpc.MaxResponseBytes + 1)
         };
-        await Assert.ThrowsAsync<HttpRequestException>(async () => await fixture.History.Prepare(0, fixture.Anchor(3), CancellationToken.None));
-        Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>());
+        await Assert.ThrowsAsync<HttpRequestException>(async () => await fixture.Prepare(0, 3));
+        fixture.AssertNotReady();
     }
 
     [Test]
@@ -391,8 +359,8 @@ public partial class RollupXGenesisTests
         {
             Content = new StringContent(malformed == "json" ? "{" : "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}")
         };
-        await Assert.ThrowsAsync<L1SourceIncompleteException>(async () => await fixture.History.Prepare(1, fixture.Anchor(3), CancellationToken.None));
-        Assert.That(() => fixture.History.Read(), Throws.TypeOf<L1SourceIncompleteException>());
+        await Assert.ThrowsAsync<L1SourceIncompleteException>(async () => await fixture.Prepare(1, 3));
+        fixture.AssertNotReady();
     }
 
     private static BlockHeaderForRpc RpcHeader(byte[] encoded, int fields)
@@ -464,6 +432,15 @@ public partial class RollupXGenesisTests
             base.Dispose(disposing);
         }
 
+        internal Task<NativeL1HeaderChain> Prepare(ulong first, ulong through, CancellationToken token = default) => History.Prepare(first, Anchor(through), token);
+
+        internal void AssertNotReady(string message = "") => Assert.That(() => History.Read(), Throws.TypeOf<L1SourceIncompleteException>(), message);
+
+        internal void Fork(ulong number) => headers[number] = RpcHeader(L1HeaderBytes(number, (ulong)headers[number].Timestamp,
+            headers[number - 1].Hash!.ValueHash256, 21, 12, Rlp.Encode(new byte[] { 7 })), 21);
+
+        internal void Detach(ulong number) => headers[number] = RpcHeader(L1HeaderBytes(number, (ulong)headers[number].Timestamp, default, 21), 21);
+
         internal L1Anchor Anchor(ulong number)
         {
             BlockHeaderForRpc header = headers[number];
@@ -485,5 +462,4 @@ public partial class RollupXGenesisTests
                 await stream.WriteAsync(chunk.AsMemory(0, Math.Min(chunk.Length, length - offset)));
         }
     }
-
 }

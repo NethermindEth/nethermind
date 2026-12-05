@@ -17,37 +17,25 @@ namespace Nethermind.Eez.Test.RollupX;
 
 public partial class RollupXObservationCallTests
 {
-    [Test]
-    public void ReplayClaims_MutableDeliveries_RetainsNestedScopesAndRestoresThePrefix([Values] bool nested)
+    [TestCase("flat", true, "a delivery sees earlier writes only while their source rollback scope remains open")]
+    [TestCase("nested", true, "a delivery sees earlier writes only while their source rollback scope remains open")]
+    [TestCase("dependent", false, "the second observation must execute against the retained first write")]
+    public void ReplayClaims_MutableDeliveries_RetainsScopesAndRestoresAllWrites(string program, bool accepted, string reason)
     {
         DeployDelivery([0x5f, 0x54, 0x80, 0x60, 1, 0x01, 0x5f, 0x55, 0x5f, 0x52,
             0x32, 0x60, 32, 0x52, 0x60, 64, 0x5f, 0xf3]);
-        RollupXObservationClaim[] claims = nested
-            ? [DeliveryClaim(0) with { RollbackSpans = [4] }, DeliveryClaim(1) with { RollbackSpans = [2] },
-                DeliveryClaim(2), DeliveryClaim(1), DeliveryClaim(0)]
-            : [DeliveryClaim(0) with { RollbackSpans = [2] }, DeliveryClaim(1), DeliveryClaim(0)];
-
-        Assert.That(() => RollupXObservationReplay.ReplayClaims(_state, _calls, claims, 0, claims.Length, TestItem.AddressE, default), Throws.Nothing,
-            "a delivery sees earlier writes only while their source rollback scope remains open");
-        StorageCell cell = new(TestItem.AddressB, UInt256.Zero);
-        _state.Get(in cell, out UInt256 value);
-        Assert.That(value, Is.EqualTo(UInt256.Zero), "closing all source scopes restores the canonical storage value");
-        AssertRestored();
-    }
-
-    [Test]
-    public void ReplayClaims_ChangedDependentOutcome_RejectsAndRestoresAllWrites()
-    {
-        DeployDelivery([0x5f, 0x54, 0x80, 0x60, 1, 0x01, 0x5f, 0x55, 0x5f, 0x52,
-            0x32, 0x60, 32, 0x52, 0x60, 64, 0x5f, 0xf3]);
-        RollupXObservationClaim[] claims = [DeliveryClaim(0) with { RollbackSpans = [2] }, DeliveryClaim(0)];
+        RollupXObservationClaim[] claims = program switch
+        {
+            "nested" => [DeliveryClaim(0) with { RollbackSpans = [4] }, DeliveryClaim(1) with { RollbackSpans = [2] },
+                DeliveryClaim(2), DeliveryClaim(1), DeliveryClaim(0)],
+            "flat" => [DeliveryClaim(0) with { RollbackSpans = [2] }, DeliveryClaim(1), DeliveryClaim(0)],
+            _ => [DeliveryClaim(0) with { RollbackSpans = [2] }, DeliveryClaim(0)],
+        };
 
         Assert.That(() => RollupXObservationReplay.ReplayClaims(_state, _calls, claims, 0, claims.Length, TestItem.AddressE, default),
-            Throws.TypeOf<EezSettlementException>(), "the second observation must execute against the retained first write");
-        StorageCell cell = new(TestItem.AddressB, UInt256.Zero);
-        _state.Get(in cell, out UInt256 value);
-        Assert.That(value, Is.EqualTo(UInt256.Zero), "a rejected program also restores the entire scratch group");
-        AssertRestored();
+            accepted ? Throws.Nothing : Throws.TypeOf<EezSettlementException>(), reason);
+        _state.Get(new StorageCell(TestItem.AddressB, UInt256.Zero), out UInt256 value);
+        Assert.That(value, Is.EqualTo(UInt256.Zero), "closing or rejecting all source scopes restores the canonical storage value");
     }
 
     [Test]
@@ -58,7 +46,6 @@ public partial class RollupXObservationCallTests
 
         Assert.That(() => RollupXObservationReplay.ReplayClaims(_state, _calls, claims, 0, claims.Length, TestItem.AddressE, default),
             Throws.TypeOf<EezSettlementException>().With.Message.Contains("prefix scope"));
-        AssertRestored();
     }
 
     [Test]
@@ -67,12 +54,8 @@ public partial class RollupXObservationCallTests
         DeployDelivery([0x60, 0x45, 0x5f, 0x52, 0x60, 32, 0x5f, 0xfd]);
         RollupXObservationClaim claim = DeliveryClaim(0) with { Expected = new(changedOutcome, Word(0x45)) };
 
-        if (changedOutcome)
-            Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.TypeOf<EezSettlementException>());
-        else
-            Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), Throws.Nothing,
-                "the manager completes its delivery although the matched target frame returns REVERT bytes");
-        AssertRestored();
+        Assert.That(() => _calls.VerifyClaim(claim, TestItem.AddressE, default), changedOutcome ? Throws.TypeOf<EezSettlementException>() : Throws.Nothing,
+            "the manager completes its delivery although the matched target frame returns REVERT bytes");
     }
 
     private void DeployDelivery(byte[] target)

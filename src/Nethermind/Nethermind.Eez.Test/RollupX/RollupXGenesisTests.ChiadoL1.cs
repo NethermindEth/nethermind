@@ -47,7 +47,7 @@ public partial class RollupXGenesisTests
     {
         UInt256 minimum = Eip4844Constants.MinBlobGasPrice;
         NativeL1Rules rules = NativeL1Rules.Load("chiado");
-        using JsonDocument expected = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "profile.json")));
+        using JsonDocument expected = ChiadoJson("profile.json");
         using (Assert.EnterMultipleScope())
         {
             Assert.That(rules.GenesisHash, Is.EqualTo(new ValueHash256(expected.RootElement.GetProperty("genesisHash").GetString()!)),
@@ -81,31 +81,27 @@ public partial class RollupXGenesisTests
         }
     }
 
-    [Test]
-    public void Load_ChiadoPreset_RecordedRpcHeadersPreserveCanonicalHashes([Values(23_731_489UL, 23_731_531UL)] ulong number)
+    [TestCase(23_731_489UL, TestName = "Load_ChiadoPreset_RecordedRpcHeadersPreserveCanonicalHashes(23731489)")]
+    [TestCase(23_731_531UL, TestName = "Load_ChiadoPreset_RecordedRpcHeadersPreserveCanonicalHashes(23731531)")]
+    [TestCase(0UL, TestName = "Load_ChiadoPreset_PreMergeAuraHeader_Rejects")]
+    public void Load_ChiadoPreset_RecordedRpcHeaders_AcceptOnlyPostMergeEvidence(ulong number)
     {
         NativeL1Rules rules = NativeL1Rules.Load("chiado");
-        using JsonDocument headers = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "headers.json")));
-        BlockHeaderForRpc header = new EthereumJsonSerializer().Deserialize<BlockHeaderForRpc>(headers.RootElement.GetProperty(number.ToString(System.Globalization.CultureInfo.InvariantCulture)).GetRawText())!;
-        Assert.That(NativeL1Rpc.Decode(header, number, rules.Headers).Hash, Is.EqualTo(header.Hash!.ValueHash256),
-            "the actual public post-merge header must decode without rewriting its fields");
-    }
-
-    [Test]
-    public void Load_ChiadoPreset_PreMergeAuraHeader_Rejects()
-    {
-        NativeL1Rules rules = NativeL1Rules.Load("chiado");
-        using JsonDocument headers = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "headers.json")));
-        BlockHeaderForRpc header = new EthereumJsonSerializer().Deserialize<BlockHeaderForRpc>(headers.RootElement.GetProperty("0").GetRawText())!;
-        Assert.That(() => NativeL1Rpc.Decode(header, 0, rules.Headers), Throws.TypeOf<EezSettlementException>(),
-            "selecting Chiado must not accept pre-merge seals as post-merge evidence");
+        using JsonDocument headers = ChiadoJson("headers.json");
+        BlockHeaderForRpc header = new EthereumJsonSerializer().Deserialize<BlockHeaderForRpc>(headers.RootElement.GetProperty(number.ToString(CultureInfo.InvariantCulture)).GetRawText())!;
+        if (number == 0)
+            Assert.That(() => NativeL1Rpc.Decode(header, 0, rules.Headers), Throws.TypeOf<EezSettlementException>(),
+                "selecting Chiado must not accept pre-merge seals as post-merge evidence");
+        else
+            Assert.That(NativeL1Rpc.Decode(header, number, rules.Headers).Hash, Is.EqualTo(header.Hash!.ValueHash256),
+                "the actual public post-merge header must decode without rewriting its fields");
     }
 
     [Test]
     public void Profile_ChiadoPublicDeployment_MatchesRegisteredVerificationKey()
     {
         NativeL1Rules rules = NativeL1Rules.Load("chiado");
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
+        NativeGenesisSnapshot genesis = ChiadoGenesis();
         NativeStreamingProfile profile = new(genesis, rules);
         NativeNetworkProfile.Inputs network = profile.Offline;
         ValueHash256 commitment = NativeNetworkProfile.Compute(in network);
@@ -113,7 +109,7 @@ public partial class RollupXGenesisTests
             new Address("0x6258189d3a04eb31a196a8931077dfe001a9f6fd"),
             new Address("0x1fb73b0954026b91d9771a378ccd6b0c71100d4c"),
             new Address("0x72a5ed7Ab535F5760a77D1770A49CF212e20bC3b"));
-        using JsonDocument expected = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "profile.json")));
+        using JsonDocument expected = ChiadoJson("profile.json");
         using (Assert.EnterMultipleScope())
         {
             Assert.That(genesis.GenesisHash, Is.EqualTo(new ValueHash256("0x283b471b65276c23867b5351fe1973fc9438310d865b6f833d1cd6666478ccb0")));
@@ -136,7 +132,7 @@ public partial class RollupXGenesisTests
     [Test]
     public void NativeFollower_ChiadoPreset_ResolvesTheProductionL1HistoryServices()
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
+        NativeGenesisSnapshot genesis = ChiadoGenesis();
         EezConfig config = new()
         {
             Enabled = true,
@@ -165,7 +161,7 @@ public partial class RollupXGenesisTests
     [Test]
     public async Task NativeCanonicalHistory_ChiadoPreset_UsesTheTrustedPostMergeBootstrap()
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
+        NativeGenesisSnapshot genesis = ChiadoGenesis();
         using NativeHistoryTestSource source = ChiadoHistorySource();
         using IContainer container = NativeFollowerContainer(source, genesis.Rules, "chiado");
         List<ulong> reads = [];
@@ -183,45 +179,39 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public async Task NativeCanonicalHistory_ChiadoBootstrapMismatch_RejectsWithoutPublishing(
-        [Values("hash", "timestamp", "randao")] string field)
+    public void NativeCanonicalHistory_ChiadoBootstrapMismatch_RejectsWithoutPublishing(
+        [Values("hash", "timestamp", "randao", "before-merge")] string field)
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
+        NativeGenesisSnapshot genesis = ChiadoGenesis();
         RollupXL1Reference reference = genesis.Rules.Schedule!.L1Reference;
         reference = field switch
         {
             "hash" => reference with { Hash = TestItem.KeccakA },
             "timestamp" => reference with { Timestamp = reference.Timestamp + 1 },
-            _ => reference with { PrevRandao = TestItem.KeccakA },
+            "randao" => reference with { PrevRandao = TestItem.KeccakA },
+            _ => reference with { Number = 680_929 },
         };
-        EezChainRules rules = EezChainRules.NativeRollupX(genesis.Rules.Schedule with { L1Reference = reference },
-            genesis.Rules.FeeCollector!);
+        EezChainRules rules = EezChainRules.NativeRollupX(genesis.Rules.Schedule with { L1Reference = reference }, genesis.Rules.FeeCollector!);
         using NativeHistoryTestSource source = ChiadoHistorySource();
         using IContainer container = NativeFollowerContainer(source, rules, "chiado");
         NativeCanonicalHistory history = container.Resolve<NativeCanonicalHistory>();
-        await Assert.ThrowsAsync<L1SourceIncompleteException>(async () =>
-            await history.Prepare(reference.Number, source.Anchor(reference.Number), CancellationToken.None));
-        Assert.That(() => history.Read(), Throws.TypeOf<L1SourceIncompleteException>(), "mismatched bootstrap evidence cannot become ready");
+        bool beforeMerge = field == "before-merge";
+        L1Anchor anchor = beforeMerge ? new(reference.Number, reference.Hash, reference.Timestamp, reference.PrevRandao) : source.Anchor(reference.Number);
+        Assert.That(async () => await history.Prepare(reference.Number, anchor, CancellationToken.None),
+            beforeMerge ? Throws.TypeOf<InvalidDataException>() : Throws.TypeOf<L1SourceIncompleteException>());
+        if (beforeMerge)
+            Assert.That(source.Methods, Is.Empty, "unsupported bootstrap history must be rejected before reading canonical evidence");
+        else
+            Assert.That(() => history.Read(), Throws.TypeOf<L1SourceIncompleteException>(), "mismatched bootstrap evidence cannot become ready");
     }
 
-    [Test]
-    public async Task NativeCanonicalHistory_ChiadoBootstrapBeforeMerge_RejectsBeforeRpc()
-    {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
-        RollupXL1Reference reference = genesis.Rules.Schedule!.L1Reference with { Number = 680_929 };
-        EezChainRules rules = EezChainRules.NativeRollupX(genesis.Rules.Schedule with { L1Reference = reference },
-            genesis.Rules.FeeCollector!);
-        using NativeHistoryTestSource source = ChiadoHistorySource();
-        using IContainer container = NativeFollowerContainer(source, rules, "chiado");
-        NativeCanonicalHistory history = container.Resolve<NativeCanonicalHistory>();
-        L1Anchor anchor = new(reference.Number, reference.Hash, reference.Timestamp, reference.PrevRandao);
-        await Assert.ThrowsAsync<InvalidDataException>(async () => await history.Prepare(reference.Number, anchor, CancellationToken.None));
-        Assert.That(source.Methods, Is.Empty, "unsupported bootstrap history must be rejected before reading canonical evidence");
-    }
+    private static NativeGenesisSnapshot ChiadoGenesis() => NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
+
+    private static JsonDocument ChiadoJson(string file) => JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, file)));
 
     private static NativeHistoryTestSource ChiadoHistorySource()
     {
-        using JsonDocument capture = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "headers.json")));
+        using JsonDocument capture = ChiadoJson("headers.json");
         Dictionary<ulong, BlockHeaderForRpc> headers = [];
         EthereumJsonSerializer serializer = new();
         foreach (JsonProperty row in capture.RootElement.EnumerateObject())
@@ -247,19 +237,14 @@ public partial class RollupXGenesisTests
         File.Copy(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json"), chainPath);
         (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) = ChainConfigLoader.LoadProfile(chainPath);
         if (mutation == "wrong-chain") specs = StatelessFixtures.ReadSpecProvider(StatelessFixtures.Window84, "chain-config.json");
-        using JsonDocument expected = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "profile.json")));
+        using JsonDocument expected = ChiadoJson("profile.json");
         ValueHash256 network = new(expected.RootElement.GetProperty("networkProfileHash").GetString()!);
         Address registry = new("0x6258189d3a04eb31a196a8931077dfe001a9f6fd");
         Address manager = new("0xf321dbb2e5ad31d3154da951a0257a38a7867ba7");
         Address proofSystem = new("0x1fb73b0954026b91d9771a378ccd6b0c71100d4c");
         EezAttestationSigner signer = new(TestItem.PrivateKeyA);
         ValueHash256 verificationKey = NativeNetworkProfile.VerificationKey(in network, registry, proofSystem, signer.Address);
-        if (mutation == "wrong-key")
-        {
-            byte[] changed = verificationKey.Bytes.ToArray();
-            changed[0] ^= 1;
-            verificationKey = new ValueHash256(changed);
-        }
+        if (mutation == "wrong-key") verificationKey = new ValueHash256([(byte)(verificationKey.Bytes[0] ^ 1), .. verificationKey.Bytes[1..]]);
         EezSettlementContext context = new(2, specs.ChainId, proofSystem, verificationKey, 1);
         WindowLimits limits = new(64, 64 * 1024 * 1024, 1_000_000);
         AttesterOptions options = new(mutation == "public-plaintext" ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(IPAddress.Loopback, 0), chainPath,
