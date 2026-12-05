@@ -10,19 +10,19 @@ using Nethermind.Eez.Prove.V2;
 
 namespace Nethermind.Eez.Attester;
 
-internal sealed class StreamingProverService(StreamingIdentity identity, StreamingTransport transport, StreamingCapabilities? capabilities = null) : Prover.ProverBase
+internal sealed class StreamingProverService(StreamingIdentity identity, StreamingTransport transport, StreamingCapabilities capabilities) : Prover.ProverBase
 {
     public override Task<CapabilitiesResponse> Capabilities(CapabilitiesRequest request, ServerCallContext context)
     {
         _ = identity.Authenticate(context);
-        return Task.FromResult(capabilities?.Read() ?? throw new RpcException(new Status(StatusCode.Unimplemented, "capabilities unavailable")));
+        return Task.FromResult(capabilities.Read());
     }
 
     public override Task ProveStream(IAsyncStreamReader<ClientFrame> requestStream, IServerStreamWriter<ServerFrame> responseStream,
         ServerCallContext context)
     {
         string owner = identity.Authenticate(context);
-        StreamingIdentity.RequireMatchingValidationIdentity(context.RequestHeaders, capabilities?.RequiredStreamIdentity);
+        StreamingIdentity.RequireMatchingValidationIdentity(context.RequestHeaders, capabilities.RequiredStreamIdentity);
         return transport.Run(requestStream, responseStream, owner, context.CancellationToken,
             context.Method == StreamingServiceMethods.Rollup0Path ? "prove.v1" : "prove.v2");
     }

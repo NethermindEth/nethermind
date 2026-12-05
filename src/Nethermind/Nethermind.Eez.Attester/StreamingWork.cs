@@ -36,7 +36,6 @@ internal sealed class StreamingWork : IDisposable
 
     internal void CheckCancellation() => _cancellation.Token.ThrowIfCancellationRequested();
 
-    /// <summary>Releases the attesters' connections; the quorum owns its attesters.</summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;

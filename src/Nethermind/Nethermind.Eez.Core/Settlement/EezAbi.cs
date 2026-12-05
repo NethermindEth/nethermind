@@ -42,8 +42,6 @@ internal static class EezAbi
 
     public delegate void TupleWriter<T>(ref AbiWriter writer, T value);
 
-    // ── sizes ─────────────────────────────────────────────────────
-
     public static int Size(byte[] data) => Word + AbiWord.PaddedLength(data.Length);
 
     public static int Size(CrossChainCall call) => CrossChainCallHead + Size(call.Data);
@@ -91,8 +89,6 @@ internal static class EezAbi
     }
 
     private static int StaticArraySize(int count, int elementSize) => Word + count * elementSize;
-
-    // ── writers ───────────────────────────────────────────────────
 
     public static void Write(ref AbiWriter writer, CrossChainCall call)
     {
@@ -261,8 +257,6 @@ internal static class EezAbi
             writer.Write(root.Root);
         }
     }
-
-    // ── readers ───────────────────────────────────────────────────
 
     public static CrossChainCall ReadCrossChainCall(ref AbiReader reader, int start) =>
         new(reader.ReadUInt16(start), reader.ReadBool(start + Word), reader.ReadUInt64(start + 2 * Word), reader.ReadAddress(start + 3 * Word),
