@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using InlineIL;
 using Nethermind.Core;
 
@@ -188,6 +190,60 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
     }
 
+    /// <remarks>
+    /// <para>
+    /// Under the JIT, a function pointer taken with <c>&amp;</c> is the method's FixupPrecode, a stub that jumps through a
+    /// data slot to the code once it exists, and <see cref="RuntimeMethodHandle.GetFunctionPointer"/> returns the same
+    /// stub. Dispatching through it takes two indirect jumps per opcode: the handler's tail call, then the stub's.
+    /// </para>
+    /// <para>
+    /// The handlers opt out of tiering (<see cref="RawCalliHelper.TableHandlerOptions"/>), so a compiled handler has one
+    /// body for the life of the process: the JIT compiles it once, fully optimized, and the runtime never replaces it or
+    /// routes it through a call-counting stub. The stub's slot is written once, from the not-yet-compiled path to that
+    /// body, and a resolved entry calls exactly what the stub would have forwarded to. A handler not yet compiled keeps
+    /// its stub, which compiles it on first use, and a later pass resolves it.
+    /// </para>
+    /// <para>
+    /// Only on x64 under the JIT, and only for an entry with the stub's exact layout: <c>jmp [slot]</c>,
+    /// <c>mov r10, [slot + 8]</c>, <c>jmp [slot + 16]</c>. Any other entry, NativeAOT's direct code pointers included,
+    /// is left as it is.
+    /// </para>
+    /// </remarks>
+    static partial void ResolveCompiledEntries(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] table)
+    {
+        if (!RuntimeFeature.IsDynamicCodeCompiled || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            return;
+
+        for (int i = 0; i < table.Length; i++)
+        {
+            nint code = FixupPrecodeTarget((nint)table[i]);
+            if (code != 0)
+                table[i] = (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)code;
+        }
+    }
+
+    /// <summary>The code the x64 FixupPrecode at <paramref name="entry"/> jumps to.</summary>
+    /// <returns>0 when <paramref name="entry"/> is not such a stub or its method is not compiled yet.</returns>
+    private static nint FixupPrecodeTarget(nint entry)
+    {
+        byte* stub = (byte*)entry;
+        // jmp qword ptr [rip + disp32] through the target slot. Compiled code never starts with it, so a resolved
+        // entry stops here without reading further.
+        if (stub[0] != 0xFF || stub[1] != 0x25)
+            return 0;
+
+        byte* slot = stub + 6 + Unsafe.ReadUnaligned<int>(stub + 2);
+        // mov r10, qword ptr [rip + disp32] from the MethodDesc slot that follows it, then
+        // jmp qword ptr [rip + disp32] through the fixup slot after that.
+        if (stub[6] != 0x4C || stub[7] != 0x8B || stub[8] != 0x15 || stub + 13 + Unsafe.ReadUnaligned<int>(stub + 9) != slot + sizeof(nint) ||
+            stub[13] != 0xFF || stub[14] != 0x25 || stub + 19 + Unsafe.ReadUnaligned<int>(stub + 15) != slot + 2 * sizeof(nint))
+            return 0;
+
+        nint target = Volatile.Read(ref *(nint*)slot);
+        // Until its method is compiled, the stub jumps to its own second instruction.
+        return target == (nint)(stub + 6) ? 0 : target;
+    }
+
     /// <summary>The dispatch handlers, each of which ends in a tail call through the opcode table.</summary>
     /// <remarks>
     /// The name is NativeAOT's opt-out from fat function pointers (ILC's <c>IsFatPointerCandidate</c>).
@@ -201,6 +257,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// </remarks>
     private static class RawCalliHelper
     {
+        /// <summary>How every table handler is compiled.</summary>
+        /// <remarks>
+        /// Fully optimized on first call and never tiered, so its code is final as soon as it exists, which lets
+        /// <see cref="ResolveCompiledEntries"/> put that code in the table. The explicit tail calls already made the JIT
+        /// skip Tier0 for these methods, so the code is the same; the option makes it a contract of the method.
+        /// </remarks>
+        internal const MethodImplOptions TableHandlerOptions = MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization;
+
         /// <summary>Executes a <see cref="IOpcodeBody.HasCheckedBody"/> opcode against <paramref name="state"/>'s full policy.</summary>
         /// <remarks>Out of line, so the handlers that do not carry execution gas keep the checked body out of their frame.</remarks>
         [SkipLocalsInit]
@@ -278,7 +342,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount);
 
         [SkipLocalsInit]
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(TableHandlerOptions)]
         internal static EvmExceptionType ExecuteOpcode<TOpcode, TTracingInst, TCancelable, TContinuable>(
             ref EvmStack stack,
             ulong gas,
@@ -586,7 +650,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [SkipLocalsInit]
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(TableHandlerOptions)]
         internal static EvmExceptionType ExecuteJumpIfOpcode<TTracingInst, TCancelable>(
             ref EvmStack stack,
             ulong gas,

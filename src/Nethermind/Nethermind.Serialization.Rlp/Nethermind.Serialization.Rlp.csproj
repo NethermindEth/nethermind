@@ -3,6 +3,7 @@
   <PropertyGroup>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,7 +22,8 @@
 
   <ItemGroup>
     <PackageReference Include="Ckzg.Bindings" />
-    <PackageReference Include="Nethermind.DotNetty.Buffers" />
   </ItemGroup>
+
+  <Import Project="..\Nevm.Packaging.props" />
 
 </Project>

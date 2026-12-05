@@ -49,6 +49,7 @@ public class MonitoringModule : Module
         })
         ;
 
+    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode", Justification = "The runner is not trimmed, so the Metrics types that TypeDiscovery scans for are kept.")]
     [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "The runner is not trimmed, so the static members of discovered Metrics types are kept.")]
     private IMetricsController PrepareProductInfoMetrics(IMetricsConfig metricsConfig, ISyncConfig syncConfig, IPruningConfig pruningConfig, ISpecProvider specProvider, ILogManager logManager)
     {

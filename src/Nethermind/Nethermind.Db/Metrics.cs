@@ -159,7 +159,7 @@ namespace Nethermind.Db
         [Description("Number of contracts whose non-empty persisted storage was explicitly cleared during a committed tree write, including trace/debug RPC state-override commits.")]
         public static long StorageCleared => _storageCleared.Value;
         private static CacheLinePaddedLong _storageCleared;
-        internal static void IncrementStorageCleared() => Interlocked.Increment(ref _storageCleared.Value);
+        internal static void IncrementStorageCleared(long value) => Interlocked.Add(ref _storageCleared.Value, value);
 
         [GaugeMetric]
         [Description("Indicator if StateDb is being pruned.")]

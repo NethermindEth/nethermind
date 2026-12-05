@@ -7,12 +7,12 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Text.Json;
 using System.Threading;
-using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -287,6 +287,28 @@ public abstract class VirtualMachineTestsBase
         .PersistData("0x1", "0x1")
         .Op(Instruction.STOP)
         .Done;
+
+    /// <summary>
+    /// Code that passes <paramref name="length"/> bytes of memory to a CALL of <see cref="TestItem.AddressC"/>, which
+    /// stops, or as CREATE init code that stops, then overwrites that memory. A length over
+    /// <see cref="EvmPooledMemory.InlineCapacity"/> moves the caller's memory to a pooled array.
+    /// </summary>
+    protected (byte[] Code, byte[] Input) PrepareNestedInputThenOverwrite(bool create, int length)
+    {
+        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
+        TestState.InsertCode(TestItem.AddressC, Prepare.EvmCode.STOP().Done, Spec);
+        byte[] input = new byte[length];
+        input.AsSpan().Fill(0xa1);
+        if (create) input[0] = (byte)Instruction.STOP;
+        byte[] overwrite = new byte[length];
+        overwrite.AsSpan().Fill(0xb2);
+        Prepare prepare = create
+            ? Prepare.EvmCode.Create(input, 0)
+            : Prepare.EvmCode.StoreDataInMemory(0, input)
+                .PushData(0).PushData(0).PushData(length).PushData(0).PushData(0).PushData(TestItem.AddressC).PushData(50000)
+                .Op(Instruction.CALL);
+        return (prepare.Op(Instruction.POP).StoreDataInMemory(0, overwrite).STOP().Done, input);
+    }
 
     /// <summary>Prepares an Amsterdam transaction that runs <see cref="SetClearSetSlotCode"/>.</summary>
     /// <param name="reservoirFunded">

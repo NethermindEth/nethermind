@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Config\Nethermind.Config.csproj" />
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Core\Nethermind.Core.csproj" />
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Crypto\Nethermind.Crypto.csproj" />
+    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Crypto.Protection\Nethermind.Crypto.Protection.csproj" />
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Kademlia\Nethermind.Kademlia.csproj" />
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Logging\Nethermind.Logging.csproj" />
     <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Logging.NLog\Nethermind.Logging.NLog.csproj" />

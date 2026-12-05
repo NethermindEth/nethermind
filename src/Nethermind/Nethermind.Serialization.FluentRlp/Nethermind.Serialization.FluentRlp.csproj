@@ -3,6 +3,7 @@
     <PropertyGroup>
         <Nullable>enable</Nullable>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <IsAotCompatible>true</IsAotCompatible>
     </PropertyGroup>
 
     <ItemGroup>
@@ -16,5 +17,7 @@
     <ItemGroup>
         <InternalsVisibleTo Include="Nethermind.Serialization.Rlp" />
     </ItemGroup>
+
+    <Import Project="..\Nevm.Packaging.props" />
 
 </Project>

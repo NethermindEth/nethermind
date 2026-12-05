@@ -131,6 +131,7 @@ jobs:
               Nethermind.Network.Dns.Test
               Nethermind.PortfolioViewer.Plugin.Test
               Nethermind.Wallet.Test
+              Nevm.Test
         chunk: ['']
         exclude: # These projects are chunked on slower runners (see include block) to stay within the 15-minute job budget.
           - runner: ubuntu-24.04-arm
@@ -554,6 +555,79 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
+  nevm-state-tests:
+    name: Run Nevm.StateTests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Download test binaries
+        uses: ./.github/actions/download-test-artifacts
+        with:
+          variant: release
+
+      - name: Select fixture release
+        id: eest_release
+        run: |
+          # The release Nevm.StateTests reads, which must be the one the nethtest stateTest lane caches
+          version=$(sed -n 's/.*DEFAULT_ARCHIVE_VERSION = "\(.*\)";.*/\1/p' src/Nethermind/Ethereum.Blockchain.Pyspec.Test/Constants.cs)
+          if ! grep -F '  EEST_VERSION: ' .github/workflows/run-nethtest.yml | grep -qF "'$version'"; then
+            echo "::error::Nevm.StateTests reads $version, but run-nethtest.yml defaults to another EEST release; update both together"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The same cache and download as the nethtest stateTest lane (run-nethtest.yml), so either job reuses the other's
+      - name: Cache EEST fixtures
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/eest-fixtures
+          key: eest-state_tests-ethereum/execution-specs-${{ steps.eest_release.outputs.version }}-fixtures.tar.gz
+
+      - name: Download EEST fixtures
+        env:
+          RESOLVED_EEST_VERSION: ${{ steps.eest_release.outputs.version }}
+        run: |
+          EEST_DIR="$RUNNER_TEMP/eest-fixtures/$RESOLVED_EEST_VERSION"
+          if [ -z "$(find "$EEST_DIR" -type d -name state_tests -print -quit 2>/dev/null)" ]; then
+            mkdir -p "$EEST_DIR"
+            ARCHIVE_URL="https://github.com/ethereum/execution-specs/releases/download/$RESOLVED_EEST_VERSION/fixtures.tar.gz"
+            echo "Downloading EEST fixtures from $ARCHIVE_URL"
+            curl -fsSL --max-time 300 --retry 3 --retry-delay 5 "$ARCHIVE_URL" | tar -xz -C "$EEST_DIR" --wildcards "*/state_tests/*"
+          else
+            echo "EEST fixtures already cached at $EEST_DIR"
+          fi
+          # Lay the fixtures out where the tests' downloader looks (nethermind-eest under the temp directory) and mark
+          # them complete, so it does not download the archive again
+          target="${TMPDIR:-/tmp}/nethermind-eest/PyTests/$RESOLVED_EEST_VERSION/fixtures"
+          mkdir -p "$target"
+          ln -sfnT "$EEST_DIR/fixtures" "$target/fixtures"
+          printf '%s\n%s\n' "$RESOLVED_EEST_VERSION" fixtures/state_tests > "$target/.completed"
+          echo "State test fixtures: $(find -L "$target/fixtures/state_tests" -name '*.json' | wc -l) JSON files"
+
+      - name: Nevm.StateTests
+        id: test
+        env:
+          PROJECTS: Nevm.StateTests
+        run: dotnet run --file scripts/ci/run-test-projects.cs
+
+      - name: Upload dumps
+        if: ${{ failure() || cancelled() || steps.test.outputs.crashed == 'true' }}
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: Nevm.StateTests-dumps
+          path: |
+            src/Nethermind/Nevm.StateTests/TestResults/*_hang.*
+            src/Nethermind/Nevm.StateTests/TestResults/*_crash.*
+          if-no-files-found: ignore
+          retention-days: 3
+
   matrix-guard:
     name: Check test project matrix is exhaustive
     runs-on: ubuntu-latest
@@ -587,7 +661,7 @@ jobs:
 
   tests-summary:
     name: Tests summary
-    needs: [tests, tests-native, tests-spec, tests-chunked, tests-chunked-native, tests-consensus-spec, nethtest, matrix-guard]
+    needs: [tests, tests-native, tests-spec, tests-chunked, tests-chunked-native, tests-consensus-spec, nethtest, nevm-state-tests, matrix-guard]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -601,6 +675,7 @@ jobs:
             "${{ needs.tests-chunked-native.result }}" == "success" && \
             "${{ needs.tests-consensus-spec.result }}" == "success" && \
             "${{ needs.nethtest.result }}" == "success" && \
+            "${{ needs.nevm-state-tests.result }}" == "success" && \
             "${{ needs.matrix-guard.result }}" == "success" \
           ]]
 

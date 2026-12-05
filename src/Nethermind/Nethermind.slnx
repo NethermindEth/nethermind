@@ -128,6 +128,7 @@
     <Project Path="Nethermind.TxPool.Test/Nethermind.TxPool.Test.csproj" />
     <Project Path="Nethermind.Wallet.Test/Nethermind.Wallet.Test.csproj" />
     <Project Path="Nethermind.Xdc.Test/Nethermind.Xdc.Test.csproj" />
+    <Project Path="Nevm.Test/Nevm.Test.csproj" />
   </Folder>
   <Folder Name="/Tools/">
     <Project Path="../../tools/StatelessInputGen/StatelessInputGen.csproj" />
@@ -144,7 +145,9 @@
   <Project Path="Nethermind.Consensus.Clique/Nethermind.Consensus.Clique.csproj" />
   <Project Path="Nethermind.Consensus.Ethash/Nethermind.Consensus.Ethash.csproj" />
   <Project Path="Nethermind.Consensus/Nethermind.Consensus.csproj" />
+  <Project Path="Nethermind.Core.Hosting/Nethermind.Core.Hosting.csproj" />
   <Project Path="Nethermind.Core/Nethermind.Core.csproj" />
+  <Project Path="Nethermind.Crypto.Protection/Nethermind.Crypto.Protection.csproj" />
   <Project Path="Nethermind.Crypto/Nethermind.Crypto.csproj" />
   <Project Path="Nethermind.Db.Rocks/Nethermind.Db.Rocks.csproj" />
   <Project Path="Nethermind.Db.Rpc/Nethermind.Db.Rpc.csproj" />
@@ -186,9 +189,11 @@
   <Project Path="Nethermind.Serialization.Ssz/Nethermind.Serialization.Ssz.csproj" />
   <Project Path="Nethermind.Serialization.SszGenerator/Nethermind.Serialization.SszGenerator.csproj" />
   <Project Path="Nethermind.Sockets/Nethermind.Sockets.csproj" />
+  <Project Path="Nethermind.Specs.ChainSpec/Nethermind.Specs.ChainSpec.csproj" />
   <Project Path="Nethermind.Specs/Nethermind.Specs.csproj" />
   <Project Path="Nethermind.State.Flat/Nethermind.State.Flat.csproj" />
   <Project Path="Nethermind.State.Flat.History/Nethermind.State.Flat.History.csproj" />
+  <Project Path="Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
   <Project Path="Nethermind.State/Nethermind.State.csproj" />
   <Project Path="Nethermind.Stateless.Executor/Nethermind.Stateless.Executor.csproj" />
   <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />
@@ -199,4 +204,6 @@
   <Project Path="Nethermind.Wallet/Nethermind.Wallet.csproj" />
   <Project Path="Nethermind.Xdc/Nethermind.Xdc.csproj" />
   <Project Path="Nethermind.Zkvm.Abstractions/Nethermind.Zkvm.Abstractions.csproj" />
+  <Project Path="Nevm/Nevm.csproj" />
+  <Project Path="Nevm.Native/Nevm.Native.csproj" />
 </Solution>

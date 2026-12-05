@@ -12,6 +12,7 @@
     <Project Path="Nethermind.Blockchain/Nethermind.Blockchain.csproj" />
     <Project Path="Nethermind.Config/Nethermind.Config.csproj" />
     <Project Path="Nethermind.Consensus/Nethermind.Consensus.csproj" />
+    <Project Path="Nethermind.Core.Hosting/Nethermind.Core.Hosting.csproj" />
     <Project Path="Nethermind.Core/Nethermind.Core.csproj" />
     <Project Path="Nethermind.Crypto/Nethermind.Crypto.csproj" />
     <Project Path="Nethermind.Db/Nethermind.Db.csproj" />
@@ -28,8 +29,10 @@
     <Project Path="Nethermind.Serialization.Rlp/Nethermind.Serialization.Rlp.csproj" />
     <Project Path="Nethermind.Serialization.Ssz/Nethermind.Serialization.Ssz.csproj" />
     <Project Path="Nethermind.Serialization.SszGenerator/Nethermind.Serialization.SszGenerator.csproj" />
+    <Project Path="Nethermind.Specs.ChainSpec/Nethermind.Specs.ChainSpec.csproj" />
     <Project Path="Nethermind.Specs/Nethermind.Specs.csproj" />
     <Project Path="Nethermind.State/Nethermind.State.csproj" />
+    <Project Path="Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
     <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />
     <Project Path="Nethermind.Trie/Nethermind.Trie.csproj" />
     <Project Path="Nethermind.TxPool/Nethermind.TxPool.csproj" />

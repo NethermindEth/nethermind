@@ -2386,6 +2386,15 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Test_CallTrace_NestedInput_IsNotOverwrittenByLaterMemoryWrites([Values] bool create, [Values(64, 1100)] int length)
+    {
+        (byte[] code, byte[] input) = PrepareNestedInputThenOverwrite(create, length);
+        using JsonDocument trace = JsonDocument.Parse(ExecuteCallTrace(code));
+
+        Assert.That(trace.RootElement.GetProperty("calls")[0].GetProperty("input").GetString(), Is.EqualTo(input.ToHexString(withZeroX: true)));
+    }
+
+    [Test]
     public void Test_CallTrace_NestedFrames_AllocateNothingButTheFrames()
     {
         // More frames than the shared pool keeps per array size on most machines, so per-frame rentals would miss it.

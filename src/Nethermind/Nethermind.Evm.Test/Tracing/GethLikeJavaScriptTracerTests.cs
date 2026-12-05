@@ -1804,6 +1804,32 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         Assert.That(ResultJsons(tracer.BuildResult()), Is.EqualTo(new[] { expected, expected }));
     }
 
+    /// <remarks>
+    /// As in Geth, a frame or contract object kept past its callback still holds the input it was given, though the
+    /// caller has since overwritten the memory that input was read from.
+    /// </remarks>
+    [Test]
+    public void Kept_frame_and_contract_inputs_are_not_overwritten_by_later_memory_writes([Values] bool create, [Values(64, 1100)] int length)
+    {
+        const string userTracer = """
+            {
+                enter: function(frame) { this.frame = frame; },
+                exit: function(result) { },
+                step: function(log, db) { if (log.getDepth() === 2 && !this.contract) this.contract = log.contract; },
+                fault: function(log, db) { },
+                result: function(ctx, db) {
+                    return toHex(this.frame.getInput()) + '|' + (this.frame.getType() === 'CALL' ? toHex(this.contract.getInput()) : '');
+                }
+            }
+            """;
+        (byte[] code, byte[] input) = PrepareNestedInputThenOverwrite(create, length);
+        using GethLikeBlockJavaScriptTracer tracer = ExecuteBlock(GetTracer(userTracer), code, MainnetSpecProvider.CancunActivation);
+        using GethLikeTxTrace trace = tracer.BuildResult().First();
+
+        string hex = input.ToHexString(withZeroX: true);
+        AssertResult(trace, create ? hex + "|" : hex + "|" + hex);
+    }
+
     [TestCase("5b600056", null, "out of gas")]
     [TestCase("600056", null, "invalid jump destination")]
     [TestCase(null, 2, "out of gas")]

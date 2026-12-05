@@ -22,6 +22,9 @@ public static class MemberInfoExtensions
     /// </summary>
     private static readonly ConcurrentDictionary<CacheKey, Delegate> _cache = new();
 
+    private static readonly MethodInfo _uint256ToDouble = typeof(UInt256).GetMethod(nameof(UInt256.ToDouble), [typeof(IFormatProvider)])
+        ?? throw new MissingMethodException(nameof(UInt256), nameof(UInt256.ToDouble));
+
     /// <summary>
     /// Creates (or retrieves from cache) a compiled accessor delegate for a static field or property.
     /// Supports special handling for <c>Nullable&lt;T&gt;</c> and <c>UInt256</c>.
@@ -80,29 +83,22 @@ public static class MemberInfoExtensions
 
     /// <summary>
     /// Normalizes an expression for value access:
-    /// - If the type is <c>Nullable&lt;U&gt;</c>, replaces it with a call to <c>GetValueOrDefault()</c>.
+    /// - If the type is <c>Nullable&lt;U&gt;</c>, replaces it with <c>value ?? default(U)</c>, the same as <c>GetValueOrDefault()</c>.
     /// - If the type is <c>UInt256</c>, replaces it with a call to <c>.ToDouble(null)</c>.
     /// </summary>
     private static Expression NormalizeBody(Expression body)
     {
-        // Unwrap Nullable<U> with GetValueOrDefault()
+        // Unwrap Nullable<U> to its value or default(U)
         Type? underlying = Nullable.GetUnderlyingType(body.Type);
         if (underlying != null)
         {
-            MethodInfo getValueOrDefault = body.Type.GetMethod(nameof(Nullable<>.GetValueOrDefault), Type.EmptyTypes)
-                ?? throw new NotSupportedException($"{body.Type} is nullable but {nameof(Nullable<>.GetValueOrDefault)}() not found.");
-            body = Expression.Call(body, getValueOrDefault);
+            body = Expression.Coalesce(body, Expression.Default(underlying));
         }
 
         // Special-case UInt256 -> double conversion
         if (body.Type == typeof(UInt256))
         {
-            body = Expression.Call(
-                body,
-                nameof(UInt256.ToDouble),
-                typeArguments: null,
-                Expression.Constant(null, typeof(IFormatProvider)) // pass null provider
-            );
+            body = Expression.Call(body, _uint256ToDouble, Expression.Constant(null, typeof(IFormatProvider))); // pass null provider
         }
 
         return body;

@@ -224,6 +224,9 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
 
         bool isAnyCreate = callType.IsAnyCreate();
+        // A nested input is a view into the caller's memory, which the caller can overwrite once this frame returns,
+        // while a script can keep the frame or contract object that hands it out. Geth hands out a copy too.
+        if (_depth > 0) input = input.ToArray();
         if (_depth == 0)
         {
             _ctx.type = isAnyCreate ? "CREATE" : "CALL";

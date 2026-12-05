@@ -290,6 +290,15 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Nested_inputs_are_not_overwritten_by_later_memory_writes([Values] bool create, [Values(64, 1100)] int length)
+    {
+        (byte[] code, byte[] input) = PrepareNestedInputThenOverwrite(create, length);
+        (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(code);
+
+        Assert.That(trace.Action!.Subtraces[0].Input, Is.SequenceEqualTo(input));
+    }
+
+    [Test]
     public void Failed_frame_uses_parity_error_label(
         [Values("Mutable Call In Static Context", "Out of stack", "Out of bounds", "Invalid code", "Out of gas")] string expectedError)
     {

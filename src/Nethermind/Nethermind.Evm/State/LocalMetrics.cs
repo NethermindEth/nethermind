@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace Nethermind.Evm.State;
 
@@ -13,6 +14,8 @@ namespace Nethermind.Evm.State;
 /// A scope is only ever touched by one thread, so increments are plain non-atomic adds - avoiding the
 /// per-access cross-thread <see cref="System.Threading.Interlocked"/> contention during prewarm /
 /// parallel-BAL. Write counters mirror the <see cref="ExecutionMetricsFlag"/> gating of their globals.
+/// The storage-trie write counters are the exception: parallel storage-root workers report into them, so
+/// those adds are atomic.
 /// </remarks>
 public sealed class LocalMetrics
 {
@@ -29,8 +32,10 @@ public sealed class LocalMetrics
     public long PreBlockAccountMisses;
     public long PreBlockStorageHits;
     public long PreBlockStorageMisses;
-    // Storage write/skipped counters are deliberately absent: reported from parallel worker finalizers,
-    // so they go straight to the atomic global Db.Metrics (see PersistentStorageProvider.ReportMetrics).
+    // Reported from parallel storage-root worker finalizers, so only touched through the atomic adds below.
+    internal long StorageTreeWrites;
+    internal long StorageSkippedWrites;
+    internal long StorageCleared;
 
     // Execution write counters - gated by ExecutionMetricsFlag, matching Metrics.Increment*.
     public long AccountWrites;
@@ -59,6 +64,18 @@ public sealed class LocalMetrics
     public void IncrementPreBlockStorageHits() => PreBlockStorageHits++;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void IncrementPreBlockStorageMisses() => PreBlockStorageMisses++;
+
+    /// <summary>Adds a storage trie's written and skipped (read-only) slots.</summary>
+    /// <remarks>Atomic: called from parallel storage-root workers.</remarks>
+    internal void AddStorageTreeWrites(int writes, int skipped)
+    {
+        if (skipped > 0) Interlocked.Add(ref StorageSkippedWrites, skipped);
+        if (writes > 0) Interlocked.Add(ref StorageTreeWrites, writes);
+    }
+
+    /// <summary>Counts a storage clear that discards committed storage.</summary>
+    /// <remarks>Atomic: called from parallel storage-root workers.</remarks>
+    internal void IncrementStorageCleared() => Interlocked.Increment(ref StorageCleared);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void IncrementStorageWrites()
@@ -116,6 +133,9 @@ public sealed class LocalMetrics
         PreBlockAccountMisses = 0;
         PreBlockStorageHits = 0;
         PreBlockStorageMisses = 0;
+        StorageTreeWrites = 0;
+        StorageSkippedWrites = 0;
+        StorageCleared = 0;
         AccountWrites = 0;
         AccountDeleted = 0;
         StorageWrites = 0;

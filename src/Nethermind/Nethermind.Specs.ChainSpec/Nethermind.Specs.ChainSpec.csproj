@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <!-- Keeps the Nethermind.Specs.chainspec.* manifest names that ChainSpecFileLoader looks up. -->
+    <RootNamespace>Nethermind.Specs</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nethermind.Config\Nethermind.Config.csproj" />
+    <ProjectReference Include="..\Nethermind.Serialization.Json\Nethermind.Serialization.Json.csproj" />
+    <ProjectReference Include="..\Nethermind.Specs\Nethermind.Specs.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ZstdSharp.Port" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="..\Nethermind.Specs\Forks\*.cs" />
+  </ItemGroup>
+
+  <!-- The zkEVM guest never reads a chainspec; embedding chainspecs would add 6.9 MB, a third of the guest image. -->
+  <ItemGroup Condition="'$(EnableZkEvm)' != 'true'">
+    <EmbeddedResource Include="..\Chains\**\*.*">
+      <Link>chainspec\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>

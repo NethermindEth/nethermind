@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Nethermind.Core.Buffers;
@@ -23,6 +26,32 @@ public class RlpDecoderTests
     [Test]
     public void Transaction_decoder_is_registered() =>
         Assert.That(Rlp.GetDecoder<Transaction>(), Is.SameAs(TxDecoder.Instance));
+
+    [Test]
+    public void Default_decoders_match_reflection_discovery()
+    {
+        Rlp.ResetDecoders();
+        FrozenDictionary<RlpDecoderKey, IRlpDecoder> defaults = Rlp.Decoders;
+        try
+        {
+            Rlp.RegisterDecoders(typeof(Rlp).Assembly, canOverrideExistingDecoders: true);
+            FrozenDictionary<RlpDecoderKey, IRlpDecoder> discovered = Rlp.Decoders;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(discovered.ToDictionary(static kv => kv.Key, static kv => kv.Value.GetType()),
+                    Is.EquivalentTo(defaults.ToDictionary(static kv => kv.Key, static kv => kv.Value.GetType())));
+                // Discovery constructs new instances, so a default it leaves in place is one it does not find.
+                // TxDecoder opts out of discovery and is only registered explicitly.
+                Assert.That(defaults.Where(kv => ReferenceEquals(discovered.GetValueOrDefault(kv.Key), kv.Value)).Select(static kv => kv.Key),
+                    Is.EquivalentTo(new[] { new RlpDecoderKey(typeof(Transaction)) }));
+            }
+        }
+        finally
+        {
+            Rlp.ResetDecoders();
+        }
+    }
 
     // A missing registration is a configuration error, so it must not look like malformed input.
     [Test]

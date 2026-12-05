@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using Nethermind.Core.Collections;
 
@@ -11,6 +12,7 @@ namespace Nethermind.Core.Extensions;
 
 public static class TypeExtensions
 {
+    [RequiresUnreferencedCode(TypeDiscovery.RequiresUnreferencedCodeMessage)]
     public static Type GetDirectInterfaceImplementation(this Type interfaceType)
     {
         if (!interfaceType.IsInterface)

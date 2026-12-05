@@ -547,6 +547,14 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    // A precompile may answer with an array it shares beyond this call, such as a cached result or a
+                    // static word; the transaction's caller and tracer get their own copy. Nested outputs are copied
+                    // into the caller's memory.
+                    if (_currentState.IsPrecompile)
+                    {
+                        callResult = WithOwnOutput(in callResult);
+                    }
+
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
                     substate = PrepareTopLevelSubstate(in callResult);
                     if (IsTracingActions)
@@ -942,7 +950,9 @@ public partial class VirtualMachine<TGasPolicy>(
 
         if (IsTracingActions)
         {
-            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas), ReturnDataBuffer);
+            // A precompile's output may be an array it shares beyond this call (see WithOwnOutput).
+            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas),
+                previousState.IsPrecompile ? ReturnDataBuffer.ToArray() : ReturnDataBuffer);
         }
 
         return previousCallOutputLength;
@@ -998,6 +1008,13 @@ public partial class VirtualMachine<TGasPolicy>(
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
             executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
     }
+
+    /// <summary>The result with its output copied into an array of its own.</summary>
+    private static CallResult WithOwnOutput(scoped in CallResult callResult) =>
+        new(callResult.Output.ToArray(), callResult.PrecompileSuccess, callResult.ShouldRevert, callResult.ExceptionType)
+        {
+            SubstateError = callResult.SubstateError,
+        };
 
     [SkipLocalsInit]
     protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult)
@@ -1908,13 +1925,21 @@ public partial class VirtualMachine<TGasPolicy>(
             ? exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException
             : FindNativeLoadFailure(exception);
 
-    /// <summary>Logs <paramref name="loadFailure"/> and ends the process with <see cref="ExitCodes.MissingPrecompile"/>.</summary>
+    /// <summary>Called with the precompile and the loader's exception when a precompile's native library cannot be loaded;
+    /// <c>null</c>, the default, ends the process.</summary>
+    /// <remarks>Set by an embedder that must outlive the failure. The handler must throw: the result of the call cannot be
+    /// known. If it returns, the process ends as it does without a handler.</remarks>
+    public Action<IPrecompile, Exception>? MissingDependencyHandler { get; init; }
+
+    /// <summary>Passes <paramref name="loadFailure"/> to <see cref="MissingDependencyHandler"/>, if set; otherwise, or when it
+    /// returns, logs it and ends the process with <see cref="ExitCodes.MissingPrecompile"/>.</summary>
     /// <remarks>The process ends whether or not errors are logged: a node that cannot run the precompile cannot know the
     /// result of the call.</remarks>
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void ExitOnMissingDependency(IPrecompile precompile, Exception loadFailure)
     {
+        MissingDependencyHandler?.Invoke(precompile, loadFailure);
         if (_logger.IsError) LogMissingDependency(precompile, loadFailure);
         Environment.Exit(ExitCodes.MissingPrecompile);
     }

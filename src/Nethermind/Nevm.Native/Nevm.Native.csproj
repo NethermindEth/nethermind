@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Nevm C ABI: a NativeAOT shared library (libnevm.so, libnevm.dylib, libnevm.dll) whose exports are declared in
+    tools/Nevm/bindings/c/nevm.h. Publish it per runtime identifier, on a host of that operating system:
+      dotnet publish src/Nethermind/Nevm.Native -c release -r linux-x64 -p:PublishAot=true
+    The publish directory holds the library, the native libraries of the precompiles and kzg_trusted_setup.txt;
+    ship them together, in one directory.
+  -->
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Not "nevm": assembly names are case-insensitive, so it would clash with the Nevm facade. -->
+    <AssemblyName>libnevm</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsPackable>false</IsPackable>
+    <NativeLib>Shared</NativeLib>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Nevm.Native</RootNamespace>
+    <UseNativeLibPrefix>false</UseNativeLibPrefix>
+    <!-- The runtime identifiers every native dependency of the precompiles ships for. -->
+    <NevmNativeRuntimeIdentifiers>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64;win-arm64</NevmNativeRuntimeIdentifiers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nevm\Nevm.csproj" />
+  </ItemGroup>
+
+  <Target Name="CheckNevmNativeRuntimeIdentifier" BeforeTargets="Build" Condition="'$(RuntimeIdentifier)' != '' and !$([System.String]::Concat(';', $(NevmNativeRuntimeIdentifiers), ';').Contains(';$(RuntimeIdentifier);'))">
+    <Error Text="Nevm.Native does not support the runtime identifier '$(RuntimeIdentifier)'; use one of $(NevmNativeRuntimeIdentifiers)." />
+  </Target>
+
+</Project>

@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+# SPDX-License-Identifier: LGPL-3.0-only
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nevm"
+version = "0.1.0"
+description = "The Nethermind EVM as a Python library"
+license = "LGPL-3.0-only"
+requires-python = ">=3.10"
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/NethermindEth/nethermind"
+
+[dependency-groups]
+dev = ["build>=1.2", "hatchling>=1.27", "mypy>=1.15", "pytest>=8", "ruff>=0.11"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nevm"]
+
+# hatch_build.py bundles libnevm and its native dependencies from NEVM_LIB_DIR into a platform wheel.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+mypy_path = "src"
+files = ["src", "tests", "hatch_build.py", "smoke.py"]
