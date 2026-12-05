@@ -155,7 +155,7 @@ public class AttesterTests
     [Test]
     public async Task InitializeAsync_RollupXProfile_LoadsKzg()
     {
-        await StreamingProfile.Select(ChainConfigLoader.LoadProfile(StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json")).Rules).InitializeAsync();
+        await StreamingProfile.Select(ChainConfigLoader.LoadProfile(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l2-genesis.json")).Rules).InitializeAsync();
         Assert.That(KzgPolynomialCommitments.IsInitialized, Is.True, "startup must load KZG before accepting blob-backed finalization");
     }
 
@@ -195,7 +195,7 @@ public class AttesterTests
     public void Parse_SystemIdentity_MatchesTheSelectedGenesis([Values] bool native,
         [Values("default", "matching", "other", "zero")] string selection)
     {
-        string path = native ? StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json") : "genesis.json";
+        string path = native ? StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l2-genesis.json") : "genesis.json";
         EezChainRules rules = native ? ChainConfigLoader.LoadProfile(path).Rules : EezChainRules.Rollup0;
         string[] args = [.. ValidArgs().Where(arg => !arg.StartsWith("--chain-config=", StringComparison.Ordinal)), "--chain-config=" + path];
         Address address = selection switch

@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -18,7 +19,7 @@ namespace Nethermind.Eez.Test;
 
 public class EezCalldataTests
 {
-    private const string Window84 = "captured-devnet-window-84";
+    private const string Window84 = StatelessFixtures.Window84;
     private const string Call = "(uint16,bool,uint64,address,uint64,address,uint256,bytes)";
     private const string ExpectedCall = "(bytes32," + Call + "[],bytes32,bool,bytes)";
     private const string L2Entry = "(bytes32," + Call + "[]," + ExpectedCall + "[],bytes32,bool,bytes)";
@@ -64,6 +65,29 @@ public class EezCalldataTests
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(28, 4), (uint)count);
         Assert.That(() => new AbiReader(data).ReadCount(0, minWords, tokenSize), Throws.TypeOf<EezAbiException>(),
             "upstream rejects a count whose element heads overrun the data or whose tokens exceed its 1 GiB decode memory limit");
+    }
+
+    [TestCase("baseline_static_batch.hex", TestName = "PostAndVerifyBatch_UpstreamStaticBatch_RoundTripsFrozenBytes")]
+    [TestCase("baseline_terminal_source.hex", TestName = "PostAndVerifyBatch_UpstreamTerminalSource_RoundTripsFrozenBytes")]
+    public void PostAndVerifyBatch_UpstreamCallPatternBatch_RoundTripsFrozenBytes(string file)
+    {
+        string path = UpstreamVectors.PathOf(UpstreamVectors.RollupX + "crates/eez-protocol/tests/call_patterns/fixtures/" + file);
+        byte[] body = Convert.FromHexString(File.ReadAllText(path).Trim());
+        byte[] calldata = new byte[sizeof(uint) + body.Length];
+        BinaryPrimitives.WriteUInt32BigEndian(calldata, EezCalldata.PostAndVerifyBatchSelector);
+        body.CopyTo(calldata, sizeof(uint));
+        Assert.That(EezCalldata.EncodePostAndVerifyBatch(EezCalldata.DecodePostAndVerifyBatch(calldata)), Is.EqualTo(calldata),
+            "the frozen upstream batch decodes canonically and encodes to the same bytes");
+    }
+
+    [Test]
+    public void DecodePostAndVerifyBatch_UpstreamLegacyInboundCalldata_IsRejected()
+    {
+        JsonElement batch = StatelessFixtures.ReadJson(UpstreamVectors.Rollup0 + "crates/eez-proof-signer/tests/fixtures/fresh-chain-inbound-2175", "postbatch.json");
+        byte[] calldata = Convert.FromHexString(batch.GetProperty("abi_calldata").GetString()![2..]);
+        Assert.That(calldata[..4], Is.EqualTo(new byte[] { 0x8b, 0x1a, 0x09, 0x5a }), "precondition: the superseded postBatch selector");
+        Assert.That(() => EezCalldata.DecodePostAndVerifyBatch(calldata), Throws.TypeOf<EezAbiException>(),
+            "upstream keeps this recording to prove the target ABI rejects superseded calldata before signing");
     }
 
     [Test]

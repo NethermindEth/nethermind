@@ -47,7 +47,7 @@ public partial class RollupXGenesisTests
     [Test]
     public void FromGenesis_CurrentNativeProfile_SelectsCompleteV7Rules()
     {
-        EezChainRules rules = EezChainRules.FromGenesisFile(StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json"));
+        EezChainRules rules = EezChainRules.FromGenesisFile(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l2-genesis.json"));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(rules.UsesNativeContract, Is.True);

@@ -105,7 +105,7 @@ public partial class EezL2SystemCallsTests
         WithProxyHistory((scope, state, header, chain, rules) =>
         {
             Address replacement = TestItem.AddressC;
-            JsonElement alloc = StatelessFixtures.ReadJson("rollupx/native-profile-v7", "genesis.json").GetProperty("alloc");
+            JsonElement alloc = StatelessFixtures.ReadJson(UpstreamVectors.RollupXRoot, "genesis.json").GetProperty("alloc");
             byte[] runtime = Bytes.FromHexString(alloc.GetProperty(NativeProxyHistory.ImplementationAddress.ToString()).GetProperty("code").GetString()!);
             state.CreateAccount(replacement, 0, 1);
             state.InsertCode(replacement, runtime, Osaka.Instance);

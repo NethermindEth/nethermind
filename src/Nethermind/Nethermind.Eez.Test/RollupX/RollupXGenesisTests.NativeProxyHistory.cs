@@ -18,7 +18,7 @@ public partial class RollupXGenesisTests
     [Test]
     public void Load_NativeGenesis_BindsEmptyProxyAndIndependentStateRoot()
     {
-        byte[] input = File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "genesis.json"));
+        byte[] input = File.ReadAllBytes(StatelessFixtures.PathOf(UpstreamVectors.RollupXRoot, "genesis.json"));
         NativeGenesisSnapshot snapshot = NativeGenesisSnapshot.Load(input);
         using MemoryStream stream = new(input, writable: false);
         ChainSpec spec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(stream);
@@ -34,9 +34,9 @@ public partial class RollupXGenesisTests
     [Test]
     public void Profile_NativeSnapshot_BindsGenesisHash()
     {
-        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "l1-genesis.json")));
+        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-osaka-lookup", "l1-genesis.json")));
         NativeGenesisSnapshot l2 = NativeGenesisSnapshot.Load(
-            File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "l2-genesis.json")));
+            File.ReadAllBytes(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-osaka-lookup", "l2-genesis.json")));
         Assert.That(l1.Profile(l2).GenesisHash, Is.EqualTo(l2.GenesisHash));
     }
 
@@ -115,7 +115,7 @@ public partial class RollupXGenesisTests
         _ => EezConstants.L1HistoryAddress,
     };
 
-    private static JsonObject ProxyGenesisDocument() => JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "genesis.json")))!.AsObject();
+    private static JsonObject ProxyGenesisDocument() => JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(UpstreamVectors.RollupXRoot, "genesis.json")))!.AsObject();
 
     private static JsonObject ProxyGenesisAccount(JsonObject document, Address address) => document["alloc"]![address.ToString()]!.AsObject();
 }

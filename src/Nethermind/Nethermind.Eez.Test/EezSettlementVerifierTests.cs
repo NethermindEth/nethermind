@@ -21,7 +21,7 @@ namespace Nethermind.Eez.Test;
 
 public class EezSettlementVerifierTests
 {
-    private const string Window84 = "captured-devnet-window-84";
+    private const string Window84 = StatelessFixtures.Window84;
 
     private const ulong BlockTimeSeconds = 2;
     private static readonly Lazy<ISpecProvider> Spec = new(static () => StatelessFixtures.ReadSpecProvider(Window84, "chain-config.json"));
@@ -121,8 +121,11 @@ public class EezSettlementVerifierTests
     private static TestCaseData Header(Action<BlockHeader> tamper, string rule, string name) => new(tamper, rule) { TestName = name };
 
     [Test]
-    public void Verify_ContextForL1_Throws() =>
-        Assert.Throws<ArgumentOutOfRangeException>(() => EezSettlementVerifier.Verify(RecordedBatch(), Window.Value, Context() with { RollupId = 0 }, Spec.Value));
+    public void Verify_ContextForL1_Throws()
+    {
+        (byte[] batch, EezStatelessBlockResult[] window, EezSettlementContext context) = Recorded();
+        Assert.Throws<ArgumentOutOfRangeException>(() => EezSettlementVerifier.Verify(batch, window, context with { RollupId = 0 }, Spec.Value));
+    }
 
     [Test]
     public void Verify_EffectBeforeTheSettlingBlock_Throws()
@@ -140,9 +143,12 @@ public class EezSettlementVerifierTests
     }
 
     [Test]
-    public void Verify_WindowMissingItsFirstBlock_Throws() =>
-        Assert.Throws<EezSettlementException>(() => EezSettlementVerifier.Verify(RecordedBatch(), Window.Value[1..], Context(), Spec.Value),
+    public void Verify_WindowMissingItsFirstBlock_Throws()
+    {
+        (byte[] batch, EezStatelessBlockResult[] window, EezSettlementContext context) = Recorded();
+        Assert.Throws<EezSettlementException>(() => EezSettlementVerifier.Verify(batch, window[1..], context, Spec.Value),
             "the batch starts at the parent of the window's first block");
+    }
 
     private static TestCaseData[] TamperedBatches() =>
     [
@@ -163,8 +169,14 @@ public class EezSettlementVerifierTests
 
     private static TestCaseData Case(Func<PostBatch, PostBatch> tamper, string rule, string name) => new(tamper, rule) { TestName = name };
 
-    private static EezSettlementException Rejects(byte[]? calldata = null, EezStatelessBlockResult[]? window = null, EezSettlementContext? context = null) =>
-        Assert.Throws<EezSettlementException>(() => EezSettlementVerifier.Verify(calldata ?? RecordedBatch(), window ?? Window.Value, context ?? Context(), Spec.Value))!;
+    private static EezSettlementException Rejects(byte[]? calldata = null, EezStatelessBlockResult[]? window = null, EezSettlementContext? context = null)
+    {
+        (byte[] recordedBatch, EezStatelessBlockResult[] recordedWindow, EezSettlementContext recordedContext) = Recorded();
+        return Assert.Throws<EezSettlementException>(() =>
+            EezSettlementVerifier.Verify(calldata ?? recordedBatch, window ?? recordedWindow, context ?? recordedContext, Spec.Value))!;
+    }
+
+    private static (byte[] Batch, EezStatelessBlockResult[] Window, EezSettlementContext Context) Recorded() => (RecordedBatch(), Window.Value, Context());
 
     private static byte[] Tampered(Func<PostBatch, PostBatch> tamper) =>
         EezCalldata.EncodePostAndVerifyBatch(tamper(EezCalldata.DecodePostAndVerifyBatch(RecordedBatch())));

@@ -41,6 +41,7 @@ namespace Nethermind.Eez.Test.RollupX;
 public partial class RollupXGenesisTests
 {
     private const string ChiadoCapture = "rollupx/chiado-l1";
+    private const string ChiadoDeployment = UpstreamVectors.RollupX + "deployments/chiado-699169";
 
     [Test]
     public void Load_ChiadoPreset_MatchesIndependentRulesWithoutChangingProcessBlobFees()
@@ -122,7 +123,7 @@ public partial class RollupXGenesisTests
     [Test]
     public void Profile_ChiadoBootstrapBeforeMerge_Rejects()
     {
-        JsonNode document = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")))!;
+        JsonNode document = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoDeployment, "genesis.json")))!;
         document["config"]!["rollupX"]!["l1Reference"]!["number"] = 680_929UL;
         NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(JsonSerializer.SerializeToUtf8Bytes(document));
         Assert.That(() => NativeL1Rules.Load("chiado").Profile(genesis), Throws.TypeOf<InvalidDataException>(),
@@ -205,7 +206,7 @@ public partial class RollupXGenesisTests
             Assert.That(() => history.Read(), Throws.TypeOf<L1SourceIncompleteException>(), "mismatched bootstrap evidence cannot become ready");
     }
 
-    private static NativeGenesisSnapshot ChiadoGenesis() => NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
+    private static NativeGenesisSnapshot ChiadoGenesis() => NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoDeployment, "genesis.json")));
 
     private static JsonDocument ChiadoJson(string file) => JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, file)));
 
@@ -234,7 +235,7 @@ public partial class RollupXGenesisTests
         using TempPath directory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(directory.Path);
         string chainPath = Path.Combine(directory.Path, "l2.json");
-        File.Copy(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json"), chainPath);
+        File.Copy(StatelessFixtures.PathOf(ChiadoDeployment, "genesis.json"), chainPath);
         (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) = ChainConfigLoader.LoadProfile(chainPath);
         if (mutation == "wrong-chain") specs = StatelessFixtures.ReadSpecProvider(StatelessFixtures.Window84, "chain-config.json");
         using JsonDocument expected = ChiadoJson("profile.json");

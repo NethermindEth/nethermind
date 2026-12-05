@@ -87,7 +87,7 @@ public partial class RollupXGenesisTests
     public void NativeNetwork_Finalizer_RequiresTheLocallyDerivedKeyBeforeSigning(
         [Values("matching", "key", "registry", "proof-system", "signer")] string field)
     {
-        const string capture = "rollupx/native-offline-v7";
+        const string capture = UpstreamVectors.RollupXSigner + "native-offline-bidirectional";
         NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l1-genesis.json")));
         NativeStreamingProfile profile = new(genesis, l1);

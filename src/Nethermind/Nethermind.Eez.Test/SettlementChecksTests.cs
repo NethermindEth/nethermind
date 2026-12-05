@@ -38,8 +38,11 @@ public class SettlementChecksTests
     }
 
     [TestCaseSource(nameof(OutOfProfileBatches))]
-    public void Validate_BatchOutsideTheProfile_Throws(Func<PostBatch, PostBatch> mutate) =>
-        Assert.Throws<EezSettlementException>(() => PostBatchProfile.Validate(mutate(RecordedBatch()), RollupId, ProofSystem));
+    public void Validate_BatchOutsideTheProfile_Throws(Func<PostBatch, PostBatch> mutate)
+    {
+        PostBatch batch = mutate(RecordedBatch());
+        Assert.Throws<EezSettlementException>(() => PostBatchProfile.Validate(batch, RollupId, ProofSystem));
+    }
 
     [Test]
     public void Validate_ImmediateCountIsTheLeadingRunWithoutProxy()

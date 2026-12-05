@@ -15,15 +15,17 @@ namespace Nethermind.Eez.Test;
 
 public class SettlementHashTests
 {
-    private const string Fixture = "settlement";
+    private const string Rollup0Vectors = UpstreamVectors.Rollup0 + "crates/eez-protocol/tests/fixtures";
+    private const string RollupXVectors = UpstreamVectors.RollupX + "crates/eez-protocol/tests/fixtures";
 
     private static readonly ValueHash256 ProxyEntryHash = new("0x0000000000000000000000000000000000000000000000000000000000000033");
     private static readonly ValueHash256 CallHash = new("0x0000000000000000000000000000000000000000000000000000000000000044");
 
-    [Test]
-    public void RollingHash_EntryEvents_MatchTheContractVectors()
+    [TestCase(Rollup0Vectors, TestName = "RollingHash_EntryEvents_MatchTheRollup0ContractVectors")]
+    [TestCase(RollupXVectors, TestName = "RollingHash_EntryEvents_MatchTheRollupXContractVectors")]
+    public void RollingHash_EntryEvents_MatchTheContractVectors(string fixture)
     {
-        JsonElement expected = StatelessFixtures.ReadJson(Fixture, "rolling_hash_vectors.json");
+        JsonElement expected = StatelessFixtures.ReadJson(fixture, "rolling_hash_vectors.json");
         StateCommitment[] states =
         [
             new(1, new ValueHash256("0x0000000000000000000000000000000000000000000000000000000000000011")),
@@ -45,10 +47,11 @@ public class SettlementHashTests
         Assert.That(afterCallNotFound, Is.EqualTo(Expected(expected, "afterCallNotFound")), "CALL_NOT_FOUND folds the tag and the call hash");
     }
 
-    [Test]
-    public void RollingHash_StaticResults_MatchTheContractVectors()
+    [TestCase(Rollup0Vectors, TestName = "RollingHash_StaticResults_MatchTheRollup0ContractVectors")]
+    [TestCase(RollupXVectors, TestName = "RollingHash_StaticResults_MatchTheRollupXContractVectors")]
+    public void RollingHash_StaticResults_MatchTheContractVectors(string fixture)
     {
-        JsonElement expected = StatelessFixtures.ReadJson(Fixture, "rolling_hash_vectors.json");
+        JsonElement expected = StatelessFixtures.ReadJson(fixture, "rolling_hash_vectors.json");
         ValueHash256 afterSuccess = RollingHash.StaticResult(default, true, [0xaa, 0xbb, 0xcc]);
         ValueHash256 afterFailure = RollingHash.StaticResult(afterSuccess, false, [0xde, 0xad, 0xbe, 0xef]);
         using IDisposable scope = Assert.EnterMultipleScope();
@@ -71,9 +74,18 @@ public class SettlementHashTests
         Assert.That(hash, Is.EqualTo(new ValueHash256(expected)), "the call identity is keccak256 of the abi-encoded eight fields");
     }
 
-    [TestCaseSource(nameof(PublicInputVectors))]
-    public void PublicInputs_Vector_MatchesTheContract(JsonElement vector)
+    [TestCase(Rollup0Vectors, TestName = "PublicInputs_Rollup0Vectors_MatchTheContract")]
+    [TestCase(RollupXVectors, TestName = "PublicInputs_RollupXVectors_MatchTheContract")]
+    public void PublicInputs_Vectors_MatchTheContract(string fixture)
     {
+        JsonElement[] vectors = StatelessFixtures.ReadJson(fixture, "public_inputs_hash_vectors.json").GetProperty("vectors").EnumerateArray().ToArray();
+        Assert.That(vectors, Is.Not.Empty, "an empty vector file is not conformance evidence");
+        foreach (JsonElement vector in vectors) AssertPublicInputs(vector);
+    }
+
+    private static void AssertPublicInputs(JsonElement vector)
+    {
+        string name = vector.GetProperty("name").GetString()!;
         RollupProofAssignment[] assignments = vector.GetProperty("rollupAssignments").EnumerateArray().Select(static a => new RollupProofAssignment(
             a.GetProperty("rollupId").GetUInt64(),
             a.GetProperty("proofSystemIndexes").EnumerateArray().Select(static i => i.GetUInt64()).ToArray(),
@@ -88,9 +100,9 @@ public class SettlementHashTests
             Hashes(vector.GetProperty("blobHashes")), callData, assignments, vector.GetProperty("proofSystemCount").GetInt32(), boundSender);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(shared, Is.EqualTo(new ValueHash256(vector.GetProperty("expectedSharedPublicInput").GetString()!)),
-        "the shared input binds every hash array, the calldata hash and the bound sender");
+            name + ": the shared input binds every hash array, the calldata hash and the bound sender");
         Assert.That(hashes, Is.EqualTo(Hashes(vector.GetProperty("expectedPublicInputsHashes"))),
-            "each proof system binds the shared input to the rollups and verification keys assigned to it");
+            name + ": each proof system binds the shared input to the rollups and verification keys assigned to it");
     }
 
     [Test]
@@ -125,11 +137,6 @@ public class SettlementHashTests
         Assert.That(() => PostBatchProfile.Validate(batch, 1, system, target), valid ? Throws.Nothing : Throws.TypeOf<EezSettlementException>());
         if (!valid) Assert.That(() => PostBatchProfile.PublicInputsHash(batch, 1, default, target), Throws.TypeOf<EezSettlementException>());
     }
-
-    private static TestCaseData[] PublicInputVectors() => StatelessFixtures.ReadJson(Fixture, "public_inputs_hash_vectors.json")
-        .GetProperty("vectors").EnumerateArray()
-        .Select(static v => new TestCaseData(v) { TestName = v.GetProperty("name").GetString() })
-        .ToArray();
 
     private static ValueHash256 Expected(JsonElement vectors, string name) => new(vectors.GetProperty(name).GetString()!);
 

@@ -22,16 +22,11 @@ namespace Nethermind.Eez.Test;
 
 public class StreamingConformanceTests
 {
-    private static string DirectoryPath()
-    {
-        string? path = Environment.GetEnvironmentVariable("EEZ_CONFORMANCE_VECTOR_DIR");
-        if (!string.IsNullOrEmpty(path)) return path;
-        if (Environment.GetEnvironmentVariable("EEZ_REQUIRE_UPSTREAM_VECTORS") == "true")
-            throw new InvalidOperationException("the streaming CI job requires its selected upstream vector directory");
-        return StatelessFixtures.PathOf("streaming-conformance", "rollup0-conditional");
-    }
+    private const string Vectors = UpstreamVectors.Rollup0 + "crates/eez-control-rpc/conformance";
 
-    private static IEnumerable<TestCaseData> Cases()
+    private static IEnumerable<TestCaseData> Cases() => UpstreamVectors.Cases(Vectors, TranscriptCases, "", "");
+
+    private static IEnumerable<TestCaseData> TranscriptCases()
     {
         foreach (string file in new[] { "rollup0-transcripts.json", "rollup0-limits-transcripts.json" })
             foreach (string name in Read(file).GetProperty("cases").EnumerateArray().Select(static item => item.GetProperty("name").GetString()!))
@@ -46,13 +41,13 @@ public class StreamingConformanceTests
         await using StreamingEndpointTests.EndpointServer server = await StreamingEndpointTests.EndpointServer.Start(StatelessFixtures.Window84, Limits(scenario));
         using GrpcChannel channel = server.Channel(server.Tls.ClientA);
         Address attester = new(document.GetProperty("oracle").GetProperty("attester").GetString()!);
-        await Replay(channel, WireProtocol(), scenario, attester);
+        await Replay(channel, "prove.v1", scenario, attester);
         await server.Admission.WaitUntilIdle();
     }
 
     private static JsonElement Read(string file)
     {
-        string path = Path.Combine(DirectoryPath(), file);
+        string path = StatelessFixtures.PathOf(Vectors, file);
         Assert.That(new FileInfo(path).Length, Is.InRange(1L, 8L * 1024 * 1024), "vector data must have a bounded size");
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
         using (Assert.EnterMultipleScope())
@@ -76,16 +71,6 @@ public class StreamingConformanceTests
                 Assert.That(actions, Does.Contain(required), "empty or unobserved streams are not conformance evidence");
         }
         return document.RootElement.Clone();
-    }
-
-    private static string WireProtocol()
-    {
-        string path = Path.Combine(DirectoryPath(), "upstream.json");
-        if (!File.Exists(path))
-            return Environment.GetEnvironmentVariable("EEZ_CONFORMANCE_VECTOR_DIR") is { Length: > 0 } ? "prove.v1" : "prove.v2";
-        using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(path));
-        string? wire = manifest.RootElement.GetProperty("vectors").GetProperty("wire").GetString();
-        return wire is "prove.v1" or "prove.v2" ? wire : throw new InvalidOperationException("unsupported upstream streaming protocol");
     }
 
     private static WindowLimits Limits(JsonElement scenario)

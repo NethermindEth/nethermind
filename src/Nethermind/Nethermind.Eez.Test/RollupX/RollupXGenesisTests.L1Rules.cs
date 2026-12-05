@@ -17,7 +17,7 @@ namespace Nethermind.Eez.Test.RollupX;
 public partial class RollupXGenesisTests
 {
     private const string L1Capture = "rollupx/native-offline-bidirectional";
-    private const string ProfileCapture = "rollupx/native-offline-v7";
+    private const string ProfileCapture = UpstreamVectors.RollupXSigner + "native-offline-bidirectional";
     private static readonly string[] InvalidL1Fields =
     [
         "bare", "missing-alloc", "unknown-top", "unknown-config", "rollup-extension", "chain-missing", "chain-zero", "chain-string",

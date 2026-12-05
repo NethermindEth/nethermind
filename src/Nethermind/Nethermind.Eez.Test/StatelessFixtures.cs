@@ -16,11 +16,11 @@ using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
 
-/// <summary>Loads the recorded EEZ blocks, witnesses and chain configurations under <c>Fixtures</c>.</summary>
+/// <summary>Loads the recorded EEZ blocks, witnesses and chain configurations under <c>Fixtures</c> or an upstream checkout.</summary>
 internal static class StatelessFixtures
 {
     public static string PathOf(string fixture, string file) =>
-        Path.Combine(TestContext.CurrentContext.TestDirectory, "Fixtures", fixture, file);
+        UpstreamVectors.TryPathOf(fixture + "/" + file) ?? Path.Combine(TestContext.CurrentContext.TestDirectory, "Fixtures", fixture, file);
 
     public static byte[] ReadBlock(string fixture, string file) =>
         file.EndsWith(".hex") ? Bytes.FromHexString(File.ReadAllText(PathOf(fixture, file)).Trim()) : File.ReadAllBytes(PathOf(fixture, file));
@@ -40,7 +40,7 @@ internal static class StatelessFixtures
         };
     }
 
-    public const string Window84 = "captured-devnet-window-84";
+    public const string Window84 = UpstreamVectors.Rollup0Stateless + "captured-devnet-window-84";
 
     /// <summary>The recorded <c>postAndVerifyBatch</c> calldata of a fixture.</summary>
     public static byte[] ReadPostBatch(string fixture) => ReadBlock(fixture, "postbatch.hex");

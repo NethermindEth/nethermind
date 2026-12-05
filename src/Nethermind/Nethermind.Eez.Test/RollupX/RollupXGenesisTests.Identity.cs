@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Nethermind.Core;
@@ -16,24 +17,19 @@ namespace Nethermind.Eez.Test.RollupX;
 
 public partial class RollupXGenesisTests
 {
-    private static IEnumerable<TestCaseData> PortableIdentityVectors()
-    {
-        foreach (JsonElement vector in IdentityFixture().GetProperty("identities").EnumerateArray())
-            yield return new TestCaseData(vector).SetName($"PortableIdentity_V9_Upstream_{vector.GetProperty("name").GetString()}");
-    }
+    private const string IdentityVectors = UpstreamVectors.RollupX + "crates/eez-control-rpc/conformance";
 
-    private static IEnumerable<TestCaseData> CanonicalJsonVectors()
-    {
-        foreach (JsonElement vector in IdentityFixture().GetProperty("canonical_json").EnumerateArray())
-            yield return new TestCaseData(vector).SetName($"CanonicalJson_Upstream_{vector.GetProperty("name").GetString()}");
-    }
+    private static IEnumerable<TestCaseData> PortableIdentityVectors() => UpstreamVectors.Cases(IdentityVectors, static () =>
+        IdentityFixture().GetProperty("identities").EnumerateArray()
+            .Select(static vector => new TestCaseData(vector).SetName($"PortableIdentity_V9_Upstream_{vector.GetProperty("name").GetString()}")), default(JsonElement));
 
-    private static IEnumerable<TestCaseData> InvalidCanonicalJsonVectors()
-    {
-        int index = 0;
-        foreach (JsonElement vector in IdentityFixture().GetProperty("invalid_json").EnumerateArray())
-            yield return new TestCaseData(vector.GetString()!).SetName($"CanonicalJson_UpstreamInvalid_{index++}");
-    }
+    private static IEnumerable<TestCaseData> CanonicalJsonVectors() => UpstreamVectors.Cases(IdentityVectors, static () =>
+        IdentityFixture().GetProperty("canonical_json").EnumerateArray()
+            .Select(static vector => new TestCaseData(vector).SetName($"CanonicalJson_Upstream_{vector.GetProperty("name").GetString()}")), default(JsonElement));
+
+    private static IEnumerable<TestCaseData> InvalidCanonicalJsonVectors() => UpstreamVectors.Cases(IdentityVectors, static () =>
+        IdentityFixture().GetProperty("invalid_json").EnumerateArray()
+            .Select(static (vector, index) => new TestCaseData(vector.GetString()!).SetName($"CanonicalJson_UpstreamInvalid_{index}")), "");
 
     [TestCaseSource(nameof(PortableIdentityVectors))]
     public void PortableIdentity_IndependentVector_MatchesPreimageAndHash(JsonElement vector)
@@ -105,5 +101,5 @@ public partial class RollupXGenesisTests
     public void CanonicalJson_InvalidUtf8_Rejects(byte[] input) =>
         Assert.That(() => RollupXCanonicalJson.Encode(input), Throws.InstanceOf<JsonException>());
 
-    private static JsonElement IdentityFixture() => StatelessFixtures.ReadJson("rollupx/native-profile-v9", "validation-identity.json");
+    private static JsonElement IdentityFixture() => StatelessFixtures.ReadJson(IdentityVectors, "validation-identity.json");
 }

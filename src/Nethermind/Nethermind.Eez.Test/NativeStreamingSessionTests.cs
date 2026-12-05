@@ -31,7 +31,7 @@ namespace Nethermind.Eez.Test;
 [NonParallelizable]
 public sealed class NativeStreamingSessionTests
 {
-    private const string Capture = "rollupx/native-offline-v7";
+    private const string Capture = UpstreamVectors.RollupXSigner + "native-offline-bidirectional";
     private static readonly WindowLimits DefaultLimits = new(64, 4 * 1024 * 1024, 100_000);
     private readonly List<ClientFrame> _frames = [];
     private readonly List<BlockWitness> _blocks = [];

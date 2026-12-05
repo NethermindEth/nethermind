@@ -18,7 +18,7 @@ namespace Nethermind.Eez.Test.RollupX;
 
 public partial class RollupXGenesisTests
 {
-    private const string NativeGenesisFixture = "rollupx/native-profile-v7";
+    private const string NativeGenesisFixture = UpstreamVectors.RollupXRoot;
     private static readonly string[] InvalidNativeGenesisFields =
     [
         "bare", "extension", "offset-missing", "offset-range", "offset-overflow", "offset-type", "collector-missing", "collector-zero", "collector-system",

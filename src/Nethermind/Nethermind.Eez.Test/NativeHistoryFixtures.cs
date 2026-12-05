@@ -16,7 +16,7 @@ internal static class NativeHistoryFixtures
 {
     internal static void InstallProxy(IWorldState state)
     {
-        JsonElement alloc = StatelessFixtures.ReadJson("rollupx/native-profile-v7", "genesis.json").GetProperty("alloc");
+        JsonElement alloc = StatelessFixtures.ReadJson(UpstreamVectors.RollupXRoot, "genesis.json").GetProperty("alloc");
         foreach (Address address in new[] { EezConstants.L1HistoryAddress, NativeProxyHistory.ImplementationAddress, NativeProxyHistory.AdminAddress })
         {
             state.CreateAccount(address, 0, address == EezConstants.L1HistoryAddress ? 2UL : 1UL);

@@ -133,7 +133,7 @@ public partial class RollupXGenesisTests
 
     private static JsonElement OfflineVector(string id)
     {
-        JsonElement fixture = StatelessFixtures.ReadJson("rollupx/native-profile-v7", "vectors.json");
+        JsonElement fixture = StatelessFixtures.ReadJson(UpstreamVectors.RollupX + "crates/eez-control-rpc/conformance", "native-profile-v1.json");
         foreach (JsonElement vector in fixture.GetProperty("vectors").EnumerateArray())
             if (vector.GetProperty("id").GetString() == id) return vector;
         throw new InvalidOperationException($"Missing native profile vector {id}.");

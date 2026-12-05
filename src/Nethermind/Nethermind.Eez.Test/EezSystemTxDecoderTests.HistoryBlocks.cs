@@ -125,7 +125,9 @@ public partial class EezSystemTxDecoderTests
         Assert.That(() => NativeHistoryEnvelope.Decode(encoded), Throws.InstanceOf<RlpReaderException>(), field);
     }
 
-    private static IEnumerable<TestCaseData> HistoryVectors()
+    private static IEnumerable<TestCaseData> HistoryVectors() => UpstreamVectors.Cases(ProfileVectors, HistoryCases, default(JsonElement));
+
+    private static IEnumerable<TestCaseData> HistoryCases()
     {
         foreach (JsonElement vector in NativeProfileVectors())
             if (vector.TryGetProperty("prefix", out JsonElement prefix) && prefix.GetString() == "0x46")

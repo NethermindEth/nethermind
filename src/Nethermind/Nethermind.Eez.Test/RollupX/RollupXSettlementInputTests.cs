@@ -118,7 +118,7 @@ public class RollupXSettlementInputTests
     [Test]
     public void Decode_CoreHistoricalAnchorBeforeCancun_UsesConfiguredBlobAllowance()
     {
-        JsonObject genesis = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-offline-bidirectional", "l1-genesis.json")))!.AsObject();
+        JsonObject genesis = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l1-genesis.json")))!.AsObject();
         genesis["config"]!["cancunTime"] = 2_000_000_000;
         genesis["config"]!["pragueTime"] = 2_000_000_000;
         genesis["config"]!["osakaTime"] = 2_000_000_000;

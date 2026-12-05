@@ -43,7 +43,10 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
     public async Task SetUp() => _server = await EndpointServer.Start(fixture, live: live);
 
     [TearDown]
-    public async Task TearDown() => await _server.DisposeAsync();
+    public async Task TearDown()
+    {
+        if (_server is not null) await _server.DisposeAsync();
+    }
 
     [Test]
     public async Task ProveStream_GrantedComposer_ReturnsIndependentProofAndEof([Values] bool tls, [Values("prove.v1", "prove.v2")] string wire)

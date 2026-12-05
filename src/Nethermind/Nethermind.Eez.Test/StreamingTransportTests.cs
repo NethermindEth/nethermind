@@ -75,7 +75,7 @@ public class StreamingTransportTests
     [Test]
     public async Task Run_RecordedBlock_UsesRealStatelessExecutorBeforeValidation()
     {
-        const string fixture = "stateless-block-13";
+        const string fixture = UpstreamVectors.Rollup0Stateless + "stateless-block-13";
         using Witness witness = StatelessFixtures.ReadWitness(fixture, "witness-13.json");
         byte[] encoded = StatelessFixtures.ReadBlock(fixture, "block-13.rlp");
         Block block = Rlp.Decode<Block>(encoded)!;

@@ -25,7 +25,7 @@ namespace Nethermind.Eez.Test;
 
 public class StreamingBlockExecutorTests
 {
-    private const string Fixture = "stateless-block-13";
+    private const string Fixture = UpstreamVectors.Rollup0Stateless + "stateless-block-13";
     private BlockWitness _block = null!;
     private BlockHeaderData _parent;
     private StreamingBlockExecutor _executor = null!;

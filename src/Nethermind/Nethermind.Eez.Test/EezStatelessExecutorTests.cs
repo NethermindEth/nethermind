@@ -33,10 +33,10 @@ namespace Nethermind.Eez.Test;
 
 public partial class EezStatelessExecutorTests
 {
-    private const string Block13 = "stateless-block-13";
-    private const string Checkpoint2175 = "stateless-checkpoint-2175";
-    private const string Window630 = "nonzero-outbound-630";
-    private const string Window84 = "captured-devnet-window-84";
+    private const string Block13 = UpstreamVectors.Rollup0Stateless + "stateless-block-13";
+    private const string Checkpoint2175 = UpstreamVectors.Rollup0Stateless + "stateless-checkpoint-2175";
+    private const string Window630 = UpstreamVectors.Rollup0Stateless + "nonzero-outbound-630";
+    private const string Window84 = StatelessFixtures.Window84;
 
     [Test]
     public void Execute_RecordedBlock_ReproducesItsHashAndPostStateRoot()
@@ -105,9 +105,13 @@ public partial class EezStatelessExecutorTests
 
     [TestCase(new[] { 1, 0 }, TestName = "Unordered")]
     [TestCase(new[] { 3 }, TestName = "OutOfRange")]
-    public void Execute_ImpossibleCheckpoints_AreAnInternalInvariant(int[] indices) =>
-        Assert.That(() => CheckpointExecutor().Execute([CheckpointInput()], indices), Fails(EezStatelessFailure.InternalInvariant),
+    public void Execute_ImpossibleCheckpoints_AreAnInternalInvariant(int[] indices)
+    {
+        EezStatelessExecutor executor = CheckpointExecutor();
+        EezStatelessBlock input = CheckpointInput();
+        Assert.That(() => executor.Execute([input], indices), Fails(EezStatelessFailure.InternalInvariant),
             "the checkpoint plan is derived by the caller, so an impossible one is a caller bug, not an invalid block");
+    }
 
     [TestCase(true, TestName = "CallsBeaconRoots")]
     [TestCase(false, TestName = "SkipsBeaconRoots")]

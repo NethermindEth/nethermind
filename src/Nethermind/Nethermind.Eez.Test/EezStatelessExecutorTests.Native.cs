@@ -28,7 +28,7 @@ namespace Nethermind.Eez.Test;
 
 public partial class EezStatelessExecutorTests
 {
-    private const string NativeCapture = "rollupx/native-offline-v7";
+    private const string NativeCapture = UpstreamVectors.RollupXSigner + "native-offline-bidirectional";
 
     [Test]
     [NonParallelizable]
@@ -227,7 +227,7 @@ public partial class EezStatelessExecutorTests
     [NonParallelizable]
     public void Execute_UpstreamHistoryDonationFixture_ClosedCheckpointsMatchUntouchedSealedBlocks([Values("static", "lookup")] string kind)
     {
-        const string capture = "rollupx/native-history-observations-v7";
+        const string capture = UpstreamVectors.RollupXSigner + "native-history-observations";
         string request = kind + "-correct.v2.protobuf";
         byte[] bytes = File.ReadAllBytes(StatelessFixtures.PathOf(capture, request));
         foreach (JsonElement expected in StatelessFixtures.ReadJson(capture, "identity.json").GetProperty("cases").EnumerateArray())

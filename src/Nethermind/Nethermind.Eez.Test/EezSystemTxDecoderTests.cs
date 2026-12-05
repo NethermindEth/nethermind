@@ -86,7 +86,9 @@ public partial class EezSystemTxDecoderTests
             Assert.That(() => Decode(encoded), Throws.InstanceOf<RlpReaderException>().With.Message.Contains(message), $"{because} ({encoded.Length} bytes)");
     }
 
-    private static IEnumerable<TestCaseData> NativeVectors()
+    private static IEnumerable<TestCaseData> NativeVectors() => UpstreamVectors.Cases(ProfileVectors, NativeVectorCases, Array.Empty<byte>(), Keccak.Zero);
+
+    private static IEnumerable<TestCaseData> NativeVectorCases()
     {
         foreach (JsonElement vector in NativeProfileVectors())
         {
@@ -244,7 +246,9 @@ public partial class EezSystemTxDecoderTests
         internal NativeDecoder() => RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
     }
 
-    private static IEnumerable<TestCaseData> CurrentSourceVectors()
+    private static IEnumerable<TestCaseData> CurrentSourceVectors() => UpstreamVectors.Cases(ProfileVectors, CurrentSourceCases, default(JsonElement));
+
+    private static IEnumerable<TestCaseData> CurrentSourceCases()
     {
         foreach (JsonElement vector in NativeProfileVectors())
             if (vector.GetProperty("id").GetString()!.StartsWith("source-", StringComparison.Ordinal))
@@ -304,8 +308,10 @@ public partial class EezSystemTxDecoderTests
     }
 
     private static ulong NativeNumber(JsonElement value) => ulong.Parse(value.GetString()!, CultureInfo.InvariantCulture);
+    private const string ProfileVectors = UpstreamVectors.RollupX + "crates/eez-control-rpc/conformance";
+
     private static JsonElement.ArrayEnumerator NativeProfileVectors() =>
-        StatelessFixtures.ReadJson("rollupx/native-profile-v7", "vectors.json").GetProperty("vectors").EnumerateArray();
+        StatelessFixtures.ReadJson(ProfileVectors, "native-profile-v1.json").GetProperty("vectors").EnumerateArray();
 
     private static JsonElement SourceVector(string id) => NativeProfileVectors().First(vector => vector.GetProperty("id").GetString() == id);
 }

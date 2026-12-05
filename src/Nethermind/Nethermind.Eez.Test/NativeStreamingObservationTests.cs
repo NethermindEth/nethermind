@@ -23,7 +23,7 @@ namespace Nethermind.Eez.Test;
 [NonParallelizable]
 public sealed class NativeStreamingObservationTests
 {
-    private const string Capture = "rollupx/native-history-observations-v7";
+    private const string Capture = UpstreamVectors.RollupXSigner + "native-history-observations";
 
     [TestCase("static-before-history.v2.protobuf")]
     [TestCase("static-before-ordinary.v2.protobuf")]
