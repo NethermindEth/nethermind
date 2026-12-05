@@ -74,6 +74,16 @@ jobs:
         working-directory: tools
         run: dotnet ./artifacts/bin/Nevm.Spike/${{ matrix.config }}/Nevm.Spike.dll 1
 
+      - name: Run Nevm samples
+        if: matrix.project == 'Nevm/Nevm.slnx'
+        working-directory: tools
+        run: |
+          for sample in ExecuteTx ForkMainnet TraceCall CustomPrecompile; do
+            echo "::group::Nevm.Samples.$sample"
+            dotnet "./artifacts/bin/Nevm.Samples.$sample/${{ matrix.config }}/Nevm.Samples.$sample.dll"
+            echo "::endgroup::"
+          done
+
       - name: Check nevm dependency closure
         if: matrix.project == 'Nevm/Nevm.slnx'
         working-directory: tools

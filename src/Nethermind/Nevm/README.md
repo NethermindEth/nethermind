@@ -29,9 +29,58 @@ ExecutionResult result = engine.Transact(transfer);
 Console.WriteLine($"{result.Status} gas={result.GasUsed} bob={db.GetAccount(bob)?.Balance}");
 ```
 
-`Transact` commits the state changes to the `db`; `Call` runs the same transaction and throws the changes away, which is what you want for `eth_call`-style reads. `ExecutionResult` carries the status, gas used and refunded, return data, logs, the created contract address and an error string when the transaction reverts or fails.
+## Running transactions
 
-`NevmOptions` fixes the chain id, the fork (`NevmOptions.GetFork("Prague")` parses a fork name), the code cache size, a `BLOCKHASH` callback and any extra precompiles for the life of the engine. Block fields (number, timestamp, gas limit, base fee, `PREVRANDAO`, coinbase, blob base fee) live on `NevmBlock` and can change between transactions. To run against your own state, implement `IWorldStateScopeProvider` instead of using `InMemoryDb`.
+`Transact` commits the state changes, fees included, to the state source. `Call` runs the same transaction and throws the changes away, which is what you want for `eth_call`-style reads: it skips the nonce check, and a transaction with zero fee caps pays no gas, so the sender needs no balance.
+
+`ExecutionResult` carries:
+
+- `Status`: `Success`, `Revert` (the top frame ran `REVERT`), `Halt` (out of gas, invalid opcode and other exceptional halts) or `Invalid` (rejected before execution, for example a wrong nonce or an unaffordable fee; nothing is charged).
+- `GasUsed` as a receipt reports it, after refunds and the EIP-7623 calldata floor, and `GasRefunded`.
+- `Output`: the return data, the revert data, or the deployed code of a creation.
+- `Logs`, `CreatedAddress`, and `Error` when the transaction did not succeed.
+
+Transactions are `Nethermind.Core.Transaction`s. `TxBuilder` covers legacy, EIP-2930 and EIP-1559 transactions; for blob or EIP-7702 transactions set the `Transaction` properties directly. Signatures are never checked, so set the sender with `WithSender` and no key is needed. `Transact` validates the transaction as the client's processor does inside a block (nonce, balance, fee caps against the base fees, gas limit against the block's); the stateless checks a node runs before that (signature, chain id, the EIP-7825 gas limit cap and blob fields) are left to you.
+
+## Configuration
+
+`NevmOptions` is fixed for the life of an engine:
+
+- `ChainId`, 1 by default.
+- `Spec`, the fork: any fork in `Nethermind.Specs.Forks` such as `Prague.Instance`, `NevmOptions.GetFork("Prague")` by name, or `MainnetSpecProvider.Instance.GetSpec(new ForkActivation(number, timestamp))` for the fork active at a mainnet block. It defaults to the latest fork active on mainnet.
+- `CodeCacheSize`, the number of analysed contracts kept by code hash.
+- `BlockhashCallback`, which answers `BLOCKHASH` for the 256 blocks before the current one; without it those read as zero. Forks with EIP-7709 read block hashes from the EIP-2935 history contract in the state instead.
+- `ExtraPrecompiles`, a map from address to `IPrecompile` added to the fork's precompiles. An address must have its first 16 bytes zero, as every Ethereum precompile does, and one at an existing address replaces it.
+
+`NevmBlock` is the block environment: number, timestamp, gas limit, base fee, `PREVRANDAO`, coinbase, blob base fee and slot number. Assign `engine.Block` again whenever it changes; each transaction runs alone in that block.
+
+## State sources
+
+The engine reads and writes state through `IWorldStateScopeProvider`. Nevm ships two:
+
+- `InMemoryDb` holds accounts, code and storage in memory. Seed it with `WithAccount`, `WithCode` and `WithStorage`, read it back with `GetAccount`, `GetCode` and `GetStorage`, and enumerate it with `Accounts` and `EnumerateStorage`.
+- `RpcForkDb` forks a live chain: it reads accounts, code and storage at a pinned block through a JSON-RPC endpoint (`eth_getBalance`, `eth_getTransactionCount`, `eth_getCode` and `eth_getStorageAt`), caches every value it reads, and keeps writes in a local overlay; nothing is sent to the chain. Pin a block by number or by hash; to replay a block's transactions, pin its parent. The node must serve state at that block, which for older blocks means an archive node. It sends its requests through the `HttpClient` you pass, so a custom `HttpMessageHandler` can add authentication, retries or a recording.
+
+```csharp
+using HttpClient client = new() { BaseAddress = new Uri("https://your-archive-node") };
+NevmEngine engine = NevmEngine.Create(new NevmOptions { Spec = spec }, new RpcForkDb(client, blockNumber));
+```
+
+Neither source computes state or storage roots. Implement `IWorldStateScopeProvider` to run over your own storage.
+
+## Tracing
+
+`Call` and `Transact` take an optional `ITxTracer`, the tracer interface the client itself uses for `debug_trace*` and `trace_*`. Derive from `TxTracer` and turn on only what you need (`IsTracingActions` for call frames, `IsTracingInstructions` for every opcode, `IsTracingStorage`, `IsTracingLogs` and more); the VM skips the callbacks that are off.
+
+## What it does not do
+
+Nevm executes transactions, not blocks. There are no system contract calls (beacon roots, block-hash history, withdrawal and consolidation requests), no withdrawals or block rewards, no receipts or blooms, and no state, storage, transaction or receipt roots.
+
+An engine is not thread-safe: use one per thread. Engines over separate state sources are independent, so threads can each run their own, but a state source must not be shared by engines that run at the same time.
+
+## Samples
+
+[tools/Nevm/samples](https://github.com/NethermindEth/nethermind/tree/master/tools/Nevm/samples) in the repository has runnable console apps: executing transactions, forking mainnet with `RpcForkDb` (offline, from a recording), tracing a call, and adding a custom precompile.
 
 ## Status
 

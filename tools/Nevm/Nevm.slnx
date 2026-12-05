@@ -18,5 +18,11 @@
     <Project Path="../../src/Nethermind/Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
     <Project Path="../../src/Nethermind/Nevm/Nevm.csproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Nevm.Samples.CustomPrecompile/Nevm.Samples.CustomPrecompile.csproj" />
+    <Project Path="samples/Nevm.Samples.ExecuteTx/Nevm.Samples.ExecuteTx.csproj" />
+    <Project Path="samples/Nevm.Samples.ForkMainnet/Nevm.Samples.ForkMainnet.csproj" />
+    <Project Path="samples/Nevm.Samples.TraceCall/Nevm.Samples.TraceCall.csproj" />
+  </Folder>
   <Project Path="Nevm.Spike/Nevm.Spike.csproj" />
 </Solution>
