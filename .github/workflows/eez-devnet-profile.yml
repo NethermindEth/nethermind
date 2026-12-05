@@ -39,7 +39,7 @@ jobs:
           docker build -t "nethermind:eez-$GITHUB_RUN_ID" --build-arg COMMIT_HASH="$GITHUB_SHA" -f Dockerfile .
           docker build -t "nethermind-eez-attester:eez-$GITHUB_RUN_ID" --build-arg COMMIT_HASH="$GITHUB_SHA" -f src/Nethermind/Nethermind.Eez.Attester/Dockerfile .
           docker save "nethermind:eez-$GITHUB_RUN_ID" "nethermind-eez-attester:eez-$GITHUB_RUN_ID" | zstd -T0 -3 > artifacts/eez-candidate/images.tar.zst
-      - uses: actions/upload-artifact@v4
+      - uses: ./.github/actions/upload-artifact
         with:
           name: eez-candidate-${{ inputs.profile }}-${{ github.run_id }}
           path: artifacts/eez-candidate
@@ -127,7 +127,7 @@ jobs:
       - name: Build contracts and deploy image
         if: steps.prepared.outputs.cache-hit != 'true'
         run: bash scripts/eez/devnet/build-fixtures.sh
-      - uses: actions/upload-artifact@v4
+      - uses: ./.github/actions/upload-artifact
         with:
           name: eez-inputs-${{ inputs.profile }}-${{ github.run_id }}
           path: artifacts/eez-inputs
@@ -163,11 +163,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: ./.github/actions/download-artifact
         with:
           name: eez-inputs-${{ inputs.profile }}-${{ github.run_id }}
           path: ${{ env.EEZ_CI_RESULT_DIR }}
-      - uses: actions/download-artifact@v8
+      - uses: ./.github/actions/download-artifact
         if: matrix.suite != 'contracts'
         with:
           name: eez-candidate-${{ inputs.profile }}-${{ github.run_id }}
@@ -203,7 +203,7 @@ jobs:
         run: bash scripts/eez/devnet/test-partition.sh
       - name: Upload partition results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: eez-live-${{ inputs.profile }}-${{ matrix.suite }}
           path: |
@@ -213,6 +213,5 @@ jobs:
             artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.blob
             artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.gz
             artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.env
-          if-no-files-found: warn
           retention-days: 14
           overwrite: true
