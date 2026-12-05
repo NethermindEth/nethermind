@@ -171,6 +171,18 @@ public static class BlockErrorMessages
     public const string BuilderExitsContractFailed =
         "BuilderExitsFailed: Contract execution failed.";
 
+    public const string PqValidatorRegistrationsContractEmpty =
+        "PqValidatorRegistrationsEmpty: Contract is not deployed.";
+
+    public const string PqValidatorRegistrationsContractFailed =
+        "PqValidatorRegistrationsFailed: Contract execution failed.";
+
+    public const string PqBuilderRegistrationsContractEmpty =
+        "PqBuilderRegistrationsEmpty: Contract is not deployed.";
+
+    public const string PqBuilderRegistrationsContractFailed =
+        "PqBuilderRegistrationsFailed: Contract execution failed.";
+
     public static string InvalidDepositEventLayout(string error) =>
         $"DepositsInvalid: Invalid deposit event layout: {error}";
 

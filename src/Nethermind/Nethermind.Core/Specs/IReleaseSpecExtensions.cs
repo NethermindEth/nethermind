@@ -17,6 +17,7 @@ public static partial class IReleaseSpecExtensions
         public bool WithdrawalRequestsEnabled => spec.IsEip7002Enabled;
         public bool ConsolidationRequestsEnabled => spec.IsEip7251Enabled;
         public bool BuilderRequestsEnabled => spec.IsEip8282Enabled;
+        public bool PqRegistrationRequestsEnabled => spec.IsEip8483Enabled;
         public bool LimitCodeSize => spec.IsEip170Enabled;
 
         public bool UseTxAccessLists => spec.IsEip2930Enabled;
@@ -60,7 +61,7 @@ public static partial class IReleaseSpecExtensions
             _ => true,
         };
 
-        public bool RequestsEnabled => spec.ConsolidationRequestsEnabled || spec.WithdrawalRequestsEnabled || spec.DepositsEnabled || spec.BuilderRequestsEnabled;
+        public bool RequestsEnabled => spec.ConsolidationRequestsEnabled || spec.WithdrawalRequestsEnabled || spec.DepositsEnabled || spec.BuilderRequestsEnabled || spec.PqRegistrationRequestsEnabled;
         public bool InclusionListsEnabled => spec.IsEip7805Enabled;
 
         public ProofVersion BlobProofVersion => spec.IsEip7594Enabled ? ProofVersion.V1 : ProofVersion.V0;

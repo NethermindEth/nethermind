@@ -94,6 +94,7 @@ public class ReleaseSpec : IReleaseSpec
     public bool IsEip6780Enabled { get; set; }
     public bool IsEip8038Enabled { get; set; }
     public bool IsEip8282Enabled { get; set; }
+    public bool IsEip8483Enabled { get; set; }
     public bool IsEip8141Enabled { get; set; }
     public bool IsEip8250Enabled { get; set; }
     public bool IsEip8272Enabled { get; set; }

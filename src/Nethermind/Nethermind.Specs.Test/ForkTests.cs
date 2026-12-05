@@ -87,6 +87,19 @@ public class ForkTests
     }
 
     [Test]
+    public void Eip8483Prototype_enables_only_pq_registration_requests_on_top_of_Amsterdam()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Eip8483Prototype.Instance.Parent, Is.SameAs(Amsterdam.Instance));
+            Assert.That(Eip8483Prototype.Instance.IsEip8483Enabled, Is.True);
+            Assert.That(Eip8483Prototype.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(SpecNameParser.Parse("Eip8483Prototype"), Is.SameAs(Eip8483Prototype.Instance));
+            Assert.That(Bogota.Instance.IsEip8483Enabled, Is.False);
+        }
+    }
+
+    [Test]
     public void Frame_transaction_extension_prototypes_each_add_one_eip_to_Eip8141Prototype()
     {
         using (Assert.EnterMultipleScope())
