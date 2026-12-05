@@ -24,7 +24,6 @@ namespace Nethermind.TxPool
     internal class HashCache(int longTermCapacity)
     {
         private const int SafeCapacity = 1024 * 16;
-        private const int InvalidBlobProofsCapacity = 1024;
         private const int NonceGapsCapacity = 1024;
         private const int HashesPerNonceGap = 4;
 
@@ -36,9 +35,11 @@ namespace Nethermind.TxPool
 
         // Current-block hashes rejected for their sidecar (InvalidBlobProofs, or Invalid with
         // TxFilteringState.SidecarRejected): the hash does not cover the sidecar, so only these may be
-        // forgotten for another copy to be judged.
+        // forgotten for another copy to be judged. Sized like the current block cache, so a hash maps to the same
+        // set in both: markers in other current block sets do not evict it. Each cache still picks its own entry
+        // to evict, so a full marker set can lose a marker whose current block entry stays.
         private readonly AssociativeKeyCache<ValueHash256> _invalidBlobProofsCache = new(
-            InvalidBlobProofsCapacity);
+            SafeCapacity);
 
         private readonly Lock _nonceGapsLock = new();
         private readonly ClockCache<(AddressAsKey Sender, ulong Nonce), List<Hash256>> _nonceGaps = new(NonceGapsCapacity);

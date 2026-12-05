@@ -41,6 +41,12 @@ public static class BasePersistence
     /// disk is decided disk with over 96% probability.</summary>
     public const int PrefetchSamples = 8;
 
+    [InlineArray(PrefetchSamples)]
+    internal struct AccountSamples
+    {
+        private Address _element;
+    }
+
     /// <summary>How many of those samples are probed while the previous block of the column was fully cached.</summary>
     private const int CachedRunSamples = 2;
 
@@ -936,12 +942,19 @@ public static class BasePersistence
         public readonly bool IsDisk => _slow >= SlowReadsForDisk || (_slow == 1 && Timed <= MissesPerSlowRead);
     }
 
+    internal interface IOwnedTrieRlpReader
+    {
+        IOwnedTrieRlpReader UnwrapOwnedTrieReader();
+        byte[]? TryLoadStateRlpOwned(in TreePath path, ReadFlags flags);
+        byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, ReadFlags flags);
+    }
+
     public class Reader<TFlatReader, TTrieReader>(
         TFlatReader flatReader,
         TTrieReader trieReader,
         StateId currentState,
         IDisposable disposer)
-        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
+        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
     {
@@ -959,6 +972,24 @@ public static class BasePersistence
             _flatReader.TryGetSlot(address, in slot, ref outValue);
 
         public MigrationCursor? GetMigrationCursor() => null;
+
+        BasePersistence.IOwnedTrieRlpReader BasePersistence.IOwnedTrieRlpReader.UnwrapOwnedTrieReader() => this;
+
+        [SkipLocalsInit]
+        public byte[]? TryLoadStateRlpOwned(in TreePath path, ReadFlags flags)
+        {
+            byte[]? rlp = null;
+            _trieReader.TryLoadStateRlp(path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            return rlp;
+        }
+
+        [SkipLocalsInit]
+        public byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, ReadFlags flags)
+        {
+            byte[]? rlp = null;
+            _trieReader.TryLoadStorageRlp(address, path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            return rlp;
+        }
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _trieReader.TryLoadStateRlp(path, flags, action, arg);
@@ -1006,6 +1037,11 @@ public static class BasePersistence
     {
         private TFlatWriteBatch _flatWriter = flatWriteBatch;
         private TTrieWriteBatch _trieWriteBatch = trieWriteBatch;
+
+        /// <summary>Whether <see cref="Abort"/> was called; the disposer of a store's batch then commits nothing.</summary>
+        internal bool IsAborted { get; private set; }
+
+        public void Abort() => IsAborted = true;
 
         public void Dispose() => disposer.Dispose();
 

@@ -534,7 +534,7 @@ public partial class EngineModuleTests
         }
     }
 
-    private static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
+    internal static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
     {
         BlockHeader head = chain.BlockTree.Head!.Header;
         PayloadAttributes payloadAttributes = new()
@@ -718,11 +718,12 @@ public partial class EngineModuleTests
         exactMatch
             ? errorKind switch
             {
-                BalErrorKind.IncorrectChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained incorrect changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 3.",
+                BalErrorKind.IncorrectChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained surplus changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 3.",
                 BalErrorKind.MissingChange => "InvalidBlockLevelAccessList: Suggested block-level access list missing account changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 2.",
                 BalErrorKind.SurplusChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained surplus changes for 0x65942aaf2c32a1aca4f14e82e94fce91960893a2 at index 2.",
                 _ => "InvalidBlockLevelAccessList: Suggested block-level access list contained invalid storage reads.",
             }
+            // The engine-built fixture changes an existing balance at row 1; the manual fixture above adds a row 3 change.
             : errorKind switch
             {
                 BalErrorKind.IncorrectChange => "incorrect changes",
@@ -845,7 +846,7 @@ public partial class EngineModuleTests
             Assert.That(response.Data.ElementAt(2), Is.Null);
         }
 
-        await AssertStreamedJsonMatchesSerializer((PayloadBodiesV2DirectResponse)response.Data);
+        Assert.That(await StreamedAccessLists(response), Has.Exactly(2).Matches<string>(IsStoredAccessList));
     }
 
     [Test]
@@ -866,8 +867,31 @@ public partial class EngineModuleTests
             Assert.That(response.Data.Count, Is.EqualTo(4)); // cutoff at head
         }
 
-        await AssertStreamedJsonMatchesSerializer((PayloadBodiesV2DirectResponse)response.Data);
+        Assert.That(await StreamedAccessLists(response), Has.Exactly(4).Matches<string>(IsStoredAccessList));
     }
+
+    [Test]
+    public async Task GetPayloadBodiesV2_returns_null_access_list_for_blocks_before_Amsterdam([Values] bool byHash)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Prague.Instance);
+        IReadOnlyList<ExecutionPayload> payloads = await ProduceBranchV4(chain.EngineRpcModule, chain, 2, CreateParentBlockRequestOnHead(chain.BlockTree), true);
+
+        ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV2Result?>> response = byHash
+            ? await chain.EngineRpcModule.engine_getPayloadBodiesByHashV2(payloads.Select(static p => p.BlockHash).ToArray())
+            : await chain.EngineRpcModule.engine_getPayloadBodiesByRangeV2(1, 2);
+
+        Assert.That(await StreamedAccessLists(response), Is.EqualTo(new[] { "null", "null" }));
+    }
+
+    /// <summary>Returns the JSON text of each body's <c>blockAccessList</c>, <c>"missing"</c> for no key, <c>"no body"</c> for a null body.</summary>
+    private static async Task<string[]> StreamedAccessLists(ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV2Result?>> response) =>
+        JsonNode.Parse(await AssertStreamedJsonMatchesSerializer((PayloadBodiesV2DirectResponse)response.Data))!.AsArray()
+            .Select(static b => b is null ? "no body"
+                : b.AsObject().TryGetPropertyValue("blockAccessList", out JsonNode? bal) ? bal?.ToJsonString() ?? "null"
+                : "missing")
+            .ToArray();
+
+    private static bool IsStoredAccessList(string? json) => json is not (null or "\"0x\"") && json.StartsWith("\"0x", StringComparison.Ordinal);
 
     [Test]
     public async Task GetBlobsV4_should_return_requested_cells_and_positional_nulls()
@@ -882,12 +906,12 @@ public partial class EngineModuleTests
             configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(numberOfBlobs, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         AcceptTxResult txResult = chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None);
         Assert.That(txResult, Is.EqualTo(AcceptTxResult.Accepted));
@@ -918,6 +942,40 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task GetBlobsV4_should_return_null_only_while_behind_head(
+        [ValueSource(nameof(GetBlobsSyncStates))] (SyncingResult Snapshot, bool Serves) state)
+    {
+        IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
+        syncingInfo.SyncMode.Returns(state.Snapshot.SyncMode);
+        syncingInfo.GetFullInfo().Returns(state.Snapshot);
+        using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Amsterdam.Instance, configurer: builder => builder.AddSingleton(syncingInfo));
+        IEngineRpcModule rpcModule = chain.EngineRpcModule;
+
+        MempoolTransaction blobTx = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(1, spec: Amsterdam.Instance)
+            .WithMaxFeePerGas(1.GWei)
+            .WithMaxPriorityFeePerGas(1.GWei)
+            .WithMaxFeePerBlobGas(1000.Wei)
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+        Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+        BlobCellMask requestedMask = BlobCellMask.FromIndices([0]);
+        ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)blobTx.NetworkWrapper!;
+        Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, requestedMask, out byte[][] expectedCells), Is.True);
+        byte[][] expectedProofs = BlobCellsHelper.SelectProofs(wrapper, 0, requestedMask);
+
+        using ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result =
+            await rpcModule.engine_getBlobsV4([blobTx.BlobVersionedHashes![0]!], ToBitArray(requestedMask));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data?.Select(static entry => (entry?.BlobCells, entry?.Proofs)),
+                state.Serves ? Is.EqualTo(new[] { (expectedCells, expectedProofs) }) : Is.Null, "the requested cell and proof");
+        }
+    }
+
+    [Test]
     public async Task GetBlobsV4_should_return_null_entries_for_unavailable_cells()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(
@@ -929,12 +987,12 @@ public partial class EngineModuleTests
             configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(1, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)blobTx.NetworkWrapper!;
         BlobCellMask availableMask = BlobCellMask.FromIndices([0]);
@@ -952,7 +1010,7 @@ public partial class EngineModuleTests
             CellMask = availableMask,
             Cells = availableCells,
         };
-        blobTx.NetworkWrapper = sparseWrapper;
+        blobTx = blobTx with { NetworkWrapper = sparseWrapper };
 
         AcceptTxResult txResult = chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None);
         Assert.That(txResult, Is.EqualTo(AcceptTxResult.Accepted));
@@ -990,12 +1048,12 @@ public partial class EngineModuleTests
             configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(2, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
         Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         byte[][] blobVersionedHashes = blobTx.BlobVersionedHashes!.Select(static h => h!).ToArray();
 
@@ -1140,12 +1198,12 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Amsterdam.Instance, configurer: ConfigureBlobPoolAvailable);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(1, spec: Amsterdam.Instance)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         AcceptTxResult txResult = chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None);
         Assert.That(txResult, Is.EqualTo(AcceptTxResult.Accepted));
@@ -1202,7 +1260,7 @@ public partial class EngineModuleTests
     private static void ConfigureBlobPoolAvailable(ContainerBuilder builder)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.IsSyncing().Returns(false);
+        syncingInfo.GetFullInfo().Returns(SyncingResult.NotSyncing);
         builder.AddSingleton(syncingInfo);
     }
 
@@ -1949,5 +2007,42 @@ public partial class EngineModuleTests
         CodeChange[] codeChanges = [.. ac.CodeChanges];
 
         return new ReadOnlyAccountChanges(ac.Address, storageChanges, storageReads, balanceChanges, nonceChanges, codeChanges);
+    }
+}
+
+// This fixture owns the process-wide execution-time metric while its tests are running.
+[NonParallelizable]
+[TestFixture(true)]
+[TestFixture(false)]
+public class NewPayloadExecutionTimeTests(bool parallel) : BaseEngineModuleTests
+{
+    protected bool Parallel { get; } = parallel;
+
+    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
+        new(mergeConfig) { ParallelExecutionOverride = Parallel };
+
+    [Test]
+    public async Task NewPayloadV5_preserves_execution_time_on_params_rejection([Values(1, 64 * 1024)] int balLength)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await EngineModuleTests.GetPayloadV6OnHead(chain);
+        payload.BlockAccessList = new byte[balLength];
+
+        long previous = Metrics.NewPayloadExecutionTime;
+        try
+        {
+            Metrics.NewPayloadExecutionTime = -1;
+            PayloadStatusV1 status = (await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, [])).Data;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+                Assert.That(status.ValidationError, Does.StartWith("Error decoding block access list"));
+                Assert.That(Metrics.NewPayloadExecutionTime, Is.EqualTo(-1));
+            }
+        }
+        finally
+        {
+            Metrics.NewPayloadExecutionTime = previous;
+        }
     }
 }

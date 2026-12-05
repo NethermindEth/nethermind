@@ -30,6 +30,20 @@ public class FlatTreeSyncStore(
     // Without one, SaveNode deletes the whole range of the new node, which for a leaf reads all storage of its account.
     private readonly ConcurrentDictionary<TreePath, TrieNode> _removedLeaves = new();
 
+    // The children of the state branches and extensions that RemoveMismatchedNode took out, by path, with the children
+    // anything was saved under since: what SaveNode deletes the missing children of when it saves a branch at the path. An
+    // extension has the first nibble of its key as its only child. Without one, SaveNode deletes every child range the new
+    // branch lacks, which below the storage key prefix reads all storage of the accounts under the branch, as healing does
+    // each round for the parent of a large contract. A full tracker deliberately falls back to that conservative deletion.
+    internal const int MaxRemovedBranchCount = 1 << 10;
+    private readonly ConcurrentDictionary<TreePath, ushort> _removedBranches = new(Environment.ProcessorCount, MaxRemovedBranchCount);
+    private readonly Lock _removedBranchesLock = new();
+    private int _removedBranchCount;
+    private int _deepestRemovedBranch = -1;
+
+    // Shallower, the ranges of the children a branch lacks hold the keys of no other account under it.
+    private const int RemovedBranchMinLength = BasePersistence.StoragePrefixPortion * 2;
+
     internal readonly record struct DeletionRange(ValueHash256 From, ValueHash256 To);
 
     public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => HashStoredNode(address, path) == hash;
@@ -44,7 +58,10 @@ public class FlatTreeSyncStore(
         if (address is null)
         {
             using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
-            if (ReadExistingNode(reader, null, path) is { IsLeaf: true } leaf) _removedLeaves[path] = leaf;
+            TrieNode? removed = ReadExistingNode(reader, null, path);
+            if (removed is { IsLeaf: true }) _removedLeaves[path] = removed;
+            else if (removed is not null && path.Length >= RemovedBranchMinLength)
+                RecordRemovedBranch(path, removed.IsBranch ? ChildMask(removed) : (ushort)(1 << removed.Key![0]));
             writeBatch.SetStateTrieNode(path, default);
         }
         else writeBatch.SetStorageTrieNode(address, path, default);
@@ -77,17 +94,24 @@ public class FlatTreeSyncStore(
         if (address is null)
         {
             if (_removedLeaves.TryRemove(path, out TrieNode? removedLeaf)) existingNode ??= removedLeaf;
+            bool branchRemoved = TryRemoveRemovedBranch(path, out ushort removedBranchChildren);
             // A leaf writes its account at its full path, which can be under a removed leaf below the node.
             TreePath written = node.IsLeaf ? path.Append(node.Key) : path;
             ForgetRemovedLeavesAbove(written, savedNodeLength: path.Length, writtenAccount: node.IsLeaf ? written.Path : null);
-            RequestStateDeletion(writeBatch, path, node, existingNode);
+            AddToRemovedBranchesAbove(written);
+            if (existingNode is null && branchRemoved && node.IsBranch)
+                RequestStateDeletion(writeBatch, path, node, removedBranchChildren);
+            else
+                RequestStateDeletion(writeBatch, path, node, existingNode);
 
             writeBatch.SetStateTrieNode(path, data);
             FlatEntryWriter.WriteAccountFlatEntries(writeBatch, path, node);
         }
         else
         {
-            ForgetRemovedLeavesAbove(new TreePath(address.ValueHash256, 64), savedNodeLength: 0, writtenAccount: address.ValueHash256);
+            TreePath account = new(address.ValueHash256, 64);
+            ForgetRemovedLeavesAbove(account, savedNodeLength: 0, writtenAccount: address.ValueHash256);
+            AddToRemovedBranchesAbove(account);
             RequestStorageDeletion(writeBatch, address, path, node, existingNode);
 
             writeBatch.SetStorageTrieNode(address, path, data);
@@ -115,6 +139,64 @@ public class FlatTreeSyncStore(
         }
     }
 
+    private void RecordRemovedBranch(in TreePath path, ushort children)
+    {
+        lock (_removedBranchesLock)
+        {
+            if (_removedBranches.TryGetValue(path, out ushort recorded))
+            {
+                _removedBranches[path] = (ushort)(recorded | children);
+                return;
+            }
+
+            if (Volatile.Read(ref _removedBranchCount) >= MaxRemovedBranchCount) return;
+
+            if (path.Length > _deepestRemovedBranch) Volatile.Write(ref _deepestRemovedBranch, path.Length);
+            // Publish the hints before the mask: readers that observe the mask must not be able to observe an
+            // undercount or too-shallow bound and skip tracking it.
+            Interlocked.Increment(ref _removedBranchCount);
+            _removedBranches[path] = children;
+        }
+    }
+
+    private bool TryRemoveRemovedBranch(in TreePath path, out ushort children)
+    {
+        if (!_removedBranches.TryRemove(path, out children)) return false;
+        Interlocked.Decrement(ref _removedBranchCount);
+        return true;
+    }
+
+    /// <summary>
+    /// Adds the child that <paramref name="written"/> is under to each removed branch above it: a round that moved on to
+    /// another root can save nodes under a child the removed branch did not have, which a branch saved later at its path
+    /// has to delete if it does not have the child either.
+    /// </summary>
+    private void AddToRemovedBranchesAbove(in TreePath written)
+    {
+        if (Volatile.Read(ref _removedBranchCount) == 0) return;
+        int deepest = Math.Min(Volatile.Read(ref _deepestRemovedBranch), written.Length - 1);
+        for (int length = RemovedBranchMinLength; length <= deepest; length++)
+        {
+            TreePath ancestor = written.Truncate(length);
+            ushort child = (ushort)(1 << written[length]);
+            while (_removedBranches.TryGetValue(ancestor, out ushort children) && (children & child) == 0
+                   && !_removedBranches.TryUpdate(ancestor, (ushort)(children | child), children))
+            {
+            }
+        }
+    }
+
+    private static ushort ChildMask(TrieNode branch)
+    {
+        ushort children = 0;
+        for (int i = 0; i < 16; i++)
+        {
+            if (!branch.IsChildNull(i)) children |= (ushort)(1 << i);
+        }
+
+        return children;
+    }
+
     private static TrieNode? ReadExistingNode(IPersistence.IPersistenceReader reader, Hash256? address, TreePath path)
     {
         byte[]? existingData = null;
@@ -128,10 +210,22 @@ public class FlatTreeSyncStore(
         return existingNode;
     }
 
-    private void RequestStateDeletion(IPersistence.IWriteBatch writeBatch, in TreePath path, TrieNode newNode, TrieNode? existingNode)
+    private static void RequestStateDeletion(IPersistence.IWriteBatch writeBatch, in TreePath path, TrieNode newNode, TrieNode? existingNode)
     {
         RefList16<DeletionRange> ranges = new();
         ComputeDeletionRanges(path, newNode, existingNode, ref ranges);
+        RequestStateDeletion(writeBatch, path, newNode, ref ranges);
+    }
+
+    private static void RequestStateDeletion(IPersistence.IWriteBatch writeBatch, in TreePath path, TrieNode newBranch, ushort existingChildren)
+    {
+        RefList16<DeletionRange> ranges = new();
+        ComputeToBranchDeletionRanges(path, newBranch, existingChildren, ref ranges);
+        RequestStateDeletion(writeBatch, path, newBranch, ref ranges);
+    }
+
+    private static void RequestStateDeletion(IPersistence.IWriteBatch writeBatch, in TreePath path, TrieNode newNode, ref RefList16<DeletionRange> ranges)
+    {
         if (ranges.Count == 0) return;
 
         ValueHash256? keptAccount = newNode.IsLeaf ? path.Append(newNode.Key).ToLowerBoundPath() : null;
@@ -177,43 +271,34 @@ public class FlatTreeSyncStore(
     }
 
     /// <summary>
-    /// To Branch: If existing is also Branch, only delete where existing had hash ref but new doesn't.
+    /// To Branch: If existing is also Branch, only delete where existing had a child but new doesn't.
+    /// If existing is a Leaf or Extension, only delete under its first nibble where new has no hash reference.
     /// Otherwise delete all ranges where new has no hash reference.
     /// </summary>
-    private static void ComputeToBranchDeletionRanges(TreePath path, TrieNode newNode, TrieNode? existingNode, ref RefList16<DeletionRange> ranges)
+    private static void ComputeToBranchDeletionRanges(in TreePath path, TrieNode newNode, TrieNode? existingNode, ref RefList16<DeletionRange> ranges)
+    {
+        ushort existingChildren = existingNode switch
+        {
+            null => ushort.MaxValue,
+            { NodeType: NodeType.Branch } => ChildMask(existingNode),
+            _ => (ushort)(1 << existingNode.Key![0]),
+        };
+        ComputeToBranchDeletionRanges(path, newNode, existingChildren, ref ranges);
+    }
+
+    /// <summary>
+    /// Deletes the ranges of the children in <paramref name="existingChildren"/> that the new branch has no hash reference to.
+    /// </summary>
+    /// <remarks>
+    /// An inline child has no hash, so its range is deleted too: the existing child may also be inline, and is then
+    /// deleted instead of assumed empty.
+    /// </remarks>
+    internal static void ComputeToBranchDeletionRanges(in TreePath path, TrieNode newNode, ushort existingChildren, ref RefList16<DeletionRange> ranges)
     {
         int? nibbleRangeStart = null;
-        bool existingIsBranch = existingNode is { NodeType: NodeType.Branch };
-
-        int childNibble = -1;
-        if (!existingIsBranch && existingNode is not null)
-        {
-            childNibble = existingNode.Key![0];
-        }
-
         for (int i = 0; i < 16; i++)
         {
-            bool needsDelete = false;
-            bool newNodeHasNonInlineChild = newNode.GetChildHashAsValueKeccak(i, out _);
-            bool newNodeIsNullOrInline = !newNodeHasNonInlineChild;
-
-            // Note: for inline node, the child hash is null, hence range will be deleted. But the existingNode child may
-            // also be inline node, in which case, it still need to be deleted instead of just assuming its empty.
-            if (existingIsBranch)
-            {
-                // Branch→Branch: only delete where existing had hash ref but new doesn't
-                bool existingNodeHasChild = !existingNode!.IsChildNull(i);
-                needsDelete = existingNodeHasChild && newNodeIsNullOrInline;
-            }
-            else
-            {
-                if (childNibble == -1 || i == childNibble)
-                {
-                    // Other→Branch: delete all where new has no hash reference
-                    needsDelete = newNodeIsNullOrInline;
-                }
-            }
-
+            bool needsDelete = (existingChildren & (1 << i)) != 0 && !newNode.GetChildHashAsValueKeccak(i, out _);
             if (needsDelete)
             {
                 nibbleRangeStart ??= i;
@@ -280,18 +365,24 @@ public class FlatTreeSyncStore(
 
     public void EnsureStorageEmpty(in ValueHash256 address)
     {
-        // Only need to clean flat storage entries. Orphaned storage trie nodes are not a problem
-        // because the trie is always traversed from the account's storage root hash — when the
-        // account has EmptyTreeHash or the account no longer exists, no storage trie nodes will
-        // ever be reached.
+        // The storage trie nodes go with the slots. Healing takes a node stored at a path with the hash it expects as
+        // saved with all its subtree, so a node left here would make a later storage root that has it again skip that
+        // subtree, and the slots under it, deleted here, would never be written back. Any node can come back, not only
+        // the root, so all of them go.
         using IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
         writeBatch.DeleteStorageRange(address, ValueKeccak.Zero, ValueKeccak.MaxValue);
+        writeBatch.DeleteStorageTrieNodeRange(address, ValueKeccak.Zero, ValueKeccak.MaxValue);
     }
 
     public void FinalizeSync(BlockHeader pivotHeader)
     {
         if (Interlocked.CompareExchange(ref _wasFinalized, true, false)) throw new InvalidOperationException("Db was finalized");
         _removedLeaves.Clear();
+        lock (_removedBranchesLock)
+        {
+            _removedBranches.Clear();
+            Interlocked.Exchange(ref _removedBranchCount, 0);
+        }
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
         StateId from = reader.CurrentState;
