@@ -1316,14 +1316,17 @@ namespace Nethermind.Evm.TransactionProcessing
                 return MaxFeePerGasBelowBaseFee(tx, header);
 
             // mgval = gasLimit * effectiveGasPrice.
-            if (UInt256.MultiplyOverflow((UInt256)tx.GasLimit, effectiveGasPrice, out senderReservedGasPayment))
+            // Constructed in place: a converted temporary is copied with one 32-byte load over its four 8-byte
+            // stores, which cannot be forwarded and stalls.
+            UInt256 gasLimit = new(tx.GasLimit);
+            if (UInt256.MultiplyOverflow(in gasLimit, in effectiveGasPrice, out senderReservedGasPayment))
                 return RequiredBalanceExceeds256Bits(tx, "INSUFFICIENT_SENDER_BALANCE", in balance);
 
             // balanceCheck = gasLimit * MaxFeePerGas (EIP-1559) or mgval — the maximum the sender must hold.
             UInt256 balanceCheck;
             if (spec.IsEip1559Enabled && !tx.IsFree())
             {
-                if (UInt256.MultiplyOverflow((UInt256)tx.GasLimit, tx.MaxFeePerGas, out balanceCheck))
+                if (UInt256.MultiplyOverflow(in gasLimit, tx.MaxFeePerGas, out balanceCheck))
                     return MaxFeeRequiredBalanceExceeds256Bits(tx, in balance);
             }
             else
@@ -2046,7 +2049,9 @@ namespace Nethermind.Evm.TransactionProcessing
 
         protected virtual void PayFees(Transaction tx, BlockHeader header, IReleaseSpec spec, ITxTracer tracer, in TransactionSubstate substate, ulong spentGas, in UInt256 premiumPerGas, in UInt256 effectiveGasPrice, in UInt256 blobBaseFee, int statusCode)
         {
-            UInt256 fees = premiumPerGas * spentGas;
+            // Constructed in place, as in BuyGas: a converted temporary would be copied over its four 8-byte stores.
+            UInt256 spent = new(spentGas);
+            UInt256.Multiply(in premiumPerGas, in spent, out UInt256 fees);
 
             // Without EIP-8037 the destroy list is already finalized, so a destroyed beneficiary of a successful tx is paid
             // only when EIP-8246 keeps a destroyed account's balance.
@@ -2062,7 +2067,7 @@ namespace Nethermind.Evm.TransactionProcessing
 
             // Cap collected base fee at the effective price paid — a no-op for validated blocks; prevents fee-collector minting in validation-off eth_simulateV1 where maxFeePerGas < baseFee.
             UInt256 effectiveBaseFee = UInt256.Min(header.BaseFeePerGas, effectiveGasPrice);
-            UInt256 eip1559Fees = !tx.IsFree() ? effectiveBaseFee * spentGas : UInt256.Zero;
+            UInt256 eip1559Fees = !tx.IsFree() ? effectiveBaseFee * spent : UInt256.Zero;
             UInt256 collectedFees = spec.IsEip1559Enabled ? eip1559Fees : UInt256.Zero;
 
             if (tx.SupportsBlobs && spec.IsEip4844FeeCollectorEnabled)
@@ -2138,7 +2143,12 @@ namespace Nethermind.Evm.TransactionProcessing
             ulong spentGasAfterFloor = Math.Max(operationGas, floorGasLong);
 
             if (ShouldRefundGas(tx, opts, in gasPrice) && (spec.IsEip8037Enabled || substate.ShouldRevert || substate.IsError || !substate.DestroyListContains(tx.SenderAddress)))
-                PayRefund(tx, (tx.GasLimit - spentGasAfterFloor) * gasPrice, spec);
+            {
+                // Constructed in place, as in BuyGas: a converted temporary would be copied over its four 8-byte stores.
+                UInt256 refundGas = new(tx.GasLimit - spentGasAfterFloor);
+                UInt256.Multiply(in refundGas, in gasPrice, out UInt256 refundAmount);
+                PayRefund(tx, refundAmount, spec);
+            }
 
             return new GasConsumed(spentGasAfterFloor, operationGas, blockGas, (ulong)blockStateGas, Math.Max(spentGas, floorGasLong), refund > 0 ? (ulong)refund : 0);
         }
