@@ -34,6 +34,8 @@ public class EezConfig : IEezConfig
     public uint L1BlockTimeMs { get; set; } = 12_000;
     public uint ProofTimeMs { get; set; } = 2_000;
     public uint SubmissionSlackMs { get; set; } = 100;
+    public uint SettlementStartAfterBlock { get; set; }
+    public uint SettlementStartDelayMs { get; set; }
     public string[] Provers { get; set; } = [];
     public int AttestationGraceMs { get; set; } = 250;
     public string? PosterAddress { get; set; }

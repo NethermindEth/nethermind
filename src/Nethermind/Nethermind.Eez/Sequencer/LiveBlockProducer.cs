@@ -38,10 +38,13 @@ public sealed class LiveBlockProducer(
         (BlockHeader header, IReleaseSpec spec) = headerRules.Build(parent, beneficiary, [], Keccak.Zero);
         Withdrawal[]? withdrawals = headerRules.Withdrawals(spec);
         header.WithdrawalsRoot = withdrawals is null ? null : WithdrawalTrie.CalculateRoot(withdrawals);
-        IEnumerable<MempoolTransaction> pool = _env.TxSource.GetTransactions(parent, header, header.GasLimit, null, filterSource: true);
-        BlockToProduce block = new(header, WithinDa(pool, daBytesPerBlock), [], withdrawals);
+        BlockToProduce block = new(header, Pool(parent, header), [], withdrawals);
         return _env.ChainProcessor.Process(block, ProcessingOptions.ProducingBlock, NullBlockTracer.Instance, token);
     }
+
+    /// <summary>The pool transactions, in order, that a child of <paramref name="parent"/> with <paramref name="header"/> may hold within the DA budget per block.</summary>
+    public IEnumerable<MempoolTransaction> Pool(BlockHeader parent, BlockHeader header) =>
+        WithinDa(_env.TxSource.GetTransactions(parent, header, header.GasLimit, null, filterSource: true), daBytesPerBlock);
 
     /// <summary>The transactions, in order, that fit <paramref name="budget"/> bytes of DA; a larger one is skipped for smaller ones after it.</summary>
     private static IEnumerable<MempoolTransaction> WithinDa(IEnumerable<MempoolTransaction> transactions, int budget)

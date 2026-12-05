@@ -99,6 +99,14 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "How long before the next L1 block a proven batch must reach the builder, in milliseconds.", DefaultValue = "100")]
     uint SubmissionSlackMs { get; set; }
 
+    [ConfigItem(Description = "On a RollupX sequencer, the one-based position in each L1 slot after whose scheduled time the slot's settlement is " +
+        "prepared; the positions after it, up to the Sync block, are produced ahead as Future blocks. Required in 1 to K - 1 there.", DefaultValue = "0")]
+    uint SettlementStartAfterBlock { get; set; }
+
+    [ConfigItem(Description = "On a RollupX sequencer, how long after the scheduled time of `Eez.SettlementStartAfterBlock` the preparation starts, " +
+        "in milliseconds; less than one L2 block time.", DefaultValue = "0")]
+    uint SettlementStartDelayMs { get; set; }
+
     [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the ProveStream endpoint " +
         "(prove.v1 for Rollup0, prove.v2 for RollupX), the address it signs with and the proof system that verifies it. The node dials it over " +
         "HTTP/2 without a client certificate, so a prover behind mutual TLS is reached through a local TLS proxy that holds one. Required " +

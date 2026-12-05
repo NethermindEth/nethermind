@@ -32,6 +32,9 @@ internal sealed record PreparedWindow(BlockHeader Anchor, Block[] Blocks, Prepar
 
 internal readonly record struct PreparedBlock(byte[] Rlp, FrontWitness Witness, ulong FrameBytes, ulong WitnessItems, ulong PayloadPrefixBytes);
 
+/// <summary>The witness of <paramref name="block"/> on <paramref name="parent"/>, read within a reply budget, or <see langword="null"/> when its source does not hold it.</summary>
+internal delegate Task<FrontWitness?> WindowWitness(BlockHeader parent, Block block, long maxBytes, int maxItems, CancellationToken token);
+
 /// <summary>Gathers the evidence of a RollupX window and binds it to the L1 block its batch is posted after.</summary>
 internal interface IRollupXWindows
 {
@@ -50,17 +53,24 @@ internal interface IRollupXWindows
 }
 
 /// <remarks>
-/// Blocks and the anchor's L1 history come from the node, which executed them as a follower; witnesses come from the
-/// sequencer's witness RPC, and L1 headers from the follower's checked L1 history, which already holds the ones the
+/// Blocks and the anchor's L1 history come from the node, which executed them; witnesses come from the sequencer's
+/// witness RPC, or the node's own record when it sequenced them, and L1 headers from the follower's checked L1 history, which already holds the ones the
 /// window imports, or its L1 source. The blob proofs are the ones the fork of the L1 block the batch is posted in
 /// expects. Frame sizes are estimated from above, so a window the attesters would just take may settle a Sync interval
 /// shorter.
 /// </remarks>
 internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeCanonicalHistory l1, NativeL1Rules l1Rules,
-    HttpClient witnesses, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager) : IRollupXWindows
+    WindowWitness witnesses, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager) : IRollupXWindows
 {
+    public RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeCanonicalHistory l1, NativeL1Rules l1Rules,
+        HttpClient witnesses, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager)
+        : this(blockTree, history, l1, l1Rules, Rpc(new FrontWitnessReader(witnesses)), rollupId, l1ChainId, syncInterval, logManager)
+    {
+    }
+
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXWindows>();
-    private readonly FrontWitnessReader _reader = new(witnesses);
+
+    private static WindowWitness Rpc(FrontWitnessReader reader) => (_, block, maxBytes, maxItems, token) => reader.Read(block.Hash!, maxBytes, maxItems, token);
 
     /// <summary>How many L1 headers are read at once, as the follower reads them.</summary>
     private const int L1ReadConcurrency = 8;
@@ -112,6 +122,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         ulong payloadBytes = 0;
         ulong itemLimit = Math.Min(limits.WitnessItems, MaxWindowWitnessItems);
         (ulong Bytes, ulong Items) session = (0, 0);
+        BlockHeader parent = anchor;
         foreach (Block next in blocks)
         {
             payloadBytes += RollupXAnchorBatch.PayloadBytes(next);
@@ -121,7 +132,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             FrontWitness? witness;
             try
             {
-                witness = await _reader.Read(next.Hash!, ReplyBytes(limits, session.Bytes), checked((int)(itemLimit - session.Items)), token);
+                witness = await witnesses(parent, next, ReplyBytes(limits, session.Bytes), checked((int)(itemLimit - session.Items)), token);
             }
             catch (HttpRequestException e) when (count > 0)
             {
@@ -134,6 +145,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             session = (session.Bytes + prepared.FrameBytes, session.Items + prepared.WitnessItems);
             if (prepared.FrameBytes > limits.MessageBytes || session.Bytes > WindowBytes(limits)) break;
             evidence[count++] = prepared;
+            parent = next.Header;
         }
 
         return count == 0
