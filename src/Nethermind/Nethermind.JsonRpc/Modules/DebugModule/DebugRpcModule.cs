@@ -179,7 +179,7 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceCall(TransactionForRpc call, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
-        if (options is { Limit: < 0 })
+        if (options is { Limit: < 0, Tracer: null or "" })
             return ResultWrapper<GethLikeTxTrace>.Fail("limit must be non-negative", ErrorCodes.InvalidParams);
 
         // Geth's traceCall resolves hashes without enforcing requireCanonical.

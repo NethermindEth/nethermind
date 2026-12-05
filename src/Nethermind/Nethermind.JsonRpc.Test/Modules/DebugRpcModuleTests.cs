@@ -1438,7 +1438,7 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCall_named_tracer_ignores_opcode_logger_limit([Values(-1, 1)] long limit)
+    public async Task Debug_traceCall_named_tracer_ignores_opcode_logger_limit([Values(-1, 0, 1)] long limit)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
         Dictionary<string, object> stateOverrides = new()
