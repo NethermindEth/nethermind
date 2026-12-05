@@ -26,7 +26,6 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
 {
     public static readonly Hash256 L2TxSkippedTopic = Keccak.Compute("L2TxSkipped(uint256,bytes)");
 
-    private readonly L1BatchScanner _settlingBlocks = new(l1, registry, rollupId, logManager);
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXBatchScanner>();
 
     /// <inheritdoc/>
@@ -37,7 +36,7 @@ public sealed class RollupXBatchScanner(IEezL1Api l1, IL1BlobSource blobs, Addre
     /// <exception cref="EezFollowerException">A post of ours in the range does not decode as the batch its log lists.</exception>
     public async Task<L1SettlingBlock[]> FindSettlingBlocks(ulong fromBlock, ulong toBlock, CancellationToken token)
     {
-        L1SettlingBlock[] blocks = await _settlingBlocks.FindSettlingBlocks(fromBlock, toBlock, token);
+        L1SettlingBlock[] blocks = await L1BatchScanner.FindSettlingBlocks(l1, registry, rollupId, fromBlock, toBlock, token);
         Hash256? decodedTransaction = null;
         foreach (EezL1Log log in await l1.GetAllLogs(registry, L1BatchScanner.BatchPostedTopic, null, fromBlock, toBlock, token))
         {

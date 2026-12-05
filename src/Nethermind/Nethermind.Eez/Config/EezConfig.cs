@@ -22,6 +22,7 @@ public class EezConfig : IEezConfig
     public string? SequencerHeadKeyFile { get; set; }
     public string? SequencerRpcUrl { get; set; }
     public string? L1RpcUrl { get; set; }
+    public string? L1TraceRpcUrl { get; set; }
     public ulong L1ChainId { get; set; }
     public string? L1ChainConfigPath { get; set; }
     public int MaxFollowerBatchBlocks { get; set; } = 16384;

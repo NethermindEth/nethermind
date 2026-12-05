@@ -157,7 +157,6 @@ public class L1BatchScannerTests
     }
 
     [TestCase(2UL, true, false, TestName = "Scan_ForeignPostThatDoesNotDecode_IsSkipped")]
-    [TestCase(RollupId, false, false, TestName = "Scan_OurPostThroughAnotherContractThatDoesNotDecode_IsSkipped")]
     [TestCase(RollupId, true, true, TestName = "Scan_OurDirectPostThatDoesNotDecode_Halts")]
     public async Task Scan_PostThatDoesNotDecode_FailsOnlyForOurDirectCall(ulong listed, bool toRegistry, bool halts)
     {
@@ -179,7 +178,6 @@ public class L1BatchScannerTests
     }
 
     [TestCase(2UL, true, false, TestName = "Scan_ForeignPost_IsNeitherFetchedNorDecoded")]
-    [TestCase(RollupId, false, true, TestName = "Scan_OurPostThroughAnotherContract_IsNotDecoded")]
     public async Task Scan_PostThatIsNotOurDirectCall_IsNotTurnedIntoABatch(ulong listed, bool toRegistry, bool fetched)
     {
         ValueHash256[] claimed = ClaimedChain(_recordedBatch);
@@ -196,22 +194,6 @@ public class L1BatchScannerTests
                 "a decodable batch in a post of another rollup, or behind another contract, is not read as our batch");
             await _l1.Received(fetched ? 1 : 0).GetTransactionByBlockHashAndIndex(BlockHash, TransactionIndex + 1, Arg.Any<CancellationToken>());
         }
-    }
-
-    [TestCase(false, TestName = "Scan_OurRegistryCallShorterThanASelector_IsSkipped")]
-    [TestCase(true, TestName = "Scan_OurRegistryCallWithAnotherSelector_IsSkipped")]
-    public async Task Scan_OurRegistryCallThatIsNotAPost_IsSkipped(bool otherSelector)
-    {
-        ValueHash256[] claimed = ClaimedChain(_recordedBatch);
-        Hash256 other = Keccak.Compute("another registry call");
-        Transaction(TransactionIndex + 1, other, otherSelector ? [0x00, .. _recordedBatch[1..]] : [0xe4, 0xa4, 0x80]);
-        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash), BatchPosted(TransactionIndex + 1, other));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
-
-        ScannedBatch[] scanned = await ScanOnly(BlockNumber);
-
-        Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { TransactionHash }),
-            "upstream reads a direct post only from a call with the postAndVerifyBatch selector");
     }
 
     [Test]
@@ -273,7 +255,7 @@ public class L1BatchScannerTests
             Is.EqualTo((Registry, 76UL, 2UL, 3UL, "0A0B")), "the node's hex quantities and data decode into the log");
     }
 
-    private L1BatchScanner Scanner() => new(_l1, Registry, RollupId, LimboLogs.Instance);
+    private L1BatchScanner Scanner() => new(_l1, Substitute.For<IEezL1TraceApi>(), Registry, RollupId, LimboLogs.Instance);
 
     private async Task<ScannedBatch[]> ScanOnly(ulong block)
     {

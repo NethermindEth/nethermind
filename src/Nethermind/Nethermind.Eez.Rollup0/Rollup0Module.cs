@@ -56,8 +56,8 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             .AddSingleton<IEezFollowerRules>(rules.UsesRollup0NativeTransactions ? Rollup0FollowerRules.Native : Rollup0FollowerRules.Legacy)
             .AddSingleton<IDerivedHeaderRules, Rollup0HeaderRules>()
             .AddSingleton<IBatchDerivation, Rollup0BatchDerivation>()
-            .AddSingleton<IL1BatchScanner, IEezL1Api, ILogManager>((l1, logs) =>
-                new L1BatchScanner(l1, new Address(config.RegistryAddress!), config.RollupId, logs));
+            .AddSingleton<IL1BatchScanner, IEezL1Api, IEezL1TraceApi, ILogManager>((l1, trace, logs) =>
+                new L1BatchScanner(l1, trace, new Address(config.RegistryAddress!), config.RollupId, logs));
 
         if (rules.UsesRollup0NativeTransactions)
             builder.AddSingleton<IDerivedBlockExecutor>(static ctx => new DerivedBlockExecutor(

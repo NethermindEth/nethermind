@@ -33,6 +33,7 @@ namespace Nethermind.Eez;
 public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule profile) : Module
 {
     internal const string L1RpcClientKey = "Eez.L1";
+    private const string L1TraceRpcClientKey = "Eez.L1Trace";
     internal const string SequencerRpcClientKey = "Eez.Sequencer";
 
     protected override void Load(ContainerBuilder builder)
@@ -78,6 +79,10 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
                 return new BasicJsonRpcClient(new Uri(eez.L1RpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>());
             })
             .AddSingleton<IEezL1Api>(static ctx => new EezL1Api(ctx.ResolveKeyed<IJsonRpcClient>(L1RpcClientKey)))
+            .AddSingleton<IEezL1TraceApi>(static ctx => new EezL1Api(ctx.ResolveKeyed<IJsonRpcClient>(
+                string.IsNullOrEmpty(ctx.Resolve<IEezConfig>().L1TraceRpcUrl) ? L1RpcClientKey : L1TraceRpcClientKey)))
+            .AddKeyedSingleton<IJsonRpcClient>(L1TraceRpcClientKey, static ctx =>
+                new BasicJsonRpcClient(new Uri(ctx.Resolve<IEezConfig>().L1TraceRpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>()))
             .AddSingleton<EezSettlementContext, ISpecProvider>(specProvider =>
                 new EezSettlementContext(config.RollupId, specProvider.ChainId, Address.Zero, default, config.L2BlockTimeSeconds, config.L2GasLimit))
             .AddSingleton<DerivedBlockBuilder>()

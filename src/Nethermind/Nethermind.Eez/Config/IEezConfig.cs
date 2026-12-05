@@ -53,6 +53,10 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "The JSON-RPC URL of the L1 execution client the follower reads batches from. Required when `Eez.FollowerEnabled` is set.", DefaultValue = "null")]
     string? L1RpcUrl { get; set; }
 
+    [ConfigItem(Description = "The JSON-RPC URL of the L1 node the follower traces a block with when a contract posted a batch for this rollup in it. " +
+        "It must serve `debug_traceBlockByHash` and keep the state of that block. Defaults to `Eez.L1RpcUrl`.", DefaultValue = "null")]
+    string? L1TraceRpcUrl { get; set; }
+
     [ConfigItem(Description = "The chain ID the L1 execution client must report. Required when `Eez.FollowerEnabled` is set.", DefaultValue = "0")]
     ulong L1ChainId { get; set; }
 

@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Posting;
 using Nethermind.Int256;
 
 namespace Nethermind.Eez.Follower;
@@ -33,6 +34,15 @@ public interface IEezL1Api
 
     /// <returns>What a view call on canonical block <paramref name="block"/> returns, or <see langword="null"/> when the node refuses it.</returns>
     Task<byte[]?> Call(Address to, byte[] data, Hash256 block, CancellationToken token);
+}
+
+/// <summary>The L1 reads that find the batches a contract posted: a block's call trace, from a node that serves the debug namespace.</summary>
+public interface IEezL1TraceApi
+{
+    Task<EezL1Block?> GetBlockByHash(Hash256 blockHash, CancellationToken token);
+
+    /// <returns>The <c>callTracer</c> trace of every transaction of the block, with each frame's logs, or the node's error.</returns>
+    Task<RpcAnswer<EezL1TransactionTrace[]>> TraceBlockByHash(Hash256 blockHash, CancellationToken token);
 }
 
 public static class EezL1ApiExtensions
@@ -107,4 +117,29 @@ public readonly struct EezL1Transaction
 
     /// <summary>The versioned hashes of the blobs the transaction carries; none for a transaction without blobs.</summary>
     public Hash256[]? BlobVersionedHashes { get; init; }
+}
+
+/// <summary>One transaction of a <c>debug_traceBlockByHash</c> answer: its call tree, or why it failed to trace.</summary>
+public readonly struct EezL1TransactionTrace
+{
+    public Hash256? TxHash { get; init; }
+    public EezL1CallFrame? Result { get; init; }
+    public string? Error { get; init; }
+}
+
+public readonly struct EezL1CallFrame
+{
+    public string? Type { get; init; }
+    public Address? To { get; init; }
+    public byte[]? Input { get; init; }
+    public string? Error { get; init; }
+    public string? RevertReason { get; init; }
+    public EezL1CallFrame[]? Calls { get; init; }
+    public EezL1FrameLog[]? Logs { get; init; }
+}
+
+public readonly struct EezL1FrameLog
+{
+    public Address? Address { get; init; }
+    public Hash256[]? Topics { get; init; }
 }
