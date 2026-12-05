@@ -103,31 +103,47 @@ public class KzgPolynomialCommitmentsTests
     });
 
     [Test]
-    public void Setup_load_reads_tokens_regardless_of_line_layout() => WithFreshSetupState(kzg =>
+    public void Verification_uses_the_loaded_setup_regardless_of_layout([Values] bool alternateCeremony) => WithFreshSetupState(kzg =>
     {
         string[] lines = File.ReadAllLines(DefaultSetupPath);
+        int g1Count = int.Parse(lines[0]);
+        int g2Count = int.Parse(lines[1]);
+        if (alternateCeremony)
+        {
+            // Replacing tau with -tau shifts the Lagrange basis by half the domain
+            // and negates every odd monomial power in both groups.
+            int half = g1Count / 2;
+            for (int i = 2; i < 2 + half; i++)
+                (lines[i], lines[i + half]) = (lines[i + half], lines[i]);
+            NegateOddPowers(lines.AsSpan(2 + g1Count, g2Count));
+            NegateOddPowers(lines.AsSpan(2 + g1Count + g2Count));
+        }
+
         using TempPath setupPath = TempPath.GetTempFile();
-        int tauG2Line = 3 + int.Parse(lines[0]);
+        int tauG2Line = 3 + g1Count;
         lines[tauG2Line] = lines[tauG2Line].Insert(2, " ");
-        // counts on one line, blank lines between points and two points on some lines
         File.WriteAllText(setupPath.Path, $"{lines[0]} {lines[1]}\n" + string.Concat(lines.Skip(2).Select((line, i) => i % 3 == 0 ? $"\n{line} " : $"\n\n{line}\n")));
 
         StartLoad(kzg, setupPath.Path).GetAwaiter().GetResult();
 
-        nint setup = Ckzg.LoadTrustedSetup(DefaultSetupPath, 0);
-        Opening opening;
-        try
+        Random random = new(42);
+        Opening opening = CreateOpening(ReadSetup(kzg), RandomBlob(random), RandomFieldElement(random));
+        VerifyProof verify = kzg.GetMethod(nameof(KzgPolynomialCommitments.VerifyProof))!.CreateDelegate<VerifyProof>();
+        using (Assert.EnterMultipleScope())
         {
-            Random random = new(42);
-            opening = CreateOpening(setup, RandomBlob(random), RandomFieldElement(random));
-        }
-        finally
-        {
-            Ckzg.FreeTrustedSetup(setup);
+            Assert.That(verify(opening.Commitment, opening.Z, opening.Y, opening.Proof), Is.True);
+            Assert.That(verify(opening.Commitment, opening.Z, Increment(opening.Y), opening.Proof), Is.False);
         }
 
-        VerifyProof verify = kzg.GetMethod(nameof(KzgPolynomialCommitments.VerifyProof))!.CreateDelegate<VerifyProof>();
-        Assert.That(verify(opening.Commitment, opening.Z, opening.Y, opening.Proof), Is.True);
+        static void NegateOddPowers(Span<string> points)
+        {
+            for (int i = 1; i < points.Length; i += 2)
+            {
+                byte[] point = Convert.FromHexString(points[i]);
+                point[0] ^= 0x20;
+                points[i] = Convert.ToHexString(point);
+            }
+        }
     });
 
     [Test]

@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using CkzgLib;
 using Nethermind.Core;
@@ -115,10 +116,16 @@ public static partial class KzgPolynomialCommitments
         G1 lhs = new G1(lhsBuffer).Add(proofPoint).Mult(ToLittleEndian(z, scalar));
         lhs.Add(G1.Generator(stackalloc long[G1.Sz]).Mult(ToLittleEndian(y, scalar)).Neg()).Add(commitmentPoint);
 
+        Span<long> affine = stackalloc long[G1Affine.Sz];
+        G1ToAffine(affine, lhs.Point);
         return GT.FinalVerify(
-            MillerLoop(_g2GeneratorLines!, lhs.ToAffine(), stackalloc long[GT.Sz]),
+            MillerLoop(_g2GeneratorLines!, new G1Affine(affine), stackalloc long[GT.Sz]),
             MillerLoop(_tauG2Lines, proofPoint, stackalloc long[GT.Sz]));
     }
+
+    [LibraryImport("blst", EntryPoint = "blst_p1_to_affine")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial void G1ToAffine(Span<long> destination, ReadOnlySpan<long> point);
 
     private static bool IsCanonicalFieldElement(ReadOnlySpan<byte> element) =>
         element.Length == Ckzg.BytesPerFieldElement && element.SequenceCompareTo(BlsModulusBigEndian) < 0;
