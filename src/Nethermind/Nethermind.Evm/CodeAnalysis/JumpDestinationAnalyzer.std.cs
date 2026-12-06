@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Nethermind.Core;
 
 namespace Nethermind.Evm.CodeAnalysis;
@@ -329,4 +330,46 @@ public sealed partial class JumpDestinationAnalyzer
 
     /// <summary>Whether <paramref name="op"/> halts the frame in every fork, ending a run of <see cref="HeadroomGas"/>.</summary>
     internal static bool HaltsInEveryFork(int op) => op is STOP or RETURN or REVERT or INVALID or SELFDESTRUCT;
+
+    // Volatile for the same cross-thread publication as the bitmaps. One per bitmap a frame may validate its jumps
+    // against: the plain one, and the EIP-7979 one where the code holds a CALLDEST. Each is built once, by the thread
+    // that claims it; until it is published, frames run as if the code had none.
+    private volatile StackEntryMap? _stackEntryMap;
+    private volatile StackEntryMap? _callStackEntryMap;
+    private int _stackEntryMapClaimed;
+    private int _callStackEntryMapClaimed;
+
+    /// <summary>
+    /// The stack fits of the code's stretches, indexed by <paramref name="bitmap"/>, the jump destinations the frame
+    /// validates against; null while no map over it is built. Never builds one.
+    /// </summary>
+    internal StackEntryMap? FindStackEntryMap(long[] bitmap)
+    {
+        StackEntryMap? map = _stackEntryMap;
+        if (map is not null && ReferenceEquals(map.Bitmap, bitmap))
+            return map;
+        map = _callStackEntryMap;
+        if (map is not null && ReferenceEquals(map.Bitmap, bitmap))
+            return map;
+        return ReferenceEquals(bitmap, _emptyJumpDestinationBitmap) ? StackEntryMap.None : null;
+    }
+
+    /// <summary>Builds and publishes the map over <paramref name="bitmap"/>, unless a thread already claimed it.</summary>
+    /// <returns>Whether this call built it.</returns>
+    internal bool TryBuildStackEntryMap(long[] bitmap)
+    {
+        if (ReferenceEquals(bitmap, _emptyJumpDestinationBitmap))
+            return false;
+
+        bool plain = ReferenceEquals(bitmap, JumpDestinationBitmap);
+        if (Interlocked.CompareExchange(ref plain ? ref _stackEntryMapClaimed : ref _callStackEntryMapClaimed, 1, 0) != 0)
+            return false;
+
+        StackEntryMap map = StackEntryMap.Create(MachineCode.Span, bitmap);
+        if (plain)
+            _stackEntryMap = map;
+        else
+            _callStackEntryMap = map;
+        return true;
+    }
 }

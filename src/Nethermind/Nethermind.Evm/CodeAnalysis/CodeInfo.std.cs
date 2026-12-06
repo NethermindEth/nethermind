@@ -81,6 +81,30 @@ public sealed partial class CodeInfo
     /// <remarks>A precompile's stored bytecode has no analyzer to cache it in, and is worked out on each call.</remarks>
     internal ulong HeadroomGas => _analyzer?.HeadroomGas ?? JumpDestinationAnalyzer.ComputeHeadroomGas(CodeSpan);
 
+    /// <summary>The stack fits of this code's stretches over <paramref name="bitmap"/>, the jump destinations a frame validates against, or null while none is built; see <see cref="StackEntryMap"/>.</summary>
+    /// <remarks>A precompile's stored bytecode has no analyzer and no jump destination, so it starts nowhere unchecked.</remarks>
+    internal StackEntryMap? FindStackEntryMap(long[] bitmap) => _analyzer is null ? StackEntryMap.None : _analyzer.FindStackEntryMap(bitmap);
+
+    /// <summary>Builds and publishes the map over <paramref name="bitmap"/>, unless a thread already claimed it.</summary>
+    /// <returns>Whether this call built it.</returns>
+    internal bool TryBuildStackEntryMap(long[] bitmap) => _analyzer?.TryBuildStackEntryMap(bitmap) ?? false;
+
+    /// <summary>
+    /// The opcodes untraced dispatch has run in this code while it had no stack map, which decide when one is built: by
+    /// the frame that brings the count to <see cref="StackMapOpcodesPerByte"/> opcodes per byte of code, as it ends.
+    /// </summary>
+    /// <remarks>
+    /// The map costs time linear in the code, up to tens of nanoseconds a byte, so code pays for it only once it has run
+    /// enough opcodes to cover it: initcode, which runs once, and code run rarely or briefly seldom do. Every table
+    /// gives the same results, so the count only picks a speed. It is a plain field: frames of the code on other threads
+    /// may lose counts, which only delays the build.
+    /// </remarks>
+    internal long DispatchedOpcodes;
+
+    /// <summary>The opcodes per byte of code dispatch runs in it before a frame of it builds its stack map.</summary>
+    /// <remarks>Mutable for tests; at zero a frame builds the map as it starts, so every frame runs with it.</remarks>
+    internal static long StackMapOpcodesPerByte = 1024;
+
     /// <remarks>
     /// Non-empty creation frames start with a padded buffer. For unpadded code, first execution publishes
     /// the padded copy. A view of <see cref="Code"/> taken earlier stays valid.

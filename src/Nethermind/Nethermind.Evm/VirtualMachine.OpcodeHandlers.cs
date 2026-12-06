@@ -1608,8 +1608,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where THeadroom : struct, IFlag
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            // The headroom covers the constant.
-            if (stack.Head < 1 || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
+            // The headroom covers the constant, and an unchecked-stack handler's stretch the inputs.
+            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
                 return false;
 
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
@@ -1659,8 +1659,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where THeadroom : struct, IFlag
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            // The headroom covers the constant, so the subtraction below cannot wrap either.
-            if (stack.Head < 2 || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
+            // The headroom covers the constant, so the subtraction below cannot wrap either, and an unchecked-stack
+            // handler's stretch the inputs.
+            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
@@ -1716,8 +1717,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where THeadroom : struct, IFlag
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            // The headroom covers the constant.
-            if (stack.Head < 2 || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
+            // The headroom covers the constant, and an unchecked-stack handler's stretch the inputs.
+            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());

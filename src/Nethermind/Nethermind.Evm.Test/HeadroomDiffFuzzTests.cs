@@ -4,10 +4,14 @@
 // Differential fuzz for headroom dispatch: run it on two builds (before and after a dispatch change) with the same
 // FUZZ_SEED and FUZZ_N, then compare the FUZZ_OUT files. Each program runs as a child frame under a sweep of gas limits;
 // every frame's status/gas/unspent/output plus logs, state root and opcode count are printed, and a traced run is
-// printed every FUZZ_TRACE_EVERY programs. Two builds print identical files iff they agree.
+// printed every FUZZ_TRACE_EVERY programs. Two builds print identical files iff they agree. FUZZ_TIER picks the tables a
+// build that chooses them by how much of the code has run starts frames on: 2 (the default) the unchecked-stack ones
+// from the first frame, 1 the headroom ones alone, mix switches as each program's sweep runs, and a number N switches
+// after N opcodes per byte of code.
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using Autofac;
 using Nethermind.Blockchain.Tracing.GethStyle;
@@ -69,6 +73,26 @@ public sealed class HeadroomDiffFuzzTests
         _stateScope?.Dispose();
         _scope?.Dispose();
         _container?.Dispose();
+        foreach ((FieldInfo knob, object? value) in _tierKnobs) knob.SetValue(null, value);
+        _tierKnobs.Clear();
+    }
+
+    private readonly List<(FieldInfo, object?)> _tierKnobs = [];
+
+    // Through reflection, as the old tree has no such knob: it starts every frame on the tables it has.
+    private void SetTier(string tier)
+    {
+        long stackMapAfter = tier switch
+        {
+            "2" => 0,
+            "1" => 1L << 32,
+            "mix" => 8,
+            _ => long.Parse(tier),
+        };
+        FieldInfo? knob = typeof(Nethermind.Evm.CodeAnalysis.CodeInfo).GetField("StackMapOpcodesPerByte", BindingFlags.Static | BindingFlags.NonPublic);
+        if (knob is null) return;
+        _tierKnobs.Add((knob, knob.GetValue(null)));
+        knob.SetValue(null, stackMapAfter);
     }
 
     private static byte[] Hex(string s) => Bytes.FromHexString(s);
@@ -114,6 +138,7 @@ public sealed class HeadroomDiffFuzzTests
         bool cancel = Environment.GetEnvironmentVariable("FUZZ_CANCEL") == "1";
         int runnerSteps = int.Parse(Environment.GetEnvironmentVariable("FUZZ_RUNNER") ?? "0");
         int traceEvery = int.Parse(Environment.GetEnvironmentVariable("FUZZ_TRACE_EVERY") ?? "6");
+        SetTier(Environment.GetEnvironmentVariable("FUZZ_TIER") ?? "2");
         Runner = runnerSteps > 0 ? new CheckedSteppingRunner(runnerSteps) : null;
         Init(new Osaka { IsEip7979Enabled = eip7979, IsEip8024Enabled = eip8024 });
         MakeHelpers(new Random(seed));
@@ -124,12 +149,13 @@ public sealed class HeadroomDiffFuzzTests
         for (int i = 0; i < n; i++)
         {
             Random rnd = new(seed * 1_000_003 + i);
-            int gen = rnd.Next(9);
+            int gen = rnd.Next(12);
             byte[] child = gen switch
             {
                 < 2 => GenCalls(rnd, eip7979),
                 < 4 => GenJumps(rnd, eip7979),
                 8 => GenTight(rnd),
+                >= 9 => rnd.Next(3) == 0 ? GenStaticEdge(rnd) : GenDeep(rnd, eip7979),
                 _ => GenHeadroom(rnd, eip7979, eip8024),
             };
             Address childAddr = NewAccount(child, 0);
@@ -356,6 +382,226 @@ public sealed class HeadroomDiffFuzzTests
         while (code.Count < k * p) code.Add(0x00);
         code.AddRange([0x5b, 0x00]);
         return code.ToArray();
+    }
+
+    // Stack heights at the bounds where stretches start: the stack is filled, by a loop or a straight run, to a height
+    // near 0 or 1024, then blocks of small stack effects jump between each other (fused, spelled-out and dynamic jumps,
+    // JUMPIs both ways), so each block is entered with a height just inside or just outside what it needs.
+    private byte[] GenDeep(Random rnd, bool eip7979)
+    {
+        List<byte> code = [];
+        List<(int pos, int width, int target)> patches = [];
+        int depth = rnd.Next(5) switch { 0 => rnd.Next(0, 4), 1 => rnd.Next(1010, 1025), 2 => rnd.Next(0, 1025), 3 => rnd.Next(1022, 1027), _ => 1024 - rnd.Next(0, 3) };
+        int straight = depth;
+        if (depth > 8 && rnd.Next(3) != 0)
+        {
+            // A countdown loop that leaves a word under the counter on each pass; its last pass peaks at n + 2 words.
+            int n = Math.Min(depth, 1000 - rnd.Next(0, 40));
+            straight = depth - n;
+            code.AddRange([0x61, (byte)(n >> 8), (byte)n]);
+            int loop = code.Count;
+            code.AddRange([0x5b, 0x5f, 0x90, 0x60, 0x01, 0x90, 0x03, 0x80, 0x61, (byte)(loop >> 8), (byte)loop, 0x57, 0x50]);
+        }
+
+        for (int i = 0; i < straight; i++) code.Add(rnd.Next(6) == 0 ? (byte)0x30 : (byte)0x5f);
+        int blocks = rnd.Next(2, 10);
+        int[] starts = new int[blocks];
+        for (int b = 0; b < blocks; b++)
+        {
+            starts[b] = code.Count;
+            code.Add(0x5b);
+            int len = rnd.Next(3) == 0 ? rnd.Next(0, 3) : rnd.Next(0, 14);
+            for (int k = 0; k < len; k++)
+            {
+                int r = rnd.Next(100);
+                if (r < 14) { if (rnd.Next(3) == 0) PushAny(code, rnd); else code.Add(rnd.Next(4) switch { 0 => (byte)0x30, 1 => (byte)0x58, 2 => (byte)0x5a, _ => (byte)0x5f }); }
+                else if (r < 26) code.Add(0x50);
+                else if (r < 38) code.Add((byte)(0x80 + (rnd.Next(4) == 0 ? rnd.Next(16) : rnd.Next(3))));
+                else if (r < 46) code.Add((byte)(0x90 + (rnd.Next(4) == 0 ? rnd.Next(16) : rnd.Next(3))));
+                else if (r < 58) code.Add(Covered[rnd.Next(25)]);
+                else if (r < 61) code.Add(rnd.Next(2) == 0 ? (byte)0x08 : (byte)0x09);
+                else if (r < 64) code.Add(rnd.Next(3) switch { 0 => (byte)0x15, 1 => (byte)0x19, _ => (byte)0x1e });
+                else if (r < 70) { if (rnd.Next(2) == 0) PushSmall(code, rnd, 96); code.Add(0x51); }
+                else if (r < 76) { if (rnd.Next(2) == 0) { PushAny(code, rnd); PushSmall(code, rnd, 96); } code.Add(rnd.Next(2) == 0 ? (byte)0x52 : (byte)0x53); }
+                else if (r < 78) { if (rnd.Next(2) == 0) { PushSmall(code, rnd, 64); PushSmall(code, rnd, 64); } code.Add(0x20); }
+                else if (r < 80) { if (rnd.Next(2) == 0) { PushSmall(code, rnd, 32); PushSmall(code, rnd, 32); PushSmall(code, rnd, 64); } code.Add(rnd.Next(3) switch { 0 => (byte)0x37, 1 => (byte)0x39, _ => (byte)0x5e }); }
+                else if (r < 82) { PushSmall(code, rnd, 4); code.Add(rnd.Next(4) switch { 0 => (byte)0x54, 1 => (byte)0x55, 2 => (byte)0x5c, _ => (byte)0x5d }); }
+                else if (r < 84) { if (rnd.Next(2) == 0) { PushSmall(code, rnd, 32); PushSmall(code, rnd, 64); } code.Add((byte)(0xa0 + rnd.Next(5))); }
+                else if (r < 86) code.Add(rnd.Next(3) switch { 0 => (byte)0x31, 1 => (byte)0x3b, _ => (byte)0x3f });
+                else if (r < 87) EmitCall(code, rnd);
+                else if (r < 88) code.Add(rnd.Next(4) switch { 0 => (byte)0xf0, 1 => (byte)0xf5, 2 => (byte)0x3c, _ => (byte)0x3e });
+                else if (r < 90)
+                {
+                    // Opcodes the stack analysis does not count, and bytes no fork defines.
+                    byte op = rnd.Next(4) switch { 0 => (byte)(0xe6 + rnd.Next(3)), 1 => (byte)0x0c, 2 => eip7979 ? (byte)0xbc : (byte)0x4b, _ => (byte)0xef };
+                    code.Add(op);
+                    if (op is >= 0xe6 and <= 0xe8) code.Add(rnd.Next(2) == 0 ? (byte)0x00 : (byte)rnd.Next(256));
+                }
+                else if (r < 93) code.Add(0x5b);
+                else if (r < 96) { patches.Add((code.Count + 1, 2, rnd.Next(blocks))); code.AddRange([0x61, 0, 0]); code.Add(rnd.Next(3) == 0 ? (byte)0x56 : (byte)0x57); if (rnd.Next(2) == 0) code.Add(0x5b); }
+                else code.Add((byte)(0x60 + rnd.Next(2)));
+            }
+
+            int target = rnd.Next(8) == 0 ? rnd.Next(blocks) : Math.Min(blocks - 1, b + 1 + rnd.Next(Math.Max(1, blocks - b - 1)));
+            int e = rnd.Next(14);
+            if (b == blocks - 1 && e < 9 && rnd.Next(2) == 0) e = 13;
+            if (e < 4) { patches.Add((code.Count + 1, 2, target)); code.AddRange([0x61, 0, 0, 0x56]); }
+            else if (e < 7)
+            {
+                if (rnd.Next(3) != 0) { code.Add(0x60); code.Add((byte)rnd.Next(2)); } else if (rnd.Next(2) == 0) code.Add((byte)(0x80 + rnd.Next(3)));
+                patches.Add((code.Count + 1, 2, target)); code.AddRange([0x61, 0, 0, 0x57]);
+            }
+            else if (e < 8) { patches.Add((code.Count + 1, 2, target)); code.AddRange([0x61, 0, 0]); code.Add((byte)(0x80 + rnd.Next(2))); code.Add(rnd.Next(2) == 0 ? (byte)0x56 : (byte)0x57); }
+            else if (e < 9) { patches.Add((code.Count + 1, 1, target)); code.AddRange([0x60, 0]); code.Add(rnd.Next(2) == 0 ? (byte)0x56 : (byte)0x57); }
+            else if (e < 10) code.Add(rnd.Next(2) == 0 ? (byte)0x56 : (byte)0x57);
+            else if (e < 12) code.Add(rnd.Next(5) switch { 0 => (byte)0x00, 1 => (byte)0xf3, 2 => (byte)0xfd, 3 => (byte)0xfe, _ => (byte)0xff });
+        }
+
+        byte[] c = code.ToArray();
+        foreach ((int pos, int width, int target) in patches)
+        {
+            // Mostly a block's JUMPDEST; now and then the byte after it, which is no destination.
+            int dest = starts[target] + (rnd.Next(16) == 0 ? 1 : 0);
+            if (width == 1) { c[pos] = (byte)dest; continue; }
+            c[pos] = (byte)(dest >> 8); c[pos + 1] = (byte)dest;
+        }
+
+        return c;
+    }
+
+    // A JUMP or JUMPI, static (right after a PUSH1 or PUSH2 destination) or dynamic, from a block entered with 0 to 3
+    // words (or close to the limit) to a block that needs one word more than it lands with, exactly those, or one fewer
+    // (or that pushes up to one word past the limit, to it, or to one short of it); a JUMPI not taken falls into the same
+    // need. A stack analysis whose jump term is off by a word, or a jump that keeps a table it should not, then runs the
+    // destination unchecked while it is a word short or over. The source is the start of the code or a JUMPDEST reached
+    // by a static or a dynamic jump, and now and then a destination is the byte after the JUMPDEST. A stack-neutral
+    // countdown loop on a static jump may come first, which runs out of gas inside the loop under most limits.
+    private static byte[] GenStaticEdge(Random rnd)
+    {
+        List<byte> code = [];
+        List<(int pos, int width, int target)> patches = [];
+        bool high = rnd.Next(4) == 0;
+        // The words under the jump's operands, of which the first come before the source's JUMPDEST.
+        int words = high ? rnd.Next(1018, 1024) : rnd.Next(4);
+        int prefix = rnd.Next(Math.Min(words, 3) + 1);
+        int entry = rnd.Next(3);
+        bool jumpIf = rnd.Next(4) != 0;
+        // 0: a PUSH1, 1: a PUSH2, 2: a dynamic destination. Past 255 a PUSH1 destination is mostly no jump destination.
+        int kind = rnd.Next(3);
+        if (high && entry == 0 && kind == 0) kind = 1;
+        int off = rnd.Next(6) switch { 0 => -1, 1 => 0, _ => 1 };
+        // How a dynamic destination reaches the jump; the last, a DUP1 after a PUSH1 destination, leaves a PUSH1 opcode
+        // three bytes before the jump, which a jump handler testing the wrong byte takes as static, and lands a word higher.
+        int form = kind == 2 ? rnd.Next(high ? 3 : 4) : 0;
+        int landed = words + (form == 3 ? 1 : 0);
+        // The targets: the loop, the destination and the source.
+        int[] targets = new int[3];
+
+        void Words(int count)
+        {
+            for (int i = 0; i < count; i++) code.Add(rnd.Next(4) == 0 ? (byte)0x30 : (byte)0x5f);
+        }
+
+        void Push(int width, int target)
+        {
+            code.Add(width == 1 ? (byte)0x60 : (byte)0x61);
+            patches.Add((code.Count, width, target));
+            for (int i = 0; i < width; i++) code.Add(0);
+        }
+
+        void Need()
+        {
+            if (high)
+            {
+                for (int i = 1024 - landed + off; i > 0; i--) code.Add(rnd.Next(3) == 0 ? (byte)0x80 : (byte)0x5f);
+            }
+            else
+            {
+                int need = Math.Max(0, landed + off);
+                switch (rnd.Next(4))
+                {
+                    case 1 when need >= 1: code.Add((byte)(0x7f + need)); break;
+                    case 2 when need >= 2: code.Add((byte)(0x8e + need)); break;
+                    case 3 when need >= 2: for (int i = 1; i < need; i++) code.Add(0x01); break;
+                    default: for (int i = 0; i < need; i++) code.Add(0x50); break;
+                }
+            }
+
+            code.Add(0x00);
+        }
+
+        void Destination()
+        {
+            targets[1] = code.Count;
+            code.Add(0x5b);
+            Need();
+        }
+
+        if (rnd.Next(3) == 0)
+        {
+            code.AddRange([0x61, (byte)rnd.Next(2), (byte)rnd.Next(1, 256)]);
+            targets[0] = code.Count;
+            code.AddRange([0x5b, 0x60, 0x01, 0x90, 0x03, 0x80]);
+            Push(rnd.Next(2) == 0 ? 1 : 2, 0);
+            code.AddRange([0x57, 0x50]);
+        }
+
+        Words(prefix);
+        if (entry != 0)
+        {
+            if (entry == 1) { Push(2, 2); code.AddRange([0x5f, 0x01]); } else Push(rnd.Next(2) == 0 ? 1 : 2, 2);
+            code.Add(0x56);
+            Destination();
+            targets[2] = code.Count;
+            code.Add(0x5b);
+        }
+
+        Words(words - prefix);
+        if (rnd.Next(3) == 0) code.AddRange([0x5f, 0x50]);
+        if (jumpIf)
+        {
+            switch (rnd.Next(5))
+            {
+                case 0: code.Add(0x5f); break;
+                case 1: code.Add(0x30); break;
+                default: code.AddRange([0x60, (byte)rnd.Next(1, 256)]); break;
+            }
+        }
+
+        if (form == 3)
+        {
+            Push(1, 1);
+            code.Add(0x80);
+        }
+        else if (kind == 2)
+        {
+            Push(rnd.Next(2) == 0 ? 1 : 2, 1);
+            // The last leaves a PUSH1 byte of PUSH data two bytes before the jump, which the unchecked jump handlers see.
+            switch (form)
+            {
+                case 0: code.AddRange([0x5f, 0x01]); break;
+                case 1: code.AddRange([0x80, 0x90, 0x50]); break;
+                default: code.AddRange([0x60, 0x60, 0x50]); break;
+            }
+        }
+        else
+        {
+            Push(kind + 1, 1);
+        }
+
+        code.Add(jumpIf ? (byte)0x57 : (byte)0x56);
+        if (jumpIf && rnd.Next(2) == 0) Need(); else code.Add(0x00);
+        if (entry == 0) Destination();
+
+        byte[] c = code.ToArray();
+        foreach ((int pos, int width, int target) in patches)
+        {
+            int dest = targets[target] + (rnd.Next(12) == 0 ? 1 : 0);
+            if (width == 1) { c[pos] = (byte)dest; continue; }
+            c[pos] = (byte)(dest >> 8); c[pos + 1] = (byte)dest;
+        }
+
+        return c;
     }
 
     // Long straight runs of untested opcodes between jumps and halts, dead code with JUMPDESTs, loops, EIP-8024

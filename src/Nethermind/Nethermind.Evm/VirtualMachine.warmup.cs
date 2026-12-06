@@ -160,13 +160,20 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         vm.PrepareOpcodes<TTracingInst, TCancelable>();
         CodeInfo[] codeInfos = new CodeInfo[byte.MaxValue + 1];
         for (int i = 0; i < codeInfos.Length; i++)
+        {
             codeInfos[i] = CreateWarmUpCodeInfo((Instruction)i);
+            MarkHot(codeInfos[i]);
+        }
 
         for (int repeat = 0; repeat < WarmUpIterations; repeat++)
         {
-            // The gas below always covers the headroom, so the second half goes without the headroom table to warm the
-            // checked handlers that frames short of their code's headroom run.
-            if (repeat == WarmUpIterations / 2)
+            // The gas below always covers the headroom and each code's one stretch fits the stack below, so the first
+            // third warms the unchecked-stack handlers; the second goes without them to warm the headroom handlers that
+            // stretches the stack does not fit run, and the last without either to warm the checked handlers that
+            // frames short of their code's headroom run.
+            if (repeat == WarmUpIterations / 3)
+                vm.DropUncheckedStackHandlers();
+            if (repeat == 2 * WarmUpIterations / 3)
                 vm.DropHeadroomHandlers();
 
             for (int i = 0; i <= byte.MaxValue; i++)
@@ -194,6 +201,12 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
     /// <summary>Has the coming frames dispatch through the checked table alone, until the next transaction resolves its tables.</summary>
     partial void DropHeadroomHandlers();
+
+    /// <summary>Has the coming frames dispatch through the checked and headroom tables only, until the next transaction resolves its tables.</summary>
+    partial void DropUncheckedStackHandlers();
+
+    /// <summary>Builds the stack map of <paramref name="codeInfo"/> over its jump bitmap, so its frames start on every table from the first.</summary>
+    static partial void MarkHot(CodeInfo codeInfo);
 
     private static CodeInfo CreateWarmUpCodeInfo(Instruction instruction)
     {

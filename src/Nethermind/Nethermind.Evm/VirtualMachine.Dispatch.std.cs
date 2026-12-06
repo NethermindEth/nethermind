@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -55,6 +56,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>The checked table, which a headroom handler moves <see cref="OpcodeHandlers"/> to once the gas falls below <see cref="HeadroomGas"/>.</summary>
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* CheckedHandlers;
+
+        /// <summary>The headroom table, which runs a stretch whose stack fit is unknown or not met; null when the run has none.</summary>
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* HeadroomHandlers;
+
+        /// <summary>
+        /// The headroom table that leaves out the stack checks, which runs a stretch the stack fits; see
+        /// <see cref="UncheckedStackFlag"/>. The headroom table itself while the code has no stack map of its own.
+        /// </summary>
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* UncheckedStackHandlers;
+
+        /// <summary>The first of the <see cref="CodeAnalysis.StackEntryMap.Ranks"/> of the frame's map; read only by headroom handlers.</summary>
+        public ref int StackRanks;
+
+        /// <summary>The first of the <see cref="CodeAnalysis.StackEntryMap.Entries"/> of the frame's map; read only by headroom handlers.</summary>
+        public ref uint StackEntries;
     }
 
     /// <summary>The headroom counterpart of <see cref="_opcodeHandlers"/> for the running transaction, or null when it has none.</summary>
@@ -72,40 +88,175 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool IsActive => true;
     }
 
+    /// <summary>
+    /// The headroom flag of a handler of <see cref="_uncheckedStackHandlers"/> that leaves out its stack checks: it runs
+    /// only within a stretch the stack fits (<see cref="CodeAnalysis.StackEntryMap"/>), so every check it leaves out
+    /// passes.
+    /// </summary>
+    /// <remarks>
+    /// The opcodes that run untested in the headroom table run without any check, the fast paths without testing for
+    /// their inputs, and PUSH2, JUMP and JUMPI without their stack checks. The jumps, in both headroom tables, then pick
+    /// the table for the stretch they land in (<see cref="EnterStretch"/>), except a static one on this table, fused
+    /// into the PUSH2 before it or after a PUSH1 (<see cref="FollowsPush1"/>), which stays on it. Every other opcode
+    /// runs its headroom handler.
+    /// </remarks>
+    private struct UncheckedStackFlag : IFlag
+    {
+        public static bool IsActive => true;
+    }
+
+    /// <summary>The headroom flag of a handler of <see cref="_uncheckedStackHandlers"/> that may jump where the stack analysis does not follow, so moves the frame to the headroom table.</summary>
+    /// <remarks>The EIP-7979 subroutine opcodes, and PUSH2 where it fuses with a CALLSUB after it.</remarks>
+    private struct LeaveUncheckedStackFlag : IFlag
+    {
+        public static bool IsActive => true;
+    }
+
+    /// <summary>Whether a fast path run under <typeparamref name="THeadroom"/> leaves out testing for its inputs.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ElidesStackChecks<THeadroom>() where THeadroom : struct, IFlag => typeof(THeadroom) == typeof(UncheckedStackFlag);
+
+    /// <summary>The counterpart of <see cref="_headroomHandlers"/> that leaves out the stack checks, or null when the transaction has no headroom table.</summary>
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _uncheckedStackHandlers;
+
     partial void PrepareHeadroomHandlers<TTracingInst, TCancelable>(OpcodeTable table, IReleaseSpec spec)
         where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag =>
-        _headroomHandlers = CarriesExecutionGas<TTracingInst>() && typeof(TTracingInst) != typeof(SilentInstructionFlag)
-            ? table.GetHeadroomHandlers<TCancelable>(spec)
-            : null;
+        where TCancelable : struct, IFlag
+    {
+        _stackMapCreditCodeLength = Math.Min(spec.MaxCodeSize, CodeAnalysis.StackEntryMap.MaxCodeLength);
+        if (CarriesExecutionGas<TTracingInst>() && typeof(TTracingInst) != typeof(SilentInstructionFlag))
+        {
+            _headroomHandlers = table.GetHeadroomHandlers<TCancelable>(spec, uncheckedStack: false);
+            _uncheckedStackHandlers = table.GetHeadroomHandlers<TCancelable>(spec, uncheckedStack: true);
+        }
+        else
+        {
+            _headroomHandlers = null;
+            _uncheckedStackHandlers = null;
+        }
+    }
 
-    partial void DropHeadroomHandlers() => _headroomHandlers = null;
+    partial void DropHeadroomHandlers()
+    {
+        _headroomHandlers = null;
+        _uncheckedStackHandlers = null;
+    }
 
-    /// <summary>The table a chain entered with <paramref name="gas"/> starts on: the headroom table while the gas covers the code's headroom.</summary>
+    partial void DropUncheckedStackHandlers() => _uncheckedStackHandlers = _headroomHandlers;
+
+    static partial void MarkHot(CodeAnalysis.CodeInfo codeInfo) => codeInfo.TryBuildStackEntryMap(codeInfo.JumpDestinationBitmap);
+
+    /// <summary>
+    /// The opcodes this VM has dispatched in code with no stack map, up to what a map of the longest code the fork lets a
+    /// contract deploy costs, which pay for the maps its frames build: a map of n bytes costs n times
+    /// <see cref="CodeAnalysis.CodeInfo.StackMapOpcodesPerByte"/>.
+    /// </summary>
+    /// <remarks>
+    /// A code's count can have been raised on another thread or long before, so it alone does not bound the maps one
+    /// transaction or block builds; the credit does. The maps a VM builds over a run of opcodes cost no more than those
+    /// opcodes and one map of the longest deployable code. Every opcode that does not halt costs at least one gas. Code
+    /// longer than that, from genesis, an older fork or a state override, never gets a map.
+    /// </remarks>
+    private long _stackMapCredit;
+
+    /// <summary>The length of the longest code the transaction's fork lets a contract deploy, capped at <see cref="CodeAnalysis.StackEntryMap.MaxCodeLength"/>, whose map <see cref="_stackMapCredit"/> pays for at most.</summary>
+    private long _stackMapCreditCodeLength;
+
+    /// <summary>
+    /// Counts the <paramref name="opcodes"/> a frame ran with no stack map toward its code and the credit, and builds
+    /// the map over the frame's <paramref name="bitmap"/> once the code has run enough and the credit covers it.
+    /// </summary>
+    /// <remarks>
+    /// The frame that brings the count up builds it as it ends, so the cost lands on the run that heated the code; no
+    /// frame builds one as it starts. A thread that loses the claim to another builds nothing.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CountColdOpcodes(CodeAnalysis.CodeInfo codeInfo, long[] bitmap, nint codeLength, long opcodes)
+    {
+        long perByte = CodeAnalysis.CodeInfo.StackMapOpcodesPerByte;
+        long cost = codeLength * perByte;
+        long credit = Math.Min(_stackMapCredit + opcodes, _stackMapCreditCodeLength * perByte);
+        if ((codeInfo.DispatchedOpcodes += opcodes) >= cost && credit >= cost && codeInfo.TryBuildStackEntryMap(bitmap))
+            credit -= cost;
+        _stackMapCredit = credit;
+    }
+
+    /// <summary>
+    /// The table a chain entered with <paramref name="gas"/> at <paramref name="programCounter"/> starts on: the headroom
+    /// table while the gas covers the code's headroom, and its unchecked-stack form where the stack also fits the stretch.
+    /// </summary>
     /// <remarks>
     /// Gas never grows within a chain: the gas a call hands back arrives when the frame resumes, which starts a new chain.
-    /// So a chain that starts on the checked table stays on it, and one that starts on the headroom table leaves it for
+    /// So a chain that starts on the checked table stays on it, and one that starts on a headroom table leaves them for
     /// good once a handler finds the gas below the headroom.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* EntryHandlers(
-        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* checkedHandlers,
-        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* headroomHandlers,
-        ulong headroomGas,
-        ulong gas) =>
-        headroomHandlers is not null && gas >= headroomGas ? headroomHandlers : checkedHandlers;
+        ref DispatchState state,
+        CodeAnalysis.StackEntryMap? stackMap,
+        ulong gas,
+        nint programCounter,
+        nint head) =>
+        state.HeadroomHandlers is null || gas < state.HeadroomGas ? state.CheckedHandlers
+        : CodeAnalysis.StackEntryMap.Fits(stackMap!.EntryAt(programCounter), head) ? state.UncheckedStackHandlers
+        : state.HeadroomHandlers;
 
-    /// <summary>Builds the headroom counterpart of the untraced table for <paramref name="spec"/>.</summary>
+    /// <summary>
+    /// Moves a headroom chain that has jumped to <paramref name="destination"/> onto the table for the stretch there: the
+    /// checked table once the gas falls below the headroom, else the unchecked-stack table where a stack of
+    /// <paramref name="head"/> words fits the stretch, else the headroom table.
+    /// </summary>
+    /// <param name="word">The word of the frame's jump-destination bitmap that holds <paramref name="destination"/>'s bit, which is set.</param>
     /// <remarks>
-    /// The same build as the untraced table's, with each continuing handler swapped for its headroom form; terminating
-    /// handlers never dispatch, so both tables share them, and the analysis ends a run at each opcode it promises halts.
+    /// A loop mostly lands on the table it left, so the table is written only when it changes: the successor's lookup
+    /// then reads a table that is already there instead of waiting on the stretch's fit, and the branch predicts.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EnterStretch(ref DispatchState state, ulong gas, int destination, long word, nint head)
+    {
+        if (gas < state.HeadroomGas)
+        {
+            state.OpcodeHandlers = state.CheckedHandlers;
+            return;
+        }
+
+        // Safety: the caller found destination's bit set in word, word destination >> 6 of the frame's bitmap, which is
+        // the bitmap the frame's map was built over (RunDispatchLoop). Ranks has an element per bitmap word, so
+        // destination >> 6 indexes it, and Entries one per set bit in bit order, so the count of set bits before
+        // destination's indexes it.
+        int rank = Unsafe.Add(ref state.StackRanks, destination >> 6) + BitOperations.PopCount((ulong)word & ((1UL << destination) - 1));
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* handlers =
+            CodeAnalysis.StackEntryMap.Fits(Unsafe.Add(ref state.StackEntries, rank), head) ? state.UncheckedStackHandlers : state.HeadroomHandlers;
+        if (handlers != state.OpcodeHandlers)
+            state.OpcodeHandlers = handlers;
+    }
+
+    /// <summary>
+    /// Whether the JUMP or JUMPI at <paramref name="jumpPc"/> follows a PUSH1 opcode byte, which an unchecked-stack chain
+    /// takes as a static jump: one whose destination's stretch the stack analysis took into the stretch that fits.
+    /// </summary>
+    /// <remarks>
+    /// Where the PUSH1 is an instruction, the analysis counts the jump as static (or it fails, its destination being
+    /// none). Where the byte is PUSH data instead, the analysis lets no stretch through the jump fit, so no
+    /// unchecked-stack chain reaches it (see <see cref="CodeAnalysis.StackEntryMap"/>).
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool FollowsPush1(ref EvmStack stack, nint jumpPc) =>
+        jumpPc >= 2 && Unsafe.Add(ref stack.Code, jumpPc - 2) == (byte)Instruction.PUSH1;
+
+    /// <summary>Builds a headroom counterpart of the untraced table for <paramref name="spec"/>.</summary>
+    /// <remarks>
+    /// The same build as the untraced table's, with each continuing handler swapped for its headroom form, or with
+    /// <paramref name="uncheckedStack"/> its unchecked-stack form; terminating handlers never dispatch, so the tables
+    /// share them. The headroom analysis ends a run at each opcode it promises halts, and the stack analysis counts on
+    /// the effect it gives each opcode, so the build holds the table against both.
     /// </remarks>
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GenerateHeadroomHandlers<TCancelable>(
-        IReleaseSpec spec, bool opcodeHooks)
+        IReleaseSpec spec, bool opcodeHooks, bool uncheckedStack)
         where TCancelable : struct, IFlag
     {
-        HashSet<nint> headroomEntries = [];
-        _headroomEntries = headroomEntries;
+        HeadroomBuild build = new(uncheckedStack);
+        _headroomBuild = build;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] table;
         try
         {
@@ -113,33 +264,66 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         finally
         {
-            _headroomEntries = null;
+            _headroomBuild = null;
         }
 
         for (int opcode = 0; opcode < 256; opcode++)
         {
-            if (CodeAnalysis.JumpDestinationAnalyzer.HaltsInEveryFork(opcode) && headroomEntries.Contains((nint)table[opcode]))
+            nint entry = (nint)table[opcode];
+            if (CodeAnalysis.JumpDestinationAnalyzer.HaltsInEveryFork(opcode) && build.Entries.Contains(entry))
                 throw new InvalidOperationException($"The headroom analysis ends a run at {(Instruction)opcode}, but {spec} dispatches it to a handler that continues.");
+            if (uncheckedStack)
+                ValidateUncheckedStackEntry(spec, build, opcode, entry);
         }
 
         return table;
+    }
+
+    /// <summary>Throws unless the unchecked-stack table's entry for <paramref name="opcode"/> keeps to the effect the stack analysis gives it.</summary>
+    /// <remarks>
+    /// An opcode the analysis does not count makes every stretch through it fit no stack, so the table never runs it,
+    /// whatever its entry.
+    /// </remarks>
+    private static void ValidateUncheckedStackEntry(IReleaseSpec spec, HeadroomBuild build, int opcode, nint entry)
+    {
+        bool counted = CodeAnalysis.StackEntryMap.TryGetEffect(opcode, out int inputs, out int delta);
+        bool continues = build.Entries.Contains(entry);
+        bool known = build.Unchecked.TryGetValue(entry, out UncheckedStackEntry uncheckedEntry);
+        bool keeps = !known || uncheckedEntry.Kind switch
+        {
+            UncheckedStackKind.CheckedBody or UncheckedStackKind.CheckedStack => uncheckedEntry.Inputs == inputs && uncheckedEntry.Growth == delta,
+            UncheckedStackKind.FastPath => uncheckedEntry.Inputs <= inputs,
+            UncheckedStackKind.Push2 => opcode == (int)Instruction.PUSH2,
+            UncheckedStackKind.JumpIf => opcode == (int)Instruction.JUMPI,
+            _ => false,
+        };
+        bool valid = (CodeAnalysis.StackEntryMap.EndsAsHalt(opcode) && !continues)
+            || (CodeAnalysis.StackEntryMap.EndsAsJump(opcode) && known && uncheckedEntry.Kind == UncheckedStackKind.Jump)
+            || (!counted && !CodeAnalysis.StackEntryMap.EndsAsHalt(opcode) && !CodeAnalysis.StackEntryMap.EndsAsJump(opcode))
+            || (counted && keeps);
+        if (!valid)
+            throw new InvalidOperationException($"The stack analysis counts {(Instruction)opcode} as ({inputs} in, {delta:+0;-0;0}), which {spec}'s unchecked-stack entry does not keep to.");
     }
 
     private sealed unsafe partial class OpcodeTable
     {
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceHeadroom;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceCancelableHeadroom;
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceUncheckedStack;
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceCancelableUncheckedStack;
 
-        /// <summary>The headroom counterpart of the untraced table, built and resolved on first use as that table is.</summary>
-        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetHeadroomHandlers<TCancelable>(IReleaseSpec spec)
+        /// <summary>A headroom counterpart of the untraced table, built and resolved on first use as that table is.</summary>
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetHeadroomHandlers<TCancelable>(IReleaseSpec spec, bool uncheckedStack)
             where TCancelable : struct, IFlag
         {
             ref delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? table =
-                ref TCancelable.IsActive ? ref NoTraceCancelableHeadroom : ref NoTraceHeadroom;
+                ref uncheckedStack
+                    ? ref TCancelable.IsActive ? ref NoTraceCancelableUncheckedStack : ref NoTraceUncheckedStack
+                    : ref TCancelable.IsActive ? ref NoTraceCancelableHeadroom : ref NoTraceHeadroom;
             if (table is null)
             {
                 delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] built =
-                    GenerateHeadroomHandlers<TCancelable>(spec, OpcodeHooks);
+                    GenerateHeadroomHandlers<TCancelable>(spec, OpcodeHooks, uncheckedStack);
                 ResolveCompiledEntries(built);
                 table = built;
             }
@@ -153,6 +337,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ResolveCompiledEntries(noTraceHeadroom);
             if (NoTraceCancelableHeadroom is { } noTraceCancelableHeadroom)
                 ResolveCompiledEntries(noTraceCancelableHeadroom);
+            if (NoTraceUncheckedStack is { } noTraceUncheckedStack)
+                ResolveCompiledEntries(noTraceUncheckedStack);
+            if (NoTraceCancelableUncheckedStack is { } noTraceCancelableUncheckedStack)
+                ResolveCompiledEntries(noTraceCancelableUncheckedStack);
         }
     }
 
@@ -228,19 +416,61 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? headroom = _headroomHandlers;
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? uncheckedStack = _uncheckedStackHandlers;
         Debug.Assert(!TablesHaveFastPaths<TTracingInst>() || handlers.Length == 2 * FallbackHandlersOffset,
             "A table with fast paths must carry the plain handlers its fallbacks read.");
         Debug.Assert(headroom is null || headroom.Length == handlers.Length, "The headroom table must mirror the checked one.");
-        ulong headroomGas = headroom is null ? 0 : VmState.Env.CodeInfo.HeadroomGas;
+        Debug.Assert((headroom is null) == (uncheckedStack is null) && (uncheckedStack is null || uncheckedStack.Length == handlers.Length),
+            "The unchecked-stack table must stand beside the headroom table and mirror the checked one.");
+        CodeAnalysis.CodeInfo codeInfo = VmState.Env.CodeInfo;
+        ulong headroomGas = 0;
+        CodeAnalysis.StackEntryMap? stackMap = null;
+        // The bitmap of a frame whose opcodes count toward its code's map; see CountColdOpcodes.
+        long[]? coldBitmap = null;
+        if (headroom is not null)
+        {
+            if (stack.CodeLength > CodeAnalysis.StackEntryMap.MaxColdCodeLength)
+            {
+                headroom = null;
+                uncheckedStack = null;
+            }
+            else
+            {
+                headroomGas = codeInfo.HeadroomGas;
+                // Over the bitmap the frame validates its jumps against, so a set bit there indexes the map; see EnterStretch.
+                long[] bitmap = stack.JumpDestinationBitmap ?? CodeAnalysis.JumpDestinationAnalyzer.EmptyBitmap;
+                stackMap = codeInfo.FindStackEntryMap(bitmap);
+                if (stackMap is null && stack.CodeLength <= CodeAnalysis.StackEntryMap.MaxCodeLength)
+                {
+                    if (CodeAnalysis.CodeInfo.StackMapOpcodesPerByte == 0)
+                    {
+                        codeInfo.TryBuildStackEntryMap(bitmap);
+                        stackMap = codeInfo.FindStackEntryMap(bitmap);
+                    }
+                    else
+                    {
+                        coldBitmap = bitmap;
+                    }
+                }
+
+                if (stackMap is null)
+                {
+                    // The headroom table without the unchecked-stack one: Cold indexes the frame's bitmap and fits nowhere.
+                    stackMap = CodeAnalysis.StackEntryMap.Cold;
+                    uncheckedStack = headroom;
+                }
+            }
+        }
 
         // Safety: the opcode tables remain pinned for the complete tail-call chain. Every bytecode read is
         // preceded by a program-counter bounds check, or lands in the padding that follows
         // CodeInfo.ExecutionCodeSpan, and a byte is a valid index into its first 256 entries.
         // A table that holds a fast path carries the plain handlers its fallbacks read in the 256 entries
-        // from FallbackHandlersOffset; a 256-entry table must hold none. The headroom table, pinned as null
-        // when there is none, has the checked table's layout.
+        // from FallbackHandlersOffset; a 256-entry table must hold none. The headroom tables, pinned as null
+        // when there are none, have the checked table's layout.
         fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* opcodeHandlers = &handlers[0])
         fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* headroomHandlers = headroom)
+        fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* uncheckedStackHandlers = uncheckedStack)
         {
             if (!TCancelable.IsActive)
             {
@@ -249,16 +479,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 {
                     // Safety: the tail-call chain is fully contained in this invocation, so the reference cannot outlive gas.
                     Gas = ref Unsafe.AsRef(in gas),
-                    OpcodeHandlers = EntryHandlers(opcodeHandlers, headroomHandlers, headroomGas, entryGas),
                     Vm = this,
                     HeadroomGas = headroomGas,
                     CheckedHandlers = opcodeHandlers,
+                    HeadroomHandlers = headroomHandlers,
+                    UncheckedStackHandlers = uncheckedStackHandlers,
+                    StackRanks = ref stackMap is null ? ref Unsafe.NullRef<int>() : ref MemoryMarshal.GetArrayDataReference(stackMap.Ranks),
+                    StackEntries = ref stackMap is null ? ref Unsafe.NullRef<uint>() : ref MemoryMarshal.GetArrayDataReference(stackMap.Entries),
                 };
+                state.OpcodeHandlers = EntryHandlers(ref state, stackMap, entryGas, programCounter, stack.Head);
 
                 byte opcode = Unsafe.Add(ref stack.Code, programCounter);
                 EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[opcode])(
                     ref stack, entryGas, ref state, programCounter, 0, stack.Head);
                 OpCodeCount += (int)state.OpCodeCount;
+                if (coldBitmap is not null)
+                    CountColdOpcodes(codeInfo, coldBitmap, stack.CodeLength, state.OpCodeCount);
                 programCounter = state.FinalProgramCounter;
                 // The padding STOP is not an opcode of the code, so running off the end counts as under checked dispatch.
                 if (HaltedInPadding<TTracingInst>(ordinaryExceptionType, programCounter, stack.CodeLength))
@@ -276,6 +512,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
                 HeadroomGas = headroomGas,
                 CheckedHandlers = opcodeHandlers,
+                HeadroomHandlers = headroomHandlers,
+                UncheckedStackHandlers = uncheckedStackHandlers,
+                StackRanks = ref stackMap is null ? ref Unsafe.NullRef<int>() : ref MemoryMarshal.GetArrayDataReference(stackMap.Ranks),
+                StackEntries = ref stackMap is null ? ref Unsafe.NullRef<uint>() : ref MemoryMarshal.GetArrayDataReference(stackMap.Entries),
             };
 
             // The caller polled before entering the loop (RunFrameCode), and a runner that handed the frame back
@@ -288,7 +528,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 byte opcode = Unsafe.Add(ref stack.Code, pc);
                 ulong entryGas = HandlerGas<TTracingInst>(ref gas);
-                cancelableState.OpcodeHandlers = EntryHandlers(opcodeHandlers, headroomHandlers, headroomGas, entryGas);
+                cancelableState.OpcodeHandlers = EntryHandlers(ref cancelableState, stackMap, entryGas, pc, stack.Head);
                 exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)cancelableState.OpcodeHandlers[opcode])(
                     ref stack, entryGas, ref cancelableState, pc, opCodeCount, stack.Head);
 
@@ -307,6 +547,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
 
             OpCodeCount += (int)cancelableState.OpCodeCount;
+            if (coldBitmap is not null)
+                CountColdOpcodes(codeInfo, coldBitmap, stack.CodeLength, cancelableState.OpCodeCount);
             programCounter = cancelableState.FinalProgramCounter;
             if (HaltedInPadding<TTracingInst>(exceptionType, programCounter, stack.CodeLength))
                 OpCodeCount--;
@@ -629,7 +871,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     }
 
                     // A following jump does not exempt PUSH2 from the stack limit.
-                    if (head >= EvmStack.MaxStackSize - 1)
+                    if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head >= EvmStack.MaxStackSize - 1)
                     {
                         pc += sizeof(ushort);
                         exceptionType = EvmExceptionType.StackOverflow;
@@ -674,7 +916,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                         if (fused == Instruction.JUMPI)
                         {
-                            if (head < 1)
+                            if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head < 1)
                             {
                                 exceptionType = EvmExceptionType.StackUnderflow;
                                 goto Exit;
@@ -691,7 +933,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         }
 
                         // A two-byte destination always fits.
-                        if (!IsJumpDestination(stack.JumpDestinationBitmap, destination))
+                        if (!IsJumpDestination(stack.JumpDestinationBitmap, destination, out long destinationWord))
                         {
                             exceptionType = EvmExceptionType.InvalidJumpDestination;
                             goto Exit;
@@ -704,7 +946,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         if (THeadroom.IsActive)
                         {
                             gas -= GasPolicy.JumpDestGasCost.GasCost;
-                            LeaveHeadroomWhenShort(ref state, gas);
+                            // A static jump: the stack analysis took the destination's stretch into the one that
+                            // fits here, so an unchecked chain stays on its table (see StackEntryMap).
+                            if (typeof(THeadroom) == typeof(UncheckedStackFlag))
+                                LeaveHeadroomWhenShort(ref state, gas);
+                            else
+                                EnterStretch(ref state, gas, destination, destinationWord, head);
                         }
                         else
                         {
@@ -759,7 +1006,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         gas = GetExecutionGas(ref jumpGas);
                     }
 
-                    if (head < 1)
+                    if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head < 1)
                     {
                         exceptionType = EvmExceptionType.StackUnderflow;
                         goto Exit;
@@ -767,20 +1014,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                     ref ulong destinationParts = ref Unsafe.As<byte, ulong>(ref stack.SlotUnchecked(--head));
                     int destination = (int)(uint)destinationParts;
-                    if (!FitsJumpDestination(ref destinationParts) || !IsJumpDestination(stack.JumpDestinationBitmap, destination))
+                    if (!FitsJumpDestination(ref destinationParts) || !IsJumpDestination(stack.JumpDestinationBitmap, destination, out long destinationWord))
                     {
                         exceptionType = EvmExceptionType.InvalidJumpDestination;
                         goto Exit;
                     }
 
                     // Steps past the landed-on JUMPDEST, counting and charging it here.
+                    bool staticJump = typeof(THeadroom) == typeof(UncheckedStackFlag) && FollowsPush1(ref stack, pc - 1);
                     pc = (nint)destination + 1;
                     if (DispatchFlags.CountOpcodes)
                         opCodeCount++;
                     if (THeadroom.IsActive)
                     {
                         gas -= GasPolicy.JumpDestGasCost.GasCost;
-                        LeaveHeadroomWhenShort(ref state, gas);
+                        if (staticJump)
+                            LeaveHeadroomWhenShort(ref state, gas);
+                        else
+                            EnterStretch(ref state, gas, destination, destinationWord, head);
                     }
                     else
                     {
@@ -813,8 +1064,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     // An untested headroom handler takes the charge off unchecked; FailCheckedOpcode charges it again
                     // from the gas argument, so a failed stack check halts with the charge and status of the checked
                     // handler. The type tests fold as the handler is imported, so no other handler takes in the probe.
-                    LoadFixedGas(out TGasPolicy localGas, typeof(THeadroom) == typeof(UntestedHeadroomFlag) ? gas - FixedGas<TOpcode>() : gas);
-                    if ((typeof(THeadroom) != typeof(UntestedHeadroomFlag) && !TOpcode.TryConsumeGas(ref localGas)) || !CheckedStackFits<TOpcode>(head))
+                    bool untestedGas = typeof(THeadroom) == typeof(UntestedHeadroomFlag) || typeof(THeadroom) == typeof(UncheckedStackFlag);
+                    LoadFixedGas(out TGasPolicy localGas, untestedGas ? gas - FixedGas<TOpcode>() : gas);
+                    // An unchecked-stack handler runs within a stretch the stack fits, so it has no check to fail.
+                    if (typeof(THeadroom) != typeof(UncheckedStackFlag)
+                        && ((!untestedGas && !TOpcode.TryConsumeGas(ref localGas)) || !CheckedStackFits<TOpcode>(head)))
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
@@ -890,7 +1144,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 goto Exit;
 
             // Every other continuing headroom handler compares once its own charges are in; see LeaveHeadroomWhenShort.
-            if (THeadroom.IsActive && typeof(THeadroom) != typeof(UntestedHeadroomFlag) && !ComparesHeadroomItself<TOpcode>())
+            // The unchecked-stack handlers of opcodes that cannot jump run untested or compare on their fast paths;
+            // those of PUSH2 and the jumps compare as their headroom handlers do, a jump having picked its table.
+            if (typeof(THeadroom) == typeof(LeaveUncheckedStackFlag))
+                state.OpcodeHandlers = gas < state.HeadroomGas ? state.CheckedHandlers : state.HeadroomHandlers;
+            else if (THeadroom.IsActive && typeof(THeadroom) != typeof(UntestedHeadroomFlag)
+                && (typeof(THeadroom) != typeof(UncheckedStackFlag) || TOpcode.MayJump)
+                && !ComparesHeadroomItself<TOpcode>())
                 LeaveHeadroomWhenShort(ref state, gas);
 
             // The counter is final here, so the target resolves before the halt checks instead of after them.
@@ -1045,11 +1305,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// Inlined, the nested tests' early returns leave a bool the handler tests again; as one condition each test
         /// branches straight to the handler's exit.
         /// </remarks>
+        /// <param name="word">The bitmap word that holds the destination's bit, for <see cref="EnterStretch"/>; meaningful only on success.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsJumpDestination(long[]? bitmap, int destination) =>
-            bitmap is not null
-            && (uint)(destination >> 6) < (uint)bitmap.Length
-            && (bitmap[destination >> 6] & (1L << destination)) != 0;
+        private static bool IsJumpDestination(long[]? bitmap, int destination, out long word)
+        {
+            word = 0;
+            return bitmap is not null
+                && (uint)(destination >> 6) < (uint)bitmap.Length
+                && ((word = bitmap[destination >> 6]) & (1L << destination)) != 0;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static EvmExceptionType ExitOpcode(ref DispatchState state, bool carriesExecutionGas, ulong gas, nint pc, nint opCodeCount, EvmExceptionType exceptionType)
@@ -1116,7 +1380,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // The condition sits directly below the destination, so one depth check covers both.
-                if (head < 2)
+                if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head < 2)
                 {
                     exceptionType = EvmExceptionType.StackUnderflow;
                     goto Exit;
@@ -1139,12 +1403,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 int destination = (int)(uint)destinationLow;
                 int bitmapIndex = destination >> 6;
                 long[]? bitmap = stack.JumpDestinationBitmap;
+                long destinationWord = 0;
                 if ((Vector256.IsHardwareAccelerated
                         ? (Vector256.LoadUnsafe(ref destinationParts) & Vector256.Create(0xFFFF_FFFF_0000_0000UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue)) != Vector256<ulong>.Zero
                         : (Unsafe.Add(ref destinationParts, 1) | Unsafe.Add(ref destinationParts, 2) | Unsafe.Add(ref destinationParts, 3) | (destinationLow >> 32)) != 0)
                     || bitmap is null
                     || (uint)bitmapIndex >= (uint)bitmap.Length
-                    || (bitmap[bitmapIndex] & (1L << destination)) == 0)
+                    || ((destinationWord = bitmap[bitmapIndex]) & (1L << destination)) == 0)
                 {
                     exceptionType = EvmExceptionType.InvalidJumpDestination;
                     goto Exit;
@@ -1158,7 +1423,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (THeadroom.IsActive)
                 {
                     gas -= GasPolicy.JumpDestGasCost.GasCost;
-                    LeaveHeadroomWhenShort(ref state, gas);
+                    if (typeof(THeadroom) == typeof(UncheckedStackFlag) && FollowsPush1(ref stack, fallthroughPc - 1))
+                        LeaveHeadroomWhenShort(ref state, gas);
+                    else
+                        EnterStretch(ref state, gas, destination, destinationWord, head);
                     exceptionType = EvmExceptionType.None;
                     goto Taken;
                 }
