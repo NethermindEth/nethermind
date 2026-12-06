@@ -212,7 +212,22 @@ internal static unsafe class PrecodeStubResolver
 
                 _listener = startListener();
                 Volatile.Write(ref _state, ListenerActive);
+                Log("start");
             }
+        }
+
+        // Temporary diagnostics for a benchmark run; not for merge.
+        private void Log(string transition)
+        {
+            int tables = 0, pending = 0;
+            foreach (KeyValuePair<object, Func<object, bool>> table in _tables)
+            {
+                tables++;
+                if (table.Value(table.Key))
+                    pending++;
+            }
+
+            Console.Error.WriteLine($"[precode-listener] {DateTime.UtcNow:O} {transition} tx={Volatile.Read(ref _observedTransactions)} resumes={_resumes} verifiedVersion={VerifiedVersion} tables={tables} pendingTables={pending}");
         }
 
         public void OnTransactionPrepared(long stopAfterTransactions)
@@ -273,9 +288,11 @@ internal static unsafe class PrecodeStubResolver
             {
                 _listener = startListener();
                 Volatile.Write(ref _state, ListenerActive);
+                Log("resume");
             }
             catch (Exception)
             {
+                Log("resume-failed");
                 // Resolution is an optimization; a transaction must not fail because a restart did.
                 Volatile.Write(ref _state, ListenerStopped);
             }
@@ -287,6 +304,7 @@ internal static unsafe class PrecodeStubResolver
         // Disposing under the lock orders it before any restart, so a late dispose cannot reset the new session.
         private void Release(int state)
         {
+            Log(state == ListenerStopped ? "stop" : "pause");
             Volatile.Write(ref _state, state);
             if (state == ListenerStopped)
                 _tables.Clear();
