@@ -244,7 +244,7 @@ internal sealed class RollupXSequencer(
         {
             sync = await blocks.Produce(parent, true, l1, heads, token, content?.Suffix);
         }
-        catch (Exception e) when (content is not null && e is not OperationCanceledException)
+        catch (Exception e) when (content is not null && !token.IsCancellationRequested)
         {
             crossChain!.Abandon(content);
             if (_logger.IsWarn) _logger.Warn($"The Sync block after {parent.Number} was built without its cross-chain groups: {e.Message}");

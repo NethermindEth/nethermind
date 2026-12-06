@@ -381,13 +381,14 @@ public class RollupXSequencerTests
         await crossChain.DidNotReceive().Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>());
     }
 
-    [Test]
-    public async Task Advance_SyncBlockWithGroupsFailsToBuild_BuildsItEmptyAndReturnsTheSources()
+    [TestCase(false, TestName = "Advance_SyncBlockWithGroupsFailsToBuild_BuildsItEmptyAndReturnsTheSources")]
+    [TestCase(true, TestName = "Advance_SyncBlockWithGroupsTimesOut_BuildsItEmptyAndReturnsTheSources")]
+    public async Task Advance_SyncBlockWithGroupsFailsToBuild_BuildsItEmptyAndReturnsTheSources(bool timesOut)
     {
         IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
         ComposedSync content = Content();
         crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>()).Returns(content);
-        Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain) { FailCrossChain = true };
+        Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain) { FailCrossChain = true, CrossChainTimesOut = timesOut };
 
         await fixture.Advance(L1(7, Genesis));
 
@@ -478,6 +479,8 @@ public class RollupXSequencerTests
 
         public bool FailCrossChain { get; init; }
 
+        public bool CrossChainTimesOut { get; init; }
+
         public List<ulong> WithCrossChain { get; } = [];
 
         public List<(ulong Cursor, ulong Sync, Hash256 Parent, BundleTarget Target)> Settled { get; } = [];
@@ -491,7 +494,8 @@ public class RollupXSequencerTests
         public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token, byte[][]? crossChain = null)
         {
             if (parent.Number + 1 >= FailFrom) throw new EezSequencerException("The interval's blobs are full.");
-            if (crossChain is not null && FailCrossChain) throw new EezSequencerException("A 0x45 transaction does not execute.");
+            if (crossChain is not null && FailCrossChain)
+                throw CrossChainTimesOut ? new OperationCanceledException("A read timed out.") : new EezSequencerException("A 0x45 transaction does not execute.");
             BlockHeader block = Build.A.BlockHeader.WithParent(parent).WithTimestamp(parent.Timestamp + 1).WithExtraData(crossChain is null ? [] : [0x45]).TestObject;
             Produced.Add((block.Number, empty));
             if (crossChain is not null) WithCrossChain.Add(block.Number);
