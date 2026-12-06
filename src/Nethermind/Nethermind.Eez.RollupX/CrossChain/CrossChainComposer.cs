@@ -26,7 +26,7 @@ internal sealed record ComposedSync(byte[][] Suffix, StreamMessage[] Messages, H
 /// <remarks>
 /// A transaction that cannot compose leaves the pool with its chain's later nonces. One that is blocked, or whose
 /// simulation was cut short, goes back with its chain's later nonces, uncharged. A transient failure stops the slot's
-/// composition: the groups composed so far still go.
+/// composition: the groups composed so far still go. When composition throws, every transaction it still holds goes back.
 /// rX:crates/eez-composer/src/composer.rs:3026.
 /// </remarks>
 internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILogManager logManager)
@@ -40,7 +40,20 @@ internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILo
     {
         HeldTransaction[] claimed = pool.Take(maxTransactions);
         if (claimed.Length == 0) return null;
+        try
+        {
+            return Compose(claimed, simulator, source, context, rules, token);
+        }
+        catch
+        {
+            pool.Requeue(claimed);
+            throw;
+        }
+    }
 
+    private ComposedSync? Compose(HeldTransaction[] claimed, CrossChainSimulator simulator, NativeLiveSource source, EezSettlementContext context,
+        EezChainRules rules, CancellationToken token)
+    {
         List<(HeldTransaction Source, StreamMessage[] Messages)> composed = [];
         List<HeldTransaction> requeued = [];
         HashSet<(Address, CrossChainDirection)> stopped = [];

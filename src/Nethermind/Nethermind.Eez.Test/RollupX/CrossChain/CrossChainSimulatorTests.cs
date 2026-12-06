@@ -202,6 +202,26 @@ public class CrossChainSimulatorTests
         }
     }
 
+    [Test]
+    public void Composer_Throws_ReturnsEveryClaimToTheQueue()
+    {
+        (CrossChainSimulator simulator, _, _) = Chains(l2Caller: Caller(L2ProxyOfL1Target, revert: false));
+        HeldPool pool = new(new HeldPoolLimits(16, 8, 1 << 20));
+        HeldTransaction outbound = Held(UserTransaction(L2Caller), CrossChainDirection.Outbound);
+        Assert.That(pool.Admit(outbound, 0).Accepted, Is.True);
+        EezChainRules rules = EezChainRules.NativeRollupX(new RollupXSchedule(1, 5, new RollupXL1Reference(10200, 1, TestItem.KeccakA, 0, TestItem.KeccakB), 0), TestItem.AddressF);
+
+        Assert.Throws<OperationCanceledException>(() => new CrossChainComposer(pool, 16, LimboLogs.Instance).Compose(simulator,
+            new NativeLiveSource(Specs.ChainId, Keccak.Compute("L1 parent").ValueHash256), new EezSettlementContext(RollupId, Specs.ChainId, Address.Zero, default, 1),
+            rules, new CancellationToken(canceled: true)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.Candidates(), Is.EqualTo(new[] { outbound }));
+            Assert.That(pool.ClaimedCount, Is.Zero, "a claim left behind would reserve its nonce forever");
+        }
+    }
+
     private static HeldTransaction Held(Transaction transaction, CrossChainDirection direction)
     {
         byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
