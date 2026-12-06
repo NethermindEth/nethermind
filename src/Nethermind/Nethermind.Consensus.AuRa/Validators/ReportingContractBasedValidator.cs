@@ -146,7 +146,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 _ => TxHandlingOptions.ManagedNonce
             };
 
-            txSender.SendTransaction(transaction, handlingOptions);
+            _ = txSender.SendTransaction(transaction, handlingOptions).AsTask();
         }
 
         private ITxSender SetSender(ulong blockNumber)

@@ -30,7 +30,7 @@ public sealed class NetworkListenerState
     public NetworkListenerState(INetworkConfig networkConfig, IIPResolver ipResolver, ILogManager logManager)
     {
         _logger = logManager.GetClassLogger<NetworkListenerState>();
-        FallbackAddress = ipResolver.Resolve().GetAwaiter().GetResult().LocalIp;
+        FallbackAddress = ipResolver.Resolve().AsTask().GetAwaiter().GetResult().LocalIp;
         PreferredAddress = NetworkHelper.GetInboundBindAddress(FallbackAddress, networkConfig.LocalIp);
     }
 
