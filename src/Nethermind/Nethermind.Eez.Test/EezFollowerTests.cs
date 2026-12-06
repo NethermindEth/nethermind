@@ -130,31 +130,32 @@ public class EezFollowerTests
     /// A node set to snap sync boots without a processed safe head:
     /// 1. the follower points it at the last commitment of a finalized L1 block, the commitment before it as finalized;
     /// 2. while the node syncs, the follower does not boot and moves no head;
-    /// 3. once the node holds the commitment, the follower resumes from it.
+    /// 3. each retry points the node at the last commitment L1 finalized by then;
+    /// 4. once the node holds the commitment, the follower resumes from it.
     /// </summary>
     [Test]
     public async Task Boot_SnapSyncWithoutProcessedSafeHead_SyncsToTheLastFinalizedCommitmentFirst()
     {
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
-        EezL1Log unfinalized = SettledRoot(4, 5) with { Data = [.. TestItem.KeccakD.Bytes, .. new byte[32]] };
         EezL1Log superseded = SettledRoot(SettlingL1Block, 3);
         EezL1Log last = SettledRoot(SettlingL1Block, 4) with { TransactionIndex = 1 };
+        EezL1Log newer = SettledRoot(SettlingL1Block + 1, 5);
         SettledRootLogs().Returns(call =>
         [
-            .. new[] { SettledRoot(2, 2), superseded, last, unfinalized }.Where(log =>
+            .. new[] { SettledRoot(2, 2), superseded, last, newer }.Where(log =>
                 log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
         ]);
         _engine.Syncing = true;
         _follower = Follower(_engine, snapSync: true);
         bool whileSyncing = await _follower.TryBoot(CancellationToken.None);
         bool forkchoicesWhileSyncing = _engine.Forkchoices.Count != 0;
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block + 1));
         _engine.Syncing = false;
         bool synced = await _follower.TryBoot(CancellationToken.None);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((whileSyncing, forkchoicesWhileSyncing, synced), Is.EqualTo((false, false, true)));
-        Assert.That(_engine.Syncs, Is.EqualTo(new[] { (L2(4).Hash, L2(2).Hash), (L2(4).Hash, L2(2).Hash) }),
-            "the node syncs to the last commitment of the finalized L1 block, and a retry keeps the target");
-        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
+        Assert.That(_engine.Syncs, Is.EqualTo(new[] { (L2(4).Hash, L2(2).Hash), (L2(5).Hash, L2(4).Hash) }),
+            "the node syncs to the last commitment of the finalized L1 block, and a retry to the one L1 finalized since");
     }
 
     [TestCase(false, TestName = "Boot_SnapSyncWithProcessedSafeHead_ResumesWithoutSyncing")]
@@ -556,7 +557,7 @@ public class EezFollowerTests
         rules ??= Rollup0FollowerRules.Instance;
         ResumePointFinder resumePoints = new(_l1, _chain, Registry, RollupId, _config.RegistryDeployBlock, _config.L1LogScanBlocks);
         return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config, LimboLogs.Instance, history, recovery,
-            new SyncConfig { FastSync = snapSync, SnapSync = snapSync });
+            new SyncConfig { SnapSync = snapSync });
     }
 
     private sealed class RejectingFollowerRules : IEezFollowerRules

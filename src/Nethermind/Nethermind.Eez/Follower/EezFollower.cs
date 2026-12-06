@@ -111,18 +111,17 @@ public sealed class EezFollower(
     /// peers; every block it takes is an ancestor of that commitment. With fewer than two finalized commitments the
     /// follower derives the short chain from genesis instead.
     /// </summary>
+    /// <remarks>
+    /// The target is found again on every attempt: the node syncs its state from peers that keep only recent state, so a
+    /// target L1 finalized long ago may no longer be served.
+    /// </remarks>
     private async Task<bool> SyncToFinalizedCommitment(CancellationToken token)
     {
-        if (_syncTarget is null)
-        {
-            _syncTarget = await resumePoints.FindSyncTarget(token);
-            if (_syncTarget is not { } found) return true;
+        if (await resumePoints.FindSyncTarget(token) is not { } target) return true;
 
-            if (_logger.IsInfo) _logger.Info($"EEZ follower syncs the node to L2 block {found.Head}, the last rollup commitment of a finalized L1 block.");
-        }
-
-        (Hash256 head, Hash256 finalized) = _syncTarget.Value;
-        return await engine.SyncTo(head, finalized);
+        if (target != _syncTarget && _logger.IsInfo) _logger.Info($"EEZ follower syncs the node to L2 block {target.Head}, the last rollup commitment of a finalized L1 block.");
+        _syncTarget = target;
+        return await engine.SyncTo(target.Head, target.Finalized);
     }
 
     internal async Task<FollowerProgress> Poll(CancellationToken token)
