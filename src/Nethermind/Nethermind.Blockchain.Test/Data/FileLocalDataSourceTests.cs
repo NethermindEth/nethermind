@@ -103,8 +103,6 @@ public class FileLocalDataSourceTests
 
     private static string GenerateStringJson(params string[] items) => $"[{string.Join(", ", items.Select(static i => $"\"{i}\""))}]";
 
-    private class TestFileSystemStream(Stream stream, string path) : FileSystemStream(stream, path, isAsync: false);
-
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void loads_default_when_failed_loading_file()
     {
@@ -124,7 +122,7 @@ public class FileLocalDataSourceTests
         SemaphoreSlim readFailed = new(0);
         int locked = 0;
         int failedReads = 0;
-        IFileSystem fileSystem = CreateFileSystem(state, onOpenRead: () =>
+        IFileSystem fileSystem = CreateFileSystem(state, onRead: () =>
         {
             if (Volatile.Read(ref locked) == 0) return;
             Interlocked.Increment(ref failedReads);
@@ -188,8 +186,11 @@ public class FileLocalDataSourceTests
         await WaitForData(fileLocalDataSource, ["B"], handle);
     }
 
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task reloads_atomically_replaced_file_with_older_write_time()
+    [TestCase(-1, TestName = "reloads_atomically_replaced_file_with_older_write_time")]
+    // Two writes within the file system's timestamp granularity share a write time.
+    [TestCase(0, TestName = "reloads_file_rewritten_with_unchanged_write_time")]
+    [MaxTime(Timeout.MaxTestTime)]
+    public async Task reloads_replaced_file_regardless_of_write_time(int writeTimeShiftHours)
     {
         DateTime utcT0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
         MockFileState state = new(new MockFile(Exists: true, GenerateStringJson("A"), utcT0, utcT0));
@@ -201,8 +202,8 @@ public class FileLocalDataSourceTests
         state.File = state.File with
         {
             Json = GenerateStringJson("B"),
-            UtcWriteTime = utcT0.AddHours(-1),
-            LocalWriteTime = utcT0.AddHours(-1),
+            UtcWriteTime = utcT0.AddHours(writeTimeShiftHours),
+            LocalWriteTime = utcT0.AddHours(writeTimeShiftHours),
         };
 
         await WaitForData(fileLocalDataSource, ["B"], handle);
@@ -219,7 +220,7 @@ public class FileLocalDataSourceTests
         TaskCompletionSource finishRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         SemaphoreSlim readStarted = new(0);
         int reads = 0;
-        IFileSystem fileSystem = CreateFileSystem(state, onOpenRead: () =>
+        IFileSystem fileSystem = CreateFileSystem(state, onRead: () =>
         {
             Interlocked.Increment(ref reads);
             readStarted.Release();
@@ -333,7 +334,7 @@ public class FileLocalDataSourceTests
         public MockFile File { get => _file; set => _file = value; }
     }
 
-    private static IFileSystem CreateFileSystem(MockFileState state, Action? onExists = null, Action? onOpenRead = null)
+    private static IFileSystem CreateFileSystem(MockFileState state, Action? onExists = null, Action? onRead = null)
     {
         IFileSystem fileSystem = Substitute.For<IFileSystem>();
         fileSystem.File.Exists(Arg.Any<string>()).Returns(_ =>
@@ -343,10 +344,10 @@ public class FileLocalDataSourceTests
         });
         fileSystem.File.GetLastWriteTime(Arg.Any<string>()).Returns(_ => state.File.LocalWriteTime);
         fileSystem.File.GetLastWriteTimeUtc(Arg.Any<string>()).Returns(_ => state.File.UtcWriteTime);
-        fileSystem.File.OpenRead(Arg.Any<string>()).Returns(_ =>
+        fileSystem.File.ReadAllBytes(Arg.Any<string>()).Returns(_ =>
         {
-            onOpenRead?.Invoke();
-            return new TestFileSystemStream(new MemoryStream(Encoding.UTF8.GetBytes(state.File.Json)), "file");
+            onRead?.Invoke();
+            return Encoding.UTF8.GetBytes(state.File.Json);
         });
         return fileSystem;
     }
