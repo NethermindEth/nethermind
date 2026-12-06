@@ -529,11 +529,13 @@ namespace Nethermind.Evm.TransactionProcessing
                     tracer.ReportRefund((long)executionRefund);
             }
 
-            IntrinsicGas<TGasPolicy> executionIntrinsicGas = new(executionIntrinsicGasStandard, intrinsicGas.FloorGas);
+            // ExecuteEvmCall takes the floor as a gas amount, not a second policy struct: the call copies
+            // its arguments on every transaction, and the floor's other fields are never read.
+            ulong floorGas = TGasPolicy.GetRemainingGas(intrinsicGas.FloorGas);
 
             int statusCode = !DispatchFlags.Tracing(_tracerFlags.IsTracingInstructions) ?
-                ExecuteEvmCall<OffFlag>(tx, header, spec, tracer, opts, delegationRefunds, executionIntrinsicGas, postIntrinsicStateReservoir, accessTracker, gasAvailable, env, topFrameOutOfGas, out TransactionSubstate substate, out RefundResult refundResult) :
-                ExecuteEvmCall<OnFlag>(tx, header, spec, tracer, opts, delegationRefunds, executionIntrinsicGas, postIntrinsicStateReservoir, accessTracker, gasAvailable, env, topFrameOutOfGas, out substate, out refundResult);
+                ExecuteEvmCall<OffFlag>(tx, header, spec, tracer, opts, delegationRefunds, executionIntrinsicGasStandard, floorGas, postIntrinsicStateReservoir, accessTracker, gasAvailable, env, topFrameOutOfGas, out TransactionSubstate substate, out RefundResult refundResult) :
+                ExecuteEvmCall<OnFlag>(tx, header, spec, tracer, opts, delegationRefunds, executionIntrinsicGasStandard, floorGas, postIntrinsicStateReservoir, accessTracker, gasAvailable, env, topFrameOutOfGas, out substate, out refundResult);
 
 #if !ZK_EVM
             if (refundResult.Result)
@@ -1599,7 +1601,8 @@ namespace Nethermind.Evm.TransactionProcessing
             ITxTracer tracer,
             ExecutionOptions opts,
             long delegationRefunds,
-            IntrinsicGas<TGasPolicy> gas,
+            TGasPolicy intrinsicGasStandard,
+            ulong floorGasLong,
             long postIntrinsicStateReservoir,
             in StackAccessTracker accessedItems,
             TGasPolicy gasAvailable,
@@ -1614,7 +1617,6 @@ namespace Nethermind.Evm.TransactionProcessing
             byte statusCode = StatusCode.Failure;
 
             Snapshot snapshot = WorldState.TakeSnapshot();
-            ulong floorGasLong = TGasPolicy.GetRemainingGas(gas.FloorGas);
 
             bool createdTargetAlive = tx.IsContractCreation && !WorldState.IsDeadAccount(env.ExecutingAccount);
             bool topLevelCreateStateGasCharged = tx.IsContractCreation && !createdTargetAlive;
@@ -1622,7 +1624,7 @@ namespace Nethermind.Evm.TransactionProcessing
             if (topFrameOutOfGas)
             {
                 TraceHaltedTopFrameAction(tx, env, tracer, in gasAvailable);
-                gasConsumed = HaltTopFrame(tx, spec, tracer, opts, gas.Standard, gasAvailable, floorGasLong, postIntrinsicStateReservoir, out substate);
+                gasConsumed = HaltTopFrame(tx, spec, tracer, opts, intrinsicGasStandard, gasAvailable, floorGasLong, postIntrinsicStateReservoir, out substate);
                 goto CompleteWithoutFrame;
             }
 
@@ -1635,7 +1637,7 @@ namespace Nethermind.Evm.TransactionProcessing
                     // if transaction is a contract creation then recipient address is the contract deployment address
                     if (!PrepareDeployment(env.ExecutingAccount))
                     {
-                        gasConsumed = ContractCollision(tx, spec, tracer, opts, gasAvailable, gas.Standard, floorGasLong, snapshot, out substate);
+                        gasConsumed = ContractCollision(tx, spec, tracer, opts, gasAvailable, intrinsicGasStandard, floorGasLong, snapshot, out substate);
                         goto CompleteWithoutFrame;
                     }
                 }
@@ -1643,7 +1645,8 @@ namespace Nethermind.Evm.TransactionProcessing
             else
             {
                 // Gas for initcode execution is not consumed, only intrinsic creation transaction costs are charged.
-                ulong minimalGasLong = TGasPolicy.GetRemainingGas(gas.MinimalGas);
+                // IntrinsicGas.MinimalGas is whichever of the standard and floor costs has more remaining gas.
+                ulong minimalGasLong = Math.Max(TGasPolicy.GetRemainingGas(intrinsicGasStandard), floorGasLong);
                 gasConsumed = minimalGasLong;
                 // If noValidation we didn't charge for gas, so do not refund; otherwise return unspent gas
                 if (!opts.HasFlag(ExecutionOptions.SkipValidation))
@@ -1662,7 +1665,7 @@ namespace Nethermind.Evm.TransactionProcessing
                 {
                     TraceHaltedTopFrameAction(tx, env, tracer, in gasAvailable);
                     WorldState.Restore(snapshot);
-                    gasConsumed = HaltTopFrame(tx, spec, tracer, opts, gas.Standard, state.Gas, floorGasLong, postIntrinsicStateReservoir, out substate);
+                    gasConsumed = HaltTopFrame(tx, spec, tracer, opts, intrinsicGasStandard, state.Gas, floorGasLong, postIntrinsicStateReservoir, out substate);
                     goto CompleteWithoutFrame;
                 }
 
@@ -1721,10 +1724,10 @@ namespace Nethermind.Evm.TransactionProcessing
                 }
             }
 
-            gasConsumed = Refund(tx, header, spec, opts, in substate, gasAvailable, VirtualMachine.TxExecutionContext.GasPrice, (ulong)delegationRefunds, TGasPolicy.FromULong(ExecutedFloorGas(spec, floorGasLong)), gas.Standard, postIntrinsicStateReservoir, topLevelCreateStateGasCharged);
+            gasConsumed = Refund(tx, header, spec, opts, in substate, gasAvailable, VirtualMachine.TxExecutionContext.GasPrice, (ulong)delegationRefunds, TGasPolicy.FromULong(ExecutedFloorGas(spec, floorGasLong)), intrinsicGasStandard, postIntrinsicStateReservoir, topLevelCreateStateGasCharged);
             goto Complete;
         FailContractCreate:
-            gasConsumed = FailContractDeployment(tx, spec, opts, ref substate, gasAvailable, gas.Standard, floorGasLong, postIntrinsicStateReservoir, snapshot);
+            gasConsumed = FailContractDeployment(tx, spec, opts, ref substate, gasAvailable, intrinsicGasStandard, floorGasLong, postIntrinsicStateReservoir, snapshot);
             goto Complete;
         CompleteWithoutFrame:
             // The create-state-gas halt jumps here from inside the top-level `using (VmState ...)`, so the
