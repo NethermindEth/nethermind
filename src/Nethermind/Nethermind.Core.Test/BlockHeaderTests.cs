@@ -244,6 +244,31 @@ public class BlockHeaderTests
         Assert.That(actualBaseFee, Is.EqualTo((UInt256)expectedBaseFee));
     }
 
+    [TestCase(0UL, 0x0000_E000_0000_0000UL)]
+    [TestCase(15_000_000UL, 0x0000_F000_0000_0000UL)]
+    [TestCase(60_000_000UL, 0x0001_2000_0000_0000UL)]
+    public void Eip_1559_CalculateBaseFee_does_not_overflow_for_a_huge_parent_base_fee(ulong gasUsed, ulong expectedTopWord)
+    {
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(Eip1559Constants.DefaultBaseFeeMaxChangeDenominator);
+        releaseSpec.ElasticityMultiplier.Returns(Eip1559Constants.DefaultElasticityMultiplier);
+
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = 60_000_000;
+        // 2^240 + 7, so the base fee times the gas delta does not fit in 256 bits.
+        blockHeader.BaseFeePerGas = new UInt256(7, 0, 0, 1UL << 48);
+        blockHeader.GasUsed = gasUsed;
+
+        UInt256 actualBaseFee = BaseFeeCalculator.Calculate(blockHeader, releaseSpec);
+
+        // 2^240 + 7 - 2^237, - 2^236 and + 2^237
+        Assert.That(actualBaseFee, Is.EqualTo(new UInt256(7, 0, 0, expectedTopWord)));
+    }
+
     [TestCaseSource(nameof(HasBodyTestSource))]
     public void Should_have_empty_body_as_expected((BlockHeader Header, bool HasBody) fixture) =>
         Assert.That(fixture.Header.HasBody, Is.EqualTo(fixture.HasBody));

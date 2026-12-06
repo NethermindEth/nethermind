@@ -39,14 +39,14 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
             {
                 ulong gasDelta = parent.GasUsed - parentGasTarget;
                 UInt256 feeDelta = UInt256.Max(
-                    parentBaseFee * (UInt256)gasDelta / (UInt256)parentGasTarget / specFor1559.BaseFeeMaxChangeDenominator,
+                    MulDiv(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator,
                     UInt256.One);
                 expectedBaseFee = parentBaseFee + feeDelta;
             }
             else
             {
                 ulong gasDelta = parentGasTarget - parent.GasUsed;
-                UInt256 feeDelta = parentBaseFee * (UInt256)gasDelta / (UInt256)parentGasTarget / specFor1559.BaseFeeMaxChangeDenominator;
+                UInt256 feeDelta = MulDiv(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator;
                 expectedBaseFee = UInt256.Max(parentBaseFee - feeDelta, 0);
             }
 
@@ -62,6 +62,19 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
         }
 
         return expectedBaseFee;
+    }
+
+    /// <summary><paramref name="value"/> * <paramref name="multiplier"/> / <paramref name="divisor"/> without wrapping the product.</summary>
+    /// <remarks>
+    /// Only a base fee set by an <c>eth_simulateV1</c> override can make the product exceed 256 bits. Then it uses
+    /// value * m / d = (value / d) * m + (value % d) * m / d, whose second product is below 2^128.
+    /// </remarks>
+    private static UInt256 MulDiv(in UInt256 value, ulong multiplier, ulong divisor)
+    {
+        if (!UInt256.MultiplyOverflow(value, multiplier, out UInt256 product))
+            return product / divisor;
+
+        return value / divisor * multiplier + value % divisor * multiplier / divisor;
     }
 }
 
