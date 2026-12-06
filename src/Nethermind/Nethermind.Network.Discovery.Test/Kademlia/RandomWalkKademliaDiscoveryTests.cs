@@ -409,7 +409,7 @@ public class RandomWalkKademliaDiscoveryTests
         /// <summary>Called with the one-based ordinal of each started lookup.</summary>
         public Action<int>? OnLookup { get; init; }
 
-        public void AddOrRefresh(int node) => throw new NotSupportedException();
+        public BucketAddResult AddOrRefresh(int node) => throw new NotSupportedException();
 
         public void Remove(int node) => throw new NotSupportedException();
 

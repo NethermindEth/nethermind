@@ -30,6 +30,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     private readonly TKadKey _currentNodeHash;
     private readonly IKademliaDistance<TKadKey> _distance;
     private readonly Func<TNode, TNode, TNode>? _mergeOnRefresh;
+    private readonly IRoutingTableNodeLimiter<TNode>? _limiter;
     private readonly ILogger _logger;
 
     private readonly Lock _lock = new();
@@ -54,6 +55,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
         _distance = distance;
         _currentNodeHash = nodeHashProvider.GetHash(config.CurrentNodeId);
         _mergeOnRefresh = config.MergeOnRefresh;
+        _limiter = config.NodeLimiter;
         _root = new TreeNode(config.KSize, distance.Zero);
         _logger = loggerFactory.CreateLogger<KBucketTree<TNode, TKadKey>>();
         if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Initialized KBucketTree with k={_k}, currentNodeId={_currentNodeHash}");
@@ -63,25 +65,19 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     {
         BucketAddResult resp;
         bool fireAdded;
-        TNode nodeToStore = node;
+        TNode nodeToStore;
+        IRoutingTableNodeLimiter<TNode>? limiter = _limiter;
         lock (_lock)
         {
             ThrowIfMergeReentered();
-            KBucket<TNode, TKadKey> bucket = GetBucketForHash(nodeHash);
-            if (_mergeOnRefresh is not null && bucket.TryGetStored(nodeHash, out TNode? previous))
+            resp = TryAddOrRefreshLocked(nodeHash, node, out nodeToStore, out toRefresh, out fireAdded);
+            if (resp == BucketAddResult.Full)
             {
-                _isMergingRefresh = true;
-                try
-                {
-                    nodeToStore = _mergeOnRefresh(nodeToStore, previous);
-                }
-                finally
-                {
-                    _isMergingRefresh = false;
-                }
+                // The node landed in the replacement cache, not the table: release the
+                // charge so only active entries count. Full implies the key was absent
+                // from the active set, so this cannot release a live slot.
+                limiter?.Release(nodeToStore);
             }
-
-            resp = TryAddOrRefreshLocked(nodeHash, nodeToStore, out toRefresh, out fireAdded);
         }
 
         if (fireAdded) OnNodeAdded?.Invoke(this, nodeToStore);
@@ -91,6 +87,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     private BucketAddResult TryAddOrRefreshLocked(
         in TKadKey nodeHash,
         TNode node,
+        out TNode nodeToStore,
         out TNode? toRefresh,
         out bool fireAdded)
     {
@@ -105,22 +102,90 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
             if (current.IsLeaf)
             {
                 if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Reached leaf node at depth {depth}");
-                BucketAddResult resp = current.Bucket.TryAddOrRefresh(nodeHash, node, out toRefresh);
-                fireAdded = resp == BucketAddResult.Added;
-                if (resp is BucketAddResult.Added or BucketAddResult.Refreshed)
-                {
-                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Successfully added/refreshed node {node} in bucket at depth {depth}");
-                    return resp;
-                }
+                // Membership and fullness are shared by both guards below; evaluate them once per leaf.
+                bool containsNode = current.Bucket.ContainsNode(nodeHash);
+                bool isFull = current.Bucket.Count >= _k;
+                bool shouldSplit = !containsNode && isFull && ShouldSplit(depth, logDistance);
 
-                if (resp == BucketAddResult.Full && ShouldSplit(depth, logDistance))
+                // A new key that would overflow a splittable leaf belongs in a post-split child:
+                // split first so the limiter only ever sees the final bucket, which may be empty.
+                if (shouldSplit)
                 {
                     if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Splitting bucket at depth {depth}");
                     SplitBucket(depth, current);
                     continue;
                 }
 
-                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Failed to add node {nodeHash} {node}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
+                // A full unsplittable leaf can only park an absent key in the replacement cache, which
+                // holds no charge until promotion. Probe without charging so a transient charge never
+                // becomes visible to the limiter-lock-only WouldAdmit consumer between TryAdmit and
+                // the Full release. Promotion via TryAdmit charges on a free slot.
+                if (_limiter is not null && !containsNode && isFull)
+                {
+                    if (!_limiter.ProbeAdmit(node, current.Bucket.GetAllCached()))
+                    {
+                        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Subnet limiter rejected node {node}");
+                        nodeToStore = node;
+                        toRefresh = default;
+                        fireAdded = false;
+                        return BucketAddResult.Rejected;
+                    }
+
+                    nodeToStore = node;
+                    if (_mergeOnRefresh is not null && current.Bucket.TryGetStored(nodeHash, out TNode? previousUncharged))
+                    {
+                        _isMergingRefresh = true;
+                        try
+                        {
+                            nodeToStore = _mergeOnRefresh(node, previousUncharged);
+                        }
+                        finally
+                        {
+                            _isMergingRefresh = false;
+                        }
+                    }
+
+                    BucketAddResult unchargedResp = current.Bucket.TryAddOrRefresh(nodeHash, nodeToStore, out toRefresh);
+                    fireAdded = unchargedResp == BucketAddResult.Added;
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Failed to add node {nodeHash} {nodeToStore}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
+                    return unchargedResp;
+                }
+
+                if (_limiter is not null && !_limiter.TryAdmit(node, current.Bucket.GetAllCached()))
+                {
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Subnet limiter rejected node {node}");
+                    nodeToStore = node;
+                    toRefresh = default;
+                    fireAdded = false;
+                    return BucketAddResult.Rejected;
+                }
+
+                // Merge only after admission: the merge may share mutable state with the
+                // stored entry (e.g. Node ENR state), so a rejected endpoint change must
+                // not clobber the admitted endpoint that restore still needs.
+                nodeToStore = node;
+                if (_mergeOnRefresh is not null && current.Bucket.TryGetStored(nodeHash, out TNode? previous))
+                {
+                    _isMergingRefresh = true;
+                    try
+                    {
+                        nodeToStore = _mergeOnRefresh(node, previous);
+                    }
+                    finally
+                    {
+                        _isMergingRefresh = false;
+                    }
+                }
+
+                BucketAddResult resp = current.Bucket.TryAddOrRefresh(nodeHash, nodeToStore, out toRefresh);
+                fireAdded = resp == BucketAddResult.Added;
+                if (resp is BucketAddResult.Added or BucketAddResult.Refreshed)
+                {
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Successfully added/refreshed node {nodeToStore} in bucket at depth {depth}");
+                    return resp;
+                }
+
+                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Failed to add node {nodeHash} {nodeToStore}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
                 return resp;
             }
 
@@ -199,7 +264,12 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
 
             KBucket<TNode, TKadKey> bucket = GetBucketForHash(nodeHash);
             removedNode = bucket.GetByHash(nodeHash);
-            removed = bucket.RemoveAndReplace(nodeHash);
+            removed = bucket.Remove(nodeHash);
+            if (removed)
+            {
+                if (removedNode is not null) _limiter?.Release(removedNode);
+                bucket.TryPromote(node => _limiter is null || _limiter.TryAdmit(node, bucket.GetAllCached()));
+            }
         }
 
         if (removed && removedNode is not null) OnNodeRemoved?.Invoke(this, removedNode);

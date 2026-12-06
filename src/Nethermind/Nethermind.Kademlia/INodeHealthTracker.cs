@@ -5,6 +5,7 @@ namespace Nethermind.Kademlia;
 
 public interface INodeHealthTracker<TNode>
 {
-    void OnIncomingMessageFrom(TNode sender);
+    /// <returns>The routing-table verdict for <paramref name="sender"/>.</returns>
+    BucketAddResult OnIncomingMessageFrom(TNode sender);
     void OnRequestFailed(TNode node);
 }

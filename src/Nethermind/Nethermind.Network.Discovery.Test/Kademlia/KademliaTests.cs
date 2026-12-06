@@ -111,7 +111,7 @@ public class KademliaTests
         TaskCompletionSource pingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource nodeRemoved = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _kademliaMessageSender
-            .Ping(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
+            .PingForRefresh(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
             .Returns(async call =>
             {
                 pingStarted.SetResult();
@@ -155,7 +155,7 @@ public class KademliaTests
     {
         TaskCompletionSource<bool> pingSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _kademliaMessageSender
-            .Ping(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
+            .PingForRefresh(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
             .Returns(pingSource.Task);
 
         using IContainer container = CreateKadContainer(new KademliaConfig<ValueHash256>
@@ -206,7 +206,7 @@ public class KademliaTests
     public void TestTooManyNodeWithAcceleratedLookup()
     {
         _kademliaMessageSender
-            .Ping(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
+            .PingForRefresh(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
             .Returns(true);
 
         using IContainer container = CreateKadContainer(new KademliaConfig<ValueHash256>

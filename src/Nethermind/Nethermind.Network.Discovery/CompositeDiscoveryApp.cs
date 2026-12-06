@@ -25,6 +25,7 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
     private readonly IChannelFactory? _channelFactory;
     private readonly KademliaDiscoveryApp[] _discoveryApps;
     private readonly CompositeNodeSource _compositeNodeSource;
+    private readonly int _budgetAppIndex;
     private readonly ILogger _logger;
     private Action<PooledUdpReceiveResult>? _receiver;
 
@@ -43,9 +44,13 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
             logManager,
             listenerState,
             CreateDiscoveryApps(discoveryConfig, discoveryV4Factory, discoveryV5Factory),
+            GetBudgetAppIndex(discoveryConfig),
             channelFactory)
     {
     }
+
+    /// <summary>Marker for <paramref name="budgetAppIndex"/> when no app governs the feeder budget.</summary>
+    internal const int NoBudgetApp = -1;
 
     internal CompositeDiscoveryApp(
         INetworkConfig networkConfig,
@@ -53,6 +58,7 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
         ILogManager logManager,
         NetworkListenerState listenerState,
         KademliaDiscoveryApp[] discoveryApps,
+        int budgetAppIndex,
         IChannelFactory? channelFactory = null)
     {
         _networkConfig = networkConfig;
@@ -61,6 +67,7 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
         _logger = logManager.GetClassLogger<CompositeDiscoveryApp>();
         _discoveryApps = discoveryApps;
         _compositeNodeSource = new CompositeNodeSource(_discoveryApps);
+        _budgetAppIndex = budgetAppIndex;
     }
 
     private static KademliaDiscoveryApp[] CreateDiscoveryApps(
@@ -81,6 +88,11 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
 
         return [.. discoveryApps];
     }
+
+    // CreateDiscoveryApps adds the discv4 app first when the version is enabled; the DNS feeder budgets
+    // for the discv4 table, so the discv4 app is the one whose admission AddNodeToDiscovery reports.
+    private static int GetBudgetAppIndex(IDiscoveryConfig discoveryConfig)
+        => (discoveryConfig.DiscoveryVersion & DiscoveryVersion.V4) != 0 ? 0 : NoBudgetApp;
 
     /// <summary>
     /// Attaches the protocols to <paramref name="socket"/>, each forwarding the datagrams it does not handle to the next.
@@ -206,7 +218,30 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
 
     string IStoppableService.Description => "discovery connection";
 
-    public void AddNodeToDiscovery(Node node) => ForEachDiscoveryApp(static (discoveryApp, discoveredNode) => discoveryApp.AddNodeToDiscovery(discoveredNode), node);
+    /// <inheritdoc cref="IDiscoveryApp.AddNodeToDiscovery"/>
+    /// <remarks>
+    /// Every configured version is fed, but the reported admission is the discv4 app's verdict when
+    /// discv4 runs: the DNS feeder budgets for the discv4 table, so a discv5-only admission must not
+    /// spend that budget. Without discv4, any app's admission is reported.
+    /// </remarks>
+    public bool AddNodeToDiscovery(Node node)
+    {
+        IDiscoveryApp[] discoveryApps = _discoveryApps;
+        bool admitted = false;
+        bool budgetAdmitted = false;
+        for (int i = 0; i < discoveryApps.Length; i++)
+        {
+            bool appAdmitted = discoveryApps[i].AddNodeToDiscovery(node);
+            if (i == _budgetAppIndex)
+            {
+                budgetAdmitted = appAdmitted;
+            }
+
+            admitted |= appAdmitted;
+        }
+
+        return _budgetAppIndex == NoBudgetApp ? admitted : budgetAdmitted;
+    }
 
     private void ForEachDiscoveryApp<TState>(Action<IDiscoveryApp, TState> action, TState state)
     {

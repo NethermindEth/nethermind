@@ -223,6 +223,8 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             bool result = await _adapter.Ping(knownNode, token);
 
             Assert.That(result, Is.True);
+            // Only the bonding pong's liveness record; the outbound publish gate consumes the carried
+            // verdict instead of recording liveness again.
             _nodeHealthTracker.Received(1).OnIncomingMessageFrom(Arg.Is<Node>(added =>
                 ReferenceEquals(added.Enr, knownRecord) &&
                 added.IsVerifiedEnr(knownRecord) &&
@@ -230,6 +232,154 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             _routingTable.Received().TryGet(Arg.Is<ValueHash256>(hash => hash == knownNode.Id.Hash), out _);
             _kademliaMessageReceiver.DidNotReceive().GetAllAtDistance(Arg.Any<int>());
             await _msgSender.DidNotReceive().SendMsg(Arg.Any<EnrRequestMsg>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Ping_does_not_record_liveness_again_after_enr_refresh(CancellationToken token)
+        {
+            TaskCompletionSource enrRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseEnr = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            ConfigureBondCallback(pongEnrSequence: 2UL);
+            NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                IPAddress.Parse("192.168.1.2"),
+                tcpPort: 30304,
+                udpPort: 30303,
+                enrSequence: 2);
+            _msgSender
+                .SendMsg(Arg.Any<EnrRequestMsg>())
+                .Returns(async callInfo =>
+                {
+                    enrRequested.TrySetResult();
+                    await releaseEnr.Task;
+                    EnrRequestMsg sent = (EnrRequestMsg)callInfo[0]!;
+                    sent.Hash = TestItem.KeccakA.ValueHash256;
+                    EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(
+                        _receiver.Address,
+                        remoteRecord,
+                        new Hash256(TestItem.KeccakA.ValueHash256)));
+                    await _adapter.OnIncomingMsg(response);
+                });
+
+            Task<bool> ping = _adapter.Ping(_receiver, token);
+            await enrRequested.Task.WaitAsync(token);
+            // The bonding pongs were already recorded on receipt. Forget them so the assertions below
+            // only observe what the ENR wait and the publish gate add.
+            _nodeHealthTracker.ClearReceivedCalls();
+            releaseEnr.TrySetResult();
+
+            Assert.That(await ping, Is.True);
+            // The parked ENR response receipt is the only legitimate recording after the wait.
+            // A gate replaying the pong's liveness would record a second time.
+            _nodeHealthTracker.Received(1).OnIncomingMessageFrom(Arg.Is<Node>(node => node.Id.Equals(_receiver.Id)));
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Ping_publishes_candidate_from_pong_time_verdict_despite_later_rejection(CancellationToken token)
+        {
+            _nodeHealthTracker.OnIncomingMessageFrom(Arg.Any<Node>()).Returns(BucketAddResult.Added, BucketAddResult.Rejected);
+            NodeRecord knownRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                _receiver.Address.Address,
+                tcpPort: _receiver.Port,
+                udpPort: _receiver.DiscoveryPort,
+                enrSequence: 2);
+            Node knownNode = new(TestItem.PublicKeyB, _receiver.Address);
+            knownNode.SetVerifiedEnr(knownRecord);
+            _routingTable.TryGet(Arg.Is<ValueHash256>(hash => hash == knownNode.Id.Hash), out _).Returns(callInfo =>
+            {
+                callInfo[1] = knownNode;
+                return true;
+            });
+            ConfigureBondCallback(pongEnrSequence: knownRecord.EnrSequence);
+
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+            Assert.That(await _adapter.Ping(knownNode, token), Is.True);
+#pragma warning restore NUnit2045
+            Assert.That((await ReadPeerCandidate(token)).Id, Is.EqualTo(knownNode.Id));
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Ping_does_not_publish_when_pong_time_verdict_is_rejected(CancellationToken token)
+        {
+            _nodeHealthTracker.OnIncomingMessageFrom(Arg.Any<Node>()).Returns(BucketAddResult.Rejected);
+            _ = ConfigureRemoteEnrRefresh(2, 2, tcpPort: 30304);
+
+            Assert.That(await _adapter.Ping(_receiver, token), Is.True);
+            await AssertNoPeerCandidate(token);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Ping_consumes_current_pong_verdict_not_stale_session_verdict(CancellationToken token)
+        {
+            // A previous bond left an admission verdict on the session while the current pong is rejected.
+            // The gate must consume the current pong's verdict, never the stale one.
+            NodeSession staleSession = _adapter.GetSession(_receiver);
+            staleSession.SetBondVerdict(BucketAddResult.Added);
+            // A live inbound-ping bond lets the refresh skip its own re-bond, so the gate is reached
+            // while the current pong's verdict is still parked.
+            staleSession.OnPingReceived(_receiver.DiscoveryAddress);
+
+            TaskCompletionSource trackerEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseTracker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int trackerCalls = 0;
+            _nodeHealthTracker.OnIncomingMessageFrom(Arg.Any<Node>()).Returns(callInfo =>
+            {
+                if (Interlocked.Increment(ref trackerCalls) == 1)
+                {
+                    trackerEntered.TrySetResult();
+                    releaseTracker.Task.Wait(token);
+                }
+
+                return BucketAddResult.Rejected;
+            });
+            // Mirror ConfigureRemoteEnrRefresh, but deliver the pong concurrently: SendMsg completes
+            // without awaiting receipt, so the woken bonder can reach the gate while the verdict is parked.
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<PingMsg>()))
+                .Do(callInfo =>
+                {
+                    PingMsg sent = (PingMsg)callInfo[0]!;
+                    byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
+                    PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
+                    PongMsg pong = new(
+                        msg.FarPublicKey!,
+                        _timestamper.UnixTime.SecondsLong + 1,
+                        sent.Mdc!.Value,
+                        2UL);
+                    pong.FarAddress = sent.FarAddress;
+                    Task.Run(() => _adapter.OnIncomingMsg(pong));
+                });
+
+            NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyB,
+                IPAddress.Parse("192.168.1.2"),
+                tcpPort: 30304,
+                udpPort: 30303,
+                enrSequence: 2);
+            _msgSender
+                .When(x => x.SendMsg(Arg.Any<EnrRequestMsg>()))
+                .Do(callInfo =>
+                {
+                    EnrRequestMsg sent = (EnrRequestMsg)callInfo[0]!;
+                    ValueHash256 requestHash = TestItem.KeccakA.ValueHash256;
+                    sent.Hash = requestHash;
+                    EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(_receiver.Address, remoteRecord, new Hash256(requestHash)));
+                    Task.Run(() => _adapter.OnIncomingMsg(response));
+                });
+
+            Task<bool> ping = _adapter.Ping(_receiver, token);
+            await trackerEntered.Task.WaitAsync(token);
+            // A waiter woken before the verdict store reaches the gate on the stale Added verdict here.
+            await Task.Delay(TimeSpan.FromMilliseconds(500), token);
+            releaseTracker.TrySetResult();
+
+            Assert.That(await ping, Is.True);
+            await AssertNoPeerCandidate(token);
         }
 
         [TearDown]
@@ -1103,6 +1253,18 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task PingForRefresh_timeout_should_not_record_failure(CancellationToken token)
+        {
+            await UseExpiringRequestTimeouts();
+
+            bool result = await _adapter.PingForRefresh(_receiver, token);
+
+            Assert.That(result, Is.False);
+            _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task FindNeighbours_should_not_send_find_node_when_bond_ping_times_out(CancellationToken token)
         {
             await UseExpiringRequestTimeouts();
@@ -1319,6 +1481,42 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                     Assert.That(peerNode.Port, Is.EqualTo(advertisedTcpPort));
                     Assert.That(peerNode.DiscoveryAddress, Is.EqualTo(discoveryEndpoint));
                 }
+            }
+            else
+            {
+                await AssertNoPeerCandidate(token);
+            }
+        }
+
+        [TestCase(BucketAddResult.Rejected, false)]
+        [TestCase(BucketAddResult.Full, true)]
+        [TestCase(BucketAddResult.Refreshed, true)]
+        [TestCase(BucketAddResult.Added, true)]
+        [CancelAfter(10000)]
+        public async Task OnIncomingMsg_ping_should_drop_candidate_when_routing_table_rejects_it(
+            BucketAddResult verdict,
+            bool shouldPublish,
+            CancellationToken token)
+        {
+            _nodeHealthTracker.OnIncomingMessageFrom(Arg.Any<Node>()).Returns(verdict);
+            ConfigureBondCallback();
+            IPEndPoint discoveryEndpoint = new(_receiver.Address.Address, 30304);
+            PingMsg pingMsg = new(
+                discoveryEndpoint,
+                _timestamper.UnixTime.SecondsLong + 20,
+                discoveryEndpoint,
+                30303,
+                0)
+            {
+                FarAddress = discoveryEndpoint
+            };
+            pingMsg = AddReceiverFarAddress(pingMsg);
+
+            await _adapter.OnIncomingMsg(pingMsg);
+
+            if (shouldPublish)
+            {
+                Assert.That((await ReadPeerCandidate(token)).Id, Is.EqualTo(_receiver.Id));
             }
             else
             {
