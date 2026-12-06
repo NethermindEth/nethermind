@@ -12,7 +12,7 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 
 namespace Nethermind.Eez.Follower.RollupX;
 
-internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules rules) : IEezL1History, IDisposable
+internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules rules) : IEezL1History
 {
     private const int ReadConcurrency = 8;
     private readonly Lock _gate = new();
@@ -70,8 +70,6 @@ internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules r
 
     internal static L1Anchor Anchor(NativeL1Header header) =>
         new(header.Number, new Hash256(header.Hash), header.Timestamp, new Hash256(header.PrevRandao)) { ParentHash = new Hash256(header.ParentHash) };
-
-    public void Dispose() => _preparing.Dispose();
 
     private async Task<NativeL1HeaderChain> PrepareCore(ulong firstNumber, L1Anchor through, CancellationToken token)
     {

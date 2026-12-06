@@ -235,9 +235,7 @@ internal sealed class NativeHistorySchedule
 
     internal NativeHistoryExecution VerifyBlocks(ulong timestamp, in NativeHistoryState state, NativeL1HeaderChain chain, NativeHistoryEnvelope? envelope)
     {
-        if (timestamp <= FirstCutoff || (timestamp - FirstCutoff) % BlockInterval != 0)
-            throw NativeL1Header.Invalid("history requires an aligned post-genesis timestamp");
-        ulong cutoff = SourceCutoff(timestamp);
+        ulong cutoff = CheckedCutoff(timestamp);
         if (chain.At(state.Endpoint).Hash != state.EndpointHash)
             throw NativeL1Header.Invalid("parent history state mismatch");
         if (timestamp - cutoff != Delay && envelope is not null)
@@ -258,6 +256,31 @@ internal sealed class NativeHistorySchedule
         }
         if (source.Timestamp > cutoff) throw NativeL1Header.Invalid("origin is newer than delayed cutoff");
         return new NativeHistoryExecution(source.Number, source.Hash, source.PrevRandao, state.Imported || envelope is not null);
+    }
+
+    internal ulong LastBlockRead(ulong timestamp, in NativeHistoryState state, NativeHistoryEnvelope? envelope, RollupXSchedule rollup)
+    {
+        ulong cutoff = CheckedCutoff(timestamp);
+        if (envelope is null) return state.Endpoint;
+        if (timestamp - cutoff != Delay) throw NativeL1Header.Invalid("off-schedule history transaction");
+        ulong previous = state.Imported ? state.Endpoint : 0;
+        foreach (NativeHistoryBlock block in envelope.Blocks)
+        {
+            if (block.Number <= previous || block.Number < state.Endpoint)
+                throw NativeL1Header.Invalid("history block numbers do not increase");
+            previous = block.Number;
+        }
+        RollupXL1Reference reference = rollup.L1Reference;
+        if (cutoff < reference.Timestamp || previous - reference.Number > (cutoff - reference.Timestamp) / rollup.L1SlotSeconds)
+            throw NativeL1Header.Invalid("origin is newer than delayed cutoff");
+        return previous;
+    }
+
+    private ulong CheckedCutoff(ulong timestamp)
+    {
+        if (timestamp <= FirstCutoff || (timestamp - FirstCutoff) % BlockInterval != 0)
+            throw NativeL1Header.Invalid("history requires an aligned post-genesis timestamp");
+        return SourceCutoff(timestamp);
     }
 }
 

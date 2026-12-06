@@ -174,6 +174,77 @@ public partial class RollupXGenesisTests
         Assert.That(prepared.Endpoint.Number, Is.EqualTo(import ? 1UL : 0UL), "and through its last import");
     }
 
+    [Test]
+    [NonParallelizable]
+    public async Task NativeNode_ReadyHistory_IsReusedOnlyWhenItHoldsWhatTheBlockReads([Values] ReadyHistory ready)
+    {
+        using NativeFollowerFixture follower = new();
+        BlockHeader parent = follower.Parent(importedEndpoint: 1, number: 6);
+        using IDisposable decoder = HistoryDecoder();
+        DerivedBlock[] derived = await follower.Derive(parent, OperationsPayload.Encode([Run(1, follower.HistoryImport(2)), Run(5)]), 3);
+        Block block;
+        using (IDerivedBlockSession session = follower.Resolve<IDerivedBlockExecutor>().BeginSession())
+            block = await session.ExecuteAsync(parent, derived[0]);
+        NativeCanonicalHistory history = follower.Resolve<NativeCanonicalHistory>();
+        history.Invalidate();
+        NativeL1HeaderChain prepared = await follower.PrepareReady(ready);
+
+        PersistFollowerBlock(follower.Container, parent, block);
+
+        NativeL1HeaderChain read = history.Read();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(read, ready == ReadyHistory.HoldsTheBlock ? Is.SameAs(prepared) : Is.Not.SameAs(prepared),
+            "only ready history that holds the parent's endpoint and every import is reused");
+        Assert.That(read.At(1).Hash, Is.EqualTo(follower.Source.Headers[1].Hash!.ValueHash256), "the history holds the parent's canonical endpoint");
+        Assert.That(read.At(2).Hash, Is.EqualTo(follower.Source.Headers[2].Hash!.ValueHash256), "and the canonical block the import names");
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task NativeNode_BlockOutsideMainProcessing_ReadsOnlyPreparedHistory()
+    {
+        using NativeFollowerFixture follower = new();
+        BlockHeader parent = follower.Parent();
+        using IDisposable decoder = HistoryDecoder();
+        DerivedBlock[] derived = await follower.Derive(parent, OperationsPayload.Encode([Run(1, follower.HistoryImport()), Run(5)]), 2);
+        Block block;
+        using (IDerivedBlockSession session = follower.Resolve<IDerivedBlockExecutor>().BeginSession())
+            block = await session.ExecuteAsync(parent, derived[0]);
+        NativeCanonicalHistory history = follower.Resolve<NativeCanonicalHistory>();
+        history.Invalidate();
+        follower.Source.Methods.Clear();
+        IWorldStateScopeProvider provider = follower.Resolve<IWorldStateManager>().CreateResettableWorldState();
+        using ILifetimeScope rpc = follower.Container.BeginLifetimeScope(b => b.AddScoped(provider));
+        using IDisposable state = rpc.Resolve<IWorldState>().BeginScope(parent);
+
+        Assert.That(() => rpc.Resolve<IBlockProcessor>().ProcessOne(block, ProcessingOptions.ReadOnlyChain, NullBlockTracer.Instance, Osaka.Instance),
+            Throws.TypeOf<L1SourceIncompleteException>(), "a scope other than main block processing keeps failing closed without prepared history");
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(follower.Source.Methods, Is.Empty, "it reads nothing from L1");
+        Assert.That(history.TryRead(), Is.Null, "and publishes no history the follower would read");
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void NativeNode_ImportPastTheCutoffSlot_RejectsBeforeL1Reads()
+    {
+        using NativeFollowerFixture follower = new();
+        BlockHeader parent = follower.Parent();
+        using IDisposable decoder = HistoryDecoder();
+        NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(5, follower.Source.Headers[5].Hash!.ValueHash256)]);
+        Block block = Build.A.Block.WithParent(parent).WithTimestamp(follower.Rules.Schedule!.Timestamp(parent.Number + 1)!.Value)
+            .WithMixHash(follower.Source.Headers[5].MixHash!).WithTransactions([new NativeHistoryTransaction(envelope)]).TestObject;
+        follower.Source.Methods.Clear();
+        IMainProcessingContext main = follower.Resolve<IMainProcessingContext>();
+        using IDisposable state = main.WorldState.BeginScope(parent);
+
+        Assert.That(() => main.BlockProcessor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Osaka.Instance),
+            Throws.TypeOf<EezSettlementException>().With.Message.Contains("newer than delayed cutoff"),
+            "L1 adds at most one block per slot, so block 5 cannot be older than the cutoff of L2 block 1");
+        Assert.That(follower.Source.Methods, Is.Empty, "the import is rejected before any L1 read");
+    }
+
     private static UInt256 PersistFollowerBlock(IContainer container, BlockHeader parent, Block block)
     {
         IMainProcessingContext main = container.Resolve<IMainProcessingContext>();
@@ -427,7 +498,27 @@ public partial class RollupXGenesisTests
 
         public L1Anchor Settling(ulong number) => Source.Anchor(number) with { ParentHash = Source.Headers[number].ParentHash };
 
-        public byte[] HistoryImport() => NativeHistoryEnvelope.CreateBlocks(1, [new(1, Source.Headers[1].Hash!.ValueHash256)]).Encode();
+        public byte[] HistoryImport(ulong number = 1) => NativeHistoryEnvelope.CreateBlocks(1, [new(number, Source.Headers[number].Hash!.ValueHash256)]).Encode();
+
+        public async Task<NativeL1HeaderChain> PrepareReady(ReadyHistory ready)
+        {
+            NativeCanonicalHistory history = Resolve<NativeCanonicalHistory>();
+            switch (ready)
+            {
+                case ReadyHistory.StartsAfterTheParentEndpoint:
+                    return await history.Prepare(2, Source.Anchor(3), CancellationToken.None);
+                case ReadyHistory.EndsBeforeTheImport:
+                    return await history.Prepare(1, Source.Anchor(1), CancellationToken.None);
+                case ReadyHistory.ForkedAtTheParentEndpoint:
+                    BlockHeaderForRpc[] canonical = [Source.Headers[1], Source.Headers[2], Source.Headers[3]];
+                    for (ulong number = 1; number <= 3; number++) Source.Fork(number);
+                    NativeL1HeaderChain forked = await history.Prepare(1, Source.Anchor(3), CancellationToken.None);
+                    for (ulong number = 1; number <= 3; number++) Source.Headers[number] = canonical[number - 1];
+                    return forked;
+                default:
+                    return await history.Prepare(1, Source.Anchor(3), CancellationToken.None);
+            }
+        }
 
         public ValueTask<DerivedBlock[]> Derive(BlockHeader parent, byte[] operations, ulong settling, StreamMessage[]? messages = null, int produce = 0) =>
             Resolve<IBatchDerivation>().Decode(NativeStream.Encode(1, operations, messages ?? [])).DeriveAsync(new ProducingSlice(0, produce),
@@ -438,6 +529,14 @@ public partial class RollupXGenesisTests
             Container.Dispose();
             Source.Dispose();
         }
+    }
+
+    public enum ReadyHistory
+    {
+        HoldsTheBlock,
+        StartsAfterTheParentEndpoint,
+        EndsBeforeTheImport,
+        ForkedAtTheParentEndpoint,
     }
 
     private static EezChainRules FollowerRules(NativeHistoryTestSource source)

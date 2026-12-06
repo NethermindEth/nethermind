@@ -11,6 +11,7 @@ using Nethermind.Api;
 using Nethermind.Init.Steps;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Container;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
@@ -31,7 +32,8 @@ internal sealed partial class RollupXModule
             .AddSingleton<IFollowerStateRecovery, NativeFollowerStateRecovery>()
             .Bind<IEezL1History, NativeCanonicalHistory>()
             .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, BlockProcessor.BlockValidationTransactionsExecutor>()
-            .AddDecorator<IBlockProcessor.IBlockTransactionsExecutor, NativeNodeHistoryExecutor>();
+            .AddDecorator<IBlockProcessor.IBlockTransactionsExecutor, NativeNodeHistoryExecutor>()
+            .AddSingleton<IMainProcessingModule, NativeMainProcessingModule>();
         // Native replay needs canonical L1 evidence and is owned by the follower.
         builder.RegisterType<ReviewBlockTree>().WithParameter(new ResolvedParameter(
             static (parameter, _) => parameter.ParameterType == typeof(IInitConfig),
@@ -46,6 +48,11 @@ internal sealed partial class RollupXModule
                 };
             })).SingleInstance();
         builder.RegisterType<NativeL1Rpc>().WithParameter(ResolvedParameter.ForKeyed<HttpClient>(NativeL1ClientKey)).SingleInstance();
+    }
+
+    private sealed class NativeMainProcessingModule : Module, IMainProcessingModule
+    {
+        protected override void Load(ContainerBuilder builder) => builder.AddScoped<NativeMainProcessingHistory>();
     }
 
     private static HttpClient NativeL1Client(string url)
