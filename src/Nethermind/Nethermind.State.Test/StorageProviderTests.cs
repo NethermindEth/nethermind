@@ -395,7 +395,7 @@ public partial class StorageProviderTests(bool useFlat)
             Assert.That(capacityBeforeReset, Is.GreaterThan(512));
             Assert.That(GetCapacity(blockChange), Is.GreaterThan(0));
             Assert.That(GetCapacity(blockChange), Is.LessThan(capacityBeforeReset));
-            Assert.That(((IDictionary)GetDictionary(blockChange)).Count, Is.Zero);
+            Assert.That(GetEntriesInUse(GetDictionary(blockChange)), Is.Zero);
         }
     }
 
@@ -803,7 +803,7 @@ public partial class StorageProviderTests(bool useFlat)
         {
             Assert.That(GetDictionary(blockChange), Is.SameAs(parkedMap), "the contract is back on the map it parked");
             Assert.That(GetCapacity(blockChange), Is.LessThan(1_024));
-            Assert.That(((IDictionary)GetDictionary(blockChange)).Count, Is.Zero);
+            Assert.That(GetEntriesInUse(GetDictionary(blockChange)), Is.Zero);
             Assert.That(GetDictionary(blockChange), Is.Not.SameAs(otherMap));
             Assert.That(GetPrivateField(blockChange, "_spare"), Is.Not.SameAs(otherMap));
             Assert.That(GetPrivateField(blockChange, "_parked"), Is.Not.SameAs(otherMap));
