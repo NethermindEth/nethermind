@@ -105,6 +105,7 @@ internal sealed class CrossChainSimulator(SimulatedChain l1, SimulatedChain l2, 
         {
             SimulationFault fault = result.Error is TransactionResult.ErrorType.TransactionNonceTooHigh or TransactionResult.ErrorType.InsufficientSenderBalance
                 or TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance or TransactionResult.ErrorType.MinerPremiumNegative
+                or TransactionResult.ErrorType.BlockGasLimitExceeded
                 ? SimulationFault.Blocked
                 : SimulationFault.Poison;
             return new SimulationOutcome.Rejected(fault, $"the transaction is invalid on {source.Name}: {result.ErrorDescription}");

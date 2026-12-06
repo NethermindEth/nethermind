@@ -147,6 +147,21 @@ public class CrossChainSimulatorTests
     }
 
     [Test]
+    public void GasLeftInTheBlockTooLow_IsBlocked()
+    {
+        IWorldState l1 = Seeded(L1Manager, L1ProxyOfL2Target, L2Target, RollupId, (L1Target, RecordCaller));
+        IWorldState l2 = Seeded(L2Manager, L2ProxyOfL1Target, L1Target, EezConstants.L1RollupId, (L2Caller, Caller(L2ProxyOfL1Target, revert: false)));
+        BlockHeader full = Build.A.BlockHeader.WithNumber(2).WithGasLimit(100_000).WithBaseFee(1).WithBeneficiary(TestItem.AddressC).TestObject;
+        CrossChainSimulator simulator = new(Chain("L1", EezConstants.L1RollupId, l1, L1Manager),
+            new SimulatedChain("L2", RollupId, l2, full, L2Manager, Specs, new TestBlockhashProvider(Specs), LimboLogs.Instance));
+
+        SimulationOutcome outcome = simulator.Simulate(UserTransaction(L2Caller), CrossChainDirection.Outbound, CancellationToken.None);
+
+        Assert.That(outcome, Is.TypeOf<SimulationOutcome.Rejected>().With.Property(nameof(SimulationOutcome.Rejected.Fault)).EqualTo(SimulationFault.Blocked),
+            "a transaction that does not fit the gas left in the slot's block may fit another; it is not poison");
+    }
+
+    [Test]
     public void FailedL1Read_IsTransient_AndLeavesNoTrace()
     {
         IWorldState l2 = Seeded(L2Manager, L2ProxyOfL1Target, L1Target, EezConstants.L1RollupId, (L2Caller, Caller(L2ProxyOfL1Target, revert: false)));
