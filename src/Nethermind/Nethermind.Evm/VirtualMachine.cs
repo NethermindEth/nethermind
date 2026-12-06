@@ -333,7 +333,6 @@ public partial class VirtualMachine<TGasPolicy>(
     internal bool IsTracingRefunds => _tracerFlags.IsTracingRefunds;
     internal bool IsTracingAccess => _tracerFlags.IsTracingAccess;
     internal bool IsTracingOpLevelStorage => _tracerFlags.IsTracingOpLevelStorage;
-    internal bool IsTracingBlockHash => _tracerFlags.IsTracingBlockHash;
     private bool IsTracingImplicitStop { get => DispatchFlags.Tracing(field); set; }
     internal bool IsTracingOperationGasCost { get => DispatchFlags.Tracing(field); private set; }
     internal bool IsTracingOperationStart { get => DispatchFlags.Tracing(field); private set; }
@@ -944,7 +943,7 @@ public partial class VirtualMachine<TGasPolicy>(
     /// </summary>
     internal void TraceCallOutputWindow(in UInt256 offset, in UInt256 length)
     {
-        if (!length.IsZero && _tracerFlags.IsTracingCallOutputMemory)
+        if (!length.IsZero && _txTracer.IsTracingCallOutputMemory)
         {
             // The call already paid to expand memory over the window; untouched bytes read as zero.
             _txTracer.ReportMemoryChange(offset, VmState.Memory.LoadSpanAfterGas(in offset, length.u0));

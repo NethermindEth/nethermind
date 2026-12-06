@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -64,130 +63,6 @@ internal sealed unsafe partial class StackSlab : IDisposable
     [ThreadStatic]
     private static bool _threadReservationFailed;
 
-    private const int InitialRetryBackoffMs = 25;
-    private const int MaxRetryBackoffMs = 5_000;
-
-    private readonly record struct PendingUnmap(nint BaseAddress, int ReservedBytes, long ReportedPressure);
-
-    private static readonly ConcurrentQueue<PendingUnmap> _pendingUnmaps = new();
-    private static readonly Lock _pendingUnmapTimerLock = new();
-    private static readonly Lock _pendingUnmapDrainLock = new();
-    private static Timer? _pendingUnmapTimer;
-    private static int _pendingUnmapRetryScheduled;
-    private static int _pendingUnmapBackoffMs = InitialRetryBackoffMs;
-    private static long _pendingUnmapPressure;
-
-    internal static Func<nint, int, bool>? ReleaseReservationOverride;
-
-    internal static int PendingUnmapCount => _pendingUnmaps.Count;
-    internal static long PendingUnmapPressure => Volatile.Read(ref _pendingUnmapPressure);
-
-    private static void EnqueuePendingUnmap(nint baseAddress, int reservedBytes, long reportedPressure)
-    {
-        if (reportedPressure > 0)
-        {
-            Interlocked.Add(ref _pendingUnmapPressure, reportedPressure);
-        }
-
-        _pendingUnmaps.Enqueue(new PendingUnmap(baseAddress, reservedBytes, reportedPressure));
-        SchedulePendingUnmapRetry(resetBackoff: true);
-    }
-
-    private static void SchedulePendingUnmapRetry(bool resetBackoff)
-    {
-        if (resetBackoff)
-        {
-            Volatile.Write(ref _pendingUnmapBackoffMs, InitialRetryBackoffMs);
-        }
-
-        if (Interlocked.CompareExchange(ref _pendingUnmapRetryScheduled, 1, 0) != 0)
-        {
-            return;
-        }
-
-        int delayMs = Volatile.Read(ref _pendingUnmapBackoffMs);
-        lock (_pendingUnmapTimerLock)
-        {
-            if (_pendingUnmapTimer is null)
-            {
-                _pendingUnmapTimer = new Timer(static _ => OnPendingUnmapRetryTimer(), null, delayMs, Timeout.Infinite);
-            }
-            else
-            {
-                _pendingUnmapTimer.Change(delayMs, Timeout.Infinite);
-            }
-        }
-    }
-
-    private static void OnPendingUnmapRetryTimer()
-    {
-        bool hasRemaining;
-        try
-        {
-            DrainPendingUnmapsLocked(releaseOverride: null, out hasRemaining);
-        }
-        finally
-        {
-            // Full fence before re-checking _pendingUnmaps.IsEmpty (Dekker pattern with SchedulePendingUnmapRetry's CAS).
-            Interlocked.Exchange(ref _pendingUnmapRetryScheduled, 0);
-        }
-
-        if (hasRemaining || !_pendingUnmaps.IsEmpty)
-        {
-            int current = Volatile.Read(ref _pendingUnmapBackoffMs);
-            Volatile.Write(ref _pendingUnmapBackoffMs, Math.Min(current * 2, MaxRetryBackoffMs));
-            SchedulePendingUnmapRetry(resetBackoff: false);
-        }
-        else
-        {
-            Volatile.Write(ref _pendingUnmapBackoffMs, InitialRetryBackoffMs);
-        }
-    }
-
-    internal static int DrainPendingUnmaps(Func<nint, int, bool>? releaseOverride = null)
-    {
-        int released = DrainPendingUnmapsLocked(releaseOverride, out bool hasRemaining);
-        if (hasRemaining)
-        {
-            // Rearm the timer whenever a manual/foreground drain requeues a failed entry so it can never be stranded.
-            SchedulePendingUnmapRetry(resetBackoff: false);
-        }
-
-        return released;
-    }
-
-    private static int DrainPendingUnmapsLocked(Func<nint, int, bool>? releaseOverride, out bool hasRemaining)
-    {
-        lock (_pendingUnmapDrainLock)
-        {
-            int toProcess = _pendingUnmaps.Count;
-            int releasedCount = 0;
-            for (int i = 0; i < toProcess && _pendingUnmaps.TryDequeue(out PendingUnmap entry); i++)
-            {
-                bool released = releaseOverride is not null
-                    ? releaseOverride(entry.BaseAddress, entry.ReservedBytes)
-                    : TryReleaseReservation(entry.BaseAddress, entry.ReservedBytes);
-                if (released)
-                {
-                    if (entry.ReportedPressure > 0)
-                    {
-                        Interlocked.Add(ref _pendingUnmapPressure, -entry.ReportedPressure);
-                        GC.RemoveMemoryPressure(entry.ReportedPressure);
-                    }
-
-                    releasedCount++;
-                }
-                else
-                {
-                    _pendingUnmaps.Enqueue(entry);
-                }
-            }
-
-            hasRemaining = !_pendingUnmaps.IsEmpty;
-            return releasedCount;
-        }
-    }
-
     private sealed class SlabHandle : SafeHandle
     {
         private readonly int _reservedBytes;
@@ -238,7 +113,7 @@ internal sealed unsafe partial class StackSlab : IDisposable
 
             bool released = releaseOverride is not null
                 ? releaseOverride(handle, _reservedBytes)
-                : TryReleaseReservation(handle, _reservedBytes);
+                : TryReleaseReservationNative(handle, _reservedBytes);
             if (!released)
             {
                 return false;
@@ -259,22 +134,21 @@ internal sealed unsafe partial class StackSlab : IDisposable
 
         protected override bool ReleaseHandle()
         {
-            bool released = TryReleaseReservation(handle, _reservedBytes);
-            long remaining = Interlocked.Exchange(ref _reportedPressure, 0);
+            bool released = TryReleaseReservationNative(handle, _reservedBytes);
             if (released)
             {
+                long remaining = Interlocked.Exchange(ref _reportedPressure, 0);
                 if (remaining > 0)
                 {
                     GC.RemoveMemoryPressure(remaining);
                 }
-
-                return true;
+            }
+            else
+            {
+                Debug.Fail($"Failed to release StackSlab virtual reservation ({_reservedBytes} bytes).");
             }
 
-            // SafeHandle marks itself closed before invoking ReleaseHandle and ignores a false return,
-            // so transfer ownership of the still-mapped reservation and its GC pressure to the retry queue.
-            EnqueuePendingUnmap(handle, _reservedBytes, remaining);
-            return false;
+            return released;
         }
     }
 
@@ -800,17 +674,6 @@ internal sealed unsafe partial class StackSlab : IDisposable
         }
 
         return mprotect(address, byteLength, UnixProtNone) == 0;
-    }
-
-    private static bool TryReleaseReservation(nint baseAddress, int reservedBytes)
-    {
-        Func<nint, int, bool>? releaseOverride = ReleaseReservationOverride;
-        if (releaseOverride is not null)
-        {
-            return releaseOverride(baseAddress, reservedBytes);
-        }
-
-        return TryReleaseReservationNative(baseAddress, reservedBytes);
     }
 
     internal static bool TryReleaseReservationNative(nint baseAddress, int reservedBytes)

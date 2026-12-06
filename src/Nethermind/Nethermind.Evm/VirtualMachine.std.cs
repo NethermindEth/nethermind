@@ -127,8 +127,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             || _tracerFlags.IsTracingLogs
             || _tracerFlags.IsTracingRefunds
             || _tracerFlags.IsTracingOpLevelStorage
-            || _tracerFlags.IsTracingBlockHash
-            || _tracerFlags.IsTracingCallOutputMemory
+            || _txTracer.IsTracingBlockHash
+            || _txTracer.IsTracingCallOutputMemory
             || (_tracerFlags.IsCancelable && _txTracer.GetType() != typeof(CancellationTxTracer))
             || HasOpcodeHooks
             || HasFrameCodeRunner

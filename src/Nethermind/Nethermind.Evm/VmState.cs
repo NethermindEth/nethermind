@@ -384,12 +384,12 @@ public partial class VmState<TGasPolicy> : IDisposable
         if (!_isCached) _statePool.Enqueue(this);
     }
 
-    /// <summary>Builds the frame's EVM stack over <paramref name="codeSpan"/>, backed by frame-owned or detached storage.</summary>
+    /// <summary>Builds the frame's EVM stack over <paramref name="codeSpan"/>, backed by frame-owned storage.</summary>
     /// <remarks>
-    /// If this frame is attached to a thread stack slab, calls outside active slab dispatch materialize its live words
-    /// into its own pooled <see cref="DataStack"/> array so edits write through; calls during active slab dispatch
-    /// return an independent aligned copy so the returned <see cref="EvmStack"/> never aliases or detaches the active
-    /// thread slab lease.
+    /// If this frame is attached to a thread stack slab, calls outside active slab dispatch (such as suspended parent
+    /// frames, fault/cancellation filters, or completed non-ephemeral frames) materialize live words into a pooled
+    /// <see cref="DataStack"/> array so edits write through. Calls during active untraced slab dispatch, or from a
+    /// non-owning thread while slab-backed, throw <see cref="InvalidOperationException"/>.
     /// </remarks>
     /// <param name="codeSpan">
     /// Must be <c>Env.CodeInfo.ExecutionCodeSpan</c>: untraced dispatch reads past the end of the code into the
@@ -532,11 +532,12 @@ public partial class VmState<TGasPolicy> : IDisposable
         return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(array), offset);
     }
 
-    /// <summary>Returns a writable view over the first <paramref name="count"/> stack words, or an independent snapshot during active slab dispatch.</summary>
+    /// <summary>Returns a writable view over the first <paramref name="count"/> stack words.</summary>
     /// <remarks>
-    /// Managed-backed frames and calls outside active slab dispatch return a writable view over
+    /// Managed-backed frames and slab-backed frames outside active dispatch return a writable view over
     /// <see cref="DataStack"/> (materializing a slab-backed frame into its own pooled array if needed). Calls during
-    /// active slab dispatch return an independent copy so native slab memory never escapes or aliases the live lease.
+    /// active untraced slab dispatch, or from a non-owning thread while slab-backed, throw
+    /// <see cref="InvalidOperationException"/>.
     /// </remarks>
     public Memory<byte> MemoryStacks(int count)
     {

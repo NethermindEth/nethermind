@@ -195,9 +195,6 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         int peakCommittedBytes = 0;
         StackSlab? peakSlab = null;
-        nint peakReservationBase = 0;
-        int peakTotalReservedBytes = 0;
-        bool peakReservationReleased = false;
         using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, _) =>
         {
             StackSlab? slab = StackSlab.CurrentThreadSlab;
@@ -206,8 +203,6 @@ public class StackSlabTests : VirtualMachineTestsBase
             {
                 peakCommittedBytes = committed;
                 peakSlab = slab;
-                peakReservationBase = slab?.ReservationBaseAddress ?? 0;
-                peakTotalReservedBytes = slab?.TotalReservedBytes ?? 0;
             }
         });
         TransactionSubstate substate = ExecuteOnMachine(vm, DeepWideContract, ((UInt256)depth).ToBigEndian(), NullTxTracer.Instance);
@@ -215,27 +210,10 @@ public class StackSlabTests : VirtualMachineTestsBase
         int committedAfterFirstDeep = slabAfterFirstDeep?.CommittedBytes ?? 0;
 
         // A consecutive shallow burst of DefaultTrimHysteresis transactions trims (or retires on Linux) the oversized slab.
-        StackSlab.ReleaseReservationOverride = (addr, len) =>
+        for (int i = 0; i < StackSlab.DefaultTrimHysteresis; i++)
         {
-            bool released = StackSlab.TryReleaseReservationNative(addr, len);
-            if (released && addr == peakReservationBase && len == peakTotalReservedBytes)
-            {
-                peakReservationReleased = true;
-            }
-
-            return released;
-        };
-        try
-        {
-            for (int i = 0; i < StackSlab.DefaultTrimHysteresis; i++)
-            {
-                TransactionSubstate shallow = ExecuteContract(DeepWideContract, ((UInt256)1).ToBigEndian(), NullTxTracer.Instance);
-                Assert.That(shallow.IsError || shallow.ShouldRevert, Is.False);
-            }
-        }
-        finally
-        {
-            StackSlab.ReleaseReservationOverride = null;
+            TransactionSubstate shallow = ExecuteContract(DeepWideContract, ((UInt256)1).ToBigEndian(), NullTxTracer.Instance);
+            Assert.That(shallow.IsError || shallow.ShouldRevert, Is.False);
         }
 
         using (Assert.EnterMultipleScope())
@@ -256,8 +234,6 @@ public class StackSlabTests : VirtualMachineTestsBase
                 Assert.That(peakSlab!.BaseAddress, Is.EqualTo(nint.Zero));
                 Assert.That(peakSlab.CommittedBytes, Is.Zero);
                 Assert.That(peakSlab.ReportedMemoryPressure, Is.Zero);
-                Assert.That(peakReservationReleased, Is.True,
-                    "retired Linux slab must release its original virtual reservation via munmap");
             }
             else
             {
@@ -1462,107 +1438,6 @@ public class StackSlabTests : VirtualMachineTestsBase
         finally
         {
             heldBusy?.ReleaseTransaction();
-        }
-    }
-
-    [Test]
-    public void Failed_release_handle_transfers_unmap_to_retry_queue_and_removes_pressure_once()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        StackSlab.DrainPendingUnmaps();
-
-        int granularity = StackSlab.DefaultCommitGranularity;
-        StackSlab slab = StackSlab.TryCreate(granularity * 2, granularity, granularity)!;
-        Assert.That(slab.TryEnsureCommitted(granularity), Is.True);
-        nint expectedReservationBase = slab.ReservationBaseAddress;
-        int expectedTotalReservedBytes = slab.TotalReservedBytes;
-
-        // Gate retries with plain volatile/interlocked state (no disposable wait handles) so background timer callbacks
-        // cannot hit ObjectDisposedException during teardown.
-        bool allowRetrySuccess = false;
-        int failedAttempts = 0;
-        int actualSuccessfulReleases = 0;
-        StackSlab.ReleaseReservationOverride = (addr, len) =>
-        {
-            if (addr != expectedReservationBase || len != expectedTotalReservedBytes)
-            {
-                return StackSlab.TryReleaseReservationNative(addr, len);
-            }
-
-            if (!Volatile.Read(ref allowRetrySuccess))
-            {
-                Interlocked.Increment(ref failedAttempts);
-                return false;
-            }
-
-            bool released = StackSlab.TryReleaseReservationNative(addr, len);
-            if (released)
-            {
-                Interlocked.Increment(ref actualSuccessfulReleases);
-            }
-
-            return released;
-        };
-
-        bool timerFiredWhileGated;
-        long pendingPressureWhileGated;
-        long pendingPressureAfterForegroundFailure;
-        bool autoDrained;
-        int releasedAfterAutoDrain;
-        try
-        {
-            // Warm the current thread's slab so surviving workers keep warm slabs while background retry drains the failure.
-            StackSlab? warm = StackSlab.TryAcquire();
-            warm?.ReleaseTransaction();
-
-            // Dispose enters SlabHandle.ReleaseHandle() (attempt 1 fails -> queues entry and arms retry timer).
-            ((IDisposable)slab).Dispose();
-
-            // Wait until the scheduled timer actually fires at least once (attempt >= 2) while gated to fail.
-            timerFiredWhileGated = SpinWait.SpinUntil(() => Volatile.Read(ref failedAttempts) >= 2, TimeSpan.FromSeconds(5));
-            pendingPressureWhileGated = StackSlab.PendingUnmapPressure;
-
-            // A failing foreground DrainPendingUnmaps must requeue the entry without losing tracked pressure.
-            int foregroundResult = StackSlab.DrainPendingUnmaps(releaseOverride: (addr, len) =>
-                addr != expectedReservationBase || len != expectedTotalReservedBytes
-                    ? StackSlab.TryReleaseReservationNative(addr, len)
-                    : false);
-            Assert.That(foregroundResult, Is.Zero);
-            pendingPressureAfterForegroundFailure = StackSlab.PendingUnmapPressure;
-
-            // Open the gate so the real OS unmap runs on the scheduled background retry and increments actualSuccessfulReleases.
-            Volatile.Write(ref allowRetrySuccess, true);
-            autoDrained = SpinWait.SpinUntil(
-                static () => StackSlab.PendingUnmapCount == 0 && StackSlab.PendingUnmapPressure == 0,
-                TimeSpan.FromSeconds(5));
-            releasedAfterAutoDrain = StackSlab.DrainPendingUnmaps();
-        }
-        finally
-        {
-            Volatile.Write(ref allowRetrySuccess, true);
-            StackSlab.ReleaseReservationOverride = null;
-            StackSlab.DrainPendingUnmaps();
-        }
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(timerFiredWhileGated, Is.True, "scheduled retry timer must fire while initial failures persist");
-            Assert.That(Volatile.Read(ref failedAttempts), Is.GreaterThanOrEqualTo(2));
-            Assert.That(pendingPressureWhileGated, Is.GreaterThanOrEqualTo(granularity),
-                "failed ReleaseHandle and retries must keep GC pressure accounted until unmap succeeds");
-            Assert.That(pendingPressureAfterForegroundFailure, Is.GreaterThanOrEqualTo(granularity),
-                "failing foreground drain must requeue entry and keep tracked pressure intact");
-            Assert.That(autoDrained, Is.True, "background retry must drain queued unmap even after foreground drain failure");
-            Assert.That(Volatile.Read(ref actualSuccessfulReleases), Is.EqualTo(1),
-                "native unmap must succeed exactly once on the scheduled background retry");
-            Assert.That(releasedAfterAutoDrain, Is.Zero, "retry must remove the reservation and pressure exactly once");
-            Assert.That(StackSlab.PendingUnmapCount, Is.Zero);
-            Assert.That(StackSlab.PendingUnmapPressure, Is.Zero);
-            Assert.That(slab.ReportedMemoryPressure, Is.Zero, "handle must transfer pressure ownership on ReleaseHandle failure");
         }
     }
 
@@ -4266,17 +4141,16 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Live_dispatch_MemoryStacks_returns_independent_snapshot_without_aliasing_slab()
+    public void Active_slab_public_access_throws_without_detaching([Values] bool fromForeignThread, [Values] bool assignExternalDataStack)
     {
         if (!StackSlab.IsSupported)
         {
             Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
         }
 
-        // Push 0x1111, invoke BLOCKHASH where a callback snapshots VmState.MemoryStacks(1), then continue executing
-        // and run a second transaction overwriting slab slot 0. The snapshot must contain 0x1111 and never alias the slab.
+        // Calling public MemoryStacks/InitializeStacks on a slab-backed frame during active untraced dispatch (on either
+        // the owning thread or a foreign thread) must fail fast with InvalidOperationException without detaching the frame.
         Address contractAddr = TestItem.AddressD;
-        Address overwriteAddr = TestItem.AddressE;
         DeployContract(contractAddr, Prepare.EvmCode
             .PushData((UInt256)0x1111)
             .PushData((UInt256)0)
@@ -4288,85 +4162,17 @@ public class StackSlabTests : VirtualMachineTestsBase
             .PushData((UInt256)0)
             .Op(Instruction.RETURN)
             .Done);
-        DeployContract(overwriteAddr, Prepare.EvmCode
-            .PushData((UInt256)0xDEAD)
-            .Op(Instruction.STOP)
-            .Done);
 
         CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        CodeInfo overwriteCode = CodeInfoRepository.GetCachedCodeInfo(overwriteAddr, false, Spec, out _);
-
         bool providerInvoked = false;
-        bool wasSlabBackedDuringBlockhash = false;
-        Memory<byte> snapshot = default;
-        UInt256 initStackWord = default;
+        bool wasSlabBacked = false;
+        bool stayedSlabBacked = false;
+        Exception? memoryStacksException = null;
+        Exception? initializeStacksException = null;
         EthereumVirtualMachine? vmRef = null;
         using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() =>
         {
             providerInvoked = true;
-            wasSlabBackedDuringBlockhash = vmRef!.VmState.IsSlabBacked;
-            snapshot = vmRef.VmState.MemoryStacks(1);
-            vmRef.VmState.InitializeStacks(default, out EvmStack initStack);
-            initStack.Head = 1;
-            initStack.PopUInt256(out initStackWord);
-            initStack.PushUInt32<OffFlag, OnFlag>(0x9999);
-        }), SpecProvider, LimboLogs.Instance);
-        vmRef = vm;
-        PrepareMachineContexts(vm);
-
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
-
-        using ExecutionEnvironment envOver = ExecutionEnvironment.Rent(overwriteCode, overwriteAddr, TestItem.AddressA, overwriteAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topOver = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envOver, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate subOver = vm.ExecuteTransaction<OffFlag>(topOver, TestState, NullTxTracer.Instance);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(sub.IsError || sub.ShouldRevert, Is.False);
-            Assert.That(subOver.IsError || subOver.ShouldRevert, Is.False);
-            Assert.That(providerInvoked, Is.True);
-            Assert.That(wasSlabBackedDuringBlockhash, Is.True);
-            Assert.That(new UInt256(sub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
-            Assert.That(ReadSlabWord(snapshot.Span, 0), Is.EqualTo((UInt256)0x1111),
-                "MemoryStacks snapshot taken during active slab dispatch must remain independent across later opcodes and transactions");
-            Assert.That(initStackWord, Is.EqualTo((UInt256)0x1111),
-                "InitializeStacks during active slab dispatch must copy live committed slab words without aliasing the slab");
-        }
-    }
-
-    [Test]
-    public void Foreign_thread_public_access_while_slab_backed_throws_instead_of_reading_unowned_slab([Values] bool assignExternalDataStack)
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        Address contractAddr = TestItem.AddressD;
-        DeployContract(contractAddr, Prepare.EvmCode
-            .PushData((UInt256)0x1111)
-            .PushData((UInt256)0)
-            .Op(Instruction.BLOCKHASH)
-            .Op(Instruction.POP)
-            .PushData((UInt256)0)
-            .Op(Instruction.MSTORE)
-            .PushData((UInt256)32)
-            .PushData((UInt256)0)
-            .Op(Instruction.RETURN)
-            .Done);
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        Exception? memoryStacksException = null;
-        Exception? initializeStacksException = null;
-        bool wasSlabBacked = false;
-        bool stayedSlabBacked = false;
-        EthereumVirtualMachine? vmRef = null;
-        using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() =>
-        {
             VmState<EthereumGasPolicy> liveState = vmRef!.VmState;
             wasSlabBacked = liveState.IsSlabBacked;
             if (assignExternalDataStack)
@@ -4374,7 +4180,7 @@ public class StackSlabTests : VirtualMachineTestsBase
                 liveState.DataStack = GC.AllocateUninitializedArray<byte>(StackPool.StackLength + 32, pinned: true);
             }
 
-            Thread foreign = new(() =>
+            void Probe()
             {
                 try
                 {
@@ -4393,9 +4199,19 @@ public class StackSlabTests : VirtualMachineTestsBase
                 {
                     initializeStacksException = ex;
                 }
-            });
-            foreign.Start();
-            foreign.Join();
+            }
+
+            if (fromForeignThread)
+            {
+                Thread foreign = new(Probe);
+                foreign.Start();
+                foreign.Join();
+            }
+            else
+            {
+                Probe();
+            }
+
             stayedSlabBacked = liveState.IsSlabBacked;
         }), SpecProvider, LimboLogs.Instance);
         vmRef = vm;
@@ -4409,13 +4225,11 @@ public class StackSlabTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(sub.IsError || sub.ShouldRevert, Is.False);
+            Assert.That(providerInvoked, Is.True);
             Assert.That(wasSlabBacked, Is.True);
-            Assert.That(stayedSlabBacked, Is.True,
-                "foreign-thread public access must not detach the active frame from its thread slab");
-            Assert.That(memoryStacksException, Is.TypeOf<InvalidOperationException>(),
-                "foreign-thread MemoryStacks on a slab-backed VmState must fail fast instead of racing with owner-thread slab lifecycle");
-            Assert.That(initializeStacksException, Is.TypeOf<InvalidOperationException>(),
-                "foreign-thread InitializeStacks on a slab-backed VmState must fail fast instead of racing with owner-thread slab lifecycle");
+            Assert.That(stayedSlabBacked, Is.True, "failed active-dispatch inspection must not detach the live slab frame");
+            Assert.That(memoryStacksException, Is.TypeOf<InvalidOperationException>());
+            Assert.That(initializeStacksException, Is.TypeOf<InvalidOperationException>());
             Assert.That(new UInt256(sub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
         }
     }
@@ -4477,7 +4291,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager);
 
     [Test]
-    public void Toggling_storage_and_blockhash_tracer_flags_use_transaction_entry_snapshot()
+    public void Toggling_op_level_storage_tracer_uses_transaction_entry_snapshot()
     {
         if (!StackSlab.IsSupported)
         {
@@ -4498,22 +4312,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.RETURN)
             .Done);
 
-        // BLOCKHASH contract: push 0x1111, BLOCKHASH 0 (triggers ReportBlockHash when entry snapshot is true), return stack[0].
-        Address blockHashAddr = TestItem.AddressE;
-        DeployContract(blockHashAddr, Prepare.EvmCode
-            .PushData((UInt256)0x1111)
-            .PushData((UInt256)0)
-            .Op(Instruction.BLOCKHASH)
-            .Op(Instruction.POP)
-            .PushData((UInt256)0)
-            .Op(Instruction.MSTORE)
-            .PushData((UInt256)32)
-            .PushData((UInt256)0)
-            .Op(Instruction.RETURN)
-            .Done);
-
         CodeInfo sloadCode = CodeInfoRepository.GetCachedCodeInfo(sloadAddr, false, Spec, out _);
-        CodeInfo blockHashCode = CodeInfoRepository.GetCachedCodeInfo(blockHashAddr, false, Spec, out _);
 
         bool sloadCallbackRan = false;
         bool sloadWasSlabBacked = true;
@@ -4530,37 +4329,6 @@ public class StackSlabTests : VirtualMachineTestsBase
             EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, sloadEnv, new StackAccessTracker(), TestState.TakeSnapshot());
         TransactionSubstate sloadSub = sloadVm.ExecuteTransaction<OffFlag>(sloadTop, TestState, sloadTracer);
 
-        bool blockHashCallbackRan = false;
-        bool blockHashWasSlabBacked = true;
-        using EthereumVirtualMachine blockHashVm = new(new CallbackBlockhashProvider(() => { }), SpecProvider, LimboLogs.Instance);
-        PrepareMachineContexts(blockHashVm);
-        OneShotBlockHashTracer blockHashTracer = new(initialTrue: true, () =>
-        {
-            blockHashCallbackRan = true;
-            blockHashWasSlabBacked = blockHashVm.VmState.IsSlabBacked;
-            WriteSlabWord(blockHashVm.VmState.MemoryStacks(1).Span, 0, (UInt256)0x8888);
-        });
-        using ExecutionEnvironment bhEnv = ExecutionEnvironment.Rent(blockHashCode, blockHashAddr, TestItem.AddressA, blockHashAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> bhTop = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, bhEnv, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate bhSub = blockHashVm.ExecuteTransaction<OffFlag>(bhTop, TestState, blockHashTracer);
-
-        // Reverse toggle: false on entry snapshot, true afterward -> slab-backed and BLOCKHASH must not call ReportBlockHash.
-        bool lateBlockHashCallbackRan = false;
-        bool lateWasSlabBacked = false;
-        EthereumVirtualMachine? lateVmRef = null;
-        using EthereumVirtualMachine lateBlockHashVm = new(new CallbackBlockhashProvider(() =>
-        {
-            lateWasSlabBacked = lateVmRef!.VmState.IsSlabBacked;
-        }), SpecProvider, LimboLogs.Instance);
-        lateVmRef = lateBlockHashVm;
-        PrepareMachineContexts(lateBlockHashVm);
-        OneShotBlockHashTracer lateBlockHashTracer = new(initialTrue: false, () => lateBlockHashCallbackRan = true);
-        using ExecutionEnvironment lateEnv = ExecutionEnvironment.Rent(blockHashCode, blockHashAddr, TestItem.AddressA, blockHashAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> lateTop = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, lateEnv, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate lateSub = lateBlockHashVm.ExecuteTransaction<OffFlag>(lateTop, TestState, lateBlockHashTracer);
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(sloadSub.IsError || sloadSub.ShouldRevert, Is.False);
@@ -4569,19 +4337,6 @@ public class StackSlabTests : VirtualMachineTestsBase
                 "slab eligibility must use the transaction-entry VmTracerFlags.IsTracingOpLevelStorage snapshot");
             Assert.That(new UInt256(sloadSub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x7777),
                 "SLOAD LoadOperationStorage edits must write through when entry snapshot enabled op-level storage tracing");
-
-            Assert.That(bhSub.IsError || bhSub.ShouldRevert, Is.False);
-            Assert.That(blockHashCallbackRan, Is.True);
-            Assert.That(blockHashWasSlabBacked, Is.False,
-                "slab eligibility must use the transaction-entry VmTracerFlags.IsTracingBlockHash snapshot");
-            Assert.That(new UInt256(bhSub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x8888),
-                "BLOCKHASH ReportBlockHash edits must write through when entry snapshot enabled blockhash tracing");
-
-            Assert.That(lateSub.IsError || lateSub.ShouldRevert, Is.False);
-            Assert.That(lateWasSlabBacked, Is.True);
-            Assert.That(lateBlockHashCallbackRan, Is.False,
-                "BLOCKHASH dispatch must use the transaction-entry VmTracerFlags.IsTracingBlockHash snapshot rather than re-reading the tracer");
-            Assert.That(new UInt256(lateSub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
         }
     }
 
@@ -4600,23 +4355,6 @@ public class StackSlabTests : VirtualMachineTestsBase
         }
 
         public override void LoadOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> value) => onLoad();
-    }
-
-    private sealed class OneShotBlockHashTracer(bool initialTrue, Action onBlockHash) : TxTracer
-    {
-        private bool _firstRead = true;
-
-        public override bool IsTracingBlockHash
-        {
-            get
-            {
-                bool value = _firstRead ? initialTrue : !initialTrue;
-                _firstRead = false;
-                return value;
-            }
-        }
-
-        public override void ReportBlockHash(Core.Crypto.Hash256 blockHash) => onBlockHash();
     }
 
     [Test]

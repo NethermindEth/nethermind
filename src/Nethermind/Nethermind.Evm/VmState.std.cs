@@ -241,48 +241,15 @@ public partial class VmState<TGasPolicy>
     private static void ThrowForeignThreadSlabAccess() =>
         throw new InvalidOperationException("Cannot inspect a slab-backed VmState from a non-owning thread while the slab lease is active.");
 
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowActiveSlabDispatchAccess() =>
+        throw new InvalidOperationException("Cannot inspect or initialize a slab-backed VmState stack during active untraced dispatch.");
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ref byte GetPublicStackRefSlow()
     {
-        StackSlab? slab = _stackSlab;
-        if (slab is null)
-        {
-            return ref Unsafe.NullRef<byte>();
-        }
-
-        if (!slab.IsOwnedByCurrentThread)
-        {
-            ThrowForeignThreadSlabAccess();
-        }
-
-        if (DataStack is not null)
-        {
-            DetachSlabForExternalDataStack();
-            return ref Unsafe.NullRef<byte>();
-        }
-
-        int offset = _slabOffset;
-        int suspended = _suspendedLiveWords;
-        if (_isExecutingOnSlab && slab.IsInUse)
-        {
-            // During active dispatch, DataStackHead is not synced yet; copy the committed slot.
-            int copyBytes = Math.Min(StackPool.StackLength, Math.Max(0, slab.CommittedBytes - offset));
-            byte[] detachedCopy = GC.AllocateUninitializedArray<byte>(StackPool.StackLength + 32, pinned: true);
-            if (copyBytes > 0)
-            {
-                slab.GetSlotSpan(offset, copyBytes).CopyTo(AsAligned32Memory(detachedCopy, copyBytes).Span);
-            }
-
-            ZeroUnusedTail(detachedCopy, copyBytes);
-            return ref As32AlignedRef(detachedCopy);
-        }
-
-        int liveWords = suspended >= 0
-            ? suspended
-            : Math.Clamp(Math.Max(DataStackHead, _faultLiveWords), 0, EvmStack.MaxStackSize + EvmStack.RegisterLength);
-        int liveBytes = Math.Min(liveWords * EvmStack.WordSize, Math.Max(0, slab.CommittedBytes - offset));
-        byte[] dataStack = MaterializeActiveSlabToManaged(slab, offset, liveBytes);
-        return ref As32AlignedRef(dataStack);
+        byte[]? dataStack = TryMaterializePublicSlabSlow();
+        return ref dataStack is not null ? ref As32AlignedRef(dataStack) : ref Unsafe.NullRef<byte>();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -300,11 +267,24 @@ public partial class VmState<TGasPolicy>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool TryGetPublicSlabMemorySlow(int count, out Memory<byte> memory)
     {
-        StackSlab? slab = _stackSlab;
-        if (slab is null)
+        byte[]? dataStack = TryMaterializePublicSlabSlow();
+        if (dataStack is null)
         {
             memory = default;
             return false;
+        }
+
+        memory = AsAligned32Memory(dataStack, size: count * EvmStack.WordSize);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private byte[]? TryMaterializePublicSlabSlow()
+    {
+        StackSlab? slab = _stackSlab;
+        if (slab is null)
+        {
+            return null;
         }
 
         if (!slab.IsOwnedByCurrentThread)
@@ -312,41 +292,24 @@ public partial class VmState<TGasPolicy>
             ThrowForeignThreadSlabAccess();
         }
 
+        if (_isExecutingOnSlab && slab.IsInUse)
+        {
+            ThrowActiveSlabDispatchAccess();
+        }
+
         if (DataStack is not null)
         {
             DetachSlabForExternalDataStack();
-            memory = default;
-            return false;
+            return null;
         }
 
-        int byteLength = count * EvmStack.WordSize;
         int offset = _slabOffset;
         int suspended = _suspendedLiveWords;
-
-        if (_isExecutingOnSlab && slab.IsInUse)
-        {
-            int copyBytes = Math.Min(byteLength, Math.Max(0, slab.CommittedBytes - offset));
-            if (copyBytes == 0)
-            {
-                memory = new byte[byteLength];
-                return true;
-            }
-
-            byte[] copy = copyBytes == byteLength
-                ? GC.AllocateUninitializedArray<byte>(byteLength)
-                : new byte[byteLength];
-            slab.GetSlotSpan(offset, copyBytes).CopyTo(copy);
-            memory = copy;
-            return true;
-        }
-
         int liveWords = suspended >= 0
             ? suspended
             : Math.Clamp(Math.Max(DataStackHead, _faultLiveWords), 0, EvmStack.MaxStackSize + EvmStack.RegisterLength);
         int liveBytes = Math.Min(liveWords * EvmStack.WordSize, Math.Max(0, slab.CommittedBytes - offset));
-        byte[] dataStack = MaterializeActiveSlabToManaged(slab, offset, liveBytes);
-        memory = AsAligned32Memory(dataStack, size: byteLength);
-        return true;
+        return MaterializeActiveSlabToManaged(slab, offset, liveBytes);
     }
 
     private byte[] MaterializeActiveSlabToManaged(StackSlab slab, int offset, int liveBytes)
