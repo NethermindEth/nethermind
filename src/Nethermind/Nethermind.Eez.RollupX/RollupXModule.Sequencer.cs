@@ -10,6 +10,7 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Composer;
+using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Follower;
@@ -42,7 +43,8 @@ internal sealed partial class RollupXModule
             .AddSingleton<OptimisticLedger>()
             .AddSingleton<SequencerSettlement>()
             .AddSingleton<IRollupXWindows>(ctx => new RollupXWindows(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(),
-                ctx.Resolve<NativeL1Rules>(), RecordedWitness(ctx.Resolve<IWitnessRecorder>()), config.RollupId, config.L1ChainId, rules.Schedule!.SyncIntervalBlocks, ctx.Resolve<ILogManager>()))
+                ctx.Resolve<NativeL1Rules>(), RecordedWitness(ctx.Resolve<IWitnessRecorder>()), config.RollupId, config.L1ChainId, rules.Schedule!.SyncIntervalBlocks, ctx.Resolve<ILogManager>(),
+                ctx.ResolveOptional<RollupXRichSettlement>()))
             .AddSingleton<RollupXSequencingDa>(ctx => new RollupXSequencingDa(ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeL1Rules>(), timing.K, timing.L2BlockSeconds,
                 RollupXWindows.MaxBlobsPerTransaction))
             .AddSingleton<IIncomingTxFilter, RollupXTransactionDaFilter>()
@@ -50,15 +52,16 @@ internal sealed partial class RollupXModule
                 ctx.Resolve<IBlockProducerTxSourceFactory>().Create(), ctx.Resolve<RollupXSequencingDa>(),
                 ctx.Resolve<IDerivedHeaderRules>(), ctx.Resolve<NativeParentHistory>(), ctx.Resolve<NativeCanonicalHistory>(), rules, ctx.Resolve<ISpecProvider>().ChainId, beneficiary))
             .AddSingleton<IRollupXSlotSettlement>(ctx => new RollupXSlotSettlement(ctx.Resolve<IRollupXWindows>(), ctx.Resolve<AttestationQuorum>(),
-                ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<SequencerSettlement>(), rules.Schedule!.SyncIntervalBlocks, maxBlocks, ctx.Resolve<ILogManager>()))
+                ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<SequencerSettlement>(), rules.Schedule!.SyncIntervalBlocks, maxBlocks, ctx.Resolve<ILogManager>(),
+                ctx.ResolveOptional<IRollupXCrossChain>()))
             .AddSingleton<IRollupXSettlementAnchors>(ctx => new RollupXSettlementAnchors(ctx.Resolve<ISettledAnchorSource>(), ctx.Resolve<IEezL1Api>(),
                 new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock))
             .AddSingleton<IRollupXSettlementPolicy>(ctx => new RollupXSettlementPlanner(RollupXPolicyConfig.From(config), ctx.Resolve<IRollupXSettlementAnchors>(),
                 ctx.Resolve<IBlockTree>(), ctx.Resolve<NativeL1Rules>(), timing.K, ctx.Resolve<ILogManager>()))
             .AddSingleton<IEezSequencer>(ctx => new RollupXSequencer(timing, ctx.Resolve<IRollupXBlocks>(), ctx.Resolve<IRollupXSlotSettlement>(),
                 ctx.Resolve<IRollupXSettlementPolicy>(), ctx.Resolve<ITimestamper>(),
-                ctx.Resolve<IBlockTree>().Genesis!.Timestamp, config.MaxSpeculativeDepth, ctx.Resolve<ILogManager>()));
-        if (config.CrossChainEnabled) LoadCrossChain(builder);
+                ctx.Resolve<IBlockTree>().Genesis!.Timestamp, config.MaxSpeculativeDepth, ctx.Resolve<ILogManager>(), ctx.ResolveOptional<IRollupXCrossChain>()));
+        if (config.CrossChainEnabled) LoadCrossChain(builder, maxBlocks, beneficiary);
     }
 
     /// <summary>The witness the node recorded when it committed the block, or generates now.</summary>

@@ -141,6 +141,10 @@ public interface IEezConfig : IConfig
         DefaultValue = "67108864")]
     long CrossChainMaxHeldBytes { get; set; }
 
+    [ConfigItem(Description = "On a RollupX sequencer with cross-chain transactions, the most held transactions one Sync slot takes for composition.",
+        DefaultValue = "16")]
+    int CrossChainMaxTransactionsPerBundle { get; set; }
+
     [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the ProveStream endpoint " +
         "(prove.v1 for Rollup0, prove.v2 for RollupX), the address it signs with and the proof system that verifies it. The node dials it over " +
         "HTTP/2 without a client certificate, so a prover behind mutual TLS is reached through a local TLS proxy that holds one. Required " +

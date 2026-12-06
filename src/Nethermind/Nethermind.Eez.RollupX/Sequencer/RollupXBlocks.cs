@@ -23,7 +23,8 @@ internal interface IRollupXBlocks
     /// <summary>The child of <paramref name="parent"/> on the L2 grid, committed as the head.</summary>
     /// <param name="empty">Whether the block holds no pool transaction, as every Sync position does.</param>
     /// <param name="l1">The latest L1 block, which bounds the L1 history the block may import.</param>
-    Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token);
+    /// <param name="crossChain">The 0x45 suffix of a Sync block with cross-chain groups, after its history import.</param>
+    Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token, byte[][]? crossChain = null);
 }
 
 /// <summary>
@@ -47,12 +48,12 @@ internal sealed class RollupXBlocks(
     private readonly NativeHistorySchedule _schedule = new(rules.Schedule!.GenesisTimestamp, rules.Schedule.BlockIntervalSeconds,
         rules.Schedule.SyncIntervalBlocks, rules.NativeHistoryOffset);
 
-    public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token)
+    public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token, byte[][]? crossChain = null)
     {
         L1Anchor anchor = l1.ToAnchor() with { ParentHash = l1.ParentHash };
         byte[]? import = await History(parent, anchor, token);
         byte[][] prefix = import is null ? [] : [import];
-        if (empty) return await blocks.Sync(parent, Derived(prefix, anchor), heads);
+        if (empty) return await blocks.Sync(parent, Derived(crossChain is null ? prefix : [.. prefix, .. crossChain], anchor), heads);
 
         int limit = da.BlockLimit(parent, parent.Timestamp + rules.Schedule!.BlockIntervalSeconds, l1.Number);
         byte[][] candidates = Candidates(parent);

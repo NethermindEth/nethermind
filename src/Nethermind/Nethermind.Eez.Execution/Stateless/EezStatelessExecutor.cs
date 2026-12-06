@@ -41,7 +41,13 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
     private readonly NativeHistoryContext? _nativeHistory;
 
     internal EezStatelessExecutor(NativeGenesisSnapshot profile, NativeL1HeaderChain evidence, ILogManager logs)
-        : this(profile.Specs, profile.Rules, logs) => _nativeHistory = new NativeHistoryContext(profile, evidence);
+        : this(profile.Specs, profile.Rules, profile.History, evidence, logs)
+    {
+    }
+
+    /// <summary>An executor of native RollupX blocks whose L1 history imports are checked against <paramref name="evidence"/>.</summary>
+    internal EezStatelessExecutor(ISpecProvider specs, EezChainRules rules, NativeHistorySchedule history, NativeL1HeaderChain evidence, ILogManager logs)
+        : this(specs, rules, logs) => _nativeHistory = new NativeHistoryContext(specs, rules, history, evidence);
 
     /// <param name="window">The blocks, oldest first.</param>
     /// <param name="lastBlockCheckpoints">
@@ -266,19 +272,19 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
             projection?.CreateProvider(trieStore, codeDb) ?? base.CreateScopeProvider(trieStore, codeDb);
     }
 
-    private sealed class NativeHistoryContext(NativeGenesisSnapshot profile, NativeL1HeaderChain evidence)
+    private sealed class NativeHistoryContext(ISpecProvider specs, EezChainRules rules, NativeHistorySchedule history, NativeL1HeaderChain evidence)
     {
         internal void ValidateEmptyPrefix(BlockHeader header, IWorldState state)
         {
             state.Get(new StorageCell(EezConstants.L1HistoryAddress, UInt256.One), out UInt256 endpoint);
             if (endpoint > ulong.MaxValue) throw NativeL1Header.Invalid("history scalar exceeds uint64");
             state.Get(new StorageCell(EezConstants.L1HistoryAddress, NativeHistoryBlockExecutor.HashSlot((ulong)endpoint)), out UInt256 hash);
-            ulong number = NativeProxyHistory.ResolveState((ulong)endpoint, hash.ToValueHash(), profile.Rules.Schedule!).Endpoint;
+            ulong number = NativeProxyHistory.ResolveState((ulong)endpoint, hash.ToValueHash(), rules.Schedule!).Endpoint;
             if (header.MixHash?.ValueHash256 != evidence.At(number).PrevRandao)
                 throw NativeL1Header.Invalid("empty prefix PREVRANDAO differs from inherited L1 origin");
         }
 
         internal IBlockProcessor.IBlockTransactionsExecutor Wrap(IBlockProcessor.IBlockTransactionsExecutor inner, IWorldState state) =>
-            new NativeHistoryBlockExecutor(inner, state, profile.Specs, profile.Rules, profile.History, evidence);
+            new NativeHistoryBlockExecutor(inner, state, specs, rules, history, evidence);
     }
 }

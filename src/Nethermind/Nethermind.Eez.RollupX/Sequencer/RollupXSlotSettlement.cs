@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Eez.Composer;
+using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
@@ -40,7 +41,8 @@ internal sealed class RollupXSlotSettlement(
     SequencerSettlement settlement,
     ulong syncInterval,
     ulong maxBlocks,
-    ILogManager logManager) : IRollupXSlotSettlement
+    ILogManager logManager,
+    IRollupXCrossChain? crossChain = null) : IRollupXSlotSettlement
 {
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXSlotSettlement>();
 
@@ -52,8 +54,11 @@ internal sealed class RollupXSlotSettlement(
 
     public async Task Settle(BlockHeader cursor, BlockHeader sync, EezL1Block parent, BundleTarget target, CancellationToken token)
     {
-        ulong terminal = Math.Min(sync.Number, cursor.Number + maxBlocks) / syncInterval * syncInterval;
+        CrossChainAttempt? attempt = crossChain?.Open(cursor.Number, sync.Number);
+        ulong terminal = attempt?.Height ?? Math.Min(sync.Number, cursor.Number + maxBlocks) / syncInterval * syncInterval;
         if (terminal <= cursor.Number) return;
+        if (terminal - cursor.Number > maxBlocks)
+            throw new EezSequencerException($"Sync block {terminal} with cross-chain groups is more than {maxBlocks} blocks above the cursor {cursor.Number}.");
 
         QuorumRegistration registration = await registrations.Read(quorum.Attesters, token);
         if (registration.Threshold > registration.Registered)
@@ -61,8 +66,11 @@ internal sealed class RollupXSlotSettlement(
 
         SessionQuorum sessions = await SessionQuorum.Read(quorum.Attesters, registration, syncInterval, _logger, token);
         PreparedWindow window = await windows.Prepare(cursor, terminal, sessions.UpperBound, token);
-        (ProveRequest request, QuorumRegistration asked) = await windows.Bind(window, parent, target, sessions, quorum.ProofSystems, token);
+        if (attempt is not null && window.Blocks[^1].Hash != attempt.Sync.Hash)
+            throw new EezSequencerException($"The window above {cursor.Number} does not end at Sync block {attempt.Height} with cross-chain groups.");
+        (ProveRequest request, QuorumRegistration asked) = await windows.Bind(window, parent, target, sessions, quorum.ProofSystems, token,
+            attempt is null ? null : new CrossChainContent(attempt.Content.Messages, attempt.L1Parent));
         BlockHeader last = window.Blocks[checked((int)(request.ToBlock - cursor.Number)) - 1].Header;
-        await settlement.Settle(request, asked, last, target, token);
+        await settlement.Settle(request, asked, last, target, token, attempt?.Content.Inbound);
     }
 }

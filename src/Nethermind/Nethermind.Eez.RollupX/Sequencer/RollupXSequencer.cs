@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Logging;
@@ -29,7 +30,8 @@ internal sealed class RollupXSequencer(
     ITimestamper clock,
     ulong genesisTimestamp,
     ulong maxSpeculativeDepth,
-    ILogManager logManager) : IEezSequencer, IAsyncDisposable
+    ILogManager logManager,
+    IRollupXCrossChain? crossChain = null) : IEezSequencer, IAsyncDisposable
 {
     private const int OffGridAlarm = 3;
 
@@ -62,6 +64,19 @@ internal sealed class RollupXSequencer(
         {
             _l1Seen = l1.Hash;
             Arm(l1);
+        }
+
+        if (crossChain is not null)
+        {
+            crossChain.Start();
+            try
+            {
+                await ReplaceFailed(heads, l1, token);
+            }
+            catch (EezSequencerException e)
+            {
+                if (_logger.IsError) _logger.Error($"The Sync block of a failed cross-chain attempt was not replaced: {e.Message}");
+            }
         }
 
         if (_pending is { } slot && NowMs >= slot.TriggerAtMs)
@@ -214,13 +229,32 @@ internal sealed class RollupXSequencer(
         }
     }
 
-    /// <summary>The empty Sync block, then the batch settling up to it in the background when <paramref name="posting"/> is set.</summary>
+    /// <summary>
+    /// The Sync block, with the cross-chain groups composed for <paramref name="posting"/> when it is set, then the batch
+    /// settling up to it in the background. A Sync block with groups is always settled: its 0x45 transactions hold only
+    /// for the L1 parent they were built for.
+    /// </summary>
     private async Task Sync(FollowerHeads heads, EezL1Block l1, (EezL1Block Parent, BundleTarget Target)? posting, CancellationToken token)
     {
         BlockHeader cursor = heads.Safe;
-        BlockHeader sync = await blocks.Produce(heads.Head, true, l1, heads, token);
+        BlockHeader parent = heads.Head;
+        ComposedSync? content = posting is { } composing && crossChain is not null ? await crossChain.Compose(heads, composing.Parent, composing.Target, token) : null;
+        BlockHeader sync;
+        try
+        {
+            sync = await blocks.Produce(parent, true, l1, heads, token, content?.Suffix);
+        }
+        catch (Exception e) when (content is not null && e is not OperationCanceledException)
+        {
+            crossChain!.Abandon(content);
+            if (_logger.IsWarn) _logger.Warn($"The Sync block after {parent.Number} was built without its cross-chain groups: {e.Message}");
+            content = null;
+            sync = await blocks.Produce(parent, true, l1, heads, token);
+        }
+
+        if (content is not null) crossChain!.Begin(content, sync, parent, posting!.Value.Parent.Hash);
         _offGridSkips = 0;
-        if (posting is { } post && await IsDue(heads, sync, sync.Number, post.Target, post.Parent.Number, token))
+        if (posting is { } post && (content is not null || await IsDue(heads, sync, sync.Number, post.Target, post.Parent.Number, token)))
         {
             _postedThisSlot = true;
             _settling = Settle(cursor, sync, post.Parent, post.Target, token);
@@ -333,8 +367,23 @@ internal sealed class RollupXSequencer(
         }
         catch (Exception e)
         {
+            crossChain?.NotPosted(cursor.Number, sync.Number);
             if (_logger.IsWarn) _logger.Warn($"L2 blocks {cursor.Number + 1}-{sync.Number} were not posted this slot: {e.Message}");
         }
+    }
+
+    /// <summary>
+    /// Replaces the Sync block of a failed cross-chain attempt, while it is still above the cursor, with an empty Sync block
+    /// on the same parent, which becomes the head; its sources then wait again.
+    /// </summary>
+    /// <remarks>rX:crates/eez-composer/src/composer.rs:2457.</remarks>
+    private async Task ReplaceFailed(FollowerHeads heads, EezL1Block l1, CancellationToken token)
+    {
+        if (!_settling.IsCompleted || crossChain!.TakeFailed(heads) is not { } failed) return;
+
+        BlockHeader replacement = await blocks.Produce(failed.Parent, true, l1, heads, token);
+        crossChain.Replaced(failed);
+        if (_logger.IsWarn) _logger.Warn($"Sync block {failed.Height} with cross-chain groups did not settle; empty Sync block {replacement.Hash} replaces it.");
     }
 
     /// <summary>The first L1 block after <paramref name="l1"/>, which a catch-up batch posted now aims at.</summary>

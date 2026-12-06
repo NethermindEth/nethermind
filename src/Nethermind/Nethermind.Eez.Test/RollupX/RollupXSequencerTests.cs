@@ -9,6 +9,7 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Sequencer;
@@ -324,6 +325,81 @@ public class RollupXSequencerTests
         }
     }
 
+    [Test]
+    public async Task Advance_SteadySlotWithHeldTransactions_BuildsTheSyncBlockWithThemAndAlwaysSettles()
+    {
+        IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
+        ComposedSync content = Content();
+        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(content);
+        Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain);
+        EezL1Block l1 = L1(7, Genesis);
+
+        await fixture.Advance(l1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            crossChain.Received(1).Start();
+            await crossChain.Received(1).Compose(Arg.Any<FollowerHeads>(), Arg.Is<EezL1Block>(b => b.Hash == l1.Hash), new BundleTarget(8, Genesis + 5), Arg.Any<CancellationToken>());
+            Assert.That(fixture.WithCrossChain, Is.EqualTo(new[] { 5UL }), "only the Sync block carries the 0x45 suffix");
+            crossChain.Received(1).Begin(content, Arg.Is<BlockHeader>(h => h.Number == 5), Arg.Is<BlockHeader>(h => h.Number == 4), l1.Hash);
+            Assert.That(fixture.Settled, Is.EqualTo(new[] { (0UL, 5UL, l1.Hash, new BundleTarget(8, Genesis + 5)) }),
+                "a Sync block with groups is settled though the policy finds nothing due: its sources are bound to this L1 parent");
+        }
+    }
+
+    [Test]
+    public async Task Advance_SlotThatPostsNothing_ComposesNothing()
+    {
+        IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
+        Fixture fixture = new(Genesis + 2, mayPost: false, crossChain: crossChain);
+
+        await fixture.Advance(L1(7, Genesis));
+
+        await crossChain.DidNotReceive().Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Advance_SyncBlockWithGroupsFailsToBuild_BuildsItEmptyAndReturnsTheSources()
+    {
+        IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
+        ComposedSync content = Content();
+        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(content);
+        Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain) { FailCrossChain = true };
+
+        await fixture.Advance(L1(7, Genesis));
+
+        using (Assert.EnterMultipleScope())
+        {
+            crossChain.Received(1).Abandon(content);
+            crossChain.DidNotReceive().Begin(Arg.Any<ComposedSync>(), Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<Hash256>());
+            Assert.That(fixture.Produced[^1], Is.EqualTo((5UL, true)));
+            Assert.That(fixture.Settled, Is.Empty, "the empty Sync block follows the policy, which finds nothing due");
+        }
+    }
+
+    [Test]
+    public async Task Advance_FailedAttempt_ReplacesItsSyncBlockWithAnEmptySibling()
+    {
+        IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
+        Fixture fixture = new(Genesis + 2, mayPost: false, crossChain: crossChain);
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(4).WithTimestamp(Genesis + 4).TestObject;
+        BlockHeader sync = Build.A.BlockHeader.WithParent(parent).WithTimestamp(Genesis + 5).WithExtraData([0x45]).TestObject;
+        await fixture.Heads.SetHead(sync);
+        CrossChainAttempt attempt = new(Content(), sync, parent, Keccak.Compute("l1 7"));
+        crossChain.TakeFailed(fixture.Heads).Returns(attempt, (CrossChainAttempt?)null);
+
+        await fixture.Advance(L1(7, Genesis));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Produced[0], Is.EqualTo((5UL, true)), "the empty Sync block builds on the failed one's parent (rX:crates/eez-composer/src/composer.rs:2457)");
+            crossChain.Received(1).Replaced(attempt);
+            Assert.That(fixture.Heads.Head.Hash, Is.Not.EqualTo(sync.Hash));
+        }
+    }
+
+    private static ComposedSync Content() => new([[0x45, 0x01]], [], [], []);
+
     private static EezL1Block L1(ulong number, ulong timestamp) => new()
     {
         Number = number,
@@ -338,7 +414,8 @@ public class RollupXSequencerTests
         private readonly ManualTimestamper _clock;
         private readonly RollupXSequencer _sequencer;
 
-        public Fixture(double nowSeconds, bool mayPost = true, ulong maxSpeculativeDepth = 0, bool prepare = true, bool due = true)
+        public Fixture(double nowSeconds, bool mayPost = true, ulong maxSpeculativeDepth = 0, bool prepare = true, bool due = true,
+            IRollupXCrossChain? crossChain = null)
         {
             _clock = new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)(nowSeconds * 1000)).UtcDateTime);
             BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithTimestamp(Genesis).TestObject;
@@ -353,7 +430,7 @@ public class RollupXSequencerTests
                 });
             Policy.ShouldPrepare(Arg.Any<FollowerHeads>(), Arg.Any<BlockHeader>(), Arg.Any<RollupXSlot>(), Arg.Any<CancellationToken>()).Returns(prepare);
             Policy.IsDue(Arg.Any<FollowerHeads>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(due);
-            _sequencer = new RollupXSequencer(Chiado, this, settlement, Policy, _clock, Genesis, maxSpeculativeDepth, LimboLogs.Instance);
+            _sequencer = new RollupXSequencer(Chiado, this, settlement, Policy, _clock, Genesis, maxSpeculativeDepth, LimboLogs.Instance, crossChain);
         }
 
         public FollowerHeads Heads { get; }
@@ -370,15 +447,21 @@ public class RollupXSequencerTests
 
         public ulong FailFrom { get; init; } = ulong.MaxValue;
 
+        public bool FailCrossChain { get; init; }
+
+        public List<ulong> WithCrossChain { get; } = [];
+
         public List<(ulong Cursor, ulong Sync, Hash256 Parent, BundleTarget Target)> Settled { get; } = [];
 
         public Task<DateTimeOffset> Advance(EezL1Block l1) => _sequencer.Advance(Heads, l1, CancellationToken.None);
 
-        public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token)
+        public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token, byte[][]? crossChain = null)
         {
             if (parent.Number + 1 >= FailFrom) throw new EezSequencerException("The interval's blobs are full.");
-            BlockHeader block = Build.A.BlockHeader.WithParent(parent).WithTimestamp(parent.Timestamp + 1).TestObject;
+            if (crossChain is not null && FailCrossChain) throw new EezSequencerException("A 0x45 transaction does not execute.");
+            BlockHeader block = Build.A.BlockHeader.WithParent(parent).WithTimestamp(parent.Timestamp + 1).WithExtraData(crossChain is null ? [] : [0x45]).TestObject;
             Produced.Add((block.Number, empty));
+            if (crossChain is not null) WithCrossChain.Add(block.Number);
             await heads.SetHead(block);
             return block;
         }
