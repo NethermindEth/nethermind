@@ -51,8 +51,8 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
     public override void RegisterTransactionTypes(INethermindApi api)
     {
         ulong chainId = api.SpecProvider!.ChainId;
-        RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
-        RegisterTransactionType<EezNativeHistoryTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
+        api.RegisterTxType<EezNativeSystemTransactionForRpc>(EezTxType.CreateDecoder(rules), EezTxType.CreateValidator(chainId, rules));
+        api.RegisterTxType<EezNativeHistoryTransactionForRpc>(new EezNativeHistoryTxDecoder(), EezTxType.CreateValidator(chainId, rules));
     }
 
     protected override void Load(ContainerBuilder builder)

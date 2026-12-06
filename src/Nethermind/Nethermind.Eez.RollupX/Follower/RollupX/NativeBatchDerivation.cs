@@ -23,7 +23,7 @@ internal sealed class NativeBatchDerivation(EezSettlementContext context, EezCha
     public DecodedBatch Decode(ReadOnlyMemory<byte> daStream)
     {
         NativeStream stream = NativeStream.Decode(daStream, _context.RollupId);
-        OperationsPayload operations = OperationsPayload.Decode(stream.Operations, _rules.TransactionDecoder);
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
         if (config.MaxFollowerBatchBlocks <= 0 || operations.BlockCount > (uint)config.MaxFollowerBatchBlocks)
             throw new L1SourceIncompleteException(0, $"Native batch exceeds Eez.MaxFollowerBatchBlocks ({config.MaxFollowerBatchBlocks}).");
         return new Decoded(operations, NativeTransactions.Parse(stream.Messages, _context, operations.Version), this);

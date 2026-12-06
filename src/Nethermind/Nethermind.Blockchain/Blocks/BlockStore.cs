@@ -27,7 +27,6 @@ public class BlockStore : IBlockStore, IClearableCache
     private readonly IDb _blockDb;
     private readonly IHeaderDecoder _headerDecoder;
     private readonly BlockDecoder _blockDecoder;
-    private readonly TxDecoder _transactionDecoder;
     // A block body is a re-execution input, so the persistence barrier must make it durable before state. Null when off.
     // Holds a sanitized header+body snapshot (not the live block, not encoded bytes): the body RLP depends only
     // on header/txs/uncles/withdrawals, none mutated after processing, so encoding defers to the consumer.
@@ -41,15 +40,10 @@ public class BlockStore : IBlockStore, IClearableCache
         IHeaderDecoder? headerDecoder = null,
         IDeferredBlockDataWriter? deferredWriter = null,
         IStatePersistenceBarrier? persistenceBarrier = null)
-        : this(blockDb, headerDecoder, deferredWriter, persistenceBarrier, null) { }
-
-    public BlockStore([KeyFilter(DbNames.Blocks)] IDb blockDb, IHeaderDecoder? headerDecoder,
-        IDeferredBlockDataWriter? deferredWriter, IStatePersistenceBarrier? persistenceBarrier, TxDecoder? transactionDecoder)
     {
         _blockDb = blockDb;
         _headerDecoder = headerDecoder ?? new HeaderDecoder();
-        _transactionDecoder = transactionDecoder ?? TxDecoder.Instance;
-        _blockDecoder = new(_headerDecoder, _transactionDecoder);
+        _blockDecoder = new(_headerDecoder);
 
         if (deferredWriter is { Enabled: true })
         {
@@ -292,12 +286,12 @@ public class BlockStore : IBlockStore, IClearableCache
         ValueHash256 cacheKey = blockHash.ValueHash256;
         if (_blockCache.TryGet(in cacheKey, out Block? cachedBlock))
         {
-            return new ReceiptRecoveryBlock(cachedBlock, _transactionDecoder);
+            return new ReceiptRecoveryBlock(cachedBlock);
         }
 
         if (_pending is not null && _pending.TryGet(blockHash, out Block? pendingBlock))
         {
-            return new ReceiptRecoveryBlock(pendingBlock, _transactionDecoder);
+            return new ReceiptRecoveryBlock(pendingBlock);
         }
 
         Span<byte> keyWithBlockNumber = stackalloc byte[40];

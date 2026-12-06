@@ -19,10 +19,8 @@ namespace Nethermind.Serialization.Rlp;
 /// is specified. Retained blocks must opt out; pooled transactions require an exclusive owner and a return path.
 /// </remarks>
 [method: DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(BlockBodyDecoder))]
-public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder, TxDecoder txDecoder) : RlpDecoder<BlockBody>
+public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : RlpDecoder<BlockBody>
 {
-    public BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : this(headerDecoder, TxDecoder.Instance) { }
-
     public static RlpLimit TransactionsCountLimit => RlpLimit.For<BlockBody>(
         checked((int)(RlpLimit.MaxBlockGas / GasCostOf.TransactionEip2780 + 1)),
         nameof(BlockBody.Transactions)
@@ -34,7 +32,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder, TxDecoder tx
     // Increased here for compatibility with execution spec tests and benchmarks
     public static readonly RlpLimit WithdrawalsCountLimit = RlpLimit.For<BlockBody>(64_000, nameof(BlockBody.Withdrawals));
 
-    private readonly TxDecoder _txDecoder = txDecoder;
+    private readonly TxDecoder _txDecoder = TxDecoder.Instance;
     private readonly IHeaderDecoder _headerDecoder = headerDecoder ?? new HeaderDecoder();
     private readonly WithdrawalDecoder _withdrawalDecoderDecoder = new();
 

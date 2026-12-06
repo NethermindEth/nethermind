@@ -48,13 +48,11 @@ internal sealed class SequencerHeadCodec
     private readonly ulong _rollupId;
     private readonly Address _sequencer;
     private readonly byte[] _topic;
-    private readonly TxDecoder _transactions;
 
-    internal SequencerHeadCodec(ulong chainId, Address registry, ulong rollupId, Address sequencer, TxDecoder transactions)
+    internal SequencerHeadCodec(ulong chainId, Address registry, ulong rollupId, Address sequencer)
     {
         _rollupId = rollupId;
         _sequencer = sequencer;
-        _transactions = transactions;
         Topic = FormattableString.Invariant($"/eez/{chainId}/{rollupId}/heads/0");
         _topic = Encoding.ASCII.GetBytes(Topic);
 
@@ -95,7 +93,7 @@ internal sealed class SequencerHeadCodec
     {
         Signature signature = Signer.Sign(key, SigningHash(claim).ValueHash256);
         byte[] signatureBytes = [.. signature.Bytes, (byte)signature.V];
-        byte[] blockBytes = new BlockDecoder(HeaderDecoder, _transactions).Encode(block);
+        byte[] blockBytes = new BlockDecoder(HeaderDecoder).Encode(block);
         int claimLength = Rlp.LengthOf(claim.RollupId) + Rlp.LengthOf(claim.Number) + Rlp.LengthOf(claim.BlockHash)
             + Rlp.LengthOf(claim.ParentHash) + Rlp.LengthOf(claim.EpochMs) + Rlp.LengthOf(claim.Counter);
         int contentLength = Rlp.LengthOfSequence(claimLength) + Rlp.LengthOf(signatureBytes) + Rlp.LengthOf(blockBytes);
@@ -212,7 +210,7 @@ internal sealed class SequencerHeadCodec
         }
         uncleList.ExitSequence(in uncleReader, unclesLength);
         uncleList.CheckEnd();
-        if (!IsCanonical(block.Transactions, transactions, _transactions)) return false;
+        if (!IsCanonical(block.Transactions, transactions, TxDecoder.Instance)) return false;
         if (block.Withdrawals is { } withdrawals && !IsCanonical(withdrawals, ReadItem(ref reader), WithdrawalDecoder)) return false;
         outer.ExitSequence(in reader, end);
         outer.CheckEnd();
@@ -304,7 +302,7 @@ internal sealed class SequencerHeadCodec
         RlpReader reader = outer.EnterSequence(out int end);
         if (end != bytes.Length) throw new RlpReaderException("Signed block has trailing bytes.");
         reader.SkipItem();
-        Transaction[] transactions = _transactions.DecodeNonNullArray(ref reader, RlpBehaviors.SkipPooledTransactions | RlpBehaviors.ExcludeHashes,
+        Transaction[] transactions = TxDecoder.Instance.DecodeNonNullArray(ref reader, RlpBehaviors.SkipPooledTransactions | RlpBehaviors.ExcludeHashes,
             new RlpLimit(bytes.Length / MinTransactionSize + 1));
         BlockHeader[] uncles = reader.DecodeNonNullArray(HeaderDecoder, limit: new RlpLimit(bytes.Length / MinHeaderSize + 1));
         Withdrawal[]? withdrawals = reader.HasNext

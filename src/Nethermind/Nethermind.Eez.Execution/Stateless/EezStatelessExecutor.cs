@@ -21,6 +21,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Trie.Pruning;
 using Nethermind.TxPool;
 
@@ -33,6 +34,8 @@ namespace Nethermind.Eez.Execution.Stateless;
 /// </summary>
 public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRules rules, ILogManager logManager)
 {
+    private static readonly BlockDecoder BlockDecoder = new();
+
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
     private readonly EezTransactionProcessorFactory _transactionProcessorFactory = new(rules);
     private readonly ITxValidator _txValidator = CreateTxValidator(specProvider.ChainId, rules);
@@ -118,12 +121,12 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
         return rules.ProtocolBalanceAccounts.Length == 0 ? decorated : new ProtocolBalanceCleanup(decorated, worldState, specProvider, rules);
     }
 
-    internal Block DecodeBlock(ReadOnlySpan<byte> rlp)
+    internal static Block DecodeBlock(ReadOnlySpan<byte> rlp)
     {
         Block? block;
         try
         {
-            block = rules.BlockDecoder.DecodeComplete(rlp);
+            block = BlockDecoder.DecodeComplete(rlp);
         }
         catch (RlpReaderException e)
         {
@@ -189,7 +192,7 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
     private EezTransactionCheckpoint[] CreateCheckpoints(Block block, TxReceipt[] receipts, int[] indices, Hash256[] stateRoots)
     {
         EnsureCandidatesDefined(block.Header);
-        using CandidatePrefix prefix = new(specProvider.GetSpec(block.Header), block.Transactions.Length, rules.TransactionDecoder);
+        using CandidatePrefix prefix = new(specProvider.GetSpec(block.Header), block.Transactions.Length);
         EezTransactionCheckpoint[] checkpoints = new EezTransactionCheckpoint[indices.Length];
         for (int i = 0; i < indices.Length; i++)
         {

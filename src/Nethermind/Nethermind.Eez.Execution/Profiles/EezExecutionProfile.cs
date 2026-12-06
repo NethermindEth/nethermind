@@ -8,7 +8,6 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
-using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Execution.Profiles;
@@ -54,10 +53,6 @@ public abstract class EezExecutionProfile
         bool checkDisabledConsensusFields) =>
         new(this, new(protocolBalanceAccounts, baseFeeMaxChangeDenominator, callsConsensusContracts,
             checkDisabledConsensusFields), eezl2Address, feeCollector: feeCollector);
-
-    /// <summary>Registers transaction codecs before the node or prover uses the rules.</summary>
-    protected internal virtual void RegisterTransactionDecoders(EezChainRules rules, TxDecoder<Transaction> decoder) =>
-        EezTxType.RegisterDecoders(rules, decoder);
 
     /// <summary>Binds the validator factory to the chain's execution rules.</summary>
     protected internal abstract Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(

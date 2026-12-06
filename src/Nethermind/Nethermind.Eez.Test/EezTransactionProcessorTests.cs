@@ -14,13 +14,13 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
@@ -260,7 +260,7 @@ public class EezTransactionProcessorTests
     private Transaction SystemTransaction(UInt256 value)
     {
         Transaction tx = SystemTransactions.Native(_specProvider.ChainId, value);
-        tx.Hash = Keccak.Compute(EezChainRules.Rollup0.TransactionDecoder.Encode(tx, RlpBehaviors.SkipTypedWrapping));
+        tx.Hash = Keccak.Compute(SyncBlock.EncodeNative(tx));
         return tx;
     }
 }

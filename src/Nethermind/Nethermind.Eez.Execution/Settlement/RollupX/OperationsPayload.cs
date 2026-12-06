@@ -65,9 +65,7 @@ public sealed class OperationsPayload
     public int TransactionCount => _transactions.Length;
 
     /// <exception cref="EezSettlementException">The operations are malformed or not canonical.</exception>
-    public static OperationsPayload Decode(ReadOnlyMemory<byte> operations) => Decode(operations, TxDecoder.Instance);
-
-    internal static OperationsPayload Decode(ReadOnlyMemory<byte> operations, TxDecoder transactionDecoder)
+    public static OperationsPayload Decode(ReadOnlyMemory<byte> operations)
     {
         DaReader reader = new(operations);
         OperationsVersion version = (OperationsVersion)reader.Byte("operations version");
@@ -85,7 +83,7 @@ public sealed class OperationsPayload
         MetadataRun<ReadOnlyMemory<byte>>[] extraData = DecodeMetadata(ref reader, blockCount, "extra data", ReadExtraData,
             static (a, b) => a.Span.SequenceEqual(b.Span));
         reader.EnsurePlausible("transaction count", transactionCount, 2);
-        ReadOnlyMemory<byte>[] transactions = DecodeTransactions(ref reader, (int)transactionCount, transactionDecoder);
+        ReadOnlyMemory<byte>[] transactions = DecodeTransactions(ref reader, (int)transactionCount);
         return new OperationsPayload(version, blockCount, counts, beneficiaries, extraData, transactions);
     }
 
@@ -260,7 +258,7 @@ public sealed class OperationsPayload
         return length > MaxExtraData ? throw DaReader.Invalid($"extra data length {length} exceeds {MaxExtraData}") : reader.Take("extra data", length);
     }
 
-    private static ReadOnlyMemory<byte>[] DecodeTransactions(ref DaReader reader, int count, TxDecoder transactionDecoder)
+    private static ReadOnlyMemory<byte>[] DecodeTransactions(ref DaReader reader, int count)
     {
         int[] lengths = new int[count];
         long total = 0;
@@ -283,13 +281,13 @@ public sealed class OperationsPayload
         for (int i = 0; i < transactions.Length; i++)
         {
             transactions[i] = reader.Take("transaction", lengths[i]);
-            EnsureOrdinary(transactions[i], i, transactionDecoder);
+            EnsureOrdinary(transactions[i], i);
         }
 
         return transactions;
     }
 
-    private static void EnsureOrdinary(ReadOnlyMemory<byte> encoded, int index, TxDecoder transactionDecoder)
+    private static void EnsureOrdinary(ReadOnlyMemory<byte> encoded, int index)
     {
         byte type = encoded.Span[0];
         if (type == (byte)TxType.Blob)
@@ -301,14 +299,14 @@ public sealed class OperationsPayload
         try
         {
             RlpReader reader = new(encoded.Span);
-            transaction = transactionDecoder.Decode(ref reader, RlpBehaviors.ExcludeHashes | RlpBehaviors.SkipTypedWrapping)!;
+            transaction = TxDecoder.Instance.Decode(ref reader, RlpBehaviors.ExcludeHashes | RlpBehaviors.SkipTypedWrapping)!;
         }
         catch (RlpReaderException e)
         {
             throw DaReader.Invalid($"transaction {index} does not decode: {e.Message}");
         }
 
-        if (!transactionDecoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(encoded.Span))
+        if (!TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(encoded.Span))
         {
             throw DaReader.Invalid($"transaction {index} is not canonically encoded");
         }

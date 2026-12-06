@@ -15,11 +15,14 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
 internal sealed class RollupXObservationReplay
 {
+    private static readonly BlockDecoder BlockDecoder = new();
+
     private readonly ISpecProvider _specs;
     private readonly EezChainRules _rules;
     private readonly ILogManager _logs;
@@ -41,7 +44,7 @@ internal sealed class RollupXObservationReplay
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!_rules.IsRollupX) throw new EezSettlementException("Observation replay requires RollupX chain rules.");
-        Block block = _rules.BlockDecoder.DecodeComplete(input.Rlp) ?? throw new EezSettlementException("Observation block RLP is empty.");
+        Block block = BlockDecoder.DecodeComplete(input.Rlp) ?? throw new EezSettlementException("Observation block RLP is empty.");
         if (block.Hash != validated.Hash) throw new EezSettlementException("Observation block differs from the validated terminal block.");
         RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(block);
         Hash256[] pins = new Hash256[claims.Count];

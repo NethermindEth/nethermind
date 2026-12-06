@@ -18,6 +18,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
 
+[NonParallelizable]
 public class BatchDerivationTests
 {
     private const string Window = "captured-devnet-anchor-402";

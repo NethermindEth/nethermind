@@ -155,7 +155,7 @@ internal sealed class NativeTransactions
                     EezCalldata.EncodeLoadExecutionTable(table), rules);
                 if (position >= transactions.Length || transactions[position].IsEezSystemTransaction() ||
                     transactions[position].SenderAddress == rules.SystemAddress ||
-                    !rules.TransactionDecoder.Encode(transactions[position], RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(user))
+                    !TxDecoder.Instance.Encode(transactions[position], RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(user))
                     throw NativeCallTree.Invalid("native outbound group differs from its original signed user transaction");
                 position++;
             }

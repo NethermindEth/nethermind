@@ -13,6 +13,8 @@ namespace Nethermind.Eez.Execution;
 public sealed class EezNativeSystemTxDecoder(Address executionManager, Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(EezConstants.NativeSystemTxType, transactionFactory)
 {
+    private static readonly RlpLimit DataRlpLimit = RlpLimit.For<Transaction>(30 * 1024 * 1024, nameof(Transaction.Data));
+
     public override void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
         ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {

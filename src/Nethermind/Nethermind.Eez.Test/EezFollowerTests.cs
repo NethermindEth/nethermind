@@ -15,7 +15,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Config;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Network;
@@ -602,11 +601,7 @@ public class EezFollowerTests
     private SequencerHeadPublisher Publisher(List<byte[]> published) =>
         new(HeadCodec(), published.Add, _chain, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), RollupId, Timestamper.Default, LimboLogs.Instance);
 
-    private static SequencerHeadCodec HeadCodec()
-    {
-        EezChainRules rules = EezChainRules.Rollup0;
-        return new(L1ChainId, Registry, RollupId, TestItem.PrivateKeyB.Address, rules.TransactionDecoder);
-    }
+    private static SequencerHeadCodec HeadCodec() => new(L1ChainId, Registry, RollupId, TestItem.PrivateKeyB.Address);
 
     private Task<SettledHead> Settled(CallInfo call, ulong l2Block)
     {

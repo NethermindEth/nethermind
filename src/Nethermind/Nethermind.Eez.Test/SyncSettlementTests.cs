@@ -24,6 +24,7 @@ using static Nethermind.Eez.Test.SyncSettlementFixture;
 
 namespace Nethermind.Eez.Test;
 
+[NonParallelizable]
 public class SyncSettlementTests
 {
     private NativeDecoderScope _decoders = null!;

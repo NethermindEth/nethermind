@@ -40,7 +40,7 @@ internal static class RollupXSettlementVerifier
     {
         if (!rules.IsRollupX || offline.RollupId != context.RollupId)
             throw Invalid("Native settlement profile differs from execution.");
-        OperationsPayload operations = OperationsPayload.Decode(stream.Operations, rules.TransactionDecoder);
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
         NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context, operations.Version);
         int ordinary = RollupXCheckpointPlan.Create(terminal.Block).OrdinaryTransactions;
         if (groups.HasActions)

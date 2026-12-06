@@ -11,7 +11,9 @@ namespace Nethermind.Eez.Test;
 public class EezTestSetup
 {
     [OneTimeSetUp]
-    public void RegisterSystemTransactionDecoder()
+    public void RegisterSystemTransactionDecoder() => RegisterRollupXDecoders();
+
+    internal static void RegisterRollupXDecoders()
     {
         TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
         TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());

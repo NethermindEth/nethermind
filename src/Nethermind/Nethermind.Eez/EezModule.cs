@@ -24,7 +24,6 @@ using Nethermind.JsonRpc.Client;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Serialization.Json;
-using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.Eez;
@@ -41,9 +40,6 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
 
         builder
             .AddSingleton(rules)
-            .AddSingleton(rules.TransactionDecoder)
-            .AddSingleton<BlockDecoder, IHeaderDecoder, TxDecoder>(static (header, transaction) => new BlockDecoder(header, transaction))
-            .AddSingleton<BlockBodyDecoder, IHeaderDecoder, TxDecoder>(static (header, transaction) => new BlockBodyDecoder(header, transaction))
             .AddDecorator<ISpecProvider, EezSpecProvider>()
             .AddScoped<ITransactionProcessor, EezTransactionProcessor>()
             .AddSingleton<ITransactionProcessorFactory, EezTransactionProcessorFactory>()

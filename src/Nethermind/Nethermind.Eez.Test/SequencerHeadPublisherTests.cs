@@ -187,7 +187,7 @@ public class SequencerHeadPublisherTests
         new(Codec(), publish, tree, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, logManager);
 
     private static SequencerHeadCodec Codec() =>
-        new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder);
+        new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address);
 
     private BlockHeader Block(ulong number) => _chain.FindHeader(number, BlockTreeLookupOptions.None)!;
 

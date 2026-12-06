@@ -47,9 +47,7 @@ public class EezProfileIsolationTests
             using IContainer container = Load(Plugins(Eezl2Genesis(), config, init));
             Run(container);
             EezChainRules rules = container.Resolve<EezChainRules>();
-            using IDisposable scope = Assert.EnterMultipleScope();
             Assert.That(rules.Profile.Id == "custom", Is.EqualTo(expected == typeof(CustomPlugin)));
-            Assert.That(container.Resolve<TxDecoder>(), Is.SameAs(rules.TransactionDecoder));
         }
         finally { File.Delete(path); }
     }
@@ -205,34 +203,43 @@ public class EezProfileIsolationTests
     }
 
     [Test]
-    public void Native_profiles_keep_different_codecs_for_the_same_transaction_type()
+    [NonParallelizable]
+    public void Registered_native_profile_codec_encodes_decodes_and_hashes_its_transactions()
     {
         EezChainRules rollup0 = EezChainRules.Rollup0;
         EezChainRules rollupX = EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0), TestItem.AddressA);
         Transaction[] txs = [NativeTransaction(rollup0), NativeTransaction(rollupX)];
         EezChainRules[] rules = [rollup0, rollupX];
+        BlockDecoder blockDecoder = new();
         for (int i = 0; i < rules.Length; i++)
         {
             EezChainRules selected = rules[i];
             Block block = new(Build.A.BlockHeader.TestObject, new BlockBody([txs[i]], [], null));
-            byte[] encoded = selected.BlockDecoder.Encode(block);
-            Block decoded = selected.BlockDecoder.Decode(encoded)!;
-            byte[] envelope = selected.TransactionDecoder.Encode(txs[i], RlpBehaviors.SkipTypedWrapping);
-            using IDisposable scope = Assert.EnterMultipleScope();
-            Assert.That(decoded.Transactions[0].To, Is.EqualTo(selected.Eezl2Address));
-            ReceiptRecoveryBlock recovered = selected.BlockDecoder.DecodeToReceiptRecoveryBlock(null, encoded, RlpBehaviors.None)!.Value;
-            Assert.That(recovered.GetTransaction(0).To, Is.EqualTo(selected.Eezl2Address));
-            Assert.That(recovered.GetNextTransaction().To, Is.EqualTo(selected.Eezl2Address));
-            byte[] padded = [.. encoded, Rlp.EmptyListByte];
-            Assert.That(() => selected.BlockDecoder.DecodeComplete(padded), Throws.TypeOf<RlpReaderException>());
-            Transaction[] largeBlock = new Transaction[65];
-            Array.Fill(largeBlock, txs[i]);
-            byte[][] envelopes = new byte[largeBlock.Length][];
-            Array.Fill(envelopes, envelope);
-            Assert.That(TxTrie.CalculateRoot(largeBlock, selected.TransactionDecoder), Is.EqualTo(TxTrie.CalculateRoot(envelopes)));
-            Assert.That(TxTrie.CalculateRoot(block.Transactions, selected.TransactionDecoder),
-                Is.EqualTo(TxTrie.CalculateRoot(new byte[][] { envelope })));
-            Assert.That(() => rules[1 - i].BlockDecoder.Decode(encoded), Throws.TypeOf<RlpReaderException>());
+            byte[] encoded;
+            using (new NativeDecoderScope(selected))
+            {
+                encoded = blockDecoder.Encode(block);
+                Block decoded = blockDecoder.Decode(encoded)!;
+                byte[] envelope = TxDecoder.Instance.Encode(txs[i], RlpBehaviors.SkipTypedWrapping);
+                using IDisposable scope = Assert.EnterMultipleScope();
+                Assert.That(decoded.Transactions[0].To, Is.EqualTo(selected.Eezl2Address));
+                ReceiptRecoveryBlock recovered = blockDecoder.DecodeToReceiptRecoveryBlock(null, encoded, RlpBehaviors.None)!.Value;
+                Assert.That(recovered.GetTransaction(0).To, Is.EqualTo(selected.Eezl2Address));
+                Assert.That(recovered.GetNextTransaction().To, Is.EqualTo(selected.Eezl2Address));
+                byte[] padded = [.. encoded, Rlp.EmptyListByte];
+                Assert.That(() => blockDecoder.DecodeComplete(padded), Throws.TypeOf<RlpReaderException>());
+                Transaction[] largeBlock = new Transaction[65];
+                Array.Fill(largeBlock, txs[i]);
+                byte[][] envelopes = new byte[largeBlock.Length][];
+                Array.Fill(envelopes, envelope);
+                Assert.That(TxTrie.CalculateRoot(largeBlock), Is.EqualTo(TxTrie.CalculateRoot(envelopes)));
+                Assert.That(TxTrie.CalculateRoot(block.Transactions), Is.EqualTo(TxTrie.CalculateRoot(new byte[][] { envelope })));
+            }
+
+            using (new NativeDecoderScope(rules[1 - i]))
+            {
+                Assert.That(() => blockDecoder.Decode(encoded), Throws.TypeOf<RlpReaderException>());
+            }
         }
     }
 

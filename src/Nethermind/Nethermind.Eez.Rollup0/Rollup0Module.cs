@@ -28,7 +28,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
     public override void ValidateRoles() { }
 
     public override void RegisterTransactionTypes(INethermindApi api) =>
-        RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(api.SpecProvider!.ChainId, rules));
+        api.RegisterTxType<EezNativeSystemTransactionForRpc>(EezTxType.CreateDecoder(rules), EezTxType.CreateValidator(api.SpecProvider!.ChainId, rules));
 
     protected override void Load(ContainerBuilder builder)
     {

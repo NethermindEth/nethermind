@@ -54,6 +54,7 @@ public class EezBlockValidatorTests
     [TestCase("LD", false, "native load must be followed immediately by its user transaction", TestName = "ValidateOrphanedBlock_Rollup0LoadFollowedByADelivery_IsInvalid")]
     [TestCase("S", false, "An ordinary Rollup0 transaction cannot use the system sender.", TestName = "ValidateOrphanedBlock_Rollup0OrdinaryTransactionFromTheSystemSender_IsInvalid")]
     [TestCase("S", true, "An ordinary Rollup0 transaction cannot use the system sender.", TestName = "ValidateBodyAgainstHeader_Rollup0OrdinaryTransactionFromTheSystemSender_IsInvalid")]
+    [NonParallelizable]
     public void Validate_Rollup0BlockBreakingANativeGroupRule_IsInvalid(string layout, bool bodyOnly, string expected)
     {
         using NativeDecoderScope decoder = new(EezChainRules.Rollup0);
@@ -67,6 +68,7 @@ public class EezBlockValidatorTests
     }
 
     [Test]
+    [NonParallelizable]
     public void ValidateOrphanedBlock_Rollup0LoadFollowedByItsUser_IsValid()
     {
         using NativeDecoderScope decoder = new(EezChainRules.Rollup0);

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.Security;
 using Autofac;
 using Nethermind.Api;
@@ -12,18 +11,14 @@ using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Crypto;
 using Nethermind.Eez.Config;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
-using Nethermind.Facade.Eth;
-using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.JsonRpc.Client;
 using Nethermind.KeyStore;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
-using Nethermind.TxPool;
 
 namespace Nethermind.Eez;
 
@@ -36,11 +31,6 @@ public abstract class EezRollupModule : Module
     public abstract void ValidateRoles();
     /// <summary>Registers transaction decoder, validator and RPC bindings for the node process.</summary>
     public abstract void RegisterTransactionTypes(INethermindApi api);
-
-    /// <summary>Publishes the profile's transaction decoder to the node's RPC and compatibility registries.</summary>
-    protected static void RegisterTransactionType<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(
-        INethermindApi api, EezChainRules rules, ITxValidator validator) where T : TransactionForRpc, IFromTransaction<T> =>
-        api.RegisterTxType<T>(rules.TransactionDecoder.GetDecoder(T.TxType), validator);
 
     private protected static void LoadSettlement(ContainerBuilder builder, IEezConfig config, RollupTiming timing, ProveService service,
         Func<PostingSettings> posting, TimeSpan builderTimeout) =>

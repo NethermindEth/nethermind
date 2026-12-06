@@ -6,7 +6,6 @@ using System.IO;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Eez.Execution.Profiles;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution;
 
@@ -37,9 +36,6 @@ public sealed class EezChainRules
         NativeHistoryOffset = nativeHistoryOffset;
         IsRollupX = profile is RollupXExecutionProfile;
         RejectsConsensusLayerFields = policy.CheckDisabledConsensusFields && !policy.CallsConsensusContracts;
-        TransactionDecoder = TxDecoder.Create();
-        profile.RegisterTransactionDecoders(this, TransactionDecoder);
-        BlockDecoder = new(new HeaderDecoder(), TransactionDecoder);
     }
 
     public static EezChainRules Rollup0 { get; } = Rollup0ExecutionProfile.Instance.Create();
@@ -105,8 +101,6 @@ public sealed class EezChainRules
     public Address? FeeCollector { get; }
 
     internal EezExecutionProfile Profile { get; }
-    internal TxDecoder TransactionDecoder { get; }
-    internal BlockDecoder BlockDecoder { get; }
     internal uint NativeHistoryOffset { get; }
     internal Address SystemAddress => Address.SystemUser;
     internal bool RejectsConsensusLayerFields { get; }
