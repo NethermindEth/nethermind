@@ -34,6 +34,7 @@
     <!-- SpecFlagsTests compares this against the fork graph; embedding it keeps the check working
          under deterministic builds, where the compiler rewrites source paths. -->
     <EmbeddedResource Include="../Nethermind.Evm/SpecFlags.zkevm.cs" LogicalName="SpecFlags.zkevm.cs" />
+    <EmbeddedResource Include="../Nethermind.Runner/runtimeconfig.template.json" LogicalName="Runner.runtimeconfig.template.json" />
   </ItemGroup>
   <ItemGroup>
     <!-- The precode stub resolver is opt-in; enable it here so its live tests run against real dispatch tables. -->

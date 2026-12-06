@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -423,6 +424,21 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Resolution_switch_is_enabled_for_these_tests_and_set_by_the_runner()
+    {
+        using StreamReader reader = new(typeof(PrecodeStubResolverTests).Assembly
+            .GetManifestResourceStream("Runner.runtimeconfig.template.json")!);
+        string runnerConfig = reader.ReadToEnd();
+
+        using (Assert.EnterMultipleScope())
+        {
+            // Without the switch every live test above skips instead of failing.
+            Assert.That(AppContext.TryGetSwitch(PrecodeStubResolver.ResolutionSwitchName, out bool enabled) && enabled, Is.True);
+            Assert.That(runnerConfig, Does.Contain($"\"{PrecodeStubResolver.ResolutionSwitchName}\": true"));
+        }
+    }
+
+    [Test]
     public void TryObserveTransaction_bounds_listener_lifetime_only_while_active()
     {
         const long limit = 3;
@@ -559,22 +575,25 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void IsCollectibleCopyOf_matches_only_a_collectible_copy_of_the_same_assembly()
+    public void MayCompileCollectibleHandlers_matches_collectible_copies_and_dependents_only()
     {
-        // A copy of Nethermind.Evm itself would disable verification for the whole test process, so use another assembly.
-        Assembly reference = typeof(UInt256).Assembly;
-        Assembly unrelated = typeof(Address).Assembly;
-        AssemblyLoadContext context = new(nameof(IsCollectibleCopyOf_matches_only_a_collectible_copy_of_the_same_assembly), isCollectible: true);
+        // A collectible assembly tied to Nethermind.Evm itself would disable verification for the whole test process,
+        // so Nethermind.Int256 stands in for it: Nethermind.Core references it and NUnit does not.
+        Assembly evm = typeof(UInt256).Assembly;
+        AssemblyLoadContext context = new(nameof(MayCompileCollectibleHandlers_matches_collectible_copies_and_dependents_only), isCollectible: true);
         try
         {
-            Assembly copy = context.LoadFromAssemblyPath(reference.Location);
-            Assembly unrelatedCopy = context.LoadFromAssemblyPath(unrelated.Location);
+            Assembly copy = context.LoadFromAssemblyPath(evm.Location);
+            Assembly dependent = context.LoadFromAssemblyPath(typeof(Address).Assembly.Location);
+            Assembly unrelated = context.LoadFromAssemblyPath(typeof(Assert).Assembly.Location);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(PrecodeStubResolver.IsCollectibleCopyOf(copy, reference), Is.True);
-                Assert.That(PrecodeStubResolver.IsCollectibleCopyOf(reference, reference), Is.False);
-                Assert.That(PrecodeStubResolver.IsCollectibleCopyOf(unrelatedCopy, reference), Is.False);
+                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(copy, evm), Is.True, "collectible copy");
+                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(dependent, evm), Is.True, "collectible dependent can instantiate handlers over its own types");
+                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(unrelated, evm), Is.False, "collectible assembly without a reference");
+                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(typeof(Address).Assembly, evm), Is.False, "non-collectible dependent");
+                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(evm, evm), Is.False, "the assembly itself");
             }
         }
         finally
@@ -666,7 +685,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     internal static void AssumeOptimizedLiveResolution()
     {
         if (!PrecodeStubResolver.IsSupported)
-            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
+            Assert.Ignore("Precode stub resolution is unsupported on this architecture/runtime.");
 
         if (typeof(VirtualMachine<EthereumGasPolicy>).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
             Assert.Ignore("JIT optimizations are disabled, so no handler reaches a final optimized tier.");

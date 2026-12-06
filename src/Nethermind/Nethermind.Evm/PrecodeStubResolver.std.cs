@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Tracing;
 using System.Globalization;
 using System.Reflection;
@@ -33,9 +34,9 @@ namespace Nethermind.Evm;
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko) and is
 /// then permanently disposed via <see cref="StopListening"/>. Resolution is opt-in through the
 /// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes do not
-/// run the listener or perturb JIT tiering unless they enable it. Once a collectible copy of this assembly loads, the
-/// listener stops verifying addresses: the copy reports handlers under the same names, and its code can be freed and
-/// its addresses reused. Already-verified addresses remain cached for future
+/// run the listener or perturb JIT tiering unless they enable it. Once a collectible assembly that is a copy of this one,
+/// or that references it, loads, the listener stops verifying addresses: handlers it compiles (a copy, or instantiations
+/// over its own gas policy types) report under the same names, and their code can be freed and the addresses reused. Already-verified addresses remain cached for future
 /// tables; handlers compiled for the first time after the listener stops remain on their stubs.
 /// </remarks>
 internal static unsafe class PrecodeStubResolver
@@ -44,7 +45,7 @@ internal static unsafe class PrecodeStubResolver
     private const EventKeywords JitKeyword = (EventKeywords)0x10;
     private const string MethodLoadVerboseV2EventName = "MethodLoadVerbose_V2";
     private const string RawCalliHelperNamespacePrefix = "Nethermind.Evm.VirtualMachine`1+RawCalliHelper";
-    private const string ResolutionSwitchName = "Nethermind.Evm.ResolvePrecodeStubs";
+    internal const string ResolutionSwitchName = "Nethermind.Evm.ResolvePrecodeStubs";
 
     // CoreCLR ClrEtwAll.man MethodFlags encoding:
     //   bit 3 (0x008): Jitted
@@ -194,14 +195,28 @@ internal static unsafe class PrecodeStubResolver
 
     private static void ObserveLoadedAssembly(Assembly assembly)
     {
-        if (IsCollectibleCopyOf(assembly, typeof(PrecodeStubResolver).Assembly))
+        if (MayCompileCollectibleHandlers(assembly, typeof(PrecodeStubResolver).Assembly))
             Volatile.Write(ref _collectibleCopyLoaded, true);
     }
 
-    internal static bool IsCollectibleCopyOf(Assembly candidate, Assembly reference) =>
-        candidate.IsCollectible
-        && candidate != reference
-        && string.Equals(candidate.GetName().Name, reference.GetName().Name, StringComparison.Ordinal);
+    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode", Justification = "Only collectible assemblies reach the reference scan, and a host that trims away their references gets no worse than a missed match.")]
+    internal static bool MayCompileCollectibleHandlers(Assembly candidate, Assembly evm)
+    {
+        if (!candidate.IsCollectible || candidate == evm)
+            return false;
+
+        string? evmName = evm.GetName().Name;
+        if (string.Equals(candidate.GetName().Name, evmName, StringComparison.Ordinal))
+            return true;
+
+        foreach (AssemblyName referenced in candidate.GetReferencedAssemblies())
+        {
+            if (string.Equals(referenced.Name, evmName, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
 
     internal static void ResolveIfNeeded<TGasPolicy>(
         ref ResolvedSlot? slot,
@@ -235,7 +250,7 @@ internal static unsafe class PrecodeStubResolver
         // Update slots atomically in place so cached table identity stays stable between refresh intervals.
         if (!resolveTable(handlers) && resolved is not null && ReferenceEquals(resolved.Handlers, handlers))
         {
-            // A promotion elsewhere advanced the version; keep the token so filtered tables built from these entries stay valid.
+            // No entry changed, so keep the token: filtered tables built from these entries stay valid.
             resolved.MarkScanned(currentVersion, BackpatchRetryBudget);
             return;
         }
