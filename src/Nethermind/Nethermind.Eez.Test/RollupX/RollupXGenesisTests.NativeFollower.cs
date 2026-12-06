@@ -227,7 +227,7 @@ public partial class RollupXGenesisTests
 
     [Test]
     [NonParallelizable]
-    public void NativeNode_ImportPastTheCutoffSlot_RejectsBeforeL1ReadsOnAPinnedL1([Values(RollupXSchedule.EthereumChainId, 1337UL)] ulong l1ChainId)
+    public void NativeNode_ImportPastTheCutoffSlot_IsInvalidAfterAtMostOneL1Read([Values(RollupXSchedule.EthereumChainId, 1337UL)] ulong l1ChainId)
     {
         using NativeFollowerFixture follower = new(l1ChainId: l1ChainId);
         BlockHeader parent = follower.Parent();
@@ -240,10 +240,10 @@ public partial class RollupXGenesisTests
         using IDisposable state = main.WorldState.BeginScope(parent);
 
         Assert.That(() => main.BlockProcessor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Osaka.Instance),
-            Throws.TypeOf<EezSettlementException>().With.Message.Contains("newer than delayed cutoff"),
-            "block 5 is newer than the cutoff of L2 block 1");
-        Assert.That(follower.Source.Methods, follower.Rules.Schedule!.HasPinnedL1Slot ? Is.Empty : Is.Not.Empty,
-            "only a genesis that pins the L1 slot bounds the import before the L1 read");
+            Throws.TypeOf<InvalidBlockException>().With.Message.Contains("newer than delayed cutoff"),
+            "block 5 is newer than the cutoff of L2 block 1, so the processor marks the block bad");
+        Assert.That(follower.Source.Methods, Has.Count.EqualTo(follower.Rules.Schedule!.HasPinnedL1Slot ? 0 : 1),
+            "a genesis that pins the L1 slot bounds the import before any L1 read; otherwise the cutoff header is the only read");
     }
 
     private static UInt256 PersistFollowerBlock(IContainer container, BlockHeader parent, Block block)

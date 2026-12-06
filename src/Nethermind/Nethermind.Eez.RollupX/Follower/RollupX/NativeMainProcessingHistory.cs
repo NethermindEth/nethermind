@@ -3,6 +3,7 @@
 
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 
@@ -16,10 +17,13 @@ internal sealed class NativeMainProcessingHistory(NativeCanonicalHistory history
     internal NativeL1HeaderChain Read(Block block, in NativeHistoryState prior, CancellationToken token)
     {
         NativeHistoryEnvelope? envelope = block.Transactions is [NativeHistoryTransaction import, ..] ? import.Envelope : null;
-        ulong last = _schedule.LastBlockRead(block.Timestamp, in prior, envelope, rules.Schedule!);
-        return history.TryRead() is { } ready && Holds(ready, in prior, envelope, last)
-            ? ready
-            : history.PrepareCanonical(prior.Endpoint, last, token).GetAwaiter().GetResult();
+        ulong last = _schedule.LastBlockRead(block.Header, in prior, envelope, rules.Schedule!);
+        if (history.TryRead() is { } ready && Holds(ready, in prior, envelope, last)) return ready;
+        NativeL1Header endpoint = history.ReadCanonical(last, token).GetAwaiter().GetResult();
+        ValueHash256 named = envelope is null ? prior.EndpointHash : envelope.Blocks[^1].Hash;
+        if (endpoint.Hash == named && endpoint.Timestamp > _schedule.SourceCutoff(block.Timestamp))
+            throw NativeHistorySchedule.OriginAfterCutoff(block.Header);
+        return history.Prepare(prior.Endpoint, NativeCanonicalHistory.Anchor(endpoint), token).GetAwaiter().GetResult();
     }
 
     private static bool Holds(NativeL1HeaderChain ready, in NativeHistoryState prior, NativeHistoryEnvelope? envelope, ulong last)

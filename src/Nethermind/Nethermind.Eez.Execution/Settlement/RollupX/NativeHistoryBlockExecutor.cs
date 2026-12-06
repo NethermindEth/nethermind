@@ -65,13 +65,20 @@ internal sealed class NativeHistoryBlockExecutor(
 
     private NativeHistoryExecution Verify(Block block, in NativeHistoryState prior, Transaction? import)
     {
-        NativeExecutionGroup group = default;
-        foreach (Transaction tx in block.Transactions) group = group.After(tx, rules.Eezl2Address, out _);
-        group.EnsureComplete();
+        try
+        {
+            NativeExecutionGroup group = default;
+            foreach (Transaction tx in block.Transactions) group = group.After(tx, rules.Eezl2Address, out _);
+            group.EnsureComplete();
+        }
+        catch (EezSettlementException exception)
+        {
+            throw new InvalidBlockException(block, exception.Message, exception);
+        }
         NativeHistoryTransaction? history = import as NativeHistoryTransaction;
         if (import is not null && history is null)
             throw new InvalidBlockException(block, "Invalid dedicated history transaction.");
-        return schedule.VerifyBlocks(block.Timestamp, in prior, evidence, history?.Envelope);
+        return schedule.VerifyBlocks(block.Header, in prior, evidence, history?.Envelope);
     }
 
     internal static NativeHistoryState ReadState(IWorldState state, EezChainRules rules)

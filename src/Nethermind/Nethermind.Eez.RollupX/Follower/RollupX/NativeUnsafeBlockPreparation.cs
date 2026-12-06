@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
+using Nethermind.Core.Exceptions;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -60,13 +62,13 @@ internal sealed class NativeUnsafeBlockPreparation(
             return UnsafeBlockPreparationResult.ParentReorganized;
         try
         {
-            NativeHistoryExecution execution = _schedule.VerifyBlocks(block.Timestamp, in state, prepared, historyImport?.Envelope);
+            NativeHistoryExecution execution = _schedule.VerifyBlocks(block.Header, in state, prepared, historyImport?.Envelope);
             if (block.MixHash?.ValueHash256 != execution.PrevRandao)
                 return UnsafeBlockPreparationResult.SourceNotCanonical;
             if (_lastCanonical is null || endpoint.Number > _lastCanonical.Number) _lastCanonical = endpoint;
             return UnsafeBlockPreparationResult.Ready;
         }
-        catch (EezSettlementException exception)
+        catch (Exception exception) when (exception is EezSettlementException or InvalidBlockException)
         {
             if (_logger.IsDebug) _logger.Debug($"Unsafe block {block.Hash} differs from canonical L1 history: {exception}");
             return UnsafeBlockPreparationResult.SourceNotCanonical;

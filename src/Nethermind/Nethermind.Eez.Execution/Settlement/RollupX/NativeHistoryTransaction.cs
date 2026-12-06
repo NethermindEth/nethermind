@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -233,55 +234,64 @@ internal sealed class NativeHistorySchedule
         return elapsed < Delay ? BootstrapCutoff : FirstCutoff + ((elapsed - Delay) / Interval) * Interval;
     }
 
-    internal NativeHistoryExecution VerifyBlocks(ulong timestamp, in NativeHistoryState state, NativeL1HeaderChain chain, NativeHistoryEnvelope? envelope)
+    /// <exception cref="InvalidBlockException">The block's history import is invalid whatever L1 serves.</exception>
+    /// <exception cref="EezSettlementException">The import differs from the L1 headers in <paramref name="chain"/>.</exception>
+    internal NativeHistoryExecution VerifyBlocks(BlockHeader header, in NativeHistoryState state, NativeL1HeaderChain chain, NativeHistoryEnvelope? envelope)
     {
-        ulong cutoff = CheckedCutoff(timestamp);
-        if (chain.At(state.Endpoint).Hash != state.EndpointHash)
-            throw NativeL1Header.Invalid("parent history state mismatch");
-        if (timestamp - cutoff != Delay && envelope is not null)
-            throw NativeL1Header.Invalid("off-schedule history transaction");
+        ulong cutoff = CheckImport(header, in state, envelope, out _);
         NativeL1Header source = chain.At(state.Endpoint);
+        if (source.Hash != state.EndpointHash)
+            throw NativeL1Header.Invalid("parent history state mismatch");
         if (envelope is not null)
         {
-            ulong previous = state.Imported ? state.Endpoint : 0;
             foreach (NativeHistoryBlock block in envelope.Blocks)
             {
-                if (block.Number <= previous || block.Number < state.Endpoint)
-                    throw NativeL1Header.Invalid("history block numbers do not increase");
                 source = chain.At(block.Number);
                 if (source.Hash != block.Hash)
                     throw NativeL1Header.Invalid("history transaction differs from authenticated headers");
-                previous = block.Number;
             }
         }
-        if (source.Timestamp > cutoff) throw NativeL1Header.Invalid("origin is newer than delayed cutoff");
+        if (source.Timestamp > cutoff) throw OriginAfterCutoff(header);
         return new NativeHistoryExecution(source.Number, source.Hash, source.PrevRandao, state.Imported || envelope is not null);
     }
 
-    internal ulong LastBlockRead(ulong timestamp, in NativeHistoryState state, NativeHistoryEnvelope? envelope, RollupXSchedule rollup)
+    /// <returns>The last L1 block the import of <paramref name="header"/> reads.</returns>
+    /// <exception cref="InvalidBlockException">The block's history import is invalid whatever L1 serves.</exception>
+    internal ulong LastBlockRead(BlockHeader header, in NativeHistoryState state, NativeHistoryEnvelope? envelope, RollupXSchedule rollup)
     {
-        ulong cutoff = CheckedCutoff(timestamp);
-        if (envelope is null) return state.Endpoint;
-        if (timestamp - cutoff != Delay) throw NativeL1Header.Invalid("off-schedule history transaction");
+        ulong cutoff = CheckImport(header, in state, envelope, out ulong last);
+        if (envelope is null) return last;
+        RollupXL1Reference reference = rollup.L1Reference;
+        if (cutoff < reference.Timestamp || (rollup.HasPinnedL1Slot && last - reference.Number > (cutoff - reference.Timestamp) / rollup.L1SlotSeconds))
+            throw OriginAfterCutoff(header);
+        return last;
+    }
+
+    /// <summary>The checks of a history import that depend only on the block and its parent state.</summary>
+    /// <returns>The delayed cutoff of the block.</returns>
+    private ulong CheckImport(BlockHeader header, in NativeHistoryState state, NativeHistoryEnvelope? envelope, out ulong last)
+    {
+        ulong timestamp = header.Timestamp;
+        if (timestamp <= FirstCutoff || (timestamp - FirstCutoff) % BlockInterval != 0)
+            throw Invalid(header, "history requires an aligned post-genesis timestamp");
+        ulong cutoff = SourceCutoff(timestamp);
+        last = state.Endpoint;
+        if (envelope is null) return cutoff;
+        if (timestamp - cutoff != Delay) throw Invalid(header, "off-schedule history transaction");
         ulong previous = state.Imported ? state.Endpoint : 0;
         foreach (NativeHistoryBlock block in envelope.Blocks)
         {
             if (block.Number <= previous || block.Number < state.Endpoint)
-                throw NativeL1Header.Invalid("history block numbers do not increase");
+                throw Invalid(header, "history block numbers do not increase");
             previous = block.Number;
         }
-        RollupXL1Reference reference = rollup.L1Reference;
-        if (cutoff < reference.Timestamp || (rollup.HasPinnedL1Slot && previous - reference.Number > (cutoff - reference.Timestamp) / rollup.L1SlotSeconds))
-            throw NativeL1Header.Invalid("origin is newer than delayed cutoff");
-        return previous;
+        last = previous;
+        return cutoff;
     }
 
-    private ulong CheckedCutoff(ulong timestamp)
-    {
-        if (timestamp <= FirstCutoff || (timestamp - FirstCutoff) % BlockInterval != 0)
-            throw NativeL1Header.Invalid("history requires an aligned post-genesis timestamp");
-        return SourceCutoff(timestamp);
-    }
+    internal static InvalidBlockException OriginAfterCutoff(BlockHeader header) => Invalid(header, "origin is newer than delayed cutoff");
+
+    private static InvalidBlockException Invalid(BlockHeader header, string reason) => new(header, $"Invalid native history: {reason}.");
 }
 
 internal readonly record struct NativeHistoryState(ulong Endpoint, ValueHash256 EndpointHash, bool Imported = true);
