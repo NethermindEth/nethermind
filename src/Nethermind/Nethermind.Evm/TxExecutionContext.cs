@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
@@ -27,6 +28,9 @@ namespace Nethermind.Evm
 
         /// <summary>Whether the frame is an EIP-8141 proof frame, whose verifier runs in the pure context.</summary>
         internal bool IsPureContext { get; init; }
+
+        /// <summary>EIP-8298: the accounts created by the earlier system calls at this system call's block access index.</summary>
+        internal IReadOnlySet<AddressAsKey>? CreatedByEarlierSystemCalls { get; init; }
 
         internal bool SuppressLogs { get; init; }
         internal bool MaterializeLogMemory { get; init; }

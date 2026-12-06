@@ -789,6 +789,66 @@ public class Eip8298Tests : VirtualMachineTestsBase
         }
     }
 
+    // The system calls at one block access index count as one transaction.
+    // A source created by an earlier one is invalid.
+    // A system call at the next index sees an ordinary account.
+    [Test]
+    public void SourceCreatedByEarlierSystemCall_IsInvalidAtTheSameIndex([Values] bool sameIndex)
+    {
+        // Fixture state:
+        //
+        //     factory : CREATE2 deploys the source code at a fixed address
+        //     adopter : SETCODEFROM(that address), then stores the pushed result in slot 0
+        byte[] initCode = Prepare.EvmCode.ForInitOf(SourceCode).Done;
+        byte[] salt = new byte[32];
+        Address factory = TestItem.AddressD;
+        Address created = ContractAddress.From(factory, salt, initCode);
+        Address adopter = TestItem.AddressE;
+        byte[] adopterCode = Prepare.EvmCode.SETCODEFROM(created).PushData(0).Op(Instruction.SSTORE).STOP().Done;
+        TestState.CreateAccount(factory, 0);
+        TestState.InsertCode(factory, Prepare.EvmCode.Create2(initCode, salt, 0).STOP().Done, Spec);
+        TestState.CreateAccount(adopter, 0);
+        TestState.InsertCode(adopter, adopterCode, Spec);
+        TestState.Commit(Spec);
+
+        // The production processor over a state that records a block access list, starting at index 0.
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<ISpecProvider>(SpecProvider)
+            .Build();
+        using ILifetimeScope scope = container.BeginLifetimeScope(builder => builder
+            .AddSingleton<IWorldState>(TestState)
+            .AddDecorator<IWorldState>((_, inner) => new TracedAccessWorldState(inner, parallel: false)));
+        TracedAccessWorldState tracedState = (TracedAccessWorldState)scope.Resolve<IWorldState>();
+        tracedState.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+        // The block context is set once, as block processing does before its system calls.
+        ITransactionProcessor processor = scope.Resolve<ITransactionProcessor>();
+        Block block = Build.A.Block.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject;
+        processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)));
+
+        // Two system calls:
+        //
+        //     same index : [create source, adopt source] at index 0 -> source counts as created -> push 0
+        //     next index : [create source] at 0, [adopt source] at 1 -> source is deployed code -> push 1
+        TransactionResult create = processor.Execute(SystemCallTo(factory), NullTxTracer.Instance);
+        if (!sameIndex) tracedState.IncrementIndex();
+        TransactionResult adopt = processor.Execute(SystemCallTo(adopter), NullTxTracer.Instance);
+
+        // Slot 0 holds what SETCODEFROM pushed.
+        TestState.Get(new StorageCell(adopter, 0), out UInt256 success);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(create.TransactionExecuted && adopt.TransactionExecuted, Is.True, "executed");
+            Assert.That(TestState.GetCodeHash(created), Is.EqualTo(SourceCodeHash.ValueHash256), "source code hash");
+            Assert.That(success, Is.EqualTo(sameIndex ? UInt256.Zero : UInt256.One), "SETCODEFROM result");
+            AssertCodeHash(adopter, sameIndex ? Keccak.Compute(adopterCode) : SourceCodeHash);
+        }
+
+        // A protocol call from the system address with the system call gas budget.
+        static Transaction SystemCallTo(Address target) =>
+            new SystemCall { GasLimit = Eip8037Constants.SystemCallGasLimit, To = target, SenderAddress = Address.SystemUser };
+    }
+
     public enum SourceKind { Missing, SameCode, OtherCode }
 
     // Expected values are the EIP-8298 execution-gas table under the EIP-8038 access costs.
