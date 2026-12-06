@@ -71,7 +71,7 @@ public sealed class EezL2Engine : IEezL2Engine, IDisposable
 
     public async Task UpdateForkchoice(Hash256 head, Hash256 safe, Hash256 finalized)
     {
-        Volatile.Write(ref _expected, new Forkchoice(head, safe, finalized));
+        Volatile.Write(ref _expected, new Forkchoice(Head: head, Safe: safe, Finalized: finalized, Syncing: false));
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await _engine.engine_forkchoiceUpdatedV3(new ForkchoiceStateV1(head, finalized, safe));
         string? status = result.Result.ResultType == ResultType.Success ? result.Data.PayloadStatus.Status : null;
         if (status != PayloadStatus.Valid)
@@ -87,7 +87,7 @@ public sealed class EezL2Engine : IEezL2Engine, IDisposable
     /// </remarks>
     public async Task<bool> SyncTo(Hash256 head, Hash256 finalized)
     {
-        Volatile.Write(ref _expected, new Forkchoice(null, head, finalized));
+        Volatile.Write(ref _expected, new Forkchoice(Head: head, Safe: head, Finalized: finalized, Syncing: true));
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await _engine.engine_forkchoiceUpdatedV3(new ForkchoiceStateV1(head, finalized, head));
         string? status = result.Result.ResultType == ResultType.Success ? result.Data.PayloadStatus.Status : null;
         return status switch
@@ -121,7 +121,7 @@ public sealed class EezL2Engine : IEezL2Engine, IDisposable
         if (Volatile.Read(ref _expected) is not { } expected || _foreignForkchoice is not null) return;
 
         Hash256? head = e.Head?.Hash;
-        if ((expected.Head is null || head == expected.Head) && _blockTree.SafeHash == expected.Safe && _blockTree.FinalizedHash == expected.Finalized)
+        if ((expected.Syncing || head == expected.Head) && _blockTree.SafeHash == expected.Safe && _blockTree.FinalizedHash == expected.Finalized)
         {
             return;
         }
@@ -132,7 +132,7 @@ public sealed class EezL2Engine : IEezL2Engine, IDisposable
 
     public void Dispose() => _blockTree.OnForkChoiceUpdated -= OnForkChoiceUpdated;
 
-    private sealed record Forkchoice(Hash256? Head, Hash256 Safe, Hash256 Finalized);
+    private sealed record Forkchoice(Hash256 Head, Hash256 Safe, Hash256 Finalized, bool Syncing);
 }
 
 /// <summary>The node's engine has not settled a call yet: it is still processing, or busy. The follower asks again on its next poll.</summary>

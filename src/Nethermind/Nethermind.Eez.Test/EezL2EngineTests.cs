@@ -77,11 +77,12 @@ public class EezL2EngineTests
             state.HeadBlockHash == Head.Hash && state.SafeBlockHash == Head.Hash && state.FinalizedBlockHash == Finalized), Arg.Any<PayloadAttributes?>());
     }
 
-    [Test]
-    public void SyncTo_InvalidForkchoice_Throws()
+    [TestCaseSource(nameof(SyncFailures))]
+    public void SyncTo_NodeRefusesIt_ThrowsByWhetherItClears(ResultWrapper<ForkchoiceUpdatedV1Result> result, Type expected)
     {
-        _engine.engine_forkchoiceUpdatedV3(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>()).Returns(ForkchoiceUpdatedV1Result.Invalid(Keccak.Zero));
-        Assert.That(() => _l2.SyncTo(Head.Hash!, Finalized), Throws.TypeOf<EezFollowerException>());
+        _engine.engine_forkchoiceUpdatedV3(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>()).Returns(result);
+        Assert.That(() => _l2.SyncTo(Head.Hash!, Finalized), Throws.TypeOf(expected),
+            "only an invalid forkchoice stops the follower; a failed or timed out call is asked again");
     }
 
     [Test]
@@ -124,6 +125,17 @@ public class EezL2EngineTests
         new(ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV1 { Status = PayloadStatus.Valid } }), true)
             { TestName = "SyncTo_NodeHoldsTheHead_ReturnsTrue" },
         new(ForkchoiceUpdatedV1Result.Syncing, false) { TestName = "SyncTo_NodeSyncing_ReturnsFalse" },
+    ];
+
+    private static TestCaseData[] SyncFailures() =>
+    [
+        new(ForkchoiceUpdatedV1Result.Invalid(Keccak.Zero), typeof(EezFollowerException)) { TestName = "SyncTo_InvalidForkchoice_Throws" },
+        new(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("Timed out", ErrorCodes.Timeout), typeof(EezEngineUnavailableException))
+            { TestName = "SyncTo_LockTimedOut_ThrowsUnavailable" },
+        new(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("internal error", ErrorCodes.InternalError), typeof(EezEngineUnavailableException))
+            { TestName = "SyncTo_RpcFailure_ThrowsUnavailable" },
+        new(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("not an ancestor", MergeErrorCodes.InvalidForkchoiceState), typeof(EezFollowerException))
+            { TestName = "SyncTo_InvalidForkchoiceState_Throws" },
     ];
 
     private static TestCaseData[] PayloadOutcomes() =>
