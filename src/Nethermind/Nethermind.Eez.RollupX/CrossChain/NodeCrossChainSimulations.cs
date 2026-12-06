@@ -41,7 +41,7 @@ internal sealed class NodeCrossChainSimulations(
     internal const int MaxL1ReadsPerTransaction = 2_000;
     internal static readonly TimeSpan L1ReadTimeout = TimeSpan.FromSeconds(2);
 
-    public async Task<CrossChainSimulation> Open(BlockHeader parent, EezL1Block l1Parent, BundleTarget target, CancellationToken token)
+    public async Task<CrossChainSimulation> Open(BlockHeader parent, EezL1Block l1Parent, BundleTarget target, Hash256 prevRandao, CancellationToken token)
     {
         L1Head head;
         try
@@ -74,7 +74,7 @@ internal sealed class NodeCrossChainSimulations(
 
         WorldState l2State = new(worldStates.CreateReadOnlyQueryWorldState(), logManager);
         IDisposable l2Scope = l2State.BeginScope(parent);
-        (BlockHeader sync, _) = headerRules.Build(parent, beneficiary, [], Keccak.Zero);
+        (BlockHeader sync, _) = headerRules.Build(parent, beneficiary, [], prevRandao);
         CrossChainSimulator simulator = new(
             new SimulatedChain("L1", EezConstants.L1RollupId, l1State.State, l1Target, l1Manager, l1Specs, l1Hashes, logManager),
             new SimulatedChain("L2", rollupId, l2State, sync, l2Manager, l2Specs, l2Hashes, logManager), reader);

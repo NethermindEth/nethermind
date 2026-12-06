@@ -330,7 +330,7 @@ public class RollupXSequencerTests
     {
         IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
         ComposedSync content = Content();
-        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(content);
+        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>()).Returns(content);
         Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain);
         EezL1Block l1 = L1(7, Genesis);
 
@@ -339,7 +339,7 @@ public class RollupXSequencerTests
         using (Assert.EnterMultipleScope())
         {
             crossChain.Received(1).Start();
-            await crossChain.Received(1).Compose(Arg.Any<FollowerHeads>(), Arg.Is<EezL1Block>(b => b.Hash == l1.Hash), new BundleTarget(8, Genesis + 5), Arg.Any<CancellationToken>());
+            await crossChain.Received(1).Compose(Arg.Any<FollowerHeads>(), Arg.Is<EezL1Block>(b => b.Hash == l1.Hash), new BundleTarget(8, Genesis + 5), Fixture.SyncPrevRandao, Arg.Any<CancellationToken>());
             Assert.That(fixture.WithCrossChain, Is.EqualTo(new[] { 5UL }), "only the Sync block carries the 0x45 suffix");
             crossChain.Received(1).Begin(content, Arg.Is<BlockHeader>(h => h.Number == 5), Arg.Is<BlockHeader>(h => h.Number == 4), l1.Hash);
             Assert.That(fixture.Settled, Is.EqualTo(new[] { (0UL, 5UL, l1.Hash, new BundleTarget(8, Genesis + 5)) }),
@@ -351,8 +351,8 @@ public class RollupXSequencerTests
     public async Task Advance_CompositionPastItsBudget_BuildsTheSyncBlockWithoutGroups()
     {
         IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
-        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
-            .Returns(static call => UntilCancelled(call.ArgAt<CancellationToken>(3)));
+        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>())
+            .Returns(static call => UntilCancelled(call.ArgAt<CancellationToken>(4)));
         Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain);
 
         await fixture.Advance(L1(7, Genesis)).WaitAsync(TimeSpan.FromSeconds(10));
@@ -378,7 +378,7 @@ public class RollupXSequencerTests
 
         await fixture.Advance(L1(7, Genesis));
 
-        await crossChain.DidNotReceive().Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await crossChain.DidNotReceive().Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -386,7 +386,7 @@ public class RollupXSequencerTests
     {
         IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
         ComposedSync content = Content();
-        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(content);
+        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>()).Returns(content);
         Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain) { FailCrossChain = true };
 
         await fixture.Advance(L1(7, Genesis));
@@ -483,6 +483,10 @@ public class RollupXSequencerTests
         public List<(ulong Cursor, ulong Sync, Hash256 Parent, BundleTarget Target)> Settled { get; } = [];
 
         public Task<DateTimeOffset> Advance(EezL1Block l1) => _sequencer.Advance(Heads, l1, CancellationToken.None);
+
+        public static readonly Hash256 SyncPrevRandao = Keccak.Compute("origin of the Sync block");
+
+        public Task<Hash256> PrevRandao(BlockHeader parent, EezL1Block l1, CancellationToken token) => Task.FromResult(SyncPrevRandao);
 
         public async Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token, byte[][]? crossChain = null)
         {

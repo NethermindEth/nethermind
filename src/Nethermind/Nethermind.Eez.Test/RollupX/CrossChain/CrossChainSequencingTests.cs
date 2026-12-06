@@ -32,12 +32,12 @@ public class CrossChainSequencingTests
         sequencing.Begin(Content(pool), Sync, Parent, L1Parent);
         Assert.That(pool.Admit(Held("next", 0, TestItem.AddressB), 0).Accepted, Is.True);
 
-        ComposedSync? composed = await sequencing.Compose(Heads(Parent), new EezL1Block { Hash = L1Parent }, new BundleTarget(8, 100), CancellationToken.None);
+        ComposedSync? composed = await sequencing.Compose(Heads(Parent), new EezL1Block { Hash = L1Parent }, new BundleTarget(8, 100), Keccak.Zero, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(composed, Is.Null, "the ledger posts one batch above the cursor at a time");
-            await simulations.DidNotReceive().Open(Arg.Any<BlockHeader>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+            await simulations.DidNotReceive().Open(Arg.Any<BlockHeader>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>());
         }
     }
 
@@ -46,8 +46,8 @@ public class CrossChainSequencingTests
     {
         (CrossChainSequencing sequencing, _, ICrossChainSimulations simulations, _) = Create();
 
-        Assert.That(await sequencing.Compose(Heads(Parent), new EezL1Block { Hash = L1Parent }, new BundleTarget(8, 100), CancellationToken.None), Is.Null);
-        await simulations.DidNotReceive().Open(Arg.Any<BlockHeader>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        Assert.That(await sequencing.Compose(Heads(Parent), new EezL1Block { Hash = L1Parent }, new BundleTarget(8, 100), Keccak.Zero, CancellationToken.None), Is.Null);
+        await simulations.DidNotReceive().Open(Arg.Any<BlockHeader>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<Hash256>(), Arg.Any<CancellationToken>());
     }
 
     [Test]

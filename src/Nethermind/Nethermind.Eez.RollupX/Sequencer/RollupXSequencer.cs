@@ -238,7 +238,7 @@ internal sealed class RollupXSequencer(
     {
         BlockHeader cursor = heads.Safe;
         BlockHeader parent = heads.Head;
-        ComposedSync? content = posting is { } composing && crossChain is not null ? await Compose(heads, composing.Parent, composing.Target, token) : null;
+        ComposedSync? content = posting is { } composing && crossChain is not null ? await Compose(heads, l1, composing.Parent, composing.Target, token) : null;
         BlockHeader sync;
         try
         {
@@ -265,7 +265,8 @@ internal sealed class RollupXSequencer(
     /// The slot's cross-chain content, composed within <see cref="ComposeBudget"/>: a composition that runs out of time
     /// yields none, and the Sync block is built empty rather than late.
     /// </summary>
-    private async Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block parent, BundleTarget target, CancellationToken token)
+    /// <param name="l1">The latest L1 block, which selects the Sync block's L1 origin and so its PREVRANDAO.</param>
+    private async Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block l1, EezL1Block parent, BundleTarget target, CancellationToken token)
     {
         TimeSpan budget = ComposeBudget(timing, target, NowMs);
         if (budget <= TimeSpan.Zero)
@@ -278,7 +279,8 @@ internal sealed class RollupXSequencer(
         deadline.CancelAfter(budget);
         try
         {
-            return await crossChain!.Compose(heads, parent, target, deadline.Token);
+            Hash256 prevRandao = await blocks.PrevRandao(heads.Head, l1, deadline.Token);
+            return await crossChain!.Compose(heads, parent, target, prevRandao, deadline.Token);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {

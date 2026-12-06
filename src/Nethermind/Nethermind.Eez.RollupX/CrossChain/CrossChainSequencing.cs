@@ -35,8 +35,9 @@ internal interface IRollupXCrossChain
     CrossChainAttempt? Current { get; }
 
     /// <summary>The cross-chain content of the Sync block about to be built on the head, for a batch posted after <paramref name="l1Parent"/>.</summary>
+    /// <param name="prevRandao">The PREVRANDAO the Sync block will carry.</param>
     /// <returns>The content, or <see langword="null"/> when there is none or an attempt is still open.</returns>
-    Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block l1Parent, BundleTarget target, CancellationToken token);
+    Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block l1Parent, BundleTarget target, Hash256 prevRandao, CancellationToken token);
 
     /// <summary>The Sync block carrying <paramref name="content"/> was committed as the head.</summary>
     void Begin(ComposedSync content, BlockHeader sync, BlockHeader parent, Hash256 l1Parent);
@@ -64,7 +65,8 @@ internal interface IRollupXCrossChain
 internal interface ICrossChainSimulations
 {
     /// <param name="parent">The L2 block the Sync block builds on.</param>
-    Task<CrossChainSimulation> Open(BlockHeader parent, EezL1Block l1Parent, BundleTarget target, CancellationToken token);
+    /// <param name="prevRandao">The PREVRANDAO the Sync block will carry.</param>
+    Task<CrossChainSimulation> Open(BlockHeader parent, EezL1Block l1Parent, BundleTarget target, Hash256 prevRandao, CancellationToken token);
 }
 
 /// <summary>A slot's simulator and the state scopes it holds open.</summary>
@@ -111,7 +113,7 @@ internal sealed class CrossChainSequencing(
 
     public void Start() => ingress.MarkReady();
 
-    public async Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block l1Parent, BundleTarget target, CancellationToken token)
+    public async Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block l1Parent, BundleTarget target, Hash256 prevRandao, CancellationToken token)
     {
         lock (_lock)
         {
@@ -121,7 +123,7 @@ internal sealed class CrossChainSequencing(
 
         try
         {
-            using CrossChainSimulation simulation = await simulations.Open(heads.Head, l1Parent, target, token);
+            using CrossChainSimulation simulation = await simulations.Open(heads.Head, l1Parent, target, prevRandao, token);
             NativeLiveSource source = new(context.ChainId, l1Parent.Hash.ValueHash256);
             return await CrossChainSimulator.OffRpcThreads(() => composer.Compose(simulation.Simulator, source, context, rules, token), token);
         }

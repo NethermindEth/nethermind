@@ -3,10 +3,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.CrossChain;
@@ -61,6 +63,27 @@ public partial class RollupXGenesisTests
             Assert.That(block.Transactions.Length, Is.EqualTo(2), "followers rebuild the block strictly from what the sequencer took");
             Assert.That(block.GasUsed, Is.EqualTo(2 * GasCostOf.Transaction));
             Assert.That(block.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(block.Transactions)));
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task SequencerBlocks_PrevRandao_FollowsTheSelectedL1Origin()
+    {
+        using NativeFollowerFixture follower = new(sequencer: true);
+        BlockHeader parent = follower.Parent(importedEndpoint: 1);
+        L1Anchor settling = follower.Settling(2);
+        EezL1Block l1 = new() { Number = settling.Number, Hash = settling.Hash, ParentHash = settling.ParentHash!, Timestamp = settling.Timestamp, MixHash = settling.MixHash };
+        NativeHistoryState state = follower.Resolve<NativeParentHistory>().ReadParent(parent);
+        NativeL1HeaderChain chain = await follower.Resolve<NativeCanonicalHistory>().Prepare(state.Endpoint, settling, CancellationToken.None);
+
+        Hash256 prevRandao = await follower.Resolve<IRollupXBlocks>().PrevRandao(parent, l1, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.Endpoint, Is.EqualTo(1UL), "precondition: the parent's origin is L1 block 1");
+            Assert.That(prevRandao.ValueHash256, Is.EqualTo(chain.At(1).PrevRandao), "a cross-chain simulation must see the PREVRANDAO of the Sync block it composes for");
+            Assert.That(prevRandao, Is.Not.EqualTo(Keccak.Zero));
         }
     }
 

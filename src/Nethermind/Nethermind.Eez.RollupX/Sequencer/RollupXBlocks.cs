@@ -25,6 +25,9 @@ internal interface IRollupXBlocks
     /// <param name="l1">The latest L1 block, which bounds the L1 history the block may import.</param>
     /// <param name="crossChain">The 0x45 suffix of a Sync block with cross-chain groups, after its history import.</param>
     Task<BlockHeader> Produce(BlockHeader parent, bool empty, EezL1Block l1, FollowerHeads heads, CancellationToken token, byte[][]? crossChain = null);
+
+    /// <summary>The PREVRANDAO the child of <paramref name="parent"/> carries when produced with <paramref name="l1"/>: that of its selected L1 origin.</summary>
+    Task<Hash256> PrevRandao(BlockHeader parent, EezL1Block l1, CancellationToken token);
 }
 
 /// <summary>
@@ -53,7 +56,7 @@ internal sealed class RollupXBlocks(
         L1Anchor anchor = l1.ToAnchor() with { ParentHash = l1.ParentHash };
         byte[]? import = await History(parent, anchor, token);
         byte[][] prefix = import is null ? [] : [import];
-        if (empty) return await blocks.Sync(parent, Derived(crossChain is null ? prefix : [.. prefix, .. crossChain], anchor), heads);
+        if (empty) return await blocks.Sync(parent, Derived(SyncTransactions(prefix, crossChain), anchor), heads);
 
         int limit = da.BlockLimit(parent, parent.Timestamp + rules.Schedule!.BlockIntervalSeconds, l1.Number);
         byte[][] candidates = Candidates(parent);
@@ -69,6 +72,18 @@ internal sealed class RollupXBlocks(
         return await blocks.Sync(parent, Derived([.. prefix, .. selection.Taken(candidates)], anchor), heads);
     }
 
+    public async Task<Hash256> PrevRandao(BlockHeader parent, EezL1Block l1, CancellationToken token)
+    {
+        L1Anchor anchor = l1.ToAnchor() with { ParentHash = l1.ParentHash };
+        NativeHistoryState state = parents.ReadParent(parent);
+        NativeL1HeaderChain chain = await l1History.Prepare(state.Endpoint, anchor, token);
+        ulong origin = Imports(parent, state, chain) is { } imports ? imports.Last : state.Endpoint;
+        return new Hash256(chain.At(origin).PrevRandao);
+    }
+
+    /// <summary>A Sync block's transactions: its history import first, then its cross-chain suffix.</summary>
+    internal static byte[][] SyncTransactions(byte[][] prefix, byte[][]? crossChain) => crossChain is null ? prefix : [.. prefix, .. crossChain];
+
     private DerivedBlock Derived(byte[][] transactions, L1Anchor anchor) =>
         new(beneficiary, [], transactions) { NativeOriginFromParent = true, NativeHistoryAnchor = anchor };
 
@@ -80,10 +95,9 @@ internal sealed class RollupXBlocks(
         if (timestamp - cutoff != _schedule.Delay) return null;
 
         NativeHistoryState state = parents.ReadParent(parent);
-        ulong first = state.Imported ? state.Endpoint + 1 : Math.Max(state.Endpoint, 1);
         NativeL1HeaderChain chain = await l1History.Prepare(state.Endpoint, anchor, token);
-        ulong last = Math.Min(chain.Select(cutoff).Number, first + NativeHistoryCall.MaxHashes - 1);
-        if (first > last) return null;
+        if (Imports(parent, state, chain) is not { } range) return null;
+        (ulong first, ulong last) = range;
 
         NativeHistoryBlock[] imported = new NativeHistoryBlock[last - first + 1];
         for (int i = 0; i < imported.Length; i++)
@@ -93,6 +107,18 @@ internal sealed class RollupXBlocks(
         }
 
         return NativeHistoryEnvelope.CreateBlocks(chainId, imported).Encode();
+    }
+
+    /// <returns>The L1 blocks the child of <paramref name="parent"/> imports, or <see langword="null"/> when it imports none.</returns>
+    private (ulong First, ulong Last)? Imports(BlockHeader parent, in NativeHistoryState state, NativeL1HeaderChain chain)
+    {
+        ulong timestamp = parent.Timestamp + rules.Schedule!.BlockIntervalSeconds;
+        ulong cutoff = _schedule.SourceCutoff(timestamp);
+        if (timestamp - cutoff != _schedule.Delay) return null;
+
+        ulong first = state.Imported ? state.Endpoint + 1 : Math.Max(state.Endpoint, 1);
+        ulong last = Math.Min(chain.Select(cutoff).Number, first + NativeHistoryCall.MaxHashes - 1);
+        return first > last ? null : (first, last);
     }
 
     /// <summary>The pool's transactions for the child of <paramref name="parent"/>, in the order the pool offers them, as many as a block's V0 columns hold.</summary>
