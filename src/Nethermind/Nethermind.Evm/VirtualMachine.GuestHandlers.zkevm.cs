@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
@@ -177,6 +178,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.XOR] = AsTableEntry(&RawCalliHelper.ExecuteBinary<RawCalliHelper.XorOperation>);
         lookup[(int)Instruction.MUL] = AsTableEntry(&RawCalliHelper.ExecuteMul);
         lookup[(int)Instruction.DIV] = AsTableEntry(&RawCalliHelper.ExecuteDiv);
+        if (ZiskFlag.IsActive)
+            lookup[(int)Instruction.SDIV] = AsTableEntry(&RawCalliHelper.ExecuteSDiv);
         lookup[(int)Instruction.ADDMOD] = AsTableEntry(&RawCalliHelper.ExecuteModular<EvmInstructions.OpAddMod>);
         lookup[(int)Instruction.MULMOD] = AsTableEntry(&RawCalliHelper.ExecuteModular<EvmInstructions.OpMulMod>);
         lookup[(int)Instruction.SIGNEXTEND] = AsTableEntry(&RawCalliHelper.ExecuteBinary<RawCalliHelper.SignExtendOperation>);
@@ -1026,15 +1029,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    // The inline add256 costs less than the test for a narrow operand and the limb addition it saves.
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
+                    ZiskArithmetic.Add(second, (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second);
+                    return;
+                }
+
                 ulong left = Unsafe.Add(ref end, -8);
                 ulong sum = left + Unsafe.Add(ref end, -4);
-                Unsafe.Add(ref end, -8) = sum;
                 if ((Unsafe.Add(ref end, -3) | Unsafe.Add(ref end, -2) | Unsafe.Add(ref end, -1)) == 0)
                 {
+                    Unsafe.Add(ref end, -8) = sum;
                     if (sum < left) IncrementUpperLimbs(ref end);
                     return;
                 }
 
+                Unsafe.Add(ref end, -8) = sum;
                 ulong carry = sum < left ? 1UL : 0UL;
                 carry = AddLimb(ref end, -7, carry);
                 carry = AddLimb(ref end, -6, carry);
@@ -1087,12 +1099,20 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    // As for ADD: the inline sub256 costs less than the narrow test and the limb subtraction.
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
+                    ZiskArithmetic.Subtract((ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second, second);
+                    return;
+                }
+
                 ulong minuend = Unsafe.Add(ref end, -4);
                 ulong subtrahend = Unsafe.Add(ref end, -8);
                 ulong borrow = minuend < subtrahend ? 1UL : 0UL;
-                Unsafe.Add(ref end, -8) = minuend - subtrahend;
                 if ((Unsafe.Add(ref end, -7) | Unsafe.Add(ref end, -6) | Unsafe.Add(ref end, -5)) == 0)
                 {
+                    Unsafe.Add(ref end, -8) = minuend - subtrahend;
                     ulong upper = Unsafe.Add(ref end, -3);
                     Unsafe.Add(ref end, -7) = upper - borrow;
                     if (upper >= borrow)
@@ -1109,6 +1129,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                Unsafe.Add(ref end, -8) = minuend - subtrahend;
                 borrow = SubtractLimb(ref end, -7, borrow);
                 borrow = SubtractLimb(ref end, -6, borrow);
                 Unsafe.Add(ref end, -5) = Unsafe.Add(ref end, -1) - Unsafe.Add(ref end, -5) - borrow;
@@ -3838,16 +3859,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             // The input goes in now, while it is at hand; the length that makes the entry valid goes in with the digest.
                             ref ulong key = ref Unsafe.As<byte, ulong>(ref data);
                             entry[12] = 0;
-                            entry[0] = key;
-                            entry[1] = Unsafe.Add(ref key, 1);
-                            entry[2] = Unsafe.Add(ref key, 2);
-                            entry[3] = Unsafe.Add(ref key, 3);
-                            if (length == 64)
+                            if (ZiskFlag.IsActive)
                             {
-                                entry[4] = Unsafe.Add(ref key, 4);
-                                entry[5] = Unsafe.Add(ref key, 5);
-                                entry[6] = Unsafe.Add(ref key, 6);
-                                entry[7] = Unsafe.Add(ref key, 7);
+                                Unsafe.CopyBlock(entry, Unsafe.AsPointer(ref key), (uint)length);
+                            }
+                            else
+                            {
+                                entry[0] = key;
+                                entry[1] = Unsafe.Add(ref key, 1);
+                                entry[2] = Unsafe.Add(ref key, 2);
+                                entry[3] = Unsafe.Add(ref key, 3);
+                                if (length == 64)
+                                {
+                                    entry[4] = Unsafe.Add(ref key, 4);
+                                    entry[5] = Unsafe.Add(ref key, 5);
+                                    entry[6] = Unsafe.Add(ref key, 6);
+                                    entry[7] = Unsafe.Add(ref key, 7);
+                                }
                             }
                         }
 
@@ -3986,6 +4014,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             ref ulong key = ref Unsafe.As<byte, ulong>(ref data);
             if (entry[12] != length) return false;
+            if (ZiskFlag.IsActive)
+            {
+                // A DMA compare and a DMA copy per word, where loads and stores take a step per limb.
+                ulong* input = (ulong*)Unsafe.AsPointer(ref key);
+                if (!ZiskArithmetic.AreEqualWords(entry, input) || (length == 64 && !ZiskArithmetic.AreEqualWords(entry + 4, input + 4)))
+                    return false;
+
+                Unsafe.CopyBlock(Unsafe.AsPointer(ref slot), entry + 8, EvmStack.WordSize);
+                return true;
+            }
+
             ulong difference = (entry[0] ^ key) | (entry[1] ^ Unsafe.Add(ref key, 1)) | (entry[2] ^ Unsafe.Add(ref key, 2)) | (entry[3] ^ Unsafe.Add(ref key, 3));
             if (length == 64)
                 difference |= (entry[4] ^ Unsafe.Add(ref key, 4)) | (entry[5] ^ Unsafe.Add(ref key, 5)) | (entry[6] ^ Unsafe.Add(ref key, 6)) | (entry[7] ^ Unsafe.Add(ref key, 7));
@@ -4067,7 +4106,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>MUL of the top two stack words.</summary>
         /// <remarks>
         /// Factors below 2^64 multiply here. Wider factors go to <see cref="ExecuteMulOfHalfWidthFactors"/> or <see cref="ExecuteMulOfWideFactors"/>,
-        /// so this handler needs no frame; in the SP1 and OpenVM guests every product goes to <see cref="GuestMul.MultiplyAndDispatch"/>.
+        /// so this handler needs no frame; the ZisK guest multiplies them here with one zkvmcall, and in the SP1 and OpenVM
+        /// guests every product goes to <see cref="GuestMul.MultiplyAndDispatch"/>.
         /// A short stack or gas runs the shared MUL handler instead.
         /// </remarks>
         [SkipLocalsInit]
@@ -4103,6 +4143,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, following);
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    // One zkvmcall takes every width, written over the second word, at about the cost of the
+                    // test for narrow factors alone.
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref product);
+                    ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), second, second);
+                    head--;
+                    sp = ref Moved(ref sp, -1);
+                    ip = ref Unsafe.Add(ref ip, 1);
+                    nint afterCall = NextHandler(handlers, ref ip);
+                    return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, afterCall);
+                }
+
                 ulong upperHalves = Unsafe.Add(ref top, 2) | Unsafe.Add(ref top, 3) | Unsafe.Add(ref product, 2) | Unsafe.Add(ref product, 3);
                 if ((Unsafe.Add(ref top, 1) | Unsafe.Add(ref product, 1) | upperHalves) != 0)
                 {
@@ -4128,10 +4181,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>The rest of <see cref="ExecuteMul"/> for factors below 2^128, at least one of which is 2^64 or more.</summary>
-        /// <remarks>
-        /// Entered only from there, with the stack checked and the gas charged. The ZisK guest hands the product to its
-        /// 256-bit arithmetic, which takes fewer steps than the four 64-bit products every other guest takes.
-        /// </remarks>
+        /// <remarks>Entered only from there, with the stack checked and the gas charged.</remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ExecuteMulOfHalfWidthFactors(
@@ -4146,38 +4196,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             ref ulong product = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
             ref ulong top = ref Unsafe.Add(ref product, LimbsPerWord);
-            if (ZiskFlag.IsActive)
-            {
-                // The result must not alias an operand; the stack is pinned.
-                UInt256 result;
-                ulong* right = (ulong*)Unsafe.AsPointer(ref product);
-                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), right, (ulong*)&result);
-                *(UInt256*)right = result;
-            }
-            else
-            {
-                // Nothing is truncated, so the top limb takes no carry out.
-                ulong a0 = top, a1 = Unsafe.Add(ref top, 1);
-                ulong b0 = product, b1 = Unsafe.Add(ref product, 1);
-                ulong low01 = a0 * b1;
-                ulong low10 = a1 * b0;
-                ulong r1 = MultiplyHigh(a0, b0) + low01;
-                ulong carry = r1 < low01 ? 1UL : 0UL;
-                r1 += low10;
-                carry += r1 < low10 ? 1UL : 0UL;
-                ulong high10 = MultiplyHigh(a1, b0);
-                ulong low11 = a1 * b1;
-                ulong r2 = MultiplyHigh(a0, b1) + high10;
-                ulong carry2 = r2 < high10 ? 1UL : 0UL;
-                r2 += low11;
-                carry2 += r2 < low11 ? 1UL : 0UL;
-                r2 += carry;
-                carry2 += r2 < carry ? 1UL : 0UL;
-                product = a0 * b0;
-                Unsafe.Add(ref product, 1) = r1;
-                Unsafe.Add(ref product, 2) = r2;
-                Unsafe.Add(ref product, 3) = MultiplyHigh(a1, b1) + carry2;
-            }
+            // Nothing is truncated, so the top limb takes no carry out.
+            ulong a0 = top, a1 = Unsafe.Add(ref top, 1);
+            ulong b0 = product, b1 = Unsafe.Add(ref product, 1);
+            ulong low01 = a0 * b1;
+            ulong low10 = a1 * b0;
+            ulong r1 = MultiplyHigh(a0, b0) + low01;
+            ulong carry = r1 < low01 ? 1UL : 0UL;
+            r1 += low10;
+            carry += r1 < low10 ? 1UL : 0UL;
+            ulong high10 = MultiplyHigh(a1, b0);
+            ulong low11 = a1 * b1;
+            ulong r2 = MultiplyHigh(a0, b1) + high10;
+            ulong carry2 = r2 < high10 ? 1UL : 0UL;
+            r2 += low11;
+            carry2 += r2 < low11 ? 1UL : 0UL;
+            r2 += carry;
+            carry2 += r2 < carry ? 1UL : 0UL;
+            product = a0 * b0;
+            Unsafe.Add(ref product, 1) = r1;
+            Unsafe.Add(ref product, 2) = r2;
+            Unsafe.Add(ref product, 3) = MultiplyHigh(a1, b1) + carry2;
 
             head--;
             sp = ref Moved(ref sp, -1);
@@ -4189,8 +4228,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The rest of <see cref="ExecuteMul"/> for factors at least one of which is 2^128 or more.</summary>
         /// <remarks>
         /// Entered only from there, with the stack checked and the gas charged. Takes the ten 64-bit products that
-        /// reach the low 256 bits of the product, row by row over the second factor's limbs; the ZisK guest takes the
-        /// low 256 bits of the whole product from its 256-bit arithmetic instead.
+        /// reach the low 256 bits of the product, row by row over the second factor's limbs.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -4209,30 +4247,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong a0 = top, a1 = Unsafe.Add(ref top, 1), a2 = Unsafe.Add(ref top, 2), a3 = Unsafe.Add(ref top, 3);
             ulong b0 = product, b1 = Unsafe.Add(ref product, 1), b2 = Unsafe.Add(ref product, 2), b3 = Unsafe.Add(ref product, 3);
             ulong r0, r1, r2, r3;
-            if (ZiskFlag.IsActive)
-            {
-                UInt256 low;
-                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), (ulong*)Unsafe.AsPointer(ref product), (ulong*)&low);
-                r0 = low.u0;
-                r1 = low.u1;
-                r2 = low.u2;
-                r3 = low.u3;
-            }
-            else
-            {
-                r0 = a0 * b0;
-                ulong carry = MultiplyHigh(a0, b0);
-                r1 = MultiplyAdd(a1, b0, carry, out carry);
-                r2 = MultiplyAdd(a2, b0, carry, out carry);
-                r3 = a3 * b0 + carry;
+            r0 = a0 * b0;
+            ulong carry = MultiplyHigh(a0, b0);
+            r1 = MultiplyAdd(a1, b0, carry, out carry);
+            r2 = MultiplyAdd(a2, b0, carry, out carry);
+            r3 = a3 * b0 + carry;
 
-                r1 = MultiplyAccumulate(a0, b1, r1, 0, out carry);
-                r2 = MultiplyAccumulate(a1, b1, r2, carry, out carry);
-                r3 += a2 * b1 + carry;
+            r1 = MultiplyAccumulate(a0, b1, r1, 0, out carry);
+            r2 = MultiplyAccumulate(a1, b1, r2, carry, out carry);
+            r3 += a2 * b1 + carry;
 
-                r2 = MultiplyAccumulate(a0, b2, r2, 0, out carry);
-                r3 += a1 * b2 + carry + a0 * b3;
-            }
+            r2 = MultiplyAccumulate(a0, b2, r2, 0, out carry);
+            r3 += a1 * b2 + carry + a0 * b3;
 
             product = r0;
             Unsafe.Add(ref product, 1) = r1;
@@ -4312,16 +4338,50 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 // The dividend is the top word; the quotient replaces the divisor below it.
                 ref ulong quotient = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
-                ref ulong dividend = ref Unsafe.Add(ref quotient, LimbsPerWord);
-                ulong divisor = quotient;
-                if ((Unsafe.Add(ref dividend, 1) | Unsafe.Add(ref dividend, 2) | Unsafe.Add(ref dividend, 3) |
-                     Unsafe.Add(ref quotient, 1) | Unsafe.Add(ref quotient, 2) | Unsafe.Add(ref quotient, 3)) == 0 && divisor != 0)
+                // Every limb is read off the one reference, and the dividend's high limbs first: with the divisor's
+                // three held for the count below, the handler still fits the temporary registers and has no frame.
+                ulong high = Unsafe.Add(ref quotient, LimbsPerWord + 1) | Unsafe.Add(ref quotient, LimbsPerWord + 2) |
+                    Unsafe.Add(ref quotient, LimbsPerWord + 3);
+                ulong divisor1 = Unsafe.Add(ref quotient, 1);
+                ulong divisor2 = Unsafe.Add(ref quotient, 2);
+                ulong divisor3 = Unsafe.Add(ref quotient, 3);
+                if ((high | divisor1 | divisor2 | divisor3) == 0)
                 {
-                    quotient = dividend / divisor;
+                    // Tested apart, so the JIT sees the divisor is not zero and keeps no exception path, whose call
+                    // would make the handler save its return address. A zero divisor leaves the zero its slot holds.
+                    ulong divisor = quotient;
+                    if (divisor != 0)
+                        quotient = Unsafe.Add(ref quotient, LimbsPerWord) / divisor;
+                }
+                else if (ZiskFlag.IsActive)
+                {
+                    // The divisor's set bits: none for zero, which leaves the zero its slot holds, and one for a
+                    // power of two. The count holds one register, where the exponent's search holds the limbs.
+                    int bits = BitOperations.PopCount(quotient) + BitOperations.PopCount(divisor1) +
+                        BitOperations.PopCount(divisor2) + BitOperations.PopCount(divisor3);
+                    if ((uint)bits < 2)
+                    {
+                        if (bits != 0)
+                        {
+                            nint shifted = Entry(&ExecuteDivByPowerOfTwo);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shifted);
+                        }
+                    }
+                    else
+                    {
+                        // The hinted division makes no call, so it runs here with no second dispatch. A hint that
+                        // fails its check goes to the library's division, which halts on one.
+                        ulong* divisorWord = (ulong*)Unsafe.AsPointer(ref quotient);
+                        if (!ZiskArithmetic.TryDivide(divisorWord + LimbsPerWord, divisorWord, divisorWord))
+                        {
+                            nint wide = Entry(&ExecuteDivOfWideOperands);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, wide);
+                        }
+                    }
                 }
                 else if (TryGetLog2(ref quotient, out int shift))
                 {
-                    CopyWord(ref dividend, ref quotient);
+                    CopyWord(ref Unsafe.Add(ref quotient, LimbsPerWord), ref quotient);
                     ShiftRight(ref quotient, shift);
                 }
                 else
@@ -4339,6 +4399,32 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             nint shared = Entry(&ExecuteOpcode<Math2Opcode<EvmInstructions.OpDiv, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
+        }
+
+        /// <summary>The rest of <see cref="ExecuteDiv"/> in the ZisK guest for a divisor that is a power of two, which it shifts out.</summary>
+        /// <remarks>Entered only from there, with the stack checked and the gas charged.</remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ExecuteDivByPowerOfTwo(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+        {
+            ref ulong quotient = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
+            TryGetLog2(ref quotient, out int shift);
+            CopyWord(ref Unsafe.Add(ref quotient, LimbsPerWord), ref quotient);
+            ShiftRight(ref quotient, shift);
+
+            head--;
+            sp = ref Moved(ref sp, -1);
+            ip = ref Unsafe.Add(ref ip, 1);
+            nint next = NextHandler(handlers, ref ip);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
         /// <summary>The rest of <see cref="ExecuteDiv"/>, for a zero divisor, or wider operands whose divisor is not a power of two.</summary>
@@ -4373,6 +4459,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (ZiskFlag.IsActive)
                     {
                         // The ZisK library reads both operands before it writes, so the quotient takes the divisor's slot.
+                        // Its routine changes none of the registers that hold the dispatch state past a2.
                         EvmInstructions.Divide256(in Unsafe.Add(ref divisor, 1), in divisor, out divisor);
                     }
                     else
@@ -4380,12 +4467,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         // The quotient must not alias an operand.
                         EvmInstructions.Divide256(in Unsafe.Add(ref divisor, 1), in divisor, out UInt256 result);
                         divisor = result;
-                    }
 
-                    // Reloaded rather than held across the call, where each would take a callee-saved register.
-                    handlers = state.OpcodeHandlers;
-                    code = ref stack.Code;
-                    sp = ref SlotAt(ref stack.Bottom, head);
+                        // Reloaded rather than held across the call, where each would take a callee-saved register.
+                        handlers = state.OpcodeHandlers;
+                        code = ref stack.Code;
+                        sp = ref SlotAt(ref stack.Bottom, head);
+                    }
                 }
             }
 
@@ -4394,6 +4481,53 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ip = ref Unsafe.Add(ref ip, 1);
             nint next = NextHandler(handlers, ref ip);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+        }
+
+        /// <summary>SDIV in the ZisK guest: operands of either sign through the executor's checked division hint.</summary>
+        /// <remarks>
+        /// Two non-negative operands run <see cref="ExecuteDiv"/>, which handles one-limb operands and powers of two
+        /// natively. A zero divisor leaves the zero its slot holds. A hint that fails its check, a short stack or gas
+        /// runs the shared SDIV handler, whose library routine halts on such a hint.
+        /// </remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteSDiv(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+        {
+            if (head > 1 && ChargeUntested(ref gas, LowGasCost.GasCost))
+            {
+                // The dividend is the top word; the quotient replaces the divisor below it.
+                ref ulong quotient = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
+                ref ulong dividend = ref Unsafe.Add(ref quotient, LimbsPerWord);
+                if ((long)(Unsafe.Add(ref quotient, 3) | Unsafe.Add(ref dividend, 3)) >= 0)
+                {
+                    gas += (nuint)LowGasCost.GasCost;
+                    nint unsigned = Entry(&ExecuteDiv);
+                    return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, unsigned);
+                }
+
+                ulong* divisorWord = (ulong*)Unsafe.AsPointer(ref quotient);
+                if (IsZeroWord(ref quotient) || ZiskArithmetic.TrySignedDivide(divisorWord + LimbsPerWord, divisorWord, divisorWord))
+                {
+                    head--;
+                    sp = ref Moved(ref sp, -1);
+                    ip = ref Unsafe.Add(ref ip, 1);
+                    nint next = NextHandler(handlers, ref ip);
+                    return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                }
+
+                gas += (nuint)LowGasCost.GasCost;
+            }
+
+            nint shared = Entry(&ExecuteOpcode<Math2Opcode<EvmInstructions.OpSDiv, OffFlag>, OffFlag, OffFlag, OnFlag>);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
         /// <summary>JUMP onto a destination the incremental bitmap already holds, with the JUMPDEST it lands on.</summary>

@@ -8,6 +8,7 @@ BIN_DIR := /nethermind/bin
 SRC_DIR := /nethermind/src
 
 GUEST_LIBC := zisk
+BFLAT_IMAGE ?= nethermindeth/bflat-riscv64-11:144e9282c2c08c98b2897b6a0ce1c5bf26d3bcaf@sha256:6d959464a352344b5885e246f0c7b84e01dcf3c8d6aa906526bd99d26e51d9c4
 # The runtime package of ZisK; build.mk gives its .nupkg to bflat.
 GUEST_PACKAGE := Nethermind.ZiskOS.Runtime
 
@@ -18,12 +19,18 @@ include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
 # a zkVM next to nothing. Measured flat on OpenVM, which does not set them.
 # JitInlineAdditionalMultiplier adds to the inliner's profitability multiplier, so more
 # low-gain candidates are inlined. It replaces the runtime package's 3 (zisk.bflat.manifest).
+# The last field of each JitZkThunkCallPInvokes entry is the mask of registers the routine writes (420: t0, a0;
+# 3c420: also a4-a7), from ziskasm/zisklib/zkvm/u256_le.zisk of ZisK 1.4. The JIT keeps every other register live
+# across the call, so check the masks again on a ZisK bump.
 OPT_FLAGS += \
 	--codegenopt JitInlineBudget=100 \
 	--codegenopt JitExtDefaultPolicyMaxIL=400 \
 	--codegenopt JitExtDefaultPolicyMaxILRoot=800 \
 	--codegenopt JitExtDefaultPolicyMaxBB=40 \
-	--codegenopt JitInlineAdditionalMultiplier=6
+	--codegenopt JitInlineAdditionalMultiplier=6 \
+	--codegenopt JitZkInlineCallPInvokes=U256Add:886,U256Sub:887,U256Mul:888,DivisionHint:8c0,CompareWords:814 \
+	--codegenopt JitZkThunkCallPInvokes=zkvm_u256_le_div:880:420,zkvm_u256_le_sdiv:883:3c420,zkvm_u256_le_smod:884:3c420 \
+	--codegenopt JitZkNoGSCookie=1
 
 # Fewer executed instructions for more compile time and code size (values in hex).
 # Tracking every local is most of the gain: the default 0x400 leaves locals of the
