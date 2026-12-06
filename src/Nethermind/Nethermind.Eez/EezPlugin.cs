@@ -90,7 +90,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         {
             return SelectRules() is null && EezExecutionProfile.IsBuiltIn(_genesisProfileId!);
         }
-        catch (InvalidConfigurationException)
+        catch (Exception)
         {
             return false;
         }

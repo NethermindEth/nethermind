@@ -81,6 +81,18 @@ public class EezProfileIsolationTests
     }
 
     [Test]
+    public void Enabled_GenesisReadThrowsUnexpectedly_KeepsThePluginToRejectTheStart()
+    {
+        string path = Genesis("""{"config":{"eezProfile":"custom"}}""");
+        try
+        {
+            CustomPlugin plugin = new(new ChainSpec(), new EezConfig { Enabled = true }, new InitConfig { ChainSpecPath = path }, genesisFails: true);
+            Assert.That(plugin.Enabled, Is.True, "the plugin loader drops a plugin whose Enabled throws, so the node would start without EEZ");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Test]
     public void InitTxTypesAndRlpDecoders_GenesisOfACustomProfile_OnlyItsPluginRegisters()
     {
         string path = Genesis("""{"config":{"eezProfile":"custom"}}""");
@@ -227,11 +239,12 @@ public class EezProfileIsolationTests
     private static Transaction NativeTransaction(EezChainRules rules) =>
         new() { Type = EezConstants.NativeSystemTxType, ChainId = 123, ExtensionData = TestItem.KeccakA, To = rules.Eezl2Address, GasLimit = 200_000 };
 
-    private sealed class CustomPlugin(ChainSpec chain, IEezConfig config, IInitConfig init) : EezPlugin(chain, config, init), INethermindPlugin
+    private sealed class CustomPlugin(ChainSpec chain, IEezConfig config, IInitConfig init, bool genesisFails = false)
+        : EezPlugin(chain, config, init), INethermindPlugin
     {
         private readonly CustomModule _module = new();
         public int Registrations => _module.Registrations;
-        protected override EezExecutionProfile ExecutionProfile { get; } = new CustomProfile();
+        protected override EezExecutionProfile ExecutionProfile { get; } = new CustomProfile(genesisFails);
         protected override EezRollupModule CreateProfileModule(IEezConfig config, EezChainRules rules) => _module;
     }
 
@@ -242,11 +255,12 @@ public class EezProfileIsolationTests
         public override void RegisterTransactionTypes(INethermindApi api) => Registrations++;
     }
 
-    private sealed class CustomProfile : EezExecutionProfile
+    private sealed class CustomProfile(bool genesisFails) : EezExecutionProfile
     {
         public override string Id => "custom";
-        protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) =>
-            CreateRules(EezConstants.Eezl2Address, null, [], null, callsConsensusContracts: true,
+        protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) => genesisFails
+            ? throw new InvalidOperationException("The genesis reader failed.")
+            : CreateRules(EezConstants.Eezl2Address, null, [], null, callsConsensusContracts: true,
                 checkDisabledConsensusFields: false);
         protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
             ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
