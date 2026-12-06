@@ -245,6 +245,7 @@ public class BlockHeaderTests
     }
 
     [TestCase(0UL, 0x0000_E000_0000_0000UL)]
+    [TestCase(15_000_000UL, 0x0000_F000_0000_0000UL)]
     [TestCase(60_000_000UL, 0x0001_2000_0000_0000UL)]
     public void Eip_1559_CalculateBaseFee_does_not_overflow_for_a_huge_parent_base_fee(ulong gasUsed, ulong expectedTopWord)
     {
@@ -264,7 +265,7 @@ public class BlockHeaderTests
 
         UInt256 actualBaseFee = BaseFeeCalculator.Calculate(blockHeader, releaseSpec);
 
-        // 2^240 + 7 -/+ 2^237
+        // 2^240 + 7 - 2^237, - 2^236 and + 2^237
         Assert.That(actualBaseFee, Is.EqualTo(new UInt256(7, 0, 0, expectedTopWord)));
     }
 
