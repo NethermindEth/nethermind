@@ -8,6 +8,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Config;
 using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
@@ -108,6 +109,21 @@ public partial class RollupXGenesisTests
             Assert.That(da.BlockLimit(seventh.Header, 16, 1), Is.EqualTo(first + RollupXSequencingDa.EmptyBlockBytes - RollupXSequencingDa.BlockBytes(seventh)),
                 "an earlier block of the interval is charged its own bytes instead of an empty reservation (sequencing.rs:193)");
         }
+    }
+
+    [TestCase(true, TestName = "WithCrossChain_PostsOnlyBundles")]
+    [TestCase(false, TestName = "WithoutCrossChain_MayFallBackToTheMempool")]
+    public void SequencerPosting_BundlesOnlyFollowsCrossChain(bool crossChain)
+    {
+        EezConfig config = new()
+        {
+            RegistryAddress = TestItem.AddressA.ToString(),
+            PosterAddress = TestItem.AddressB.ToString(),
+            CrossChainEnabled = crossChain,
+        };
+
+        Assert.That(RollupXModule.SequencerPosting(config).BundlesOnly, Is.EqualTo(crossChain),
+            "inbound L1 transactions must land right after their batch: rX:crates/eez-l1/src/submitter.rs never falls back to the mempool");
     }
 
     [Test]

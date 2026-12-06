@@ -10,6 +10,7 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Composer;
+using Nethermind.Eez.Config;
 using Nethermind.Eez.CrossChain;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -26,15 +27,22 @@ namespace Nethermind.Eez;
 
 internal sealed partial class RollupXModule
 {
+    /// <summary>
+    /// How the sequencer posts. With cross-chain groups a batch goes only as a bundle: its inbound L1 transactions must land
+    /// right after it, and through the mempool the batch could settle without them.
+    /// </summary>
+    /// <remarks>rX:crates/eez-l1/src/submitter.rs treats a builder without bundle support as an error, never as a mempool fallback.</remarks>
+    internal static PostingSettings SequencerPosting(IEezConfig eez) =>
+        new(eez.L1ChainId, new Address(eez.RegistryAddress!), eez.RollupId, new Address(eez.PosterAddress!), eez.PostBatchPriorityFee,
+            eez.MaxPostBatchGas, !string.IsNullOrEmpty(eez.L1BuilderRpcUrl), BundlesOnly: eez.CrossChainEnabled);
+
     /// <summary>Sequences the native RollupX chain and settles it through <c>prove.v2</c> attesters, with the witnesses the node records.</summary>
     private void LoadRollupXSequencer(ContainerBuilder builder)
     {
         RollupXTiming timing = RollupXTiming.From(config, rules.Schedule!);
         Address beneficiary = string.IsNullOrEmpty(config.SequencerFeeRecipient) ? Address.Zero : new Address(config.SequencerFeeRecipient);
         ulong maxBlocks = RollupXSettlementPlanner.MaxWindowBlocks / timing.K * timing.K;
-        LoadSettlement(builder, config, timing.Common, ProveService.V2,
-            () => new PostingSettings(config.L1ChainId, new Address(config.RegistryAddress!), config.RollupId, new Address(config.PosterAddress!),
-                config.PostBatchPriorityFee, config.MaxPostBatchGas, !string.IsNullOrEmpty(config.L1BuilderRpcUrl)), TimeSpan.FromMilliseconds(timing.L1BlockTimeMs));
+        LoadSettlement(builder, config, timing.Common, ProveService.V2, () => SequencerPosting(config), TimeSpan.FromMilliseconds(timing.L1BlockTimeMs));
         builder
             .AddDatabase(WitnessStore.DbName, WitnessStore.DbName, "eezWitnesses")
             .AddSingleton<IWitnessStore, WitnessStore>()
