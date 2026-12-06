@@ -72,12 +72,12 @@ public static class SyncBlock
 
     private static ulong NativeBudget(TxReceipt[]? receipts, ulong gasLimit, int index)
     {
-        if (receipts is null) return EezChainRules.SystemTransactionGasCap;
+        if (receipts is null) return EezChainRules.SystemTxGasCap;
         if ((uint)index >= (uint)receipts.Length)
             throw new EezSettlementException("Native Rollup0 transaction position has no execution receipt.");
         ulong cumulative = index == 0 ? 0 : receipts[index - 1].GasUsedTotal;
         if (cumulative > gasLimit) throw new EezSettlementException("Native Rollup0 execution exceeds the block gas limit.");
-        return Math.Min(gasLimit - cumulative, EezChainRules.SystemTransactionGasCap);
+        return Math.Min(gasLimit - cumulative, EezChainRules.SystemTxGasCap);
     }
 
     private static byte[] EncodeNative(ulong chainId, in ValueHash256 sourceHash, in UInt256 value, byte[] data, ulong gas)

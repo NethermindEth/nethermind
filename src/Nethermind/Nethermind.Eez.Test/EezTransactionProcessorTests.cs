@@ -85,7 +85,7 @@ public class EezTransactionProcessorTests
         new(StopCode, 5UL, true, true, GasCostOf.Transaction) { TestName = "SystemAccountHoldingOutboundEther" },
         new(StopCode, 0UL, false, true, GasCostOf.Transaction) { TestName = "WithoutValueCallsEezl2WithoutMinting" },
         new(RevertCode, 5UL, true, false, GasCostOf.Transaction + 2 * GasCostOf.Base) { TestName = "RevertedCall" },
-        new(InvalidCode, 5UL, true, false, EezChainRules.RollupXSystemTxGasCap) { TestName = "HaltedCall" },
+        new(InvalidCode, 5UL, true, false, EezChainRules.SystemTxGasCap) { TestName = "HaltedCall" },
     ];
 
     [TestCaseSource(nameof(NonProtocolFields))]

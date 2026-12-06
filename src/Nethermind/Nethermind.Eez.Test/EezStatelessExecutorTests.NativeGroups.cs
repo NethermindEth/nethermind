@@ -145,11 +145,11 @@ public partial class EezStatelessExecutorTests
     {
         NativeGroupCase input = LoadNativeGroups();
         // This arithmetic-only case changes checked gas inputs; it does not claim a new executed block or sealed hash.
-        ulong priorGas = input.Execution.Block.GasLimit - EezChainRules.RollupXSystemTxGasCap + 1;
+        ulong priorGas = input.Execution.Block.GasLimit - EezChainRules.SystemTxGasCap + 1;
         input.Execution.Receipts[1].GasUsedTotal = priorGas;
         input.Execution.Receipts[2].GasUsedTotal = priorGas + 1;
         input.Execution.Block.Header.GasUsed = priorGas + 1;
-        input.Execution.Block.Transactions[2].GasLimit = EezChainRules.RollupXSystemTxGasCap - (exact ? 1UL : 0UL);
+        input.Execution.Block.Transactions[2].GasLimit = EezChainRules.SystemTxGasCap - (exact ? 1UL : 0UL);
         if (exact) Assert.DoesNotThrow(() => VerifySuffix(input, 2, 1, 1));
         else AssertSuffixRejected(input, 2, 1, 1, "the global cap cannot replace a smaller remaining block budget");
     }

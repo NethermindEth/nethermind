@@ -95,7 +95,7 @@ public class RollupXCheckpointPlanTests
             ChainId = 1,
             To = EezConstants.RollupXEezl2Address,
             SenderAddress = Address.SystemUser,
-            GasLimit = EezChainRules.RollupXSystemTxGasCap,
+            GasLimit = EezChainRules.SystemTxGasCap,
             ExtensionData = TestItem.KeccakA,
         }
         : Build.A.Transaction.TestObject).ToArray()).TestObject;

@@ -19,9 +19,8 @@ public sealed class EezChainRules
 
     public const ulong RollupXBaseFeeMaxChangeDenominator = 50;
 
-    /// <summary>The cap on a RollupX system transaction's gas, which otherwise takes what the block has left.</summary>
-    public static readonly ulong RollupXSystemTxGasCap = Eip7825Constants.DefaultTxGasLimitCap;
-    internal static readonly ulong SystemTransactionGasCap = Eip7825Constants.DefaultTxGasLimitCap;
+    /// <summary>The cap on a native system transaction's gas, which otherwise takes what the block has left.</summary>
+    public static readonly ulong SystemTxGasCap = Eip7825Constants.DefaultTxGasLimitCap;
 
     private readonly EezExecutionPolicy _policy;
 
@@ -126,9 +125,9 @@ public sealed class EezChainRules
 
     /// <summary>Whether <paramref name="gasLimit"/> is one a system transaction of this chain can carry.</summary>
     public bool IsSystemTransactionGas(ulong gasLimit) =>
-        gasLimit <= RollupXSystemTxGasCap;
+        gasLimit <= SystemTxGasCap;
 
     internal bool HasNativePositionGas(Transaction tx, BlockHeader header) =>
         header.GasUsed <= header.GasLimit && tx.GasLimit == Math.Min(header.GasLimit - header.GasUsed,
-            tx.To == EezConstants.L1HistoryAddress ? EezConstants.L1HistoryTxGasCap : RollupXSystemTxGasCap);
+            tx.To == EezConstants.L1HistoryAddress ? EezConstants.L1HistoryTxGasCap : SystemTxGasCap);
 }

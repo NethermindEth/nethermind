@@ -282,7 +282,7 @@ public partial class RollupXGenesisTests
             ExtensionData = new Hash256(new NativeLiveSource(1, follower.Settling(2).ParentHash!.ValueHash256).Entry(0).Bytes),
             SenderAddress = follower.Rules.SystemAddress,
             To = follower.Rules.Eezl2Address,
-            GasLimit = EezChainRules.RollupXSystemTxGasCap,
+            GasLimit = EezChainRules.SystemTxGasCap,
             Data = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([entry], [])),
         };
         EezNativeSystemTxDecoder decoder = new(follower.Rules.Eezl2Address);
@@ -416,7 +416,7 @@ public partial class RollupXGenesisTests
             SenderAddress = Address.SystemUser,
             ExtensionData = new Hash256(new NativeLiveSource(1, follower.Source.Headers[1].Hash!.ValueHash256).Entry(0).Bytes),
             To = follower.Rules.Eezl2Address,
-            GasLimit = EezChainRules.RollupXSystemTxGasCap,
+            GasLimit = EezChainRules.SystemTxGasCap,
             Data = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([], []))
         };
         TxDecoder.Instance.RegisterDecoder(EezTxType.CreateDecoder(follower.Rules));
@@ -439,7 +439,7 @@ public partial class RollupXGenesisTests
             Assert.That(block.Transactions[1].Hash, Is.EqualTo(Keccak.Compute(Wire(block.Transactions[1]))), "receipt hashing uses the final envelope");
             Assert.That(block.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(block.Transactions)));
             Assert.That(TxDecoder.Instance.Decode(template, RlpBehaviors.SkipTypedWrapping)!.GasLimit,
-                Is.EqualTo(EezChainRules.RollupXSystemTxGasCap), "the producer's template buffer remains unchanged");
+                Is.EqualTo(EezChainRules.SystemTxGasCap), "the producer's template buffer remains unchanged");
         }
     }
 

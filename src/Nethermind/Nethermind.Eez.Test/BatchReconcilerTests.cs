@@ -214,7 +214,7 @@ public class BatchReconcilerTests
                 SenderAddress = Address.SystemUser,
                 To = EezConstants.RollupXEezl2Address,
                 ExtensionData = TestItem.KeccakC,
-                GasLimit = EezChainRules.RollupXSystemTxGasCap,
+                GasLimit = EezChainRules.SystemTxGasCap,
                 Data = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([], []))
             };
             byte[] historyBytes = SyncSettlementFixture.Encode(history);

@@ -41,7 +41,7 @@ internal sealed class NativeDerivedTransactionsExecutor(
         if (suffix.FirstTransaction >= 0 && index >= suffix.FirstTransaction && transaction.Type == EezConstants.NativeSystemTxType)
         {
             if (block.Header.GasUsed > block.GasLimit) throw NativeInvalid(block);
-            ulong gas = Math.Min(block.GasLimit - block.Header.GasUsed, EezChainRules.SystemTransactionGasCap);
+            ulong gas = Math.Min(block.GasLimit - block.Header.GasUsed, EezChainRules.SystemTxGasCap);
             if (transaction.GasLimit != gas)
             {
                 transaction.Hash = null;

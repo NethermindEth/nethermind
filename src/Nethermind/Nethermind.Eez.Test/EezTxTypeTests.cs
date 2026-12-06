@@ -108,6 +108,6 @@ public partial class EezTxTypeTests
         SenderAddress = Address.SystemUser,
         ExtensionData = TestItem.KeccakC,
         To = EezConstants.RollupXEezl2Address,
-        GasLimit = EezChainRules.RollupXSystemTxGasCap,
+        GasLimit = EezChainRules.SystemTxGasCap,
     };
 }
