@@ -193,6 +193,19 @@ public class EezFollowerTests
         Assert.That(_engine.Forkchoices, Is.Empty, "the follower does not derive while the node may sync from its peers");
     }
 
+    [Test]
+    public async Task Boot_ForeignForkchoiceDuringSnapSync_StopsBeforeResuming()
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        SettledRootLogs().Returns([SettledRoot(2, 2), SettledRoot(SettlingL1Block, 4)]);
+        IEezL2Engine engine = Substitute.For<IEezL2Engine>();
+        engine.SyncTo(Arg.Any<Hash256>(), Arg.Any<Hash256>()).Returns(true);
+        engine.When(static e => e.EnsureSoleDriver()).Throw(new EezFollowerException("foreign"));
+        _follower = Follower(engine, snapSync: true);
+        Assert.That(() => _follower.TryBoot(CancellationToken.None), Throws.TypeOf<EezFollowerException>());
+        await engine.DidNotReceiveWithAnyArgs().UpdateForkchoice(default!, default!, default!);
+    }
+
     [TestCase(false, TestName = "Boot_SnapSyncSettlementOnAnotherL1Block_RetriesWithoutSyncing")]
     [TestCase(true, TestName = "Boot_SnapSyncSettlementOutsideTheRequestedRange_RetriesWithoutSyncing")]
     public async Task Boot_SnapSyncSettlementL1DoesNotHold_RetriesWithoutSyncing(bool outsideRange)

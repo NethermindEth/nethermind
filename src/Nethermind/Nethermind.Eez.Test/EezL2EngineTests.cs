@@ -93,6 +93,16 @@ public class EezL2EngineTests
         Assert.DoesNotThrow(_l2.EnsureSoleDriver, "a syncing node applies the finalized and safe hashes before it holds the head");
     }
 
+    [TestCase(true, false, TestName = "EnsureSoleDriver_AnotherClientMovedTheSafeHeadDuringSync_Throws")]
+    [TestCase(false, true, TestName = "EnsureSoleDriver_AnotherClientMovedTheFinalizedHeadDuringSync_Throws")]
+    public async Task EnsureSoleDriver_ForeignForkchoiceDuringSync_Throws(bool foreignSafe, bool foreignFinalized)
+    {
+        _engine.engine_forkchoiceUpdatedV3(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>()).Returns(ForkchoiceUpdatedV1Result.Syncing);
+        await _l2.SyncTo(Head.Hash!, Finalized);
+        Applied(Build.A.Block.WithNumber(0).TestObject, foreignSafe ? TestItem.KeccakD : Head.Hash!, foreignFinalized ? TestItem.KeccakD : Finalized);
+        Assert.Throws<EezFollowerException>(_l2.EnsureSoleDriver, "a consensus client on the engine endpoint pointed the syncing node elsewhere");
+    }
+
     [TestCaseSource(nameof(PayloadOutcomes))]
     public void Insert_NodeDoesNotValidateIt_ThrowsByWhetherItClears(ResultWrapper<PayloadStatusV1> result, Type expected)
     {

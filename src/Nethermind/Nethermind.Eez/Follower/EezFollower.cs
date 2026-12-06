@@ -128,7 +128,9 @@ public sealed class EezFollower(
 
         if (target != _syncTarget && _logger.IsInfo) _logger.Info($"EEZ follower syncs the node to L2 block {target.Head}, the last rollup commitment of a finalized L1 block.");
         _syncTarget = target;
-        return await engine.SyncTo(target.Head, target.Finalized);
+        bool synced = await engine.SyncTo(target.Head, target.Finalized);
+        engine.EnsureSoleDriver();
+        return synced;
     }
 
     internal async Task<FollowerProgress> Poll(CancellationToken token)
