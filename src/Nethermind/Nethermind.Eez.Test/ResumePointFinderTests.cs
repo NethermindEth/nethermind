@@ -113,17 +113,23 @@ public class ResumePointFinderTests
         Assert.That(await Finder(scanBlocks: 100).FindSyncTarget(CancellationToken.None), Is.EqualTo((L2(7), L2(5))));
     }
 
-    [TestCase(true, TestName = "FindSyncTarget_LogOfAnotherContract_Throws")]
-    [TestCase(false, TestName = "FindSyncTarget_LogOfAnotherRollup_Throws")]
-    public void FindSyncTarget_LogThatIsNotOurSettlement_Throws(bool otherContract)
+    [Test]
+    public void Search_LogThatIsNotOurSettlement_Throws([Values] ForeignLog foreign, [Values] bool syncTarget)
     {
         Finalized(100);
-        EezL1Log log = Settled(40, 0, 0, 7);
-        Settlements(otherContract
-            ? log with { Address = TestItem.AddressC }
-            : log with { Topics = [L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId + 1)] }, Settled(30, 0, 0, 5));
+        Settlements(Foreign(Settled(40, 0, 0, 7), foreign), Settled(30, 0, 0, 5));
+        ResumePointFinder finder = Finder(scanBlocks: 100);
+        Assert.That(() => syncTarget ? finder.FindSyncTarget(CancellationToken.None) : (Task)finder.Find(100, CancellationToken.None),
+            Throws.TypeOf<L1SourceIncompleteException>(), "the node resumes and syncs only from a commitment our registry settled for our rollup");
+    }
+
+    [Test]
+    public void FindSyncTarget_FinalizedCommitmentOnAnotherL1Block_Throws()
+    {
+        Finalized(100);
+        Settlements(Settled(40, 0, 0, 7), Settled(30, 0, 0, 5) with { BlockHash = Keccak.Compute("orphaned L1 block 30") });
         Assert.That(() => Finder(scanBlocks: 100).FindSyncTarget(CancellationToken.None), Throws.TypeOf<L1SourceIncompleteException>(),
-            "the node syncs only to a commitment our registry settled for our rollup");
+            "the commitment the node takes as finalized must sit on a canonical L1 block too");
     }
 
     private ResumePointFinder Finder(ulong scanBlocks) => new(_l1, _l2, Registry, RollupId, DeployBlock, scanBlocks);
@@ -146,6 +152,14 @@ public class ResumePointFinderTests
         LogIndex = logIndex,
     };
 
+    private static EezL1Log Foreign(EezL1Log log, ForeignLog foreign) => foreign switch
+    {
+        ForeignLog.OtherContract => log with { Address = TestItem.AddressC },
+        ForeignLog.OtherRollup => log with { Topics = [L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId + 1)] },
+        ForeignLog.OtherEvent => log with { Topics = [Keccak.Compute("OtherEvent(uint64)"), L1BatchScanner.RollupTopic(RollupId)] },
+        _ => log with { Topics = [L1BatchScanner.L2ExecutionPerformedTopic] },
+    };
+
     private void SettlementsIn(Func<CallInfo, EezL1Log[]?> logs) =>
         _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(logs);
@@ -159,4 +173,12 @@ public class ResumePointFinderTests
     private Hash256 L2(ulong number) => _l2.FindHeader(number)!.Hash!;
 
     private static Hash256 L1Hash(ulong number) => Keccak.Compute($"L1 block {number}");
+
+    public enum ForeignLog
+    {
+        OtherContract,
+        OtherRollup,
+        OtherEvent,
+        ShortTopics,
+    }
 }

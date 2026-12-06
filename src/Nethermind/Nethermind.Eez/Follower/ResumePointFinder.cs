@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -30,13 +31,22 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(rollupId);
 
     /// <returns>The last settlement the local chain holds, or <see langword="null"/> when none does.</returns>
-    /// <exception cref="L1SourceIncompleteException">L1 cannot serve the search yet, or reorganized during it.</exception>
+    /// <exception cref="L1SourceIncompleteException">L1 cannot serve the search yet, reorganized during it, or returned a log that is not a settlement of this rollup.</exception>
     public async Task<SettledRecord?> Find(ulong l1Head, CancellationToken token)
     {
-        foreach ((ulong from, ulong to) in RangesDown(l1Head, deployBlock, scanBlocks))
+        await foreach (EezL1Log log in SettlementsDown(l1Head, token))
         {
-            List<EezL1Log> logs = await l1.GetAllLogs(registry, L1BatchScanner.L2ExecutionPerformedTopic, _rollupTopic, from, to, token);
-            if (await LastHeld(logs, token) is { } record) return record;
+            if (L1BatchScanner.SettledRootOf(log) is not { } settled || blockTree.FindHeader(new Hash256(settled)) is not { } header || !blockTree.IsMainChain(header))
+            {
+                continue;
+            }
+
+            EezL1Block canonical = await l1.GetBlockByNumber(log.BlockNumber, token)
+                ?? throw new L1SourceIncompleteException(log.BlockNumber, $"L1 cannot serve block {log.BlockNumber}.");
+            if (canonical.Hash == log.BlockHash)
+            {
+                return new SettledRecord(canonical.ToAnchor(), header);
+            }
         }
 
         return null;
@@ -52,7 +62,26 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
     {
         EezL1Block finalized = await l1.GetFinalizedBlock(token) ?? throw new L1SourceIncompleteException(0, "L1 does not report a finalized block.");
         Hash256? head = null;
-        foreach ((ulong from, ulong to) in RangesDown(finalized.Number, deployBlock, scanBlocks))
+        await foreach (EezL1Log log in SettlementsDown(finalized.Number, token))
+        {
+            if (L1BatchScanner.SettledRootOf(log) is not { } root) continue;
+
+            Hash256 settled = new(root);
+            if (settled == head) continue;
+
+            if ((await l1.GetBlockByNumber(log.BlockNumber, token))?.Hash != log.BlockHash)
+                throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockNumber} differs from the block of its settlement.");
+            if (head is not null) return (head, settled);
+
+            head = settled;
+        }
+
+        return null;
+    }
+
+    private async IAsyncEnumerable<EezL1Log> SettlementsDown(ulong l1Head, [EnumeratorCancellation] CancellationToken token)
+    {
+        foreach ((ulong from, ulong to) in RangesDown(l1Head, deployBlock, scanBlocks))
         {
             List<EezL1Log> logs = await l1.GetAllLogs(registry, L1BatchScanner.L2ExecutionPerformedTopic, _rollupTopic, from, to, token);
             Dictionary<ulong, EezL1Log> lastPerBlock = LastPerBlock(logs);
@@ -65,23 +94,12 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
                     throw new L1SourceIncompleteException(log.BlockNumber, $"L1 returned a settlement outside blocks {from} to {to}.");
                 if (log.Address != registry || log.Topics is not [{ } topic, { } rollup, ..] || topic != L1BatchScanner.L2ExecutionPerformedTopic || rollup != _rollupTopic)
                     throw new L1SourceIncompleteException(log.BlockNumber, "L1 returned a log that is not a settlement of this rollup.");
-                if (L1BatchScanner.SettledRootOf(log) is not { } root) continue;
-
-                Hash256 settled = new(root);
-                if (settled == head) continue;
-
-                if ((await l1.GetBlockByNumber(log.BlockNumber, token))?.Hash != log.BlockHash)
-                    throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockNumber} differs from the block of its settlement.");
-                if (head is not null) return (head, settled);
-
-                head = settled;
+                yield return log;
             }
         }
-
-        return null;
     }
 
-    internal static IEnumerable<(ulong From, ulong To)> RangesDown(ulong head, ulong deployBlock, ulong scanBlocks)
+    private static IEnumerable<(ulong From, ulong To)> RangesDown(ulong head, ulong deployBlock, ulong scanBlocks)
     {
         for (ulong to = head; to >= deployBlock;)
         {
@@ -93,7 +111,7 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
         }
     }
 
-    internal static Dictionary<ulong, EezL1Log> LastPerBlock(List<EezL1Log> logs)
+    private static Dictionary<ulong, EezL1Log> LastPerBlock(List<EezL1Log> logs)
     {
         Dictionary<ulong, EezL1Log> lastPerBlock = [];
         foreach (EezL1Log log in logs)
@@ -107,29 +125,5 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
         }
 
         return lastPerBlock;
-    }
-
-    private async Task<SettledRecord?> LastHeld(List<EezL1Log> logs, CancellationToken token)
-    {
-        Dictionary<ulong, EezL1Log> lastPerBlock = LastPerBlock(logs);
-        List<ulong> blocks = [.. lastPerBlock.Keys];
-        blocks.Sort();
-        for (int i = blocks.Count - 1; i >= 0; i--)
-        {
-            EezL1Log log = lastPerBlock[blocks[i]];
-            if (L1BatchScanner.SettledRootOf(log) is not { } settled || blockTree.FindHeader(new Hash256(settled)) is not { } header || !blockTree.IsMainChain(header))
-            {
-                continue;
-            }
-
-            EezL1Block canonical = await l1.GetBlockByNumber(log.BlockNumber, token)
-                ?? throw new L1SourceIncompleteException(log.BlockNumber, $"L1 cannot serve block {log.BlockNumber}.");
-            if (canonical.Hash == log.BlockHash)
-            {
-                return new SettledRecord(canonical.ToAnchor(), header);
-            }
-        }
-
-        return null;
     }
 }
