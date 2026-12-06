@@ -53,7 +53,8 @@ public partial class GethStyleTracer(
     ILogManager logManager,
     IPoSSwitcher poSSwitcher,
     IParallelBlockTracer? parallelTracer = null,
-    GethStyleTracer.TraceCallRequestState? callRequestState = null
+    GethStyleTracer.TraceCallRequestState? callRequestState = null,
+    IBlockExecutionContextFactory? blockExecutionContextFactory = null
 ) : IGethStyleTracer
 {
     private readonly ILogger _logger = logManager.GetClassLogger<GethStyleTracer>();
@@ -197,20 +198,17 @@ public partial class GethStyleTracer(
         if (options.NoBaseFee) tracedBlock.Header.BaseFeePerGas = UInt256.Zero;
         state.ApplyStateOverrides(codeInfoRepository, options.StateOverrides, callSpec, tracedBlock.Header.Number, merkleize: false);
         transactionProcessorAdapter.CurrentAdapterFactory = processor =>
-        {
-            // This Ethereum context does not invoke chain-specific BlockProcessor context overrides (for example XDC).
-            return CreateCallAdapter(processor, tracedBlock.Header, callSpec, options.BlockOverrides, blobBaseFee);
-        };
+            CreateCallAdapter(processor, tracedBlock.Header, callSpec, options.BlockOverrides, blobBaseFee);
     }
 
     private static UInt256? GetCallBlobBaseFee(Transaction call, GethTraceOptions options) =>
         call.MaxFeePerBlobGas is { IsZero: true } ? UInt256.Zero : options.BlockOverrides?.BlobBaseFee;
 
-    private static TraceCallTransactionProcessorAdapter CreateCallAdapter(ITransactionProcessor processor,
+    private TraceCallTransactionProcessorAdapter CreateCallAdapter(ITransactionProcessor processor,
         BlockHeader header, IReleaseSpec spec, BlockOverride? overrides, UInt256? blobBaseFee)
     {
         TraceCallTransactionProcessorAdapter adapter = new(processor, overrides, blobBaseFee);
-        adapter.SetBlockExecutionContext(new BlockExecutionContext(header, spec));
+        adapter.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
         return adapter;
     }
 
@@ -230,7 +228,9 @@ public partial class GethStyleTracer(
             }
             else if (prevRandao is not null)
             {
-                processor.SetBlockExecutionContext(BlockExecutionContext.WithPrevRandao(context.Header, context.Spec, prevRandao.ValueHash256));
+                // Keeps the context's blob base fee, which a chain-specific context may not derive from the header.
+                processor.SetBlockExecutionContext(BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(context.Header, context.Spec,
+                    prevRandao.ValueHash256, new UInt256(context.BlobBaseFee.Bytes, isBigEndian: true)));
             }
             else
             {

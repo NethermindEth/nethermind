@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using Nethermind.Core.Extensions;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -80,6 +81,43 @@ public class ModExpPrecompilePreEip2565Tests : PrecompileTests<ModExpPrecompileP
     )]
     public void NormalizedInput_SameOutput(string input, string trailing) =>
         RunEffectiveInputTest(ModExpPrecompilePreEip2565.Instance, input, trailing, Byzantium.Instance);
+
+    // Inputs are baseLength = 0 and the given expLength and modulusLength, with no further data.
+    [TestCase(
+        "0008000000000000000000000000000000000000000000000000000000000020",
+        "0000000000000100000000000000000000000000000000000000000000000000",
+        ulong.MaxValue,
+        TestName = "pre2565: square and product overflow saturate (unchecked price wrapped to 0)")]
+    [TestCase(
+        "0800000000000000000000000000000000000000000000000000000000000020",
+        "0000000000000000000000000000000000000000000000000000000000000002",
+        ulong.MaxValue,
+        TestName = "pre2565: product-only overflow saturates (unchecked price wrapped to 0)")]
+    [TestCase(
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "10000000000000000000000000000000000000000000000000000000000001a0",
+        ulong.MaxValue,
+        TestName = "pre2565: square-only overflow saturates (unchecked price wrapped to 540)")]
+    [TestCase(
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000401",
+        17899UL,
+        TestName = "pre2565: modulusLength 1025 takes the above-1024 complexity branch")]
+    [TestCase(
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000040000000",
+        3602905471690188UL,
+        TestName = "pre2565: modulusLength 2^30 takes the above-1024 complexity branch")]
+    public void DataGasCost_MatchesEip198OrSaturates(string expLength, string modulusLength, ulong expected)
+    {
+        byte[] input = Bytes.FromHexString("0000000000000000000000000000000000000000000000000000000000000000" + expLength + modulusLength);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ModExpPrecompilePreEip2565.Instance.DataGasCost(input, Byzantium.Instance), Is.EqualTo(expected));
+            Assert.That(ModExpPrecompile.Instance.DataGasCost(input, Byzantium.Instance), Is.EqualTo(expected));
+        }
+    }
 
     [TestCaseSource(typeof(ModExpPrecompileTests), nameof(ModExpPrecompileTests.OversizedLengths))]
     public void TestOversizedLengths(string input, string expectedOutput, bool status) =>

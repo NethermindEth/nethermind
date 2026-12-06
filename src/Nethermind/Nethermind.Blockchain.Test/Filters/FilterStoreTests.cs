@@ -26,7 +26,7 @@ public class FilterStoreTests
     {
         FilterStore store = new(new TimerFactory());
         BlockFilter filter = store.CreateBlockFilter();
-        store.SaveFilter(filter);
+        store.TrySaveFilter(filter);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(store.FilterExists(0), Is.True, "exists");
@@ -39,7 +39,7 @@ public class FilterStoreTests
     {
         FilterStore store = new(new TimerFactory());
         LogFilter filter = store.CreateLogFilter(new BlockParameter(1), new BlockParameter(2));
-        store.SaveFilter(filter);
+        store.TrySaveFilter(filter);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(store.FilterExists(0), Is.True, "exists");
@@ -53,8 +53,8 @@ public class FilterStoreTests
         FilterStore store = new(new TimerFactory());
 
         BlockFilter externalFilter = new(100);
-        store.SaveFilter(externalFilter);
-        Assert.Throws<InvalidOperationException>(() => store.SaveFilter(externalFilter));
+        store.TrySaveFilter(externalFilter);
+        Assert.That(store.TrySaveFilter(externalFilter), Is.False);
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -63,9 +63,9 @@ public class FilterStoreTests
         FilterStore store = new(new TimerFactory());
 
         BlockFilter externalFilter = new(100);
-        store.SaveFilter(externalFilter);
+        store.TrySaveFilter(externalFilter);
         LogFilter filter = store.CreateLogFilter(new BlockParameter(1), new BlockParameter(2));
-        store.SaveFilter(filter);
+        store.TrySaveFilter(filter);
 
         using (Assert.EnterMultipleScope())
         {
@@ -80,7 +80,7 @@ public class FilterStoreTests
     {
         FilterStore store = new(new TimerFactory());
         BlockFilter filter = store.CreateBlockFilter();
-        store.SaveFilter(filter);
+        store.TrySaveFilter(filter);
         int notifications = 0;
         store.FilterRemoved += (s, e) => notifications++;
 
@@ -104,9 +104,9 @@ public class FilterStoreTests
     {
         FilterStore store = new(new TimerFactory());
         BlockFilter filter1 = store.CreateBlockFilter();
-        store.SaveFilter(filter1);
+        store.TrySaveFilter(filter1);
         LogFilter filter2 = store.CreateLogFilter(new BlockParameter(1), new BlockParameter(2));
-        store.SaveFilter(filter2);
+        store.TrySaveFilter(filter2);
 
         LogFilter[] logFilters = store.GetFilters<LogFilter>().ToArray();
         BlockFilter[] blockFilters = store.GetFilters<BlockFilter>().ToArray();
@@ -203,10 +203,10 @@ public class FilterStoreTests
         timerFactory.CreateTimer(Arg.Any<TimeSpan>()).Returns(timer);
         using FilterStore store = new(timerFactory, (int)TimeSpan.FromDays(1).TotalMilliseconds);
         store.FilterRemoved += (_, e) => removedFilterIds.Add(e.FilterId);
-        store.SaveFilter(store.CreateBlockFilter());
-        store.SaveFilter(store.CreateBlockFilter());
-        store.SaveFilter(store.CreateLogFilter(BlockParameter.Earliest, BlockParameter.Latest));
-        store.SaveFilter(store.CreatePendingTransactionFilter());
+        store.TrySaveFilter(store.CreateBlockFilter());
+        store.TrySaveFilter(store.CreateBlockFilter());
+        store.TrySaveFilter(store.CreateLogFilter(BlockParameter.Earliest, BlockParameter.Latest));
+        store.TrySaveFilter(store.CreatePendingTransactionFilter());
         DateTimeOffset stale = DateTimeOffset.UtcNow.AddDays(-2);
         foreach (FilterBase filter in store.GetFilters<FilterBase>()) filter.LastUsed = stale;
         store.RefreshFilter(0);
@@ -243,12 +243,99 @@ public class FilterStoreTests
         using FilterStore store = new(timerFactory);
         store.FilterRemoved += (_, _) => throw new InvalidOperationException();
         BlockFilter filter = store.CreateBlockFilter();
-        store.SaveFilter(filter);
+        store.TrySaveFilter(filter);
         filter.LastUsed = DateTimeOffset.UtcNow.AddDays(-1);
         timer.ClearReceivedCalls();
 
         Assert.Throws<InvalidOperationException>(() => timer.Elapsed += Raise.Event());
 
         timer.Received(1).Enabled = true;
+    }
+
+    private static readonly UInt128 FirstOwner = 1;
+    private static readonly UInt128 SecondOwner = 2;
+
+    [Test]
+    public void Owner_cannot_save_more_filters_than_the_limit_while_others_can()
+    {
+        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.True);
+            Assert.That(store.TrySaveFilter(store.CreatePendingTransactionFilter(), FirstOwner), Is.True);
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.False);
+            Assert.That(store.FilterExists(2), Is.False, "the rejected filter is not stored");
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), SecondOwner), Is.True);
+        }
+    }
+
+    [Test]
+    public void Removing_a_filter_frees_a_slot_for_its_owner([Values] bool removeStale)
+    {
+        ITimer timer = Substitute.For<ITimer>();
+        ITimerFactory timerFactory = Substitute.For<ITimerFactory>();
+        timerFactory.CreateTimer(Arg.Any<TimeSpan>()).Returns(timer);
+        using FilterStore store = new(timerFactory, maxFiltersPerOwner: 1);
+        BlockFilter filter = store.CreateBlockFilter();
+        store.TrySaveFilter(filter, FirstOwner);
+        Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.False);
+
+        if (removeStale)
+        {
+            filter.LastUsed = DateTimeOffset.UtcNow.AddDays(-1);
+            timer.Elapsed += Raise.Event();
+        }
+        else
+        {
+            store.RemoveFilter(filter.Id);
+        }
+
+        Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.True);
+    }
+
+    [Test]
+    public void Removing_a_filter_twice_frees_only_one_slot()
+    {
+        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 2);
+        BlockFilter first = store.CreateBlockFilter();
+        store.TrySaveFilter(first, FirstOwner);
+        store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner);
+
+        store.RemoveFilter(first.Id);
+        store.RemoveFilter(first.Id);
+        store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner);
+
+        Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.False);
+    }
+
+    [Test]
+    public void Rejected_duplicate_keeps_the_stored_owner_and_takes_no_slot()
+    {
+        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 1);
+        BlockFilter filter = store.CreateBlockFilter();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.TrySaveFilter(filter, FirstOwner), Is.True);
+            Assert.That(store.TrySaveFilter(filter, SecondOwner), Is.False);
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), SecondOwner), Is.True, "the duplicate took no slot of the second owner");
+            store.RemoveFilter(filter.Id);
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), FirstOwner), Is.True, "removal released the first owner's slot");
+        }
+    }
+
+    [TestCase(0, true)]
+    [TestCase(0, false)]
+    [TestCase(1, false)]
+    public void Filters_are_not_limited_when_limit_is_disabled_or_owner_is_unknown(int maxFiltersPerOwner, bool hasOwner)
+    {
+        UInt128? owner = hasOwner ? FirstOwner : null;
+        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: maxFiltersPerOwner);
+
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), owner), Is.True);
+        }
     }
 }

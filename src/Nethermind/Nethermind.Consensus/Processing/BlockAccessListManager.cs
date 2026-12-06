@@ -179,6 +179,8 @@ public partial class BlockAccessListManager(
                 _suggestedChargeableStorageReads = (ulong)suggested.TotalStorageReads - SystemContractStorageReads(suggested);
             }
             _gasRemaining = suggestedBlock.GasUsed;
+            if (ParallelExecutionEnabled)
+                PrepareSlicePrecompute(suggestedBlock.Transactions.Length);
         }
 
         _balWarmupTask = StartBalReadWarmup(suggestedBlock);
@@ -346,6 +348,7 @@ public partial class BlockAccessListManager(
             // still merges per-tx slots into the target in order, preserving incremental
             // validation semantics.
             _parallelTxProcessorWithWorldStateManager!.Value.Return(balIndex);
+            PrecomputeSliceValidation(balIndex);
         }
     }
 
