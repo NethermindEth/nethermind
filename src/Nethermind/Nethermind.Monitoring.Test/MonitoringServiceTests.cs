@@ -164,7 +164,15 @@ public class MonitoringServiceTests
             Type metrics = prometheus.GetType(typeof(Prometheus.Metrics).FullName!, throwOnError: true)!;
             Type options = prometheus.GetType(typeof(Prometheus.SuppressDefaultMetricOptions).FullName!, throwOnError: true)!;
             object hostOptions = Activator.CreateInstance(options)!;
-            options.GetProperty(nameof(Prometheus.SuppressDefaultMetricOptions.SuppressProcessMetrics))!.SetValue(hostOptions, true);
+            // Suppressing the listener-backed collectors too lets the context unload; the process-metric check catches the regression.
+            string[] suppressions =
+            [
+                nameof(Prometheus.SuppressDefaultMetricOptions.SuppressProcessMetrics),
+                nameof(Prometheus.SuppressDefaultMetricOptions.SuppressEventCounters),
+                nameof(Prometheus.SuppressDefaultMetricOptions.SuppressMeters)
+            ];
+            foreach (string suppression in suppressions)
+                options.GetProperty(suppression)!.SetValue(hostOptions, true);
             metrics.GetMethod(nameof(Prometheus.Metrics.SuppressDefaultMetrics), [options])!.Invoke(null, [hostOptions]);
 
             Type controller = context.LoadFromAssemblyName(typeof(MetricsController).Assembly.GetName())
