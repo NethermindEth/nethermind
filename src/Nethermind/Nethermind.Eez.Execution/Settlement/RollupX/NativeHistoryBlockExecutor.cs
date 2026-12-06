@@ -32,7 +32,7 @@ internal sealed class NativeHistoryBlockExecutor(
         token.ThrowIfCancellationRequested();
         if (!rules.IsRollupX || block.Number == 0 || block.Header.GasUsed != 0)
             throw new InvalidBlockException(block, "Native history requires a fresh native-profile block.");
-        NativeHistoryState prior = ReadState();
+        NativeHistoryState prior = ReadState(state, rules);
         Transaction? import = FindImport(block);
         NativeHistoryExecution execution = Verify(block, in prior, import);
         if (import is not null && (!import.HasSystemTransactionFields(rules) || import.ChainId != specProvider.ChainId ||
@@ -74,7 +74,7 @@ internal sealed class NativeHistoryBlockExecutor(
         return schedule.VerifyBlocks(block.Timestamp, in prior, evidence, history?.Envelope);
     }
 
-    private NativeHistoryState ReadState()
+    internal static NativeHistoryState ReadState(IWorldState state, EezChainRules rules)
     {
         if (state.GetNonce(EezConstants.L1HistoryAddress) < 2 || state.GetCodeHash(EezConstants.L1HistoryAddress) != NativeProxyHistory.RuntimeHash ||
             ValueKeccak.Compute(state.GetCode(EezConstants.L1HistoryAddress).Span) != NativeProxyHistory.RuntimeHash)

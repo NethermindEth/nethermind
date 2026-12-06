@@ -4,7 +4,6 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -56,11 +55,7 @@ internal sealed class NativeUnsafeBlockPreparation(
             ? checkedEndpoint : await history.ReadCanonical(last, token);
         NativeL1HeaderChain? prepared = history.TryRead();
         if (prepared is null || prepared.FirstNumber > state.Endpoint || prepared.Endpoint.Number < last || prepared.At(last).Hash != endpoint.Hash)
-        {
-            L1Anchor anchor = new(endpoint.Number, new Hash256(endpoint.Hash), endpoint.Timestamp, new Hash256(endpoint.PrevRandao))
-            { ParentHash = new Hash256(endpoint.ParentHash) };
-            prepared = await history.Prepare(state.Endpoint, anchor, token);
-        }
+            prepared = await history.Prepare(state.Endpoint, NativeCanonicalHistory.Anchor(endpoint), token);
         if (prepared.At(state.Endpoint).Hash != state.EndpointHash)
             return UnsafeBlockPreparationResult.ParentReorganized;
         try

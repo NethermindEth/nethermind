@@ -152,6 +152,28 @@ public partial class RollupXGenesisTests
         }
     }
 
+    [Test]
+    [NonParallelizable]
+    public async Task NativeNode_BlockWithoutPreparedHistory_PreparesCanonicalHistoryAndProcesses([Values] bool import)
+    {
+        using NativeFollowerFixture follower = new();
+        BlockHeader parent = follower.Parent();
+        using IDisposable decoder = HistoryDecoder();
+        ReadOnlyMemory<byte>[] ordinary = import ? [follower.HistoryImport()] : [];
+        DerivedBlock[] derived = await follower.Derive(parent, OperationsPayload.Encode([Run(1, ordinary), Run(5)]), 2);
+        using IDerivedBlockSession session = follower.Resolve<IDerivedBlockExecutor>().BeginSession();
+        Block block = await session.ExecuteAsync(parent, derived[0]);
+        NativeCanonicalHistory history = follower.Resolve<NativeCanonicalHistory>();
+        history.Invalidate();
+
+        PersistFollowerBlock(follower.Container, parent, block);
+
+        NativeL1HeaderChain prepared = history.Read();
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(prepared.FirstNumber, Is.Zero, "a block synced from peers reads history from its parent's endpoint");
+        Assert.That(prepared.Endpoint.Number, Is.EqualTo(import ? 1UL : 0UL), "and through its last import");
+    }
+
     private static UInt256 PersistFollowerBlock(IContainer container, BlockHeader parent, Block block)
     {
         IMainProcessingContext main = container.Resolve<IMainProcessingContext>();

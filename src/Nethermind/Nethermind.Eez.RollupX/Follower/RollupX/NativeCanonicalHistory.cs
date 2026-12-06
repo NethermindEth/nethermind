@@ -5,6 +5,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
@@ -62,6 +63,13 @@ internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules r
             _preparing.Release();
         }
     }
+
+    /// <summary>Prepares the canonical history from <paramref name="firstNumber"/> through the canonical L1 block <paramref name="lastNumber"/>.</summary>
+    internal async Task<NativeL1HeaderChain> PrepareCanonical(ulong firstNumber, ulong lastNumber, CancellationToken token) =>
+        await Prepare(firstNumber, Anchor(await source.Read(lastNumber, token)), token);
+
+    internal static L1Anchor Anchor(NativeL1Header header) =>
+        new(header.Number, new Hash256(header.Hash), header.Timestamp, new Hash256(header.PrevRandao)) { ParentHash = new Hash256(header.ParentHash) };
 
     public void Dispose() => _preparing.Dispose();
 
