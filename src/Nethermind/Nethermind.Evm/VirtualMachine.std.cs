@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
@@ -68,4 +69,161 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private partial bool IsUndeployableCreateOutput(int length, bool isRevert) => false;
 
     public object? ReturnData { get; set; }
+
+    private StackSlab? _activeStackSlab;
+    private bool _topLevelSlabAttached;
+    private byte _isNonStockVirtualMachine;
+
+    internal void EnableStackSlabForTestSubclass() => _isNonStockVirtualMachine = 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsNonStockVirtualMachine()
+    {
+        byte cached = _isNonStockVirtualMachine;
+        return cached != 0 ? cached == 2 : CheckIsNonStockVirtualMachine();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool CheckIsNonStockVirtualMachine()
+    {
+        Type type = GetType();
+        bool nonStock = type != typeof(VirtualMachine<TGasPolicy>)
+            && type != typeof(EthereumVirtualMachine)
+            && type != typeof(VirtualMachine);
+        _isNonStockVirtualMachine = nonStock ? (byte)2 : (byte)1;
+        return nonStock;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private partial EvmExceptionType ExecuteFrameCode<TTracingInst, TCancelable>(
+        scoped ref EvmStack stack,
+        scoped ref TGasPolicy gas,
+        ref nint programCounter)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
+        try
+        {
+            return RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+        }
+        catch
+        {
+            VmState.EndFailureOnSlab((int)stack.Head);
+            throw;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    partial void AcquireStackSlab<TTracingInst>(VmState<TGasPolicy> topLevel)
+        where TTracingInst : struct, IFlag
+    {
+        _topLevelSlabAttached = false;
+        // Traced transactions, custom cancelable tracers (excluding CancellationTxTracer), custom IGasPolicy hooks,
+        // frame code runners, and non-stock VM subclasses stay on managed StackPool backing.
+        bool skipSlab = typeof(TGasPolicy) != typeof(EthereumGasPolicy)
+            || TTracingInst.IsActive
+            || _tracerFlags.IsTracingInstructions
+            || _tracerFlags.IsTracingActions
+            || _tracerFlags.IsTracingLogs
+            || _tracerFlags.IsTracingRefunds
+            || _tracerFlags.IsTracingOpLevelStorage
+            || _txTracer.IsTracingBlockHash
+            || _txTracer.IsTracingCallOutputMemory
+            || (_tracerFlags.IsCancelable && _txTracer.GetType() != typeof(CancellationTxTracer))
+            || HasOpcodeHooks
+            || HasFrameCodeRunner
+            || IsNonStockVirtualMachine();
+        StackSlab? slab = skipSlab ? null : StackSlab.TryAcquire();
+        _activeStackSlab = slab;
+        if (slab is not null)
+        {
+            topLevel.AttachStackSlab(slab, 0);
+        }
+        else
+        {
+            topLevel.DetachFromSlab();
+        }
+
+        _topLevelSlabAttached = true;
+
+        if (topLevel.IsContinuation)
+        {
+            topLevel.EnsureContinuationStackReady();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    partial void AttachChildStackSlab(VmState<TGasPolicy> parent, VmState<TGasPolicy> child)
+    {
+        StackSlab? slab = _activeStackSlab;
+        if (slab is not null)
+        {
+            int childOffset = parent.BeginChildSuspension();
+            child.AttachStackSlab(slab, childOffset);
+        }
+    }
+
+    partial void DetachRemainingFramesFromSlab(VmState<TGasPolicy> topLevel)
+    {
+        try
+        {
+            while (_stateStack.Count != 0)
+            {
+                VmState<TGasPolicy> parent = _stateStack.Pop();
+                if (!ReferenceEquals(parent, topLevel))
+                {
+                    if (parent.NeedsMaterializationOnRelease)
+                    {
+                        parent.MaterializeFromSlab();
+                    }
+                    else
+                    {
+                        parent.DetachFromSlab();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            while (_stateStack.Count != 0)
+            {
+                VmState<TGasPolicy> parent = _stateStack.Pop();
+                if (!ReferenceEquals(parent, topLevel))
+                {
+                    parent.DetachFromSlab();
+                }
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    partial void ReleaseStackSlab(VmState<TGasPolicy> topLevel)
+    {
+        StackSlab? slab = _activeStackSlab;
+        bool attached = _topLevelSlabAttached;
+        _activeStackSlab = null;
+        _topLevelSlabAttached = false;
+
+        if (attached && slab is not null && topLevel.NeedsMaterializationOnRelease)
+        {
+            ReleaseStackSlabWithLiveTopLevel(slab, topLevel);
+            return;
+        }
+
+        topLevel.FinishTransactionOnSlab();
+        slab?.ReleaseTransaction();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReleaseStackSlabWithLiveTopLevel(StackSlab slab, VmState<TGasPolicy> topLevel)
+    {
+        try
+        {
+            topLevel.MaterializeFromSlab();
+        }
+        finally
+        {
+            slab.ReleaseTransaction();
+        }
+    }
 }
