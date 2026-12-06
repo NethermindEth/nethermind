@@ -192,7 +192,7 @@ public class FrameTransactionForRpcTests
         }
     }
 
-    /// <summary>A proof frame (mode 4) and its proof flag (0x8) survive the RPC form both ways.</summary>
+    /// <summary>A proof frame (mode 3) and its proof flag (0x8) survive the RPC form both ways.</summary>
     [Test]
     public void FrameTransactionForRpc_RoundTripsProofFrames([Values(FrameFlags.None, FrameFlags.ProofCommit)] FrameFlags flags)
     {
