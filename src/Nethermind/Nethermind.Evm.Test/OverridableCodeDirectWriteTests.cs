@@ -23,7 +23,7 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 /// <summary>
-/// Code written straight to the world state, by SETCODEFROM (EIP-8298) or an EIP-7702 delegation, must be seen
+/// Code written straight to the world state, by SETCODEFROM (EIP-8298) at the end of the transaction or an EIP-7702 delegation, must be seen
 /// through <see cref="OverridableCodeInfoRepository"/> in place of a code override set on the same account.
 /// </summary>
 public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
@@ -72,8 +72,8 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
         if (overridden) Override(Target, codeBefore);
         else TestState.InsertCode(Target, codeBefore, Spec);
 
-        Prepare observer = writer == Writer.SetCodeFrom ? Prepare.EvmCode.Call(Target, 100_000).POP() : Prepare.EvmCode;
-        Run(writer, overridden, Observe(observer).Done);
+        if (writer == Writer.SetCodeFrom) Run(writer, overridden, Prepare.EvmCode.Call(Target, 100_000).STOP().Done);
+        Run(writer, overridden, Observe(Prepare.EvmCode).Done);
 
         byte[] written = CodeAfter(writer);
         AssertStorage(1, Keccak.Compute(written));
@@ -164,8 +164,8 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
     {
         Override(Sha256Precompile.Address, CodeBefore(Writer.SetCodeFrom));
 
+        Run(Writer.SetCodeFrom, true, Prepare.EvmCode.Call(Sha256Precompile.Address, 100_000).STOP().Done);
         Run(Writer.SetCodeFrom, true, Prepare.EvmCode
-            .Call(Sha256Precompile.Address, 100_000).POP()
             .Call(Sha256Precompile.Address, 100_000).POP()
             .PushData(32).PushData(0).PushData(0).Op(Instruction.RETURNDATACOPY)
             .PushData(0).Op(Instruction.MLOAD).PushData(3).Op(Instruction.SSTORE)
@@ -194,6 +194,24 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
         AssertStorage(0, delegated ? UInt256.Zero : UInt256.One);
         AssertCodeHash(Recipient, Keccak.Compute(expectedCode));
         Assert.That(_repository.GetCachedCodeInfoNoDelegation(Recipient, Spec).Code.ToArray(), Is.EqualTo(expectedCode), "code served");
+    }
+
+    [Test]
+    public void SetCodeFrom_InOverriddenCodeRunUnderAnotherAccount_ExceptionalHalt()
+    {
+        Address library = TestItem.AddressD;
+        Override(library, Prepare.EvmCode.SETCODEFROM(Source).STOP().Done);
+        byte[] targetCode = Prepare.EvmCode.DelegateCall(library, 100_000).PushData(0).Op(Instruction.SSTORE).STOP().Done;
+        Deploy(Target, targetCode);
+
+        Run(Writer.SetCodeFrom, true, Prepare.EvmCode.Call(Target, 300_000).STOP().Done);
+
+        TestState.Get(new StorageCell(Target, 0), out UInt256 delegateCallSuccess);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(delegateCallSuccess, Is.EqualTo(UInt256.Zero));
+            AssertCodeHash(Target, Keccak.Compute(targetCode));
+        }
     }
 
     private static byte[] Returning(int value) => Prepare.EvmCode.PushData(value).MSTORE(0).Return(32, 0).Done;

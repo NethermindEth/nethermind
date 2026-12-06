@@ -153,34 +153,53 @@ public class Eip8298Tests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void DelegateCall_UpdatesExecutingAccount_NotCodeSource()
+    public void DelegateCallIntoOtherCode_ExceptionalHalt()
     {
         DeploySource();
         Address library = TestItem.AddressE;
         byte[] libraryCode = Prepare.EvmCode.SETCODEFROM(Source).STOP().Done;
         TestState.CreateAccount(library, 1.Ether);
         TestState.InsertCode(library, libraryCode, Spec);
+        byte[] code = Prepare.EvmCode.DelegateCall(library, 100_000).MSTORE(0).Return(32, 0).Done;
 
-        TestAllTracerWithOutput result = Execute(Prepare.EvmCode.DelegateCall(library, 100_000).STOP().Done);
+        TestAllTracerWithOutput result = Execute(code);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            AssertCodeHash(Recipient, SourceCodeHash);
+            Assert.That(new UInt256(result.ReturnValue, true), Is.EqualTo(UInt256.Zero), "delegatecall success");
+            AssertCodeHash(Recipient, Keccak.Compute(code));
             AssertCodeHash(library, Keccak.Compute(libraryCode));
         }
     }
 
     [Test]
-    public void CurrentFrameKeepsLoadedCode_LaterSelfCallRunsAdoptedCode()
+    public void DelegateCallIntoIdenticalCode_AdoptsForExecutingAccount()
+    {
+        DeploySource();
+        Address twin = TestItem.AddressE;
+        byte[] code = SecondRunAdopts(twin);
+        TestState.CreateAccount(twin, 1.Ether);
+        TestState.InsertCode(twin, code, Spec);
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertStorage(0, UInt256.One);
+            AssertCodeHash(Recipient, SourceCodeHash);
+            AssertCodeHash(twin, Keccak.Compute(code));
+        }
+    }
+
+    [Test]
+    public void PendingCodeHash_WrittenWhenTopLevelFrameEnds()
     {
         DeploySource(Prepare.EvmCode.PushData(42).MSTORE(0).Return(32, 0).Done);
-        // Adopt, prove the frame continues by storing slot 1, then store what a CALL to self returns in slot 2.
         byte[] code = Prepare.EvmCode.SETCODEFROM(Source).POP()
-            .PushData(0x11).PushData(1).Op(Instruction.SSTORE)
-            .Call(Recipient, 100_000).POP()
-            .PushData(32).PushData(0).PushData(0).Op(Instruction.RETURNDATACOPY)
-            .PushData(0).Op(Instruction.MLOAD).PushData(2).Op(Instruction.SSTORE)
+            .ADDRESS().Op(Instruction.EXTCODEHASH).PushData(1).Op(Instruction.SSTORE)
+            .Call(Recipient, 100_000).PushData(2).Op(Instruction.SSTORE)
             .STOP().Done;
 
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000, code);
@@ -188,8 +207,130 @@ public class Eip8298Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            AssertStorage(1, (UInt256)0x11);
-            AssertStorage(2, (UInt256)42);
+            AssertStorage(1, new UInt256(Keccak.Compute(code).Bytes, true));
+            AssertCodeHash(Recipient, Keccak.Compute(Prepare.EvmCode.PushData(42).MSTORE(0).Return(32, 0).Done));
+        }
+    }
+
+    [Test]
+    public void PendingCodeHash_ReplacedByOwnCodeHash_WritesNothing()
+    {
+        DeploySource();
+        byte[] code = Prepare.EvmCode.SETCODEFROM(Source).POP()
+            .GAS().SETCODEFROM(Recipient).POP().GAS().SWAPx(1).SUB().MSTORE(0).Return(32, 0).Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+
+        const ulong measurementOverhead = GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Base;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(new UInt256(result.ReturnValue, true), Is.EqualTo((UInt256)(9300UL + measurementOverhead)), "write charged against the pending hash");
+            AssertCodeHash(Recipient, Keccak.Compute(code));
+        }
+    }
+
+    [Test]
+    public void PendingCodeHash_DiscardedWhenTopLevelFrameReverts()
+    {
+        DeploySource();
+        byte[] code = Prepare.EvmCode.SETCODEFROM(Source).POP().Revert(0, 0).Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Failure));
+            AssertCodeHash(Recipient, Keccak.Compute(code));
+        }
+    }
+
+    [Test]
+    public void NestedFrameRecording_DiscardedWhenCallerReverts()
+    {
+        DeploySource();
+        Address child = TestItem.AddressE;
+        byte[] childCode = Prepare.EvmCode.SETCODEFROM(Source).STOP().Done;
+        TestState.CreateAccount(child, 1.Ether);
+        TestState.InsertCode(child, childCode, Spec);
+        Address middle = TestItem.AddressD;
+        TestState.CreateAccount(middle, 1.Ether);
+        TestState.InsertCode(middle, Prepare.EvmCode.Call(child, 100_000).POP().Revert(0, 0).Done, Spec);
+
+        TestAllTracerWithOutput result = Execute(Prepare.EvmCode.Call(middle, 200_000).STOP().Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertCodeHash(child, Keccak.Compute(childCode));
+        }
+    }
+
+    public enum InnerRunEnd { Revert, Invalid }
+
+    [Test]
+    public void NestedSelfCall_InnerAdoptionDiscarded_OuterAdoptionWritten([Values] InnerRunEnd innerEnd)
+    {
+        DeploySource();
+        Address other = TestItem.AddressD;
+        TestState.CreateAccount(other, 1.Ether);
+        TestState.InsertCode(other, Prepare.EvmCode.PushData(3).PushData(4).Op(Instruction.ADD).STOP().Done, Spec);
+        byte[] outerRun = Prepare.EvmCode
+            .PushData(1).PushData(1).Op(Instruction.SSTORE)
+            .SETCODEFROM(Source).POP()
+            .Call(Recipient, 200_000).POP()
+            .STOP().Done;
+        int innerAt = 6 + outerRun.Length;
+        Prepare innerRun = Prepare.EvmCode.Op(Instruction.JUMPDEST).SETCODEFROM(other).POP();
+        byte[] code =
+        [
+            .. Prepare.EvmCode.PushData(1).Op(Instruction.SLOAD).PushData(innerAt).Op(Instruction.JUMPI).Done,
+            .. outerRun,
+            .. (innerEnd == InnerRunEnd.Revert ? innerRun.Revert(0, 0) : innerRun.Op(Instruction.INVALID)).Done,
+        ];
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertCodeHash(Recipient, SourceCodeHash);
+        }
+    }
+
+    public enum DelegatedRun { DelegatedCode, DelegatedCodeCallingItself, Module }
+
+    [Test]
+    public void Eip7702Account_AdoptsOnlyFromItsDelegatedCode([Values] DelegatedRun run)
+    {
+        DeploySource();
+        Address eoa = TestItem.AddressD;
+        Address wallet = TestItem.AddressE;
+        Address module = TestItem.AddressF;
+        byte[] moduleCode = Prepare.EvmCode.SETCODEFROM(Source).STOP().Done;
+        byte[] walletCode = run switch
+        {
+            DelegatedRun.DelegatedCode => moduleCode,
+            DelegatedRun.Module => Prepare.EvmCode.DelegateCall(module, 100_000).STOP().Done,
+            _ => SecondRunAdopts(wallet),
+        };
+        TestState.CreateAccount(module, 0);
+        TestState.InsertCode(module, moduleCode, Spec);
+        TestState.CreateAccount(wallet, 0);
+        TestState.InsertCode(wallet, walletCode, Spec);
+        TestState.CreateAccount(eoa, 1.Ether);
+        byte[] delegation = Bytes.Concat(Eip7702Constants.DelegationHeader, wallet.Bytes);
+        TestState.InsertCode(eoa, delegation, Spec);
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000,
+            Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.MSTORE8).Call(eoa, 300_000).STOP().Done);
+
+        bool adopts = run != DelegatedRun.Module;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertCodeHash(eoa, adopts ? SourceCodeHash : Keccak.Compute(delegation));
+            AssertCodeHash(wallet, Keccak.Compute(walletCode));
         }
     }
 
@@ -248,53 +389,89 @@ public class Eip8298Tests : VirtualMachineTestsBase
     public enum ReturnKind { ValidCode, EfPrefixed, Empty }
 
     [Test]
-    public void Initcode_AdoptsCode_AndIgnoresReturnData([Values] CreationKind kind)
+    public void Initcode_AdoptsCode_WhenCreationCompletes([Values] CreationKind kind)
     {
         DeploySource();
 
-        (TestAllTracerWithOutput result, Address created) = RunCreation(kind, AdoptingInitCode(0xef, 32), 0);
+        (TestAllTracerWithOutput result, Address created) = RunCreation(kind, AdoptingInitCode(), 0);
 
         TestState.Get(new StorageCell(created, 0), out UInt256 observedHash);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
             AssertCodeHash(created, SourceCodeHash);
-            Assert.That(observedHash, Is.EqualTo(new UInt256(SourceCodeHash.Bytes, true)), "EXTCODEHASH seen by the initcode");
+            Assert.That(observedHash, Is.EqualTo(new UInt256(Keccak.OfAnEmptyString.Bytes, true)), "EXTCODEHASH seen by the initcode");
         }
+    }
+
+    [Test]
+    public void Initcode_AdoptsCode_AndReturnsData_Fails([Values] CreationKind kind, [Values(1, 32)] int returnSize)
+    {
+        DeploySource();
+
+        (TestAllTracerWithOutput result, Address created) = RunCreation(kind, AdoptingInitCode(returnSize), 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            if (kind == CreationKind.Transaction) Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(TestState.GetCodeHash(created), Is.Not.EqualTo(SourceCodeHash.ValueHash256));
+            Assert.That(TestState.AccountExists(created) ? TestState.GetNonce(created) : UInt256.Zero, Is.EqualTo(UInt256.Zero), "creation discarded");
+        }
+    }
+
+    [Test]
+    public void Initcode_AdoptsCode_AndReturnsData_BurnsTheCreationGas([Values] CreationKind kind)
+    {
+        DeploySource();
+        byte[] adopting = AdoptingInitCode(32);
+        byte[] halting = [.. adopting[..^1], (byte)Instruction.INVALID];
+
+        (TestAllTracerWithOutput adopted, _) = RunCreation(kind, adopting, 0);
+        (TestAllTracerWithOutput halted, _) = RunCreation(kind, halting, 1);
+
+        Assert.That(adopted.GasSpent, Is.EqualTo(halted.GasSpent));
     }
 
     [Test]
     public void Initcode_AdoptedCode_ChargesNoCodeDeposit([Values] CreationKind kind)
     {
         DeploySource();
+        Address longSource = TestItem.AddressE;
+        TestState.CreateAccount(longSource, 1.Ether);
+        byte[] longSourceCode = [.. SourceCode, .. new byte[1000]];
+        TestState.InsertCode(longSource, longSourceCode, Spec);
 
-        (TestAllTracerWithOutput shortReturn, Address shortCreated) = RunCreation(kind, AdoptingInitCode(0x01, 1), 0);
-        (TestAllTracerWithOutput longReturn, Address longCreated) = RunCreation(kind, AdoptingInitCode(0x01, 64), 1);
+        (TestAllTracerWithOutput shortAdoption, Address shortCreated) = RunCreation(kind, AdoptingInitCode(source: Source), 0);
+        (TestAllTracerWithOutput longAdoption, Address longCreated) = RunCreation(kind, AdoptingInitCode(source: longSource), 1);
 
         using (Assert.EnterMultipleScope())
         {
             AssertCodeHash(shortCreated, SourceCodeHash);
-            AssertCodeHash(longCreated, SourceCodeHash);
-            Assert.That(longReturn.GasSpent, Is.EqualTo(shortReturn.GasSpent));
+            Assert.That(TestState.GetCodeHash(longCreated), Is.EqualTo(TestState.GetCodeHash(longSource)));
+            Assert.That(longAdoption.GasSpent, Is.EqualTo(shortAdoption.GasSpent));
         }
     }
 
     [Test]
-    public void Initcode_DelegateCallToSetCodeFrom_AdoptsForCreatedAccount([Values] CreationKind kind)
+    public void Initcode_DelegateCallToSetCodeFrom_ExceptionalHalt([Values] CreationKind kind)
     {
         DeploySource();
         Address library = TestItem.AddressE;
         TestState.CreateAccount(library, 1.Ether);
         TestState.InsertCode(library, Prepare.EvmCode.SETCODEFROM(Source).STOP().Done, Spec);
-        byte[] initCode = Prepare.EvmCode.DelegateCall(library, 100_000).POP()
-            .PushData(0xef).PushData(0).Op(Instruction.MSTORE8).Return(32, 0).Done;
+        byte[] initCode = Prepare.EvmCode.DelegateCall(library, 100_000).PushData(0).Op(Instruction.SSTORE)
+            .PushData(1).PushData(1).Op(Instruction.SSTORE).STOP().Done;
 
         (TestAllTracerWithOutput result, Address created) = RunCreation(kind, initCode, 0);
 
+        TestState.Get(new StorageCell(created, 0), out UInt256 delegateCallSuccess);
+        TestState.Get(new StorageCell(created, 1), out UInt256 completed);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            AssertCodeHash(created, SourceCodeHash);
+            Assert.That(completed, Is.EqualTo(UInt256.One), "creation completed");
+            Assert.That(delegateCallSuccess, Is.EqualTo(UInt256.Zero), "delegatecall success");
+            AssertCodeHash(created, Keccak.OfAnEmptyString);
         }
     }
 
@@ -314,7 +491,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
     {
         DeploySource();
 
-        ParityTraceAction creation = TraceCreation(kind, AdoptingInitCode(0xef, 32), 0);
+        ParityTraceAction creation = TraceCreation(kind, AdoptingInitCode(), 0);
 
         using (Assert.EnterMultipleScope())
         {
@@ -355,7 +532,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
     public void CallTracer_ReportsAdoptedCodeAsCreationOutput([Values(CreationKind.Create, CreationKind.Create2)] CreationKind kind)
     {
         DeploySource();
-        (Block block, Transaction tx, _) = PrepareCreation(kind, AdoptingInitCode(0xef, 32), 0);
+        (Block block, Transaction tx, _) = PrepareCreation(kind, AdoptingInitCode(), 0);
         using NativeCallTracer tracer = new(tx, SpecProvider.GetSpec(block.Header), GethTraceOptions.Default with { Tracer = NativeCallTracer.CallTracer });
 
         _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
@@ -377,7 +554,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
     {
         _eip8298Enabled = eip8298Enabled;
         DeploySource();
-        byte[] initCode = eip8298Enabled ? AdoptingInitCode(0xef, 32) : Prepare.EvmCode.ForInitOf(SourceCode).Done;
+        byte[] initCode = eip8298Enabled ? AdoptingInitCode() : Prepare.EvmCode.ForInitOf(SourceCode).Done;
         (Block block, Transaction tx, Address created) = PrepareCreation(CreationKind.Transaction, initCode, 0);
         IReleaseSpec spec = SpecProvider.GetSpec(block.Header);
         using NativeCallTracer callTracer = new(tx, spec, GethTraceOptions.Default with { Tracer = NativeCallTracer.CallTracer });
@@ -460,12 +637,23 @@ public class Eip8298Tests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void BlockAccessList_AdoptionReplacedByOwnCodeHash_RecordsNoCodeChange()
+    {
+        DeploySource();
+        (Block block, Transaction tx) = PrepareTx(Activation, 1_000_000, Prepare.EvmCode.SETCODEFROM(Source).POP().SETCODEFROM(Recipient).STOP().Done);
+
+        BlockAccessListAtIndex accessList = ExecuteRecordingBlockAccessList(block, tx, parallel: false);
+
+        Assert.That(accessList.GetAccountChanges(Recipient)?.CodeChange, Is.Null);
+    }
+
     // Adopted code stands in for the deposit, so the created account's change is hash-only as well.
     [Test]
     public void BlockAccessList_InitcodeAdoption_RecordsAdoptedCodeHash([Values] CreationKind kind)
     {
         DeploySource();
-        (Block block, Transaction tx, Address created) = PrepareCreation(kind, AdoptingInitCode(0xef, 32), 0);
+        (Block block, Transaction tx, Address created) = PrepareCreation(kind, AdoptingInitCode(), 0);
 
         BlockAccessListAtIndex accessList = ExecuteRecordingBlockAccessList(block, tx, parallel: false);
 
@@ -514,13 +702,23 @@ public class Eip8298Tests : VirtualMachineTestsBase
         }
     }
 
-    // Adopts the source's code, stores the EXTCODEHASH it then observes for itself, and returns data starting
-    // with firstByte that creation would otherwise validate, install and charge code deposit for.
-    private static byte[] AdoptingInitCode(byte firstByte, int returnSize) => Prepare.EvmCode
-        .SETCODEFROM(Source).POP()
+    private static byte[] SecondRunAdopts(Address delegateCallTarget)
+    {
+        byte[] firstRun = Prepare.EvmCode
+            .PushData(1).PushData(1).Op(Instruction.SSTORE)
+            .DelegateCall(delegateCallTarget, 100_000).PushData(0).Op(Instruction.SSTORE).STOP().Done;
+        int adoptAt = 6 + firstRun.Length;
+        return [.. Prepare.EvmCode.PushData(1).Op(Instruction.SLOAD).PushData(adoptAt).Op(Instruction.JUMPI).Done,
+            .. firstRun, .. Prepare.EvmCode.Op(Instruction.JUMPDEST).SETCODEFROM(Source).STOP().Done];
+    }
+
+    // Adopts the source's code, stores the EXTCODEHASH it then observes for itself, and returns returnSize bytes
+    // starting with 0xef that creation would otherwise validate, install and charge code deposit for.
+    private static byte[] AdoptingInitCode(int returnSize = 0, Address? source = null) => Prepare.EvmCode
+        .SETCODEFROM(source ?? Source).POP()
         .ADDRESS().Op(Instruction.EXTCODEHASH).PushData(0).Op(Instruction.SSTORE)
         .PushData(0).PushData(32).Op(Instruction.MSTORE)
-        .PushData(firstByte).PushData(0).Op(Instruction.MSTORE8)
+        .PushData(0xef).PushData(0).Op(Instruction.MSTORE8)
         .Return(returnSize, 0).Done;
 
     private (TestAllTracerWithOutput Result, Address Created) RunCreation(CreationKind kind, byte[] initCode, int run)

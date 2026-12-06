@@ -1621,6 +1621,11 @@ namespace Nethermind.Evm.TransactionProcessing
                         // the initcode's ignored return data, as the create-end trace does.
                         if (CodeDepositHandler.HasAdoptedCode(spec, WorldState, env.ExecutingAccount))
                         {
+                            if (!substate.Output.IsEmpty)
+                            {
+                                goto FailContractCreate;
+                            }
+
                             if (_tracerFlags.IsTracingReceipt)
                             {
                                 substate = new(WorldState.GetCode(env.ExecutingAccount), substate.Refund, substate.DestroyList, substate.Logs, shouldRevert: false, logger: Logger)
@@ -1688,7 +1693,7 @@ namespace Nethermind.Evm.TransactionProcessing
             if (Logger.IsTrace) Logger.Trace("Restoring state from before transaction");
             // Surface the deployment failure to RPC while keeping Error null — IsError must stay
             // false because Refund and CalculateSpentGasAndRefund branch on it for gas accounting.
-            EvmExceptionType deployException = CodeDepositHandler.CodeIsInvalid(spec, substate.Output)
+            EvmExceptionType deployException = CodeDepositHandler.HasAdoptedCode(spec, WorldState, env.ExecutingAccount) || CodeDepositHandler.CodeIsInvalid(spec, substate.Output)
                 ? EvmExceptionType.InvalidCode
                 : EvmExceptionType.OutOfGas;
             bool shouldRestoreRipemdTouch = substate.ShouldRestoreRipemdTouch;
