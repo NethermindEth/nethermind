@@ -17,6 +17,7 @@ using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Parity;
 using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.Merge.Plugin.Data;
 using Nethermind.Serialization.Json;
 using Nethermind.State.Proofs;
 using NUnit.Framework;
@@ -61,7 +62,8 @@ public class JsonRpcGeneratorTests
         Assert.That(description, Does.Contain(aliasPolicy)
             .And.Contain("decoded as byte arrays")
             .And.Contain("during Blob transaction conversion, not JSON decoding")
-            .And.Contain("For duplicate fields, the last value is used.")
+            .And.Contain("For duplicate fields, the last value is used, except for transaction type selection")
+            .And.Not.Contain("For duplicate fields, the last value is used.")
             .And.Not.Contain("Geth"));
     }
 
@@ -110,7 +112,7 @@ public class JsonRpcGeneratorTests
     [TestCase("eth", "eth_newFilter", "- `fromBlock`: _string_ (block number or hash or either of `earliest`, `finalized`, `latest`, `pending`, or `safe`) or _integer_ (block number)", "- `topics`: array of array")]
     [TestCase("eth", "eth_newFilter", "- `blockHash`: _string_ (hash, not allowed with `fromBlock` or `toBlock`)", "- `topics`: array of array")]
     [TestCase("eth", "eth_getStorageValues", "1. `requests`: map of address to array of _string_ (hex storage slot), 1 to 1024 slots in total", "- `entries`:")]
-    [TestCase("trace", "trace_filter", "- `fromBlock`: _string_ (block number or either of `earliest`, `finalized`, `latest`, `pending`, or `safe`), _object_ (EIP-1898 `{blockNumber}`)", "requireCanonical")]
+    [TestCase("trace", "trace_filter", "- `fromBlock`: _string_ (block number or either of `earliest`, `finalized`, `latest`, or `safe`; `pending` fails with `-32602`), _object_ (EIP-1898 `{blockNumber}`)", "requireCanonical")]
     [TestCase("eth", "eth_getProof", "2. `storageKeys`: array of _string_ (hex storage slot), or a _string_ holding that array as JSON", "- `count`:")]
     [TestCase("eth", "eth_getStorageAt", "2. `positionIndex`: _string_ (hex storage slot)", "- `value`:")]
     [TestCase("eth", "eth_call", "1. `transactionCall`: _object_", "or `null`")]
@@ -339,6 +341,59 @@ public class JsonRpcGeneratorTests
         [Values(typeof(BlockForRpc), typeof(ReceiptForRpc), typeof(LogEntryForRpc))] Type type) =>
         Assert.That(EthereumJsonSerializer.JsonOptions.GetTypeInfo(type).Converter.GetType()
             .GetInterface(JsonRpcGenerator.GeneratedJsonWriterInterface), Is.Not.Null);
+
+    private static IEnumerable<TestCaseData> MethodOverrides() =>
+        JsonRpcGenerator.GetMethodOverrides().Distinct().Select(o => new TestCaseData(o.Table, o.Method).SetArgDisplayNames(o.Table, o.Method));
+
+    [TestCaseSource(nameof(MethodOverrides))]
+    public void Validation_fails_when_an_overridden_method_is_gone(string table, string method)
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. JsonRpcGenerator.GetMethods().Where(m => m.Name != method)];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods),
+            Throws.InvalidOperationException.With.Message.Contains($"{table}: method {method}"));
+    }
+
+    [Test]
+    public void Validation_fails_when_a_required_namespace_is_gone()
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. JsonRpcGenerator.GetMethods().Where(m => m.Page != "ots")];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods),
+            Throws.InvalidOperationException.With.Message.Contains("_namespaceRequirements: namespace ots"));
+    }
+
+    // A new shared version of a method with version notes, or a new result with nullable items, needs its own entry
+    [TestCase("engine_newPayloadV1", "engine_newPayloadV99", "_engineVersionNotes: engine_newPayloadV99 has no note")]
+    [TestCase("engine_getPayloadV1", "engine_getPayloadV99", "_engineVersionNotes: engine_getPayloadV99 has no note")]
+    [TestCase("engine_getPayloadBodiesByHashV1", "engine_getPayloadBodiesByHashV99", "_nullItemResults: engine_getPayloadBodiesByHashV99 declares nullable result items")]
+    [TestCase("engine_getBlobsV1", "engine_getBlobsV99", "_nullItemResults: engine_getBlobsV99 declares nullable result items")]
+    public void Validation_fails_for_a_new_method_without_its_entry(string existing, string added, string expected)
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> declared = JsonRpcGenerator.GetMethods();
+        JsonRpcGenerator.RpcMethod template = declared.Single(m => m.Name == existing && !m.IsVariant);
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. declared, template with { Name = added }];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods), Throws.InvalidOperationException.With.Message.Contains(expected));
+    }
+
+    [Test]
+    public void Validation_fails_when_a_null_item_result_is_no_array()
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> declared = JsonRpcGenerator.GetMethods();
+        System.Reflection.MethodInfo objectResult = declared.Single(m => m.Name == "engine_getPayloadV1").Method;
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> methods = [.. declared.Select(m => m.Name == "engine_getPayloadBodiesByHashV1" ? m with { Method = objectResult } : m)];
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods),
+            Throws.InvalidOperationException.With.Message.Contains("_nullItemResults: engine_getPayloadBodiesByHashV1 returns no array"));
+    }
+
+    // A null-item member entry needs a member of that name written as an array, not a renamed one or hex data
+    [TestCase(typeof(BlobCellsAndProofs), "blob_cells", true)]
+    [TestCase(typeof(BlobCellsAndProofs), "blobCells", false)]
+    [TestCase(typeof(BlobAndProofV1), "blob", false)]
+    public void Null_item_members_are_array_members(Type type, string member, bool expected) =>
+        Assert.That(JsonRpcGenerator.IsArrayMember(type, member), Is.EqualTo(expected));
 
     private static ParityTraceAction CallAction(ParityTraceResult? result, string? error = null) => new()
     {
