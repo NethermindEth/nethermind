@@ -7,7 +7,6 @@ using System.Net;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
-using Nethermind.Eez.Execution.Settlement;
 
 namespace Nethermind.Eez.Attester;
 
@@ -27,7 +26,6 @@ internal static class AttesterCommandLine
     public static readonly Option<string?> KeyStoreDirectory = Flag("--keystore-directory", "EEZ_KEYSTORE_DIRECTORY", "Directory holding the attestation keystore", "keystore");
     public static readonly Option<string?> PasswordFile = Flag("--password-file", "EEZ_KEYSTORE_PASSWORD_FILE", "File holding the keystore password");
     public static readonly Option<string?> BlockTime = Flag("--l2-block-time-secs", "EEZ_L2_BLOCK_TIME_SECS", "L2 block time in whole seconds, as derivation uses it");
-    public static readonly Option<string?> GasLimit = Flag("--l2-gas-limit", "EEZ_L2_GAS_LIMIT", "Gas limit derivation gives every L2 block", EezSettlementContext.DefaultGasLimit.ToString());
     public static readonly Option<string?> MaxBlocks = Flag("--max-request-blocks", "EEZ_PROOF_SIGNER_MAX_REQUEST_BLOCKS", "Blocks one request may span", WindowLimits.Default.MaxBlocks.ToString());
     public static readonly Option<string?> MaxBytes = Flag("--max-request-bytes", "EEZ_PROOF_SIGNER_MAX_REQUEST_BYTES", "Bytes one request may carry", WindowLimits.Default.MaxBytes.ToString());
     public static readonly Option<string?> MaxWitnessItems = Flag("--max-request-witness-items", "EEZ_PROOF_SIGNER_MAX_REQUEST_WITNESS_ITEMS", "Witness items one request may carry",
@@ -65,7 +63,6 @@ internal static class AttesterCommandLine
             Required(result, KeyStoreDirectory),
             Required(result, PasswordFile),
             NonZero(result, BlockTime),
-            NonZero(result, GasLimit),
             new WindowLimits(checked((int)NonZero(result, MaxBlocks)), checked((long)NonZero(result, MaxBytes)), checked((long)NonZero(result, MaxWitnessItems))),
             TimeSpan.FromSeconds(NonZero(result, IdleTimeout)),
             TimeSpan.FromSeconds(NonZero(result, RequestTimeout)),
@@ -81,7 +78,7 @@ internal static class AttesterCommandLine
     public static void AddTo(Command command)
     {
         foreach (Option option in (Option[])[ListenAddress, ChainConfig, RollupId, VerificationKey, AttesterAddress, SystemAddress, ProofSystem, KeyStoreDirectory,
-                     PasswordFile, BlockTime, GasLimit, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, TlsDirectory, L1ChainConfig, RegistryAddress, ManagerAddress,
+                     PasswordFile, BlockTime, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, TlsDirectory, L1ChainConfig, RegistryAddress, ManagerAddress,
                      SkipConsensusLayerCalls])
         {
             command.Options.Add(option);

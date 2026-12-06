@@ -76,9 +76,6 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "The L2 block time, in whole seconds: derivation adds it to each parent's timestamp.", DefaultValue = "2")]
     ulong L2BlockTimeSeconds { get; set; }
 
-    [ConfigItem(Description = "The gas limit derivation gives every L2 block.", DefaultValue = "30000000")]
-    ulong L2GasLimit { get; set; }
-
     [ConfigItem(Description = "How often the follower polls L1 for new blocks, in milliseconds.", DefaultValue = "2000")]
     int L1PollingIntervalMs { get; set; }
 

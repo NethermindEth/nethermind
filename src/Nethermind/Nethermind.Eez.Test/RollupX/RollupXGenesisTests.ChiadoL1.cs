@@ -249,7 +249,7 @@ public partial class RollupXGenesisTests
         EezSettlementContext context = new(2, specs.ChainId, proofSystem, verificationKey, 1);
         WindowLimits limits = new(64, 64 * 1024 * 1024, 1_000_000);
         AttesterOptions options = new(mutation == "public-plaintext" ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(IPAddress.Loopback, 0), chainPath,
-            context.RollupId, context.VerificationKey, signer.Address, proofSystem, "", "", 1, context.GasLimit, limits, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1))
+            context.RollupId, context.VerificationKey, signer.Address, proofSystem, "", "", 1, limits, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1))
         {
             L1ChainConfigPath = mutation == "no-l1" ? null : "chiado",
             Registry = mutation == "zero-registry" ? Address.Zero : registry,

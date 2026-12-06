@@ -84,7 +84,7 @@ public static class Program
         PrivateKey key = AttestationKeyStore.Unlock(options.KeyStoreDirectory, options.PasswordFile, options.AttesterAddress, logManager);
         if (options.SkipConsensusLayerCalls) rules = rules.WithoutConsensusLayerCalls();
         await StreamingProfile.Select(rules).InitializeAsync();
-        EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds, options.GasLimit);
+        EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds);
 
         EezAttestationSigner signer = new(key);
         AttestationPipeline pipeline = new(specProvider, context, logManager, rules);

@@ -84,7 +84,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddKeyedSingleton<IJsonRpcClient>(L1TraceRpcClientKey, static ctx =>
                 new BasicJsonRpcClient(new Uri(ctx.Resolve<IEezConfig>().L1TraceRpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>()))
             .AddSingleton<EezSettlementContext, ISpecProvider>(specProvider =>
-                new EezSettlementContext(config.RollupId, specProvider.ChainId, Address.Zero, default, config.L2BlockTimeSeconds, config.L2GasLimit))
+                new EezSettlementContext(config.RollupId, specProvider.ChainId, Address.Zero, default, config.L2BlockTimeSeconds))
             .AddSingleton<DerivedBlockBuilder>()
             .AddSingleton<IDerivedBlockExecutor, DerivedBlockExecutor>()
             .AddSingleton<IEezL2Engine, EezL2Engine>()

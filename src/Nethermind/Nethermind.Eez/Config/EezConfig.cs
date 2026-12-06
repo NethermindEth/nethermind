@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Sequencer;
 
@@ -29,7 +28,6 @@ public class EezConfig : IEezConfig
     public ulong RegistryDeployBlock { get; set; }
     public ulong RollupId { get; set; }
     public ulong L2BlockTimeSeconds { get; set; } = 2;
-    public ulong L2GasLimit { get; set; } = EezSettlementContext.DefaultGasLimit;
     public int L1PollingIntervalMs { get; set; } = 2000;
     public ulong L1LogScanBlocks { get; set; } = 100_000;
     public bool SequencerEnabled { get; set; }

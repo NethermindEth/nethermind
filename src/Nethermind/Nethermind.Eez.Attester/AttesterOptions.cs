@@ -19,7 +19,6 @@ public sealed record AttesterOptions(
     string KeyStoreDirectory,
     string PasswordFile,
     ulong BlockTimeSeconds,
-    ulong GasLimit,
     WindowLimits Limits,
     TimeSpan StreamIdleTimeout,
     TimeSpan RequestTimeout,

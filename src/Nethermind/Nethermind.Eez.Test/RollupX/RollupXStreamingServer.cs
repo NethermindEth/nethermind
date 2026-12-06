@@ -84,7 +84,7 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
         WindowLimits limits = new(profile.GetProperty("max_window_blocks").GetInt32(), profile.GetProperty("max_window_bytes").GetInt64(),
             profile.GetProperty("max_window_witness_items").GetInt64());
         AttesterOptions options = new(new IPEndPoint(IPAddress.Loopback, 0), chainPath, context.RollupId, context.VerificationKey,
-            key.Address, context.ProofSystem, "", "", rules.Schedule.BlockIntervalSeconds, context.GasLimit, limits,
+            key.Address, context.ProofSystem, "", "", rules.Schedule.BlockIntervalSeconds, limits,
             TimeSpan.FromSeconds(profile.GetProperty("stream_idle_timeout_secs").GetInt32()),
             TimeSpan.FromSeconds(profile.GetProperty("request_timeout_secs").GetInt32()), _tls.DirectoryPath)
         {

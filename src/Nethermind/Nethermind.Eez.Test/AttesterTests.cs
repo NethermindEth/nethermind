@@ -158,8 +158,8 @@ public class AttesterTests
     public void Parse_ValidSettings_ReadsEverySetting()
     {
         AttesterOptions options = Parse(ValidArgs());
-        Assert.That((options.ListenAddress, options.RollupId, options.BlockTimeSeconds, options.GasLimit, options.Limits),
-            Is.EqualTo((IPEndPoint.Parse("0.0.0.0:50061"), 1UL, 2UL, 30_000_000UL, WindowLimits.Default)));
+        Assert.That((options.ListenAddress, options.RollupId, options.BlockTimeSeconds, options.Limits),
+            Is.EqualTo((IPEndPoint.Parse("0.0.0.0:50061"), 1UL, 2UL, WindowLimits.Default)));
     }
 
     [Test]
