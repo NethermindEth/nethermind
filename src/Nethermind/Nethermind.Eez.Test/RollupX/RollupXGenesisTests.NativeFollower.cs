@@ -50,7 +50,7 @@ public partial class RollupXGenesisTests
         EezChainRules rules = EezChainRules.FromGenesisFile(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l2-genesis.json"));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(rules.UsesNativeContract, Is.True);
+            Assert.That(rules.IsRollupX, Is.True);
             Assert.That(rules.FeeCollector, Is.Not.Null);
         }
     }

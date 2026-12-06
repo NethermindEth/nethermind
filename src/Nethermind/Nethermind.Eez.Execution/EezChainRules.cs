@@ -103,7 +103,6 @@ public sealed class EezChainRules
     internal TxDecoder TransactionDecoder { get; }
     internal BlockDecoder BlockDecoder { get; }
     internal uint NativeHistoryOffset { get; }
-    internal bool UsesNativeContract => IsRollupX;
     internal Address SystemAddress => Address.SystemUser;
     internal bool RejectsConsensusLayerFields { get; }
 

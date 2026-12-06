@@ -30,7 +30,7 @@ internal sealed class NativeHistoryBlockExecutor(
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (!rules.UsesNativeContract || block.Number == 0 || block.Header.GasUsed != 0)
+        if (!rules.IsRollupX || block.Number == 0 || block.Header.GasUsed != 0)
             throw new InvalidBlockException(block, "Native history requires a fresh native-profile block.");
         NativeHistoryState prior = ReadState();
         Transaction? import = FindImport(block);

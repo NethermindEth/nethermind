@@ -15,7 +15,7 @@ internal sealed class NativeDecoderScope : IDisposable
     internal NativeDecoderScope(EezChainRules rules)
     {
         TxDecoder.Instance.RegisterDecoder(EezTxType.CreateDecoder(rules));
-        if (rules.UsesNativeContract) TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
+        if (rules.IsRollupX) TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
     }
 
     public void Dispose()

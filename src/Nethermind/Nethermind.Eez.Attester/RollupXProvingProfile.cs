@@ -36,7 +36,7 @@ internal sealed class RollupXProvingProfile : StreamingProfile
     {
         EezChainRules rules = inputs.Rules;
         AttesterOptions options = inputs.Options;
-        if (!rules.UsesNativeContract || options.L1ChainConfigPath is not { } l1Path || options.Registry is not { } registry || options.Manager is not { } manager ||
+        if (!rules.IsRollupX || options.L1ChainConfigPath is not { } l1Path || options.Registry is not { } registry || options.Manager is not { } manager ||
             registry == Address.Zero || manager == Address.Zero)
             throw new FormatException("RollupX attestation requires the native profile, --l1-chain-config, --registry-address and --manager-address");
 

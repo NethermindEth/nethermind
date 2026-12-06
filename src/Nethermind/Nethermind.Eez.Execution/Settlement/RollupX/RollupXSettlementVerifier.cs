@@ -38,7 +38,7 @@ internal static class RollupXSettlementVerifier
     private static OperationsPayload VerifyNativeSuffix(NativeStream stream, EezStatelessBlockResult terminal,
         EezSettlementContext context, EezChainRules rules, NativeOfflineContext offline)
     {
-        if (!rules.UsesNativeContract || offline.RollupId != context.RollupId)
+        if (!rules.IsRollupX || offline.RollupId != context.RollupId)
             throw Invalid("Native settlement profile differs from execution.");
         OperationsPayload operations = OperationsPayload.Decode(stream.Operations, rules.TransactionDecoder);
         NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context, operations.Version);

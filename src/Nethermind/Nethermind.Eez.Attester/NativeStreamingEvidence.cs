@@ -71,7 +71,7 @@ internal sealed class NativeStreamingProfile
 
     internal NativeStreamingProfile(NativeGenesisSnapshot genesis, NativeL1Rules l1)
     {
-        if (!genesis.Rules.UsesNativeContract) throw new ArgumentException("Native sessions require the current execution contract.", nameof(genesis));
+        if (!genesis.Rules.IsRollupX) throw new ArgumentException("Native sessions require the current execution contract.", nameof(genesis));
         Offline = l1.Profile(genesis);
         Genesis = genesis;
         L1 = l1;

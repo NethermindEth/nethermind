@@ -76,7 +76,7 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
         EnsureCheckpointsInRange(block, checkpoints);
         AssignSenders(block);
 
-        NativeHistoryContext? native = rules.UsesNativeContract ? _nativeHistory : null;
+        NativeHistoryContext? native = rules.IsRollupX ? _nativeHistory : null;
         NativeCheckpointProjection? projection = checkpoints.Length > 0 && rules.FinalizesProtocolBalances
             ? new(rules.ProtocolBalanceAccounts, logManager) : null;
         TransactionCheckpointRecorder? recorder = checkpoints.Length > 0
@@ -144,7 +144,7 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
                     $"Checkpoints must be the empty prefix, if any, then strictly increasing transaction indices of block {block.Number}.");
             }
         }
-        if (rules.UsesNativeContract && checkpoints.Length > 0)
+        if (rules.IsRollupX && checkpoints.Length > 0)
         {
             NativeExecutionGroup group = default;
             int checkpoint = checkpoints[0] == EezTransactionCheckpoint.PreExecution ? 1 : 0;
@@ -181,7 +181,7 @@ public sealed class EezStatelessExecutor(ISpecProvider specProvider, EezChainRul
         TxValidator txValidator = new(chainId);
         ITxValidator systemValidator = EezTxType.CreateValidator(chainId, rules);
         txValidator.RegisterValidator(EezConstants.NativeSystemTxType, systemValidator);
-        if (rules.UsesNativeContract)
+        if (rules.IsRollupX)
             txValidator.RegisterValidator((TxType)NativeHistoryEnvelope.Type, systemValidator);
         return txValidator;
     }

@@ -18,7 +18,7 @@ public static class EezTxType
     internal static void RegisterDecoders(EezChainRules rules, TxDecoder<Transaction> decoder)
     {
         decoder.RegisterDecoder(CreateDecoder(rules));
-        if (rules.UsesNativeContract) decoder.RegisterDecoder(new EezNativeHistoryTxDecoder());
+        if (rules.IsRollupX) decoder.RegisterDecoder(new EezNativeHistoryTxDecoder());
     }
 
     /// <remarks>

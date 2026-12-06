@@ -112,7 +112,7 @@ internal static class RollupXOperationsCheck
 
     internal enum IntermediateFailure : byte { None, SystemTransaction, OutboundEvent }
     private static bool IsHistory(Transaction transaction, int position, EezChainRules rules) =>
-        position == 0 && rules.UsesNativeContract && transaction is NativeHistoryTransaction && transaction.HasSystemTransactionFields(rules);
+        position == 0 && rules.IsRollupX && transaction is NativeHistoryTransaction && transaction.HasSystemTransactionFields(rules);
 }
 
 internal readonly record struct ValidatedRollupXBlock(

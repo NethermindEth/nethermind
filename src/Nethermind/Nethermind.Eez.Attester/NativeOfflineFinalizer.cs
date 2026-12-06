@@ -35,7 +35,7 @@ internal sealed class NativeOfflineFinalizer
     internal NativeOfflineFinalizer(NativeStreamingProfile profile, EezSettlementContext context,
         Address registry, Address manager, EezAttestationSigner signer, ILogManager logs)
     {
-        if (!profile.Genesis.Rules.UsesNativeContract || profile.Genesis.Specs.ChainId != context.ChainId || registry == Address.Zero || manager == Address.Zero)
+        if (!profile.Genesis.Rules.IsRollupX || profile.Genesis.Specs.ChainId != context.ChainId || registry == Address.Zero || manager == Address.Zero)
             throw new ArgumentException("Offline finalization requires a matching native offline deployment.");
         NativeNetworkProfile.Inputs network = profile.Offline;
         ValueHash256 commitment = NativeNetworkProfile.Compute(in network);

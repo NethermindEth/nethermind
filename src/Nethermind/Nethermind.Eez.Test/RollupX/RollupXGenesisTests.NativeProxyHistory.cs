@@ -25,7 +25,7 @@ public partial class RollupXGenesisTests
         Hash256 genesis = EezGenesisHash.Compute(spec);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(snapshot.Rules.UsesNativeContract, Is.True);
+            Assert.That(snapshot.Rules.IsRollupX, Is.True);
             Assert.That(spec.Genesis!.StateRoot, Is.EqualTo(new Hash256("0x688e9a795bb28a1eda48e66790feb60e4e7efffb73cc3bac981dbe6e302fcc5e")), "independent state root for the unchanged genesis fixture");
             Assert.That(snapshot.GenesisHash, Is.EqualTo(genesis.ValueHash256));
         }

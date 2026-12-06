@@ -19,7 +19,7 @@ public static class EezTransactionExtensions
     /// must not reach execution with a different sender, target, budget or price.
     /// </remarks>
     public static bool HasSystemTransactionFields(this Transaction tx, EezChainRules rules) =>
-        (tx.Type == EezConstants.NativeSystemTxType || rules.UsesNativeContract && tx is NativeHistoryTransaction && (byte)tx.Type == NativeHistoryEnvelope.Type)
+        (tx.Type == EezConstants.NativeSystemTxType || rules.IsRollupX && tx is NativeHistoryTransaction && (byte)tx.Type == NativeHistoryEnvelope.Type)
         && tx.SenderAddress == rules.SystemAddress
         && HasNativeEnvelopeFields(tx, rules)
         && rules.IsSystemTransactionGas(tx.GasLimit)
@@ -31,7 +31,7 @@ public static class EezTransactionExtensions
 
     private static bool HasNativeEnvelopeFields(Transaction tx, EezChainRules rules) =>
         (tx is NativeHistoryTransaction history
-            ? rules.UsesNativeContract
+            ? rules.IsRollupX
                 && tx.ExtensionData is null && tx.ChainId == history.Envelope.ChainId
                 && tx.To == EezConstants.L1HistoryAddress && tx.ValueRef.IsZero && tx.GasLimit == EezConstants.L1HistoryTxGasCap
                 && (tx.Data.IsEmpty || history.IsExecutionView)

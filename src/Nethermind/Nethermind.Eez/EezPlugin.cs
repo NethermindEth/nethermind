@@ -93,7 +93,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
 
     internal static void EnsureSnapBootstrapConfig(IEezConfig config, EezChainRules rules, ISyncConfig sync, IInitConfig init, IJsonRpcConfig rpc)
     {
-        string? violation = !rules.UsesNativeContract || !config.FollowerEnabled || config.SequencerEnabled
+        string? violation = !rules.IsRollupX || !config.FollowerEnabled || config.SequencerEnabled
             ? "requires a native EEZ follower"
             : string.IsNullOrEmpty(config.SequencerRpcUrl) ? "requires a pivot block source in Eez.SequencerRpcUrl"
             : sync.PivotNumber == 0 || sync.PivotHash is not { Length: 66 } pivot || !pivot.StartsWith("0x", StringComparison.Ordinal) || pivot.AsSpan(2).ContainsAnyExcept("0123456789abcdefABCDEF") ? "requires Sync.PivotNumber and Sync.PivotHash"
@@ -193,7 +193,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         if (!config.ComposerEnabled) return;
         string? violation = config switch
         {
-            _ when !rules.IsRollupX || !rules.UsesNativeContract => "requires a native RollupX chain",
+            _ when !rules.IsRollupX => "requires a RollupX chain",
             { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}, which confirms what L1 settled",
             { SequencerEnabled: true } => $"excludes {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)}",
             _ when !Uri.TryCreate(config.SequencerRpcUrl, UriKind.Absolute, out _) =>

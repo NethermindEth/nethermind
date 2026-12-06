@@ -43,13 +43,13 @@ public sealed class EezTransactionProcessor(
     {
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
         NativeExecutionGroup next = default;
-        if (rules.UsesNativeContract)
+        if (rules.IsRollupX)
             next = CurrentGroup(header).After(tx, rules.Eezl2Address, out _);
         Transaction original = tx;
         NativeHistoryResultTracer? historyResult = null;
         if (tx is NativeHistoryTransaction history)
         {
-            if (!rules.UsesNativeContract || !tx.HasSystemTransactionFields(rules) || history.IsExecutionView)
+            if (!rules.IsRollupX || !tx.HasSystemTransactionFields(rules) || history.IsExecutionView)
                 return TransactionResult.ErrorType.MalformedTransaction.WithDetail("Invalid dedicated history transaction fields");
             tx = history.ForExecution();
             if (!opts.HasFlag(ExecutionOptions.Warmup))
@@ -66,7 +66,7 @@ public sealed class EezTransactionProcessor(
             original.SpentGas = tx.SpentGas;
             original.BlockGasUsed = tx.BlockGasUsed;
         }
-        if (result && rules.UsesNativeContract && !opts.HasFlag(ExecutionOptions.Restore) && !opts.HasFlag(ExecutionOptions.Warmup))
+        if (result && rules.IsRollupX && !opts.HasFlag(ExecutionOptions.Restore) && !opts.HasFlag(ExecutionOptions.Warmup))
         {
             _groupHeader = header;
             _group = next;
@@ -121,7 +121,7 @@ public sealed class EezTransactionProcessor(
             ValidateNativeFeeCredit(tx, header, spec, in substate, spentGas, in premiumPerGas, in effectiveGasPrice, in blobBaseFee, statusCode, nativeCollector);
         }
         base.PayFees(tx, header, spec, tracer, in substate, spentGas, in premiumPerGas, in effectiveGasPrice, in blobBaseFee, statusCode);
-        if (rules.UsesNativeContract)
+        if (rules.IsRollupX)
         {
             CurrentGroup(header).After(tx, rules.Eezl2Address, out bool completes);
             if (completes)

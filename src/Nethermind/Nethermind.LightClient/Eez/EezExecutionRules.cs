@@ -50,7 +50,7 @@ internal sealed class EezExecutionRules(EezChainRules rules, bool decorateSpecs)
                 return;
             }
             TxDecoder.Instance.RegisterDecoder(EezTxType.CreateDecoder(rules));
-            if (rules.UsesNativeContract)
+            if (rules.IsRollupX)
                 TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
             RegisterRpcTransactionTypes(rules);
             _registeredRules = rules;
@@ -60,7 +60,7 @@ internal sealed class EezExecutionRules(EezChainRules rules, bool decorateSpecs)
     internal static void RegisterRpcTransactionTypes(EezChainRules rules)
     {
         TransactionForRpc.RegisterTransactionType<EezNativeSystemTransactionForRpc>();
-        if (rules.UsesNativeContract)
+        if (rules.IsRollupX)
             TransactionForRpc.RegisterTransactionType<EezNativeHistoryTransactionForRpc>();
     }
 }

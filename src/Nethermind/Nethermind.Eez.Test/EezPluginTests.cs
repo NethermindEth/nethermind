@@ -209,7 +209,7 @@ public class EezPluginTests
             "a composer produces no blocks, so only the proof and the submission lead must fit the slot");
     }
 
-    [TestCase("chain", "native RollupX", TestName = "EnsureComposerConfig_Rollup0Chain_RefusesToStart")]
+    [TestCase("chain", "requires a RollupX chain", TestName = "EnsureComposerConfig_Rollup0Chain_RefusesToStart")]
     [TestCase("follower", nameof(IEezConfig.FollowerEnabled), TestName = "EnsureComposerConfig_WithoutTheFollower_RefusesToStart")]
     [TestCase("sequencer", nameof(IEezConfig.SequencerEnabled), TestName = "EnsureComposerConfig_AlsoSequencing_RefusesToStart")]
     [TestCase("source", nameof(IEezConfig.SequencerRpcUrl), TestName = "EnsureComposerConfig_NoBlockSource_RefusesToStart")]
