@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Nethermind.Core;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
@@ -227,4 +228,105 @@ public sealed partial class JumpDestinationAnalyzer
             MarkJumpDestinations(bitmap, flagsPosition, currentFlags);
         }
     }
+
+    private const int STOP = (int)Instruction.STOP;
+    private const int JUMP = (int)Instruction.JUMP;
+    private const int JUMPI = (int)Instruction.JUMPI;
+    private const int RETURN = (int)Instruction.RETURN;
+    private const int REVERT = (int)Instruction.REVERT;
+    private const int INVALID = (int)Instruction.INVALID;
+    private const int SELFDESTRUCT = (int)Instruction.SELFDESTRUCT;
+
+    /// <summary>The most an opcode that the headroom dispatch table runs without a gas test may charge.</summary>
+    /// <remarks>The costliest such opcodes are ADDMOD and MULMOD; the table tests any costlier one as the checked table does.</remarks>
+    internal const ulong HeadroomGasPerOpcode = GasCostOf.Mid;
+
+    /// <summary>What a jump charges before the next gas test: its own cost and that of the JUMPDEST it steps past.</summary>
+    /// <remarks>Covers JUMPI, the costlier of the two jumps.</remarks>
+    internal const ulong HeadroomGasPerJump = GasCostOf.JumpI + GasCostOf.JumpDest;
+
+    // Negative until computed. Threads that compute it at the same time compute the same value.
+    private long _headroomGas = -1;
+
+    /// <summary>
+    /// Gas that pays for every charge the headroom dispatch table leaves untested between two of its gas tests, from
+    /// wherever execution can enter the code; computed on first use.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The headroom table runs opcodes whose only charge is a fixed one of at most <see cref="HeadroomGasPerOpcode"/>
+    /// without testing it, and the jumps charge themselves and the JUMPDEST they step past without testing either. Every
+    /// other opcode that continues tests its own charges as the checked table does. The jumps and those opcodes then
+    /// compare the gas left with this headroom and move the frame to the checked table once it falls below, and the
+    /// dispatch loop compares it each time it enters the chain. So whenever a run of untested charges starts under the
+    /// headroom table, at least this much gas is left.
+    /// </para>
+    /// <para>
+    /// A run ends at a JUMP or a JUMPI, both of which compare after them, and at STOP, RETURN, REVERT, INVALID and
+    /// SELFDESTRUCT, which halt in every fork. Execution enters code only at its start, at a JUMPDEST, at an EIP-7979
+    /// CALLDEST or after a CALLSUB, and moves on past instructions that it ran, so after a JUMP or a halt it can only
+    /// resume at a JUMPDEST or CALLDEST byte, and the bytes before one count nothing. Every other opcode counts
+    /// <see cref="HeadroomGasPerOpcode"/>. The decoding steps over PUSH data, as the jump analysis does, and over valid
+    /// EIP-8024 immediates, which hold no JUMPDEST or PUSH byte, so both decodings stay aligned.
+    /// </para>
+    /// </remarks>
+    internal ulong HeadroomGas
+    {
+        get
+        {
+            long headroomGas = _headroomGas;
+            if (headroomGas < 0)
+                _headroomGas = headroomGas = (long)ComputeHeadroomGas(MachineCode.Span);
+            return (ulong)headroomGas;
+        }
+    }
+
+    /// <summary>The largest sum of untested charges any run of <paramref name="code"/> can make; see <see cref="HeadroomGas"/>.</summary>
+    internal static ulong ComputeHeadroomGas(ReadOnlySpan<byte> code)
+    {
+        ulong headroom = 0;
+        ulong run = 0;
+        bool reachable = true;
+        for (int pc = 0; pc < code.Length; pc++)
+        {
+            int op = code[pc];
+            if ((uint)(op - PUSH1) <= PUSH32 - PUSH1)
+            {
+                if (reachable)
+                    run += HeadroomGasPerOpcode;
+                pc += op - PUSHx;
+            }
+            else if (!reachable)
+            {
+                if (op is JUMPDEST or CALLDEST)
+                {
+                    reachable = true;
+                    run = HeadroomGasPerOpcode;
+                }
+            }
+            else if (op is JUMP or JUMPI)
+            {
+                headroom = Math.Max(headroom, run + HeadroomGasPerJump);
+                run = 0;
+                reachable = op == JUMPI;
+            }
+            else if (HaltsInEveryFork(op))
+            {
+                headroom = Math.Max(headroom, run);
+                run = 0;
+                reachable = false;
+            }
+            else
+            {
+                run += HeadroomGasPerOpcode;
+                if (pc + 1 < code.Length && IsEip8024Immediate(op, code[pc + 1]))
+                    pc++;
+            }
+        }
+
+        return Math.Max(headroom, run);
+    }
+
+    /// <summary>Whether <paramref name="op"/> halts the frame in every fork, ending a run of <see cref="HeadroomGas"/>.</summary>
+    internal static bool HaltsInEveryFork(int op) => op is STOP or RETURN or REVERT or INVALID or SELFDESTRUCT;
 }

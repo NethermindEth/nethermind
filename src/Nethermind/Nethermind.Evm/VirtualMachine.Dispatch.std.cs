@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Reflection;
@@ -11,6 +12,7 @@ using System.Runtime.Intrinsics;
 using System.Threading;
 using InlineIL;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 
 namespace Nethermind.Evm;
 
@@ -44,6 +46,114 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The opcode count from which a taken jump leaves the chain for a cancellation poll.</summary>
         /// <remarks>Set by the cancelable driver before it enters the chain; the chain reads it only in bodies that may jump.</remarks>
         public nint CancellationPollAt;
+
+        /// <summary>
+        /// The gas below which the headroom table cannot run the frame's code, its <c>CodeInfo.HeadroomGas</c>; zero
+        /// when the run has no headroom table.
+        /// </summary>
+        public ulong HeadroomGas;
+
+        /// <summary>The checked table, which a headroom handler moves <see cref="OpcodeHandlers"/> to once the gas falls below <see cref="HeadroomGas"/>.</summary>
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* CheckedHandlers;
+    }
+
+    /// <summary>The headroom counterpart of <see cref="_opcodeHandlers"/> for the running transaction, or null when it has none.</summary>
+    /// <remarks>
+    /// Only untraced Ethereum runs have one. Its continuing handlers run the opcodes whose only charge is a small fixed
+    /// one, and the jumps, without testing the gas, as the frame's gas covers everything they charge before the next
+    /// test; see <see cref="CodeAnalysis.JumpDestinationAnalyzer.HeadroomGas"/>. Every charge still comes off the gas
+    /// one opcode at a time, so the gas each opcode sees and leaves is the same under either table.
+    /// </remarks>
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _headroomHandlers;
+
+    /// <summary>The headroom flag of a handler that runs its opcode without testing its charge; see <see cref="RawCalliHelper.RunsUntested{TOpcode}"/>.</summary>
+    private struct UntestedHeadroomFlag : IFlag
+    {
+        public static bool IsActive => true;
+    }
+
+    partial void PrepareHeadroomHandlers<TTracingInst, TCancelable>(OpcodeTable table, IReleaseSpec spec)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag =>
+        _headroomHandlers = CarriesExecutionGas<TTracingInst>() && typeof(TTracingInst) != typeof(SilentInstructionFlag)
+            ? table.GetHeadroomHandlers<TCancelable>(spec)
+            : null;
+
+    partial void DropHeadroomHandlers() => _headroomHandlers = null;
+
+    /// <summary>The table a chain entered with <paramref name="gas"/> starts on: the headroom table while the gas covers the code's headroom.</summary>
+    /// <remarks>
+    /// Gas never grows within a chain: the gas a call hands back arrives when the frame resumes, which starts a new chain.
+    /// So a chain that starts on the checked table stays on it, and one that starts on the headroom table leaves it for
+    /// good once a handler finds the gas below the headroom.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* EntryHandlers(
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* checkedHandlers,
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* headroomHandlers,
+        ulong headroomGas,
+        ulong gas) =>
+        headroomHandlers is not null && gas >= headroomGas ? headroomHandlers : checkedHandlers;
+
+    /// <summary>Builds the headroom counterpart of the untraced table for <paramref name="spec"/>.</summary>
+    /// <remarks>
+    /// The same build as the untraced table's, with each continuing handler swapped for its headroom form; terminating
+    /// handlers never dispatch, so both tables share them, and the analysis ends a run at each opcode it promises halts.
+    /// </remarks>
+    private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GenerateHeadroomHandlers<TCancelable>(
+        IReleaseSpec spec, bool opcodeHooks)
+        where TCancelable : struct, IFlag
+    {
+        HashSet<nint> headroomEntries = [];
+        _headroomEntries = headroomEntries;
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] table;
+        try
+        {
+            table = GenerateOpcodeHandlers<OffFlag, TCancelable>(spec, opcodeHooks);
+        }
+        finally
+        {
+            _headroomEntries = null;
+        }
+
+        for (int opcode = 0; opcode < 256; opcode++)
+        {
+            if (CodeAnalysis.JumpDestinationAnalyzer.HaltsInEveryFork(opcode) && headroomEntries.Contains((nint)table[opcode]))
+                throw new InvalidOperationException($"The headroom analysis ends a run at {(Instruction)opcode}, but {spec} dispatches it to a handler that continues.");
+        }
+
+        return table;
+    }
+
+    private sealed unsafe partial class OpcodeTable
+    {
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceHeadroom;
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceCancelableHeadroom;
+
+        /// <summary>The headroom counterpart of the untraced table, built and resolved on first use as that table is.</summary>
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetHeadroomHandlers<TCancelable>(IReleaseSpec spec)
+            where TCancelable : struct, IFlag
+        {
+            ref delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? table =
+                ref TCancelable.IsActive ? ref NoTraceCancelableHeadroom : ref NoTraceHeadroom;
+            if (table is null)
+            {
+                delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] built =
+                    GenerateHeadroomHandlers<TCancelable>(spec, OpcodeHooks);
+                ResolveCompiledEntries(built);
+                table = built;
+            }
+
+            return table;
+        }
+
+        partial void ResolveHeadroomTables()
+        {
+            if (NoTraceHeadroom is { } noTraceHeadroom)
+                ResolveCompiledEntries(noTraceHeadroom);
+            if (NoTraceCancelableHeadroom is { } noTraceCancelableHeadroom)
+                ResolveCompiledEntries(noTraceCancelableHeadroom);
+        }
     }
 
     /// <summary>Whether an untraced Ethereum handler may keep execution gas in its scalar argument.</summary>
@@ -117,29 +227,37 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             "Dispatch must run over CodeInfo's own bytes, which carry the padding it may read into.");
 
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? headroom = _headroomHandlers;
         Debug.Assert(!TablesHaveFastPaths<TTracingInst>() || handlers.Length == 2 * FallbackHandlersOffset,
             "A table with fast paths must carry the plain handlers its fallbacks read.");
+        Debug.Assert(headroom is null || headroom.Length == handlers.Length, "The headroom table must mirror the checked one.");
+        ulong headroomGas = headroom is null ? 0 : VmState.Env.CodeInfo.HeadroomGas;
 
-        // Safety: the opcode table remains pinned for the complete tail-call chain. Every bytecode read is
+        // Safety: the opcode tables remain pinned for the complete tail-call chain. Every bytecode read is
         // preceded by a program-counter bounds check, or lands in the padding that follows
         // CodeInfo.ExecutionCodeSpan, and a byte is a valid index into its first 256 entries.
         // A table that holds a fast path carries the plain handlers its fallbacks read in the 256 entries
-        // from FallbackHandlersOffset; a 256-entry table must hold none.
+        // from FallbackHandlersOffset; a 256-entry table must hold none. The headroom table, pinned as null
+        // when there is none, has the checked table's layout.
         fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* opcodeHandlers = &handlers[0])
+        fixed (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* headroomHandlers = headroom)
         {
             if (!TCancelable.IsActive)
             {
+                ulong entryGas = HandlerGas<TTracingInst>(ref gas);
                 DispatchState state = new()
                 {
                     // Safety: the tail-call chain is fully contained in this invocation, so the reference cannot outlive gas.
                     Gas = ref Unsafe.AsRef(in gas),
-                    OpcodeHandlers = opcodeHandlers,
+                    OpcodeHandlers = EntryHandlers(opcodeHandlers, headroomHandlers, headroomGas, entryGas),
                     Vm = this,
+                    HeadroomGas = headroomGas,
+                    CheckedHandlers = opcodeHandlers,
                 };
 
                 byte opcode = Unsafe.Add(ref stack.Code, programCounter);
-                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
-                    ref stack, HandlerGas<TTracingInst>(ref gas), ref state, programCounter, 0, stack.Head);
+                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[opcode])(
+                    ref stack, entryGas, ref state, programCounter, 0, stack.Head);
                 OpCodeCount += (int)state.OpCodeCount;
                 programCounter = state.FinalProgramCounter;
                 // The padding STOP is not an opcode of the code, so running off the end counts as under checked dispatch.
@@ -156,6 +274,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Vm = this,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
                 CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
+                HeadroomGas = headroomGas,
+                CheckedHandlers = opcodeHandlers,
             };
 
             // The caller polled before entering the loop (RunFrameCode), and a runner that handed the frame back
@@ -167,8 +287,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             while (true)
             {
                 byte opcode = Unsafe.Add(ref stack.Code, pc);
-                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
-                    ref stack, HandlerGas<TTracingInst>(ref gas), ref cancelableState, pc, opCodeCount, stack.Head);
+                ulong entryGas = HandlerGas<TTracingInst>(ref gas);
+                cancelableState.OpcodeHandlers = EntryHandlers(opcodeHandlers, headroomHandlers, headroomGas, entryGas);
+                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)cancelableState.OpcodeHandlers[opcode])(
+                    ref stack, entryGas, ref cancelableState, pc, opCodeCount, stack.Head);
 
                 // A poll unwind is the only successful return with a spent budget and a successor.
                 if (exceptionType != EvmExceptionType.None ||
@@ -190,6 +312,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 OpCodeCount--;
             return exceptionType;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static partial void LeaveHeadroomWhenShort(ref DispatchState state, ulong gas)
+    {
+        if (gas < state.HeadroomGas)
+            state.OpcodeHandlers = state.CheckedHandlers;
     }
 
     /// <remarks>
@@ -365,9 +494,41 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ? EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OnFlag>(ref stack, ref gas, ref state.Vm, ref pc, ref opCodeCount)
                 : EvmInstructions.InstructionPush2Core<TGasPolicy, OffFlag, OffFlag, OffFlag>(ref stack, ref gas, ref Unsafe.NullRef<VirtualMachine<TGasPolicy>>(), ref pc, ref opCodeCount);
 
+        /// <summary>The fixed charge of a <see cref="IOpcodeBody.HasCheckedBody"/> opcode; a constant once inlined.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong FixedGas<TOpcode>()
+            where TOpcode : struct, IOpcodeBody
+        {
+            LoadFixedGas(out TGasPolicy probe, ulong.MaxValue);
+            TOpcode.TryConsumeGas(ref probe);
+            return ulong.MaxValue - GetExecutionGas(ref probe);
+        }
+
+        /// <summary>Whether the headroom table runs <typeparamref name="TOpcode"/> under <see cref="UntestedHeadroomFlag"/>, without testing its charge.</summary>
+        /// <remarks>
+        /// The opcodes that charge only a fixed cost <see cref="CodeAnalysis.JumpDestinationAnalyzer.HeadroomGasPerOpcode"/>
+        /// covers, can fail only on the stack and move on to the next instruction. They do not compare the headroom
+        /// either: the run they belong to ends at a handler that does, or at a halt. The table build decides it, so the
+        /// handlers themselves only test their flag's type.
+        /// </remarks>
+        internal static bool RunsUntested<TOpcode>()
+            where TOpcode : struct, IOpcodeBody =>
+            TOpcode.HasCheckedBody && !TOpcode.MayJump && FixedGas<TOpcode>() <= CodeAnalysis.JumpDestinationAnalyzer.HeadroomGasPerOpcode;
+
+        /// <summary>Whether a headroom handler for <typeparamref name="TOpcode"/> compares the headroom on its own paths instead of at the common tail.</summary>
+        /// <remarks>A fast path reaches the tail only once it has run, and compares only after a charge the analysis does not cover.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool ComparesHeadroomItself<TOpcode>()
+            where TOpcode : struct, IOpcodeBody =>
+            typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) || typeof(TOpcode) == typeof(JumpOpcode<OffFlag>) || TOpcode.HasUntracedFastPath;
+
+        /// <typeparam name="THeadroom">
+        /// Whether this is the handler of the headroom table, which runs while the gas covers the code's headroom; see
+        /// <see cref="CodeAnalysis.JumpDestinationAnalyzer.HeadroomGas"/>.
+        /// </typeparam>
         [SkipLocalsInit]
         [MethodImpl(TableHandlerOptions)]
-        internal static EvmExceptionType ExecuteOpcode<TOpcode, TTracingInst, TCancelable, TContinuable>(
+        internal static EvmExceptionType ExecuteOpcode<TOpcode, TTracingInst, TCancelable, TContinuable, THeadroom>(
             ref EvmStack stack,
             ulong gas,
             ref DispatchState state,
@@ -378,6 +539,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
             where TContinuable : struct, IFlag
+            where THeadroom : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
             bool headInArgument = KeepsHeadInArgument<TOpcode, TTracingInst>();
@@ -402,7 +564,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 // A copy whose head is the argument; see KeepsHeadInArgument.
                 EvmStack fastStack = stack;
                 fastStack.Head = head;
-                if (TOpcode.TryExecuteFast(ref fastStack, ref fastGas, ref state))
+                if (TOpcode.TryExecuteFast<THeadroom>(ref fastStack, ref fastGas, ref state))
                 {
                     head = fastStack.Head;
                     gas = GetExecutionGas(ref fastGas);
@@ -448,15 +610,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     // as one body, its outcomes merge into a status that the handler then tests again. Each charge runs
                     // on a local policy holding only the carried gas and goes straight back to the gas argument; a
                     // failed charge reports the gas it found, which is what FusedPush2HaltGas works out afterwards.
-                    LoadFixedGas(out TGasPolicy pushGas, gas);
-                    if (!TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref pushGas))
+                    if (THeadroom.IsActive)
                     {
-                        exceptionType = EvmExceptionType.OutOfGas;
-                        ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
-                        gas = GetExecutionGas(ref pushGas);
-                        goto Exit;
+                        // The headroom pays for it; see JumpDestinationAnalyzer.HeadroomGas.
+                        gas -= GasPolicy.VeryLowGasCost.GasCost;
                     }
-                    gas = GetExecutionGas(ref pushGas);
+                    else
+                    {
+                        LoadFixedGas(out TGasPolicy pushGas, gas);
+                        if (!TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref pushGas))
+                        {
+                            exceptionType = EvmExceptionType.OutOfGas;
+                            ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                            gas = GetExecutionGas(ref pushGas);
+                            goto Exit;
+                        }
+                        gas = GetExecutionGas(ref pushGas);
+                    }
 
                     // A following jump does not exempt PUSH2 from the stack limit.
                     if (head >= EvmStack.MaxStackSize - 1)
@@ -483,17 +653,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         int destination = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ushort>(ref immediate));
                         if (DispatchFlags.CountOpcodes)
                             opCodeCount++;
-                        LoadFixedGas(out TGasPolicy jumpGas, gas);
-                        if (fused == Instruction.JUMP
-                            ? !TGasPolicy.UpdateGas<GasPolicy.JumpGasCost>(ref jumpGas)
-                            : !TGasPolicy.UpdateGas<GasPolicy.JumpIGasCost>(ref jumpGas))
+                        if (THeadroom.IsActive)
                         {
-                            exceptionType = EvmExceptionType.OutOfGas;
-                            ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
-                            gas = GetExecutionGas(ref jumpGas);
-                            goto Exit;
+                            gas -= fused == Instruction.JUMP ? GasPolicy.JumpGasCost.GasCost : GasPolicy.JumpIGasCost.GasCost;
                         }
-                        gas = GetExecutionGas(ref jumpGas);
+                        else
+                        {
+                            LoadFixedGas(out TGasPolicy jumpGas, gas);
+                            if (fused == Instruction.JUMP
+                                ? !TGasPolicy.UpdateGas<GasPolicy.JumpGasCost>(ref jumpGas)
+                                : !TGasPolicy.UpdateGas<GasPolicy.JumpIGasCost>(ref jumpGas))
+                            {
+                                exceptionType = EvmExceptionType.OutOfGas;
+                                ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                                gas = GetExecutionGas(ref jumpGas);
+                                goto Exit;
+                            }
+                            gas = GetExecutionGas(ref jumpGas);
+                        }
 
                         if (fused == Instruction.JUMPI)
                         {
@@ -507,6 +684,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             {
                                 // Past the immediate and the JUMPI.
                                 pc += sizeof(ushort) + 1;
+                                if (THeadroom.IsActive)
+                                    LeaveHeadroomWhenShort(ref state, gas);
                                 goto Push2Complete;
                             }
                         }
@@ -522,15 +701,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         pc = (nint)destination + 1;
                         if (DispatchFlags.CountOpcodes)
                             opCodeCount++;
-                        LoadFixedGas(out TGasPolicy jumpDestGas, gas);
-                        if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
+                        if (THeadroom.IsActive)
                         {
-                            exceptionType = EvmExceptionType.OutOfGas;
-                            ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
-                            gas = GetExecutionGas(ref jumpDestGas);
-                            goto Exit;
+                            gas -= GasPolicy.JumpDestGasCost.GasCost;
+                            LeaveHeadroomWhenShort(ref state, gas);
                         }
-                        gas = GetExecutionGas(ref jumpDestGas);
+                        else
+                        {
+                            LoadFixedGas(out TGasPolicy jumpDestGas, gas);
+                            if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
+                            {
+                                exceptionType = EvmExceptionType.OutOfGas;
+                                ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                                gas = GetExecutionGas(ref jumpDestGas);
+                                goto Exit;
+                            }
+                            gas = GetExecutionGas(ref jumpDestGas);
+                        }
                     }
 
                 Push2Complete:
@@ -554,15 +741,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 {
                     // EvmInstructions.InstructionJumpCore spelled out with a branch at each outcome, charging as the
                     // fused PUSH2 jump above does.
-                    LoadFixedGas(out TGasPolicy jumpGas, gas);
-                    if (!TGasPolicy.UpdateGas<GasPolicy.JumpGasCost>(ref jumpGas))
+                    if (THeadroom.IsActive)
                     {
-                        exceptionType = EvmExceptionType.OutOfGas;
-                        ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
-                        gas = GetExecutionGas(ref jumpGas);
-                        goto Exit;
+                        // The headroom pays for it; see JumpDestinationAnalyzer.HeadroomGas.
+                        gas -= GasPolicy.JumpGasCost.GasCost;
                     }
-                    gas = GetExecutionGas(ref jumpGas);
+                    else
+                    {
+                        LoadFixedGas(out TGasPolicy jumpGas, gas);
+                        if (!TGasPolicy.UpdateGas<GasPolicy.JumpGasCost>(ref jumpGas))
+                        {
+                            exceptionType = EvmExceptionType.OutOfGas;
+                            ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                            gas = GetExecutionGas(ref jumpGas);
+                            goto Exit;
+                        }
+                        gas = GetExecutionGas(ref jumpGas);
+                    }
 
                     if (head < 1)
                     {
@@ -582,15 +777,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     pc = (nint)destination + 1;
                     if (DispatchFlags.CountOpcodes)
                         opCodeCount++;
-                    LoadFixedGas(out TGasPolicy jumpDestGas, gas);
-                    if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
+                    if (THeadroom.IsActive)
                     {
-                        exceptionType = EvmExceptionType.OutOfGas;
-                        ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
-                        gas = GetExecutionGas(ref jumpDestGas);
-                        goto Exit;
+                        gas -= GasPolicy.JumpDestGasCost.GasCost;
+                        LeaveHeadroomWhenShort(ref state, gas);
                     }
-                    gas = GetExecutionGas(ref jumpDestGas);
+                    else
+                    {
+                        LoadFixedGas(out TGasPolicy jumpDestGas, gas);
+                        if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
+                        {
+                            exceptionType = EvmExceptionType.OutOfGas;
+                            ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                            gas = GetExecutionGas(ref jumpDestGas);
+                            goto Exit;
+                        }
+                        gas = GetExecutionGas(ref jumpDestGas);
+                    }
                     exceptionType = EvmExceptionType.None;
                 }
                 else
@@ -607,8 +810,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 if (carriesExecutionGas)
                 {
-                    LoadFixedGas(out TGasPolicy localGas, gas);
-                    if (!TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(head))
+                    // An untested headroom handler takes the charge off unchecked; FailCheckedOpcode charges it again
+                    // from the gas argument, so a failed stack check halts with the charge and status of the checked
+                    // handler. The type tests fold as the handler is imported, so no other handler takes in the probe.
+                    LoadFixedGas(out TGasPolicy localGas, typeof(THeadroom) == typeof(UntestedHeadroomFlag) ? gas - FixedGas<TOpcode>() : gas);
+                    if ((typeof(THeadroom) != typeof(UntestedHeadroomFlag) && !TOpcode.TryConsumeGas(ref localGas)) || !CheckedStackFits<TOpcode>(head))
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
@@ -682,6 +888,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             if (!TContinuable.IsActive)
                 goto Exit;
+
+            // Every other continuing headroom handler compares once its own charges are in; see LeaveHeadroomWhenShort.
+            if (THeadroom.IsActive && typeof(THeadroom) != typeof(UntestedHeadroomFlag) && !ComparesHeadroomItself<TOpcode>())
+                LeaveHeadroomWhenShort(ref state, gas);
 
             // The counter is final here, so the target resolves before the halt checks instead of after them.
             // Its load chain then overlaps the rest of the handler. Zero means the counter ran off the end of
@@ -851,9 +1061,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return exceptionType;
         }
 
+        /// <typeparam name="THeadroom">Whether this is the handler of the headroom table; see <see cref="ExecuteOpcode{TOpcode, TTracingInst, TCancelable, TContinuable, THeadroom}"/>.</typeparam>
         [SkipLocalsInit]
         [MethodImpl(TableHandlerOptions)]
-        internal static EvmExceptionType ExecuteJumpIfOpcode<TTracingInst, TCancelable>(
+        internal static EvmExceptionType ExecuteJumpIfOpcode<TTracingInst, TCancelable, THeadroom>(
             ref EvmStack stack,
             ulong gas,
             ref DispatchState state,
@@ -862,6 +1073,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             nint head)
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
+            where THeadroom : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
             // The untraced path below keeps the head in its argument; the shared bodies read it from the stack.
@@ -885,15 +1097,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 // a status that the handler then tests again, case by case, on the way to its successor. Each charge
                 // runs on a local policy holding only the carried gas, as for any fixed-gas body, and its result goes
                 // straight back to the gas argument; a failed charge reports the gas it found.
-                LoadFixedGas(out TGasPolicy jumpGas, gas);
-                if (!TGasPolicy.UpdateGas<GasPolicy.JumpIGasCost>(ref jumpGas))
+                if (THeadroom.IsActive)
                 {
-                    exceptionType = EvmExceptionType.OutOfGas;
-                    ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
-                    gas = GetExecutionGas(ref jumpGas);
-                    goto Exit;
+                    // The headroom pays for it; see JumpDestinationAnalyzer.HeadroomGas.
+                    gas -= GasPolicy.JumpIGasCost.GasCost;
                 }
-                gas = GetExecutionGas(ref jumpGas);
+                else
+                {
+                    LoadFixedGas(out TGasPolicy jumpGas, gas);
+                    if (!TGasPolicy.UpdateGas<GasPolicy.JumpIGasCost>(ref jumpGas))
+                    {
+                        exceptionType = EvmExceptionType.OutOfGas;
+                        ReportFixedGasHalt(ref state.Gas, gas, exceptionType);
+                        gas = GetExecutionGas(ref jumpGas);
+                        goto Exit;
+                    }
+                    gas = GetExecutionGas(ref jumpGas);
+                }
 
                 // The condition sits directly below the destination, so one depth check covers both.
                 if (head < 2)
@@ -907,6 +1127,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (EvmStack.IsSlotZero(ref condition))
                 {
                     exceptionType = EvmExceptionType.None;
+                    if (THeadroom.IsActive)
+                        LeaveHeadroomWhenShort(ref state, gas);
                     goto NotTaken;
                 }
 
@@ -933,6 +1155,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (DispatchFlags.CountOpcodes)
                     opCodeCount++;
                 pc = (nint)destination + 1;
+                if (THeadroom.IsActive)
+                {
+                    gas -= GasPolicy.JumpDestGasCost.GasCost;
+                    LeaveHeadroomWhenShort(ref state, gas);
+                    exceptionType = EvmExceptionType.None;
+                    goto Taken;
+                }
+
                 LoadFixedGas(out TGasPolicy jumpDestGas, gas);
                 if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
                 {

@@ -134,6 +134,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         _executionHandlers = table.GetExecutionHandlers(spec);
         _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
+        PrepareHeadroomHandlers<TTracingInst, TCancelable>(table, spec);
         PrepareFrameCodeRunner<TTracingInst>(spec);
         if (TTracingInst.IsActive && _txTracer is IInstructionTracingFilter filter)
         {
@@ -145,6 +146,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>Resolves what an attached frame code runner needs for the coming transaction; nothing in builds without one.</summary>
     partial void PrepareFrameCodeRunner<TTracingInst>(IReleaseSpec spec) where TTracingInst : struct, IFlag;
+
+    /// <summary>Resolves the headroom table the coming transaction may dispatch through; nothing in builds without one.</summary>
+    partial void PrepareHeadroomHandlers<TTracingInst, TCancelable>(OpcodeTable table, IReleaseSpec spec)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag;
 
     private void PrepareFilteredOpcodes(UInt256 mask,
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] silent)
@@ -166,9 +172,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    private sealed unsafe class OpcodeTable(bool opcodeHooks)
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }
+
+        private bool OpcodeHooks => opcodeHooks;
 
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTrace;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceCancelable;
@@ -230,6 +238,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ResolveCompiledEntries(noTrace);
             if (NoTraceCancelable is { } noTraceCancelable)
                 ResolveCompiledEntries(noTraceCancelable);
+            ResolveHeadroomTables();
         }
+
+        /// <summary>Resolves the headroom tables as <see cref="ResolveNonTraced"/> does the tables they stand beside; nothing in builds without them.</summary>
+        partial void ResolveHeadroomTables();
     }
 }

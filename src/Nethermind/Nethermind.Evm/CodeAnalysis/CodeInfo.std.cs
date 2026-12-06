@@ -77,6 +77,10 @@ public sealed partial class CodeInfo
 
     internal partial int CodeLength => _codeLength;
 
+    /// <summary>The gas below which the headroom dispatch table cannot run this code; see <see cref="JumpDestinationAnalyzer.HeadroomGas"/>.</summary>
+    /// <remarks>A precompile's stored bytecode has no analyzer to cache it in, and is worked out on each call.</remarks>
+    internal ulong HeadroomGas => _analyzer?.HeadroomGas ?? JumpDestinationAnalyzer.ComputeHeadroomGas(CodeSpan);
+
     /// <remarks>
     /// Non-empty creation frames start with a padded buffer. For unpadded code, first execution publishes
     /// the padded copy. A view of <see cref="Code"/> taken earlier stays valid.

@@ -164,6 +164,11 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
         for (int repeat = 0; repeat < WarmUpIterations; repeat++)
         {
+            // The gas below always covers the headroom, so the second half goes without the headroom table to warm the
+            // checked handlers that frames short of their code's headroom run.
+            if (repeat == WarmUpIterations / 2)
+                vm.DropHeadroomHandlers();
+
             for (int i = 0; i <= byte.MaxValue; i++)
             {
                 CodeInfo codeInfo = codeInfos[i];
@@ -186,6 +191,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             }
         }
     }
+
+    /// <summary>Has the coming frames dispatch through the checked table alone, until the next transaction resolves its tables.</summary>
+    partial void DropHeadroomHandlers();
 
     private static CodeInfo CreateWarmUpCodeInfo(Instruction instruction)
     {
