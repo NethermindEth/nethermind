@@ -65,7 +65,9 @@ public sealed partial class BalReadStoragePlan : IDisposable
             if (account.Address != Eip7002Constants.WithdrawalRequestPredeployAddress
                 && account.Address != Eip7251Constants.ConsolidationRequestPredeployAddress
                 && account.Address != Eip8282Constants.BuilderDepositRequestPredeployAddress
-                && account.Address != Eip8282Constants.BuilderExitRequestPredeployAddress) continue;
+                && account.Address != Eip8282Constants.BuilderExitRequestPredeployAddress
+                && account.Address != Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress
+                && account.Address != Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress) continue;
             for (int ordinal = first; ordinal < first + account.StorageReads.Length; ordinal++)
                 _chargeableReads[ordinal >> 6] &= ~(1UL << (ordinal & 63));
         }
