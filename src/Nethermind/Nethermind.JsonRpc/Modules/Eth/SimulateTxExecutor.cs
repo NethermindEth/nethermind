@@ -125,6 +125,10 @@ public class SimulateTxExecutor<TTrace>(
             if (block is null || block.Calls is { } calls && Array.IndexOf(calls, null) >= 0)
                 return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
                     block is null ? SimulateErrorMessages.NullBlock : SimulateErrorMessages.NullCall, ErrorCodes.InvalidParams);
+
+            if (block.BlockOverrides?.GasLimit > long.MaxValue)
+                return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+                    $"GasLimit value is too large, max value {long.MaxValue}", ErrorCodes.ClientLimitExceededError);
         }
 
         string? callsLimitError = GetCallsLimitError(call.BlockStateCalls);
