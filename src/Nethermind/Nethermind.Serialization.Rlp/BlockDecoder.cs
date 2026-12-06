@@ -10,14 +10,16 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Nethermind.Serialization.Rlp
 {
-    public sealed class BlockDecoder(IHeaderDecoder headerDecoder) : RlpDecoder<Block>
+    public sealed class BlockDecoder(IHeaderDecoder headerDecoder, TxDecoder txDecoder) : RlpDecoder<Block>
     {
         private readonly IHeaderDecoder _headerDecoder = headerDecoder ?? throw new ArgumentNullException(nameof(headerDecoder));
-        private readonly BlockBodyDecoder _blockBodyDecoder = new(headerDecoder);
+        private readonly BlockBodyDecoder _blockBodyDecoder = new(headerDecoder, txDecoder);
         private readonly WithdrawalDecoder _withdrawalDecoder = new();
 
         [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(BlockDecoder))]
         public BlockDecoder() : this(new HeaderDecoder()) { }
+
+        public BlockDecoder(IHeaderDecoder headerDecoder) : this(headerDecoder, TxDecoder.Instance) { }
 
         private (int Total, int Txs, int Uncles, int? Withdrawals) GetContentLength(Block item, RlpBehaviors rlpBehaviors)
         {
@@ -140,7 +142,7 @@ namespace Nethermind.Serialization.Rlp
             {
                 for (int i = 0; i < item.Transactions.Length; i++)
                 {
-                    TxDecoder.Instance.Encode(ref writer, item.Transactions[i]);
+                    txDecoder.Encode(ref writer, item.Transactions[i]);
                 }
             }
 
@@ -198,7 +200,7 @@ namespace Nethermind.Serialization.Rlp
                 fields.CheckEnd();
             }
 
-            return new ReceiptRecoveryBlock(memoryManager, header, transactionMemory, transactionCount, rlpBehaviors & RlpBehaviors.TrustedInput);
+            return new ReceiptRecoveryBlock(memoryManager, header, transactionMemory, transactionCount, rlpBehaviors & RlpBehaviors.TrustedInput, txDecoder);
         }
     }
 }

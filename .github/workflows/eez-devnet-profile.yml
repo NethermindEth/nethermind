@@ -1,0 +1,217 @@
+name: Test EEZ profile
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        required: true
+        type: string
+      upstream_ref:
+        required: true
+        type: string
+      suites:
+        required: true
+        type: string
+      capture:
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  EEZ_PROFILE: ${{ inputs.profile }}
+  EEZ_UPSTREAM: ${{ github.workspace }}/upstream
+
+jobs:
+  candidate:
+    name: Build ${{ inputs.profile }} Nethermind images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build follower and prover
+        run: |
+          mkdir -p artifacts/eez-candidate
+          docker build -t "nethermind:eez-$GITHUB_RUN_ID" --build-arg COMMIT_HASH="$GITHUB_SHA" -f Dockerfile .
+          docker build -t "nethermind-eez-attester:eez-$GITHUB_RUN_ID" --build-arg COMMIT_HASH="$GITHUB_SHA" -f src/Nethermind/Nethermind.Eez.Attester/Dockerfile .
+          docker save "nethermind:eez-$GITHUB_RUN_ID" "nethermind-eez-attester:eez-$GITHUB_RUN_ID" | zstd -T0 -3 > artifacts/eez-candidate/images.tar.zst
+      - uses: ./.github/actions/upload-artifact
+        with:
+          name: eez-candidate-${{ inputs.profile }}-${{ github.run_id }}
+          path: artifacts/eez-candidate
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+  prepare:
+    name: Build ${{ inputs.profile }} inputs once
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    outputs:
+      revision: ${{ steps.source.outputs.sha }}
+    env:
+      EEZ_CI_RESULT_DIR: ${{ github.workspace }}/artifacts/eez-inputs
+      EEZ_RUNTIME_DIR: ${{ github.workspace }}/artifacts/eez-inputs/runtime
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select upstream revision
+        id: upstream
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          revision="$(sed -n "s/^$EEZ_PROFILE=//p" scripts/eez/devnet/upstream-revisions.txt)"
+          if [[ "$UPSTREAM_REF" == main ]]; then revision=main; fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.profile == 'rollup0' && 'eez-association/eez-rollup0' || 'eez-association/eez-rollupX' }}
+          ref: ${{ steps.upstream.outputs.revision }}
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Record the upstream commit
+        id: source
+        run: echo "sha=$(git -C upstream rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Reuse prepared inputs
+        id: prepared
+        uses: actions/cache@v4
+        with:
+          path: artifacts/eez-inputs
+          key: eez-inputs-v3-ubuntu24-${{ inputs.profile }}-${{ steps.source.outputs.sha }}-${{ hashFiles('scripts/eez/devnet/embedded*', 'scripts/eez/devnet/controls.rs', 'scripts/eez/devnet/build-*.sh', 'scripts/eez/devnet/Dockerfile.fixtures', 'scripts/eez/devnet/Dockerfile.upstream', 'scripts/eez/devnet/bundle.py') }}
+      - name: Install upstream integration test toolchain
+        if: steps.prepared.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev pkg-config libssl-dev cmake protobuf-compiler
+          sudo bash upstream/scripts/ci/install-llvm.sh
+          for llvm in 22 23; do
+            if [[ -x "/usr/lib/llvm-$llvm/bin/llvm-config" ]]; then
+              echo "LLVM_SYS_${llvm}1_PREFIX=/usr/lib/llvm-$llvm" >> "$GITHUB_ENV"
+              echo "/usr/lib/llvm-$llvm/bin" >> "$GITHUB_PATH"
+            fi
+          done
+          echo 'RUST_MIN_STACK=16777216' >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        if: steps.prepared.outputs.cache-hit != 'true'
+        with:
+          workspaces: upstream -> target
+          shared-key: eez-${{ inputs.profile }}-ubuntu24-tests
+          env-vars: LLVM_SYS
+          cache-bin: false
+          cache-on-failure: true
+      - name: Build runtime and test executables
+        if: steps.prepared.outputs.cache-hit != 'true'
+        run: mkdir -p "$EEZ_CI_RESULT_DIR" && bash scripts/eez/devnet/build-runtime.sh
+      - uses: foundry-rs/foundry-toolchain@b00af27efadbc7b4ca8b82abbd903b17cc874d2a
+        if: steps.prepared.outputs.cache-hit != 'true'
+        with:
+          version: v1.7.1
+      - uses: actions/cache@v4
+        if: steps.prepared.outputs.cache-hit != 'true'
+        with:
+          path: |
+            upstream/contracts/out
+            upstream/contracts/cache
+            upstream/eez-core-protocol/out
+            upstream/eez-core-protocol/cache
+          key: eez-solidity-v1-ubuntu24-${{ inputs.profile }}-foundry1.7.1-${{ steps.source.outputs.sha }}
+          restore-keys: eez-solidity-v1-ubuntu24-${{ inputs.profile }}-foundry1.7.1-
+      - name: Build contracts and deploy image
+        if: steps.prepared.outputs.cache-hit != 'true'
+        run: bash scripts/eez/devnet/build-fixtures.sh
+      - uses: ./.github/actions/upload-artifact
+        with:
+          name: eez-inputs-${{ inputs.profile }}-${{ github.run_id }}
+          path: artifacts/eez-inputs
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+  tests:
+    name: ${{ inputs.profile }} / ${{ matrix.suite }}
+    needs: [candidate, prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.suites) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: >-
+      ${{ inputs.profile == 'rollupx' && matrix.suite == 'protocol' && 60
+          || matrix.suite == 'protocol' && 30
+          || matrix.suite == 'composer' && 40
+          || matrix.suite == 'quorum' && 25
+          || inputs.profile == 'rollupx' && !startsWith(matrix.suite, 'embedded-') && 24
+          || (matrix.suite == 'wave-mixed' || matrix.suite == 'wave-state-chaining') && 20 || 15 }}
+    env:
+      EEZ_SUITE: ${{ matrix.suite }}
+      EEZ_CI_RESULT_DIR: ${{ github.workspace }}/artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}
+      EEZ_RUNTIME_DIR: ${{ github.workspace }}/artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/runtime
+      EEZ_NETHERMIND_BASE_IMAGE: nethermind:eez-${{ github.run_id }}
+      EEZ_NETHERMIND_PROVER_BASE_IMAGE: nethermind-eez-attester:eez-${{ github.run_id }}
+      EEZ_PROTOCOL_MAX_PARALLEL: '8'
+      EEZ_UPSTREAM_REVISION: ${{ needs.prepare.outputs.revision }}
+      EEZ_CAPTURE: ${{ inputs.capture && inputs.profile == 'rollupx' && matrix.suite == 'wave-mixed' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/download-artifact
+        with:
+          name: eez-inputs-${{ inputs.profile }}-${{ github.run_id }}
+          path: ${{ env.EEZ_CI_RESULT_DIR }}
+      - uses: ./.github/actions/download-artifact
+        if: matrix.suite != 'contracts'
+        with:
+          name: eez-candidate-${{ inputs.profile }}-${{ github.run_id }}
+          path: artifacts/eez-candidate
+      - name: Load prepared sources and images
+        run: |
+          mkdir -p "$EEZ_UPSTREAM"
+          tar -I zstd -xf "$EEZ_CI_RESULT_DIR/sources.tar.zst" -C "$EEZ_UPSTREAM"
+          tar -I zstd -xf "$EEZ_CI_RESULT_DIR/runtime.tar.zst" -C "$EEZ_CI_RESULT_DIR"
+          if [[ "$EEZ_SUITE" != contracts ]]; then
+            zstd -dc artifacts/eez-candidate/images.tar.zst | docker load
+            zstd -dc "$EEZ_CI_RESULT_DIR/upstream-images.tar.zst" | docker load
+          fi
+          echo "$EEZ_RUNTIME_DIR" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$EEZ_RUNTIME_DIR/lib" >> "$GITHUB_ENV"
+          echo 'RUST_MIN_STACK=16777216' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-dotnet
+        if: matrix.suite == 'composer' || matrix.suite == 'quorum'
+      - name: Install Kurtosis
+        if: matrix.suite != 'contracts' && matrix.suite != 'quorum' && !startsWith(matrix.suite, 'embedded-')
+        run: |
+          echo 'deb [trusted=yes] https://sdk.kurtosis.com/kurtosis-cli-release-artifacts/ /' | sudo tee /etc/apt/sources.list.d/kurtosis.list
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y bc kurtosis-cli jq openssl
+          DOCKER_API_VERSION="$(docker version --format '{{.Server.APIVersion}}')"
+          export DOCKER_API_VERSION
+          echo "DOCKER_API_VERSION=$DOCKER_API_VERSION" >> "$GITHUB_ENV"
+          kurtosis_config="$(kurtosis config path)"
+          mkdir -p "$(dirname "$kurtosis_config")"
+          cp scripts/eez/devnet/kurtosis-config.yml "$kurtosis_config"
+          kurtosis engine start
+      - name: Run upstream test partition
+        run: bash scripts/eez/devnet/test-partition.sh
+      - name: Upload partition results
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: eez-live-${{ inputs.profile }}-${{ matrix.suite }}
+          path: |
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/**/*.json
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/**/*.jsonl
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/**/*.log
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.blob
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.gz
+            artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/capture/*.env
+          retention-days: 14
+          overwrite: true

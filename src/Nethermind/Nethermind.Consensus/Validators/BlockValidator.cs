@@ -27,16 +27,22 @@ public class BlockValidator(
     IHeaderValidator? headerValidator,
     IUnclesValidator? unclesValidator,
     ISpecProvider? specProvider,
-    ILogManager? logManager)
+    ILogManager? logManager,
+    TxDecoder txDecoder,
+    BlockDecoder? blockDecoder = null)
     : IBlockValidator
 {
     private readonly IHeaderValidator _headerValidator = headerValidator ?? throw new ArgumentNullException(nameof(headerValidator));
     private readonly ITxValidator _txValidator = txValidator ?? throw new ArgumentNullException(nameof(txValidator));
     private readonly IUnclesValidator _unclesValidator = unclesValidator ?? throw new ArgumentNullException(nameof(unclesValidator));
     private readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
-    private readonly BlockDecoder _blockDecoder = new();
+    private readonly BlockDecoder _blockDecoder = blockDecoder ?? new(new HeaderDecoder(), txDecoder);
     private readonly ILogger _logger = logManager?.GetClassLogger<BlockValidator>() ?? throw new ArgumentNullException(nameof(logManager));
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
+
+    public BlockValidator(ITxValidator? txValidator, IHeaderValidator? headerValidator, IUnclesValidator? unclesValidator,
+        ISpecProvider? specProvider, ILogManager? logManager)
+        : this(txValidator, headerValidator, unclesValidator, specProvider, logManager, TxDecoder.Instance) { }
 
     public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, out string? error) =>
         _headerValidator.Validate(header, parent, isUncle, out error);
@@ -475,7 +481,7 @@ public class BlockValidator(
 
     public virtual bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, out string? error)
     {
-        if (!ValidateTxRootMatchesTxs(header, toBeValidated, out Hash256? txRoot))
+        if (!ValidateTxRootMatchesTxs(header, toBeValidated, txDecoder, out Hash256? txRoot))
         {
             error = BlockErrorMessages.InvalidTxRoot(header.TxRoot, txRoot);
             return false;
@@ -605,7 +611,7 @@ public class BlockValidator(
 
     private bool ValidateTxRootMatchesTxs(Block block, bool validateHashes, [NotNullWhen(false)] ref string? errorMessage)
     {
-        if (validateHashes && !ValidateTxRootMatchesTxs(block.Header, block.Body, out Hash256 txRoot))
+        if (validateHashes && !ValidateTxRootMatchesTxs(block.Header, block.Body, txDecoder, out Hash256 txRoot))
         {
             if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} Transaction root hash mismatch: expected {block.Header.TxRoot}, got {txRoot}");
             errorMessage = BlockErrorMessages.InvalidTxRoot(block.Header.TxRoot!, txRoot);
@@ -616,7 +622,10 @@ public class BlockValidator(
     }
 
     public static bool ValidateTxRootMatchesTxs(BlockHeader header, BlockBody body, out Hash256 txRoot) =>
-        (txRoot = TxTrie.CalculateRoot(body.Transactions)) == header.TxRoot;
+        ValidateTxRootMatchesTxs(header, body, TxDecoder.Instance, out txRoot);
+
+    private static bool ValidateTxRootMatchesTxs(BlockHeader header, BlockBody body, TxDecoder decoder, out Hash256 txRoot) =>
+        (txRoot = TxTrie.CalculateRoot(body.Transactions, decoder)) == header.TxRoot;
 
     public static bool ValidateUnclesHashMatches(Block block, out Hash256 unclesHash) =>
         ValidateUnclesHashMatches(block.Header, block.Body, out unclesHash);

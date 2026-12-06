@@ -24,7 +24,7 @@ public partial class StatelessBlockProcessingEnv
 
     /// <remarks>On Airbender the tries are libairbender's, when it read these witness nodes itself: see
     /// <see cref="AirbenderTrieScopeProvider"/>.</remarks>
-    private static partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager)
+    private partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager)
     {
         IKeyValueStoreWithBatching codeDb = witness.CreateCodeDb();
         if (witness.State is AirbenderWitnessNodes nodes && nodes.TryAttach() && codeDb is IWorldStateScopeProvider.ICodeDb nativeCodeDb)
