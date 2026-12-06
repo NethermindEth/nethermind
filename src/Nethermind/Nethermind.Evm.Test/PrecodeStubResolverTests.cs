@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -340,31 +341,70 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void ResolveIfNeeded_keeps_token_when_a_newer_version_changes_no_entries()
+    public void Only_untraced_tables_keep_the_listener_running_and_instruction_traced_tables_keep_their_stubs()
     {
-        object handlers = new();
-        PrecodeStubResolver.ResolvedSlot? slot = null;
-        bool changeEntries = false;
-        bool ScanTable(object _) => changeEntries;
-
-        PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 1, ScanTable);
-        PrecodeStubResolver.ResolvedSlot? first = slot;
-
-        // A promotion in another table advances the version without changing these entries.
-        PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 2, ScanTable);
-        PrecodeStubResolver.ResolvedSlot? afterNoChange = slot;
-        int versionAfterNoChange = afterNoChange!.Version;
-
-        changeEntries = true;
-        PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 3, ScanTable);
+        Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
+        Type Flag(string name) => vmType.GetNestedType(name, BindingFlags.NonPublic)!.MakeGenericType(typeof(EthereumGasPolicy));
+        bool Resolves(Type flag) => (bool)vmType.GetMethod("ResolvesPrecodeStubs", BindingFlags.NonPublic | BindingFlags.Static)!.MakeGenericMethod(flag).Invoke(null, null)!;
+        bool Tracks(Type flag) => (bool)vmType.GetMethod("TracksPrecodeStubs", BindingFlags.NonPublic | BindingFlags.Static)!.MakeGenericMethod(flag).Invoke(null, null)!;
+        Type actions = Flag("ActionTracingFlag");
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(afterNoChange, Is.SameAs(first), "filtered tables built from unchanged entries must stay valid");
-            Assert.That(versionAfterNoChange, Is.EqualTo(2), "the rescan must be recorded so later calls at that version stop rescanning");
-            Assert.That(slot, Is.Not.SameAs(first), "changed entries must publish a fresh token");
-            Assert.That(slot!.Version, Is.EqualTo(3));
+            Assert.That(Resolves(typeof(OffFlag)) && Tracks(typeof(OffFlag)), Is.True, "warmup runs the untraced handlers, so their tables can resolve fully");
+            Assert.That(Resolves(actions), Is.True, "action tables share most handlers with the warmed untraced ones");
+            Assert.That(Tracks(actions), Is.False, "dedicated action handlers may never run, so they must not keep the listener running");
+            Assert.That(Resolves(typeof(OnFlag)) || Tracks(typeof(OnFlag)), Is.False, "the tracer call dwarfs the stub jump");
+            Assert.That(Resolves(Flag("SilentInstructionFlag")) || Tracks(Flag("SilentInstructionFlag")), Is.False, "filtered tables copy silent entries when built, so resolving the source would not reach them");
         }
+    }
+
+    [Test]
+    public void Untracked_scans_pause_the_listener_after_its_tracked_tables_are_collected()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        PrecodeStubResolver.ResolvedSlot? actionsSlot = null;
+        lifetime.EnsureStarted();
+
+        WeakReference collected = TrackPendingTable(lifetime);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.That(collected.IsAlive, Is.False, "the lifetime must hold tracked tables weakly");
+
+        ScanUntracked(lifetime, ref actionsSlot, new object(), 2);
+
+        Assert.That(lifetime.IsPaused, Is.True, "a collected table holds no stub, so action-only traffic must still pause the listener");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference TrackPendingTable(PrecodeStubResolver.ListenerLifetime lifetime)
+    {
+        object table = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        PrecodeStubResolver.ResolveIfNeeded(ref slot, table, 1, static _ => false, static _ => true, lifetime);
+        return new WeakReference(table);
+    }
+
+    [Test]
+    public void Lookups_after_an_unrelated_promotion_stop_rescanning_an_unchanged_table_after_the_retry_budget()
+    {
+        object handlers = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        int scans = 0;
+        bool ScanTable(object _)
+        {
+            scans++;
+            return false;
+        }
+
+        PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 1, ScanTable);
+        // A promotion in another table advances the version without changing these entries.
+        for (int i = 0; i < 10; i++)
+            PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 2, ScanTable);
+
+        Assert.That(scans, Is.EqualTo(2 + PrecodeStubResolver.BackpatchRetryBudget), "the scan at the newer version must be recorded, or every later lookup rescans");
     }
 
     [Test]
@@ -411,7 +451,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             PrecodeStubResolver.ResolvedSlot? slotAfterBackpatch = slot;
             nint entryAfterBackpatch = table[0];
 
-            // Further calls at the same version perform at most BackpatchRetryBudget no-op retries and never replace the token.
+            // Further calls at the same version perform at most BackpatchRetryBudget no-op retries and never replace the slot.
             for (int i = 0; i < 10; i++)
                 PrecodeStubResolver.ResolveIfNeeded(ref slot, table, constantVersion, ScanTable);
 
@@ -421,8 +461,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
                 Assert.That(slotAfterFirstScan, Is.Not.Null);
                 Assert.That(entryAfterBackpatch, Is.EqualTo(verifiedTarget), "bounded retry must pick up a target backpatched after the first scan");
                 Assert.That(slotAfterBackpatch, Is.Not.Null);
-                Assert.That(slotAfterBackpatch, Is.Not.SameAs(slotAfterFirstScan), "picking up a backpatched target must publish a fresh token for filtered caches");
-                Assert.That(slot, Is.SameAs(slotAfterBackpatch), "no-op retries must not churn the slot token");
+                Assert.That(slot, Is.SameAs(slotAfterBackpatch), "no-op retries must not replace the slot");
                 Assert.That(scans, Is.EqualTo(2 + PrecodeStubResolver.BackpatchRetryBudget), "retries must stop after BackpatchRetryBudget no-op scans");
             }
         }
@@ -735,6 +774,11 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Scan(lifetime, pending, ref slot, table, version);
         }
 
+        // An action scan after the cap must not pause it either, though no tracked table is pending.
+        pending.Clear();
+        PrecodeStubResolver.ResolvedSlot? actionsSlot = null;
+        ScanUntracked(lifetime, ref actionsSlot, new object(), 2 * (PrecodeStubResolver.MaxListenerResumes + 1) + 1);
+
         using (Assert.EnterMultipleScope())
         {
             Assert.That(listeners, Has.Count.EqualTo(1 + PrecodeStubResolver.MaxListenerResumes));
@@ -791,6 +835,43 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     private static void Scan(
         PrecodeStubResolver.ListenerLifetime lifetime, HashSet<object> pending, ref PrecodeStubResolver.ResolvedSlot? slot, object table, int version) =>
         PrecodeStubResolver.ResolveIfNeeded(ref slot, table, version, static _ => false, pending.Contains, lifetime);
+
+    private static void ScanUntracked(PrecodeStubResolver.ListenerLifetime lifetime, ref PrecodeStubResolver.ResolvedSlot? slot, object table, int version) =>
+        PrecodeStubResolver.ResolveIfNeeded(ref slot, table, version, static _ => false, null, lifetime);
+
+    [Test]
+    public void Untracked_scans_pause_the_listener_once_tracked_tables_resolve_but_never_resume_it()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object noTrace = new(), actions = new(), laterActions = new();
+        PrecodeStubResolver.ResolvedSlot? noTraceSlot = null, actionsSlot = null, laterActionsSlot = null;
+        lifetime.EnsureStarted();
+
+        ScanUntracked(lifetime, ref actionsSlot, actions, 1);
+        bool activeBeforeAnyTableIsTracked = lifetime.IsActive;
+
+        pending.Add(noTrace);
+        Scan(lifetime, pending, ref noTraceSlot, noTrace, 1);
+        ScanUntracked(lifetime, ref actionsSlot, actions, 2);
+        bool activeWhileTrackedTablePending = lifetime.IsActive;
+
+        pending.Remove(noTrace);
+        ScanUntracked(lifetime, ref actionsSlot, actions, 3);
+        bool pausedByUntrackedScan = lifetime.IsPaused;
+
+        ScanUntracked(lifetime, ref laterActionsSlot, laterActions, 4);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(activeBeforeAnyTableIsTracked, Is.True, "the first untraced table may still be building, and a pause would miss its handlers");
+            Assert.That(activeWhileTrackedTablePending, Is.True, "a pending untraced table keeps the listener running");
+            Assert.That(pausedByUntrackedScan, Is.True, "action-only traffic must still pause the listener once the untraced tables resolve");
+            Assert.That(lifetime.IsPaused, Is.True, "untracked tables never resume the listener");
+            Assert.That(listeners, Has.Count.EqualTo(1));
+        }
+    }
 
     [Test]
     public void ProcessMethodEvent_filters_namespace_tiers_rejit_collectible_copies_and_reordered_payloads()
@@ -1080,7 +1161,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public unsafe void Filtered_dispatch_table_refreshes_when_its_silent_source_resolves_and_keeps_traced_stubs()
+    public unsafe void Filtered_tracing_keeps_the_stubs_of_its_silent_and_traced_tables()
     {
         PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
 
@@ -1097,110 +1178,96 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
 
         VirtualMachine<EthereumGasPolicy> vm = (VirtualMachine<EthereumGasPolicy>)Machine;
         FilteredInstructionTracer tracer = new(mask);
-
-        // First transaction builds _filteredOpcodeHandlers and compiles traced ADDMOD + silent PUSH1/SSTORE/STOP.
-        Execute(tracer, code);
-        AssertStorage((UInt256)0, (UInt256)2);
-
         IReleaseSpec spec = SpecProvider.GetSpec(Activation);
-        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] rawTraced =
-            VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec);
-
         Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
-        FieldInfo filteredField = vmType.GetField("_filteredOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        FieldInfo silentSourceField = vmType.GetField("_filteredSilentSource", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        FieldInfo silentResolvedField = vmType.GetField("_filteredSilentResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        MethodInfo getOpcodeTableMethod = vmType.GetMethod("GetOpcodeTable", BindingFlags.NonPublic | BindingFlags.Instance)!;
-
-        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]? filtered =
-            (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]?)filteredField.GetValue(vm);
-        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]? silentSource =
-            (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[]?)silentSourceField.GetValue(vm);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(filtered, Is.Not.Null);
-            Assert.That(silentSource, Is.Not.Null);
-        }
-
+        Type silentFlag = vmType.GetNestedType("SilentInstructionFlag", BindingFlags.NonPublic)!.MakeGenericType(typeof(EthereumGasPolicy));
+        MethodInfo generate = vmType.GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
+            .Single(static m => m.Name == "GenerateOpcodeHandlers" && m.GetParameters().Length == 2);
+        nint rawSilentPush1 = Unsafe.As<nint[]>(generate.MakeGenericMethod(silentFlag, typeof(OffFlag)).Invoke(null, [spec, false])!)[(int)Instruction.PUSH1];
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] rawTraced = VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec);
         nint rawAddMod = (nint)rawTraced[(int)Instruction.ADDMOD];
+
+        // Run until both handlers reach a verified final tier, so either entry resolves if its table is resolved again.
+        static bool Resolvable(nint raw) => PrecodeStubResolver.ResolveEntry(raw) is var target && target != raw && PrecodeStubResolver.IsVerifiedFinalTier(target);
+        bool SourcesVerified() => Resolvable(rawSilentPush1) && Resolvable(rawAddMod);
         Stopwatch deadline = Stopwatch.StartNew();
-        bool SourcesVerified() =>
-            PrecodeStubResolver.IsVerifiedFinalTier(PrecodeStubResolver.ResolveEntry((nint)silentSource![(int)Instruction.PUSH1]))
-            && PrecodeStubResolver.IsVerifiedFinalTier(PrecodeStubResolver.ResolveEntry(rawAddMod));
-        while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !SourcesVerified())
+        do
+        {
+            Execute(tracer, code);
             Thread.Sleep(5);
+        } while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !SourcesVerified());
 
-        // A verified traced ADDMOD target makes the stub assertion below fail if traced tables resolve again; a listener
-        // that was paused before this test may never see that event.
-        Assume.That(SourcesVerified(), Is.True, "traced ADDMOD or silent PUSH1 did not reach a verified final tier");
+        // A listener that was paused before this test never sees those events.
+        Assume.That(SourcesVerified(), Is.True, "silent PUSH1 or traced ADDMOD did not reach a verified final tier");
 
-        // Second transaction with the same VM and identical mask must refresh _filteredOpcodeHandlers after source resolution.
         TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
         Execute(tracer, code);
         AssertStorage((UInt256)0, (UInt256)2);
 
+        // The filtered table copies its sources when it is built, so check both the sources and the copy.
+        object opcodeTable = vmType.GetMethod("GetOpcodeTable", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(vm, null)!;
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] traced = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])opcodeTable.GetType().GetField("Traced")!.GetValue(opcodeTable)!;
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] silent = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])opcodeTable.GetType().GetField("Silent")!.GetValue(opcodeTable)!;
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] filtered = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])vmType.GetField("_filteredOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(vm)!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((nint)filtered![(int)Instruction.ADDMOD], Is.EqualTo(rawAddMod), "fully traced entries keep their stubs, since the tracer call dwarfs the jump");
-            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.PUSH1]), Is.True, "filtered silent slot must resolve on subsequent tx with same VM and mask");
+            Assert.That((nint)traced[(int)Instruction.ADDMOD], Is.EqualTo(rawAddMod), "traced entries keep their stubs, since the tracer call dwarfs the jump");
+            Assert.That((nint)silent[(int)Instruction.PUSH1], Is.EqualTo(rawSilentPush1), "filtered tables copy silent entries when built, so resolving the source would not reach them");
+            Assert.That((nint)filtered[(int)Instruction.ADDMOD], Is.EqualTo(rawAddMod));
+            Assert.That((nint)filtered[(int)Instruction.PUSH1], Is.EqualTo(rawSilentPush1));
         }
 
-        // Silent-source reset: use a callable unverified stub sentinel (rawTraced[PUSH1]) so a missed refresh fails cleanly without crashing.
-        nint callableUnverifiedSentinel = (nint)rawTraced[(int)Instruction.PUSH1];
-        void AssertSilentPush1Refreshes(string because)
+        // The code never runs MULMOD, so a callable sentinel there shows whether the next run rebuilds the table.
+        nint sentinel = (nint)rawTraced[(int)Instruction.MULMOD];
+        Assume.That((nint)filtered[(int)Instruction.MULMOD], Is.Not.EqualTo(sentinel));
+        filtered[(int)Instruction.MULMOD] = rawTraced[(int)Instruction.MULMOD];
+        Execute(tracer, code);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] reused = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])vmType.GetField("_filteredOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(vm)!;
+        using (Assert.EnterMultipleScope())
         {
-            filtered[(int)Instruction.PUSH1] = rawTraced[(int)Instruction.PUSH1];
-            TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
-            Execute(tracer, code);
-            using (Assert.EnterMultipleScope())
-            {
-                AssertStorage((UInt256)0, (UInt256)2);
-                Assert.That((nint)filtered[(int)Instruction.PUSH1], Is.Not.EqualTo(callableUnverifiedSentinel), because);
-                Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.PUSH1]), Is.True);
-            }
+            Assert.That(reused == filtered, Is.True, "unchanged sources and mask must keep the filtered array");
+            Assert.That((nint)reused[(int)Instruction.MULMOD], Is.EqualTo(sentinel), "unchanged sources and mask must not rebuild the filtered table");
         }
+    }
 
-        silentResolvedField.SetValue(vm, null);
-        AssertSilentPush1Refreshes("silent token mismatch must rebuild filtered table");
+    [Test]
+    public unsafe void Action_tracing_table_resolves_shared_handlers_without_keeping_the_listener_running()
+    {
+        PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
 
-        // Concurrent publication order: OpcodeTable._silentResolved holds a ResolvedSlot for a different array at the
-        // current VerifiedVersion, and this VM captured that same token before its own array resolved in place.
-        object opcodeTable = getOpcodeTableMethod.Invoke(vm, null)!;
-        FieldInfo tableSilentResolvedField = opcodeTable.GetType().GetField("_silentResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        PrecodeStubResolver.ResolvedSlot foreignResolvedSlot =
-            new(new object(), PrecodeStubResolver.VerifiedVersion, PrecodeStubResolver.BackpatchRetryBudget);
-        tableSilentResolvedField.SetValue(opcodeTable, foreignResolvedSlot);
-        silentResolvedField.SetValue(vm, foreignResolvedSlot);
-        AssertSilentPush1Refreshes("foreign ResolvedSlot at same version must still trigger rebuild once array resolves");
+        byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        VirtualMachine<EthereumGasPolicy> vm = (VirtualMachine<EthereumGasPolicy>)Machine;
+        nint rawPush1 = (nint)VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(SpecProvider.GetSpec(Activation))[(int)Instruction.PUSH1];
 
-        // Cache reuse: retry while queued/background events or same-version backpatch retries publish a new token,
-        // and require an untouched unexecuted slot sentinel to survive once the source token identity stays unchanged.
-        nint reuseSentinel = (nint)rawTraced[(int)Instruction.MULMOD];
-        Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.Not.EqualTo(reuseSentinel));
-        bool reuseVerified = false;
-        for (int attempt = 0; attempt < 10; attempt++)
+        // The untraced PUSH1 handler is the one the action-tracing table shares.
+        bool Push1Resolvable() => PrecodeStubResolver.ResolveEntry(rawPush1) is var target && target != rawPush1 && PrecodeStubResolver.IsVerifiedFinalTier(target);
+        Stopwatch deadline = Stopwatch.StartNew();
+        do
         {
-            TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
-            Execute(tracer, code);
+            Execute(NullTxTracer.Instance, code);
+            Thread.Sleep(5);
+        } while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !Push1Resolvable());
 
-            object? silentTokenBefore = silentResolvedField.GetValue(vm);
-            filtered[(int)Instruction.MULMOD] = rawTraced[(int)Instruction.MULMOD];
+        Assume.That(Push1Resolvable(), Is.True, "untraced PUSH1 did not reach a verified final tier");
 
-            TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
-            Execute(tracer, code);
-            AssertStorage((UInt256)0, (UInt256)2);
+        Execute(new ActionOnlyTracer(), code);
 
-            if (ReferenceEquals(silentResolvedField.GetValue(vm), silentTokenBefore))
-            {
-                Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.EqualTo(reuseSentinel), "filtered table must be reused when the source token has not changed");
-                reuseVerified = true;
-                break;
-            }
+        Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
+        object opcodeTable = vmType.GetMethod("GetOpcodeTable", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(vm, null)!;
+        object noTrace = opcodeTable.GetType().GetField("NoTrace")!.GetValue(opcodeTable)!;
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actions = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])opcodeTable.GetType().GetField("Actions")!.GetValue(opcodeTable)!;
+        object lifetime = typeof(PrecodeStubResolver).GetField("_lifetime", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        ConditionalWeakTable<object, Func<object, bool>> tracked =
+            (ConditionalWeakTable<object, Func<object, bool>>)lifetime.GetType().GetField("_tables", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(lifetime)!;
 
-            filtered[(int)Instruction.MULMOD] = silentSource![(int)Instruction.MULMOD];
-            Thread.Sleep(15);
+        // Past the resume cap no table is tracked; the action table holds a pending stub, so it would block a pause if it were tracked.
+        Assume.That((bool)lifetime.GetType().GetProperty("CanChangeState", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(lifetime)!, Is.True, "the listener reached its resume cap or budget");
+        Assume.That(PrecodeStubResolver.HasPendingStubs<EthereumGasPolicy>(actions), Is.True, "every dedicated action handler is already resolved");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((nint)actions[(int)Instruction.PUSH1], Is.EqualTo(PrecodeStubResolver.ResolveEntry(rawPush1)), "entries shared with the warmed untraced table resolve");
+            Assert.That(tracked.TryGetValue(noTrace, out Func<object, bool>? noTracePending) && noTracePending(actions), Is.True, "untraced tables keep the listener running while they hold a pending stub");
+            Assert.That(tracked.TryGetValue(actions, out _), Is.False, "dedicated action handlers may never run, so the table must not keep the listener running");
         }
-
-        Assert.That(reuseVerified, Is.True, "The source resolution token kept changing across all cache-reuse attempts");
     }
 }

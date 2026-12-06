@@ -79,43 +79,18 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
     static partial void OnOpcodeTransactionPrepared() => PrecodeStubResolver.OnTransactionPrepared(OpcodeRefreshLimit);
 
-    private object? _filteredSilentResolved;
-
-    partial void CheckFilteredOpcodesStale<TTracingInst, TCancelable>(OpcodeTable table, ref bool rebuild)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag
-    {
-        if (!rebuild && !ReferenceEquals(_filteredSilentResolved, table.GetResolvedSlotToken<SilentInstructionFlag, TCancelable>()))
-        {
-            rebuild = true;
-        }
-    }
-
-    partial void CaptureFilteredOpcodesResolved<TTracingInst, TCancelable>(OpcodeTable table)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag =>
-        _filteredSilentResolved = table.GetResolvedSlotToken<SilentInstructionFlag, TCancelable>();
-
     private sealed unsafe partial class OpcodeTable
     {
         private PrecodeStubResolver.ResolvedSlot? _noTraceResolved;
         private PrecodeStubResolver.ResolvedSlot? _noTraceCancelableResolved;
         private PrecodeStubResolver.ResolvedSlot? _actionsResolved;
         private PrecodeStubResolver.ResolvedSlot? _actionsCancelableResolved;
-        private PrecodeStubResolver.ResolvedSlot? _silentResolved;
-        private PrecodeStubResolver.ResolvedSlot? _silentCancelableResolved;
 
-        public object? GetResolvedSlotToken<TTracingInst, TCancelable>()
-            where TTracingInst : struct, IFlag
-            where TCancelable : struct, IFlag =>
-            Volatile.Read(ref GetResolvedSlot<TTracingInst, TCancelable>());
-
+        /// <remarks>Only flags that <see cref="ResolvesPrecodeStubs{TTracingInst}"/> accepts have a slot of their own.</remarks>
         private ref PrecodeStubResolver.ResolvedSlot? GetResolvedSlot<TTracingInst, TCancelable>()
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag =>
-            ref typeof(TTracingInst) == typeof(SilentInstructionFlag)
-                ? ref (TCancelable.IsActive ? ref _silentCancelableResolved : ref _silentResolved)
-                : ref typeof(TTracingInst) == typeof(ActionTracingFlag)
+            ref typeof(TTracingInst) == typeof(ActionTracingFlag)
                 ? ref (TCancelable.IsActive ? ref _actionsCancelableResolved : ref _actionsResolved)
                 : ref (TCancelable.IsActive ? ref _noTraceCancelableResolved : ref _noTraceResolved);
 
@@ -125,7 +100,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             where TCancelable : struct, IFlag
         {
             if (ResolvesPrecodeStubs<TTracingInst>())
-                PrecodeStubResolver.ResolveIfNeeded(ref GetResolvedSlot<TTracingInst, TCancelable>(), handlers);
+                PrecodeStubResolver.ResolveIfNeeded(ref GetResolvedSlot<TTracingInst, TCancelable>(), handlers, TracksPrecodeStubs<TTracingInst>());
         }
     }
 

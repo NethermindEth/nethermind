@@ -162,35 +162,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             UInt256 mask = filter.InstructionMask;
             if (mask != UInt256.MaxValue)
-                PrepareFilteredOpcodes<TTracingInst, TCancelable>(table, mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
+                PrepareFilteredOpcodes(mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
         }
     }
 
     /// <summary>Resolves what an attached frame code runner needs for the coming transaction; nothing in builds without one.</summary>
     partial void PrepareFrameCodeRunner<TTracingInst>(IReleaseSpec spec) where TTracingInst : struct, IFlag;
 
-    partial void CheckFilteredOpcodesStale<TTracingInst, TCancelable>(OpcodeTable table, ref bool rebuild)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag;
-
-    partial void CaptureFilteredOpcodesResolved<TTracingInst, TCancelable>(OpcodeTable table)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag;
-
-    private void PrepareFilteredOpcodes<TTracingInst, TCancelable>(OpcodeTable table, UInt256 mask,
+    private void PrepareFilteredOpcodes(UInt256 mask,
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] silent)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag
     {
-        bool rebuild = _filteredTracedSource != _opcodeHandlers || _filteredSilentSource != silent || _filteredInstructionMask != mask;
-        CheckFilteredOpcodesStale<TTracingInst, TCancelable>(table, ref rebuild);
-        if (rebuild)
+        if (_filteredTracedSource != _opcodeHandlers || _filteredSilentSource != silent || _filteredInstructionMask != mask)
         {
             _filteredOpcodeHandlers ??= new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[256];
             _filteredTracedSource = _opcodeHandlers;
             _filteredSilentSource = silent;
             _filteredInstructionMask = mask;
-            CaptureFilteredOpcodesResolved<TTracingInst, TCancelable>(table);
             for (int opcode = 0; opcode < _filteredOpcodeHandlers.Length; opcode++)
             {
                 _filteredOpcodeHandlers[opcode] = (mask & (UInt256.One << opcode)) != UInt256.Zero
@@ -203,11 +190,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>Whether tables of this tracing mode have their precode stubs resolved.</summary>
     /// <remarks>
-    /// Fully instruction-traced runs call the tracer on every instruction, which dwarfs the extra jump through a stub,
-    /// and their rarely run handlers would otherwise keep the JIT listener running.
+    /// Instruction-traced runs call the tracer on traced instructions, which dwarfs the extra jump through a stub. Filtered
+    /// runs copy their silent entries when the filtered table is built, so resolving the silent source later would not
+    /// reach the copy, and silent handlers are never warmed.
     /// </remarks>
-    private static bool ResolvesPrecodeStubs<TTracingInst>() where TTracingInst : struct, IFlag =>
-        typeof(TTracingInst) == typeof(SilentInstructionFlag) || !TTracingInst.IsActive;
+    private static bool ResolvesPrecodeStubs<TTracingInst>() where TTracingInst : struct, IFlag => !TTracingInst.IsActive;
+
+    /// <summary>Whether tables of this tracing mode start the JIT listener and keep it running while they hold a stub whose target is unverified.</summary>
+    /// <remarks>Action-tracing tables share most handlers with the warmed untraced ones, but their own may never run.</remarks>
+    private static bool TracksPrecodeStubs<TTracingInst>() where TTracingInst : struct, IFlag =>
+        ResolvesPrecodeStubs<TTracingInst>() && typeof(TTracingInst) != typeof(ActionTracingFlag);
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
     private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
@@ -243,7 +235,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
         {
-            if (ResolvesPrecodeStubs<TTracingInst>())
+            if (TracksPrecodeStubs<TTracingInst>())
                 EnsureOpcodeStubResolverInitialized();
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
                 GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);

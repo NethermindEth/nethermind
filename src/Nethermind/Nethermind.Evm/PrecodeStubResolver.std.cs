@@ -31,7 +31,8 @@ namespace Nethermind.Evm;
 /// <see cref="EventSource"/> (<c>System.Diagnostics.Tracing.EventSource.IsSupported = false</c>), and processes with
 /// startup profiling enabled (<c>DOTNET_ENABLE_PROFILING</c> or <c>CORECLR_ENABLE_PROFILING</c>) skip resolution; a
 /// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
-/// Fully instruction-traced tables are not resolved. Within a resume cap, the process-wide EventPipe listener pauses while
+/// Instruction-traced tables, filtered ones included, are not resolved, and the stubs of action-tracing tables do not keep
+/// the listener running. Within a resume cap, the process-wide EventPipe listener pauses while
 /// no live tracked dispatch table holds a stub whose target is unverified, resumes when one does, and is permanently disposed once <see cref="OnTransactionPrepared"/> has observed the
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko); see
 /// <see cref="ListenerLifetime"/>. Resolution is opt-in through the
@@ -41,8 +42,9 @@ namespace Nethermind.Evm;
 /// copy, or instantiations over its own gas policy types) report under the same names, and their code can be freed
 /// and the addresses reused. A collectible dynamic assembly that adds the reference after loading is not detected.
 /// Already-verified addresses remain cached for future tables. A handler that reaches its final tier while the listener
-/// is paused or stopped stays on its stub, and while paused it keeps the listener running to the budget for as long as a
-/// live tracked table holds it.
+/// is not running (paused, stopped, or not yet started because only action traces ran with warmup disabled) stays on its
+/// stub; unless the listener has stopped, it then keeps the listener running to the budget for as long as a live tracked
+/// table holds it.
 /// </remarks>
 internal static unsafe class PrecodeStubResolver
 {
@@ -89,17 +91,8 @@ internal static unsafe class PrecodeStubResolver
     internal sealed class ResolvedSlot(object handlers, int version, int remainingRetries)
     {
         public readonly object Handlers = handlers;
-        private int _version = version;
+        public readonly int Version = version;
         private int _remainingRetries = remainingRetries;
-
-        public int Version => Volatile.Read(ref _version);
-
-        /// <summary>Records a rescan at <paramref name="version"/> that changed no entries, keeping this token's identity.</summary>
-        internal void MarkScanned(int version, int remainingRetries)
-        {
-            Volatile.Write(ref _remainingRetries, remainingRetries);
-            Volatile.Write(ref _version, version);
-        }
 
         internal bool TryConsumeRetry()
         {
@@ -170,22 +163,24 @@ internal static unsafe class PrecodeStubResolver
     }
 
     /// <summary>
-    /// Runs a listener while any live table still holds a stub whose target is unverified, and disposes it for good
-    /// after a transaction budget.
+    /// Runs a listener while any live tracked table still holds a stub whose target is unverified, and disposes it for
+    /// good after a transaction budget.
     /// </summary>
     /// <remarks>
     /// Decisions run under one lock: an active listener pauses only when no tracked table has a pending stub, and a paused
-    /// one resumes when the table being checked has one. A new table is checked before and after its first scan, so
-    /// concurrent scans cannot pause the listener early; tables are held weakly and drop out once collected. Decisions
-    /// run only when some table is scanned, so a stub backpatched after the last scan can keep the listener running until
-    /// a later scan or the budget. A table that later shows pending stubs (a new fork, the first tracing table) resumes the listener, at
-    /// most <see cref="MaxListenerResumes"/> times; after that it no longer pauses and runs to the budget. A restart that
-    /// throws stops the listener for good rather than failing the scan.
+    /// one resumes when the table being checked has one. A new tracked table is checked before and after its first scan,
+    /// so concurrent scans cannot pause the listener early; tables are held weakly and drop out once collected. Scans of a
+    /// table whose stubs are not tracked can pause the listener once some table has been tracked, but never resume it.
+    /// Decisions run only when some table is scanned, so a stub backpatched after the last scan can keep the listener
+    /// running until a later scan or the budget. A table that later shows pending stubs (such as an untraced table for a
+    /// new fork) resumes the listener, at most <see cref="MaxListenerResumes"/> times; after that it no longer pauses and
+    /// runs to the budget. A restart that throws stops the listener for good rather than failing the scan.
     /// </remarks>
     internal sealed class ListenerLifetime(Func<IDisposable> startListener)
     {
         private readonly Lock _lock = new();
         private readonly ConditionalWeakTable<object, Func<object, bool>> _tables = [];
+        private bool _anyTableTracked;
         private int _state;
         private int _resumes;
         private long _observedTransactions;
@@ -233,6 +228,7 @@ internal static unsafe class PrecodeStubResolver
                     return;
 
                 _tables.AddOrUpdate(table, hasPendingStubs);
+                _anyTableTracked = true;
                 int state = Volatile.Read(ref _state);
                 if (state == ListenerUninitialized)
                     return;
@@ -242,6 +238,20 @@ internal static unsafe class PrecodeStubResolver
                 if (pending && state == ListenerPaused)
                     Resume();
                 else if (!pending && state == ListenerActive)
+                    Release(ListenerPaused);
+            }
+        }
+
+        /// <summary>Pauses an active listener once some table has been tracked and no live tracked table has a pending stub.</summary>
+        public void OnUntrackedTableScanned()
+        {
+            if (Volatile.Read(ref _state) != ListenerActive || !CanChangeState)
+                return;
+
+            lock (_lock)
+            {
+                // With no table tracked yet, the first untraced table may still be building and pausing would miss its handlers.
+                if (Volatile.Read(ref _state) == ListenerActive && CanChangeState && _anyTableTracked && !AnyTablePending())
                     Release(ListenerPaused);
             }
         }
@@ -347,9 +357,11 @@ internal static unsafe class PrecodeStubResolver
 
     internal static void ResolveIfNeeded<TGasPolicy>(
         ref ResolvedSlot? slot,
-        delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers)
+        delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers,
+        bool tracksPendingStubs)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy> =>
-        ResolveIfNeeded(ref slot, handlers, VerifiedVersion, static table => ResolveTable(table), HasPendingStubs<TGasPolicy>, IsSupported ? _lifetime : null);
+        ResolveIfNeeded(ref slot, handlers, VerifiedVersion, static table => ResolveTable(table),
+            tracksPendingStubs ? HasPendingStubs<TGasPolicy> : null, IsSupported ? _lifetime : null);
 
     internal static void ResolveIfNeeded<THandlers>(
         ref ResolvedSlot? slot,
@@ -380,26 +392,24 @@ internal static unsafe class PrecodeStubResolver
         if (resolved is not null && ReferenceEquals(resolved.Handlers, handlers) && resolved.Version == currentVersion)
         {
             // CoreCLR can emit MethodLoadVerbose_V2 before updating the precode slot; retry a bounded number of times
-            // at the same version and republish the slot token only if a backpatched target is actually written.
+            // at the same version and reset the retry budget only if a backpatched target is actually written.
             if (!resolved.TryConsumeRetry())
                 return;
 
             if (resolveTable(handlers))
                 Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
         }
-        // Update slots atomically in place so cached table identity stays stable between refresh intervals.
-        else if (!resolveTable(handlers) && resolved is not null && ReferenceEquals(resolved.Handlers, handlers))
-        {
-            // No entry changed, so keep the token: filtered tables built from these entries stay valid.
-            resolved.MarkScanned(currentVersion, BackpatchRetryBudget);
-        }
         else
         {
+            // Update slots atomically in place so cached table identity stays stable between refresh intervals.
+            resolveTable(handlers);
             Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
         }
 
         if (lifetime is not null && hasPendingStubs is not null)
             lifetime.OnTableScanned(handlers, hasPendingStubs);
+        else
+            lifetime?.OnUntrackedTableScanned();
     }
 
     internal static bool ResolveTable<TGasPolicy>(
