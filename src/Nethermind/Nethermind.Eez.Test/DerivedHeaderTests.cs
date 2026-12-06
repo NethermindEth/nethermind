@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -53,7 +54,7 @@ public class DerivedHeaderTests
 
     private static Block Derived(Hash256? beaconRoot, Withdrawal[]? withdrawals)
     {
-        BlockHeader header = Build.A.BlockHeader.WithTimestamp(100 + BlockTime).WithGasLimit((long)EezSettlementContext.DefaultGasLimit).WithMixHash(Keccak.Zero)
+        BlockHeader header = Build.A.BlockHeader.WithTimestamp(100 + BlockTime).WithGasLimit((long)EezChainRules.Rollup0BlockGasLimit).WithMixHash(Keccak.Zero)
             .WithDifficulty(0).WithNonce(0).WithUnclesHash(Keccak.OfAnEmptySequenceRlp).WithParentBeaconBlockRoot(beaconRoot).TestObject;
         return new Block(header, [], [], withdrawals);
     }

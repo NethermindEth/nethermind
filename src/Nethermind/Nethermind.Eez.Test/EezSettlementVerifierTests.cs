@@ -94,7 +94,7 @@ public class EezSettlementVerifierTests
     [TestCase(true, "gas limit", TestName = "Verify_OtherGasLimit_Throws")]
     public void Verify_OtherContext_Throws(bool gasLimit, string rule) =>
         Assert.That(Rejects(context: gasLimit
-            ? Context() with { GasLimit = EezSettlementContext.DefaultGasLimit - 1 }
+            ? Context() with { GasLimit = EezChainRules.Rollup0BlockGasLimit - 1 }
             : Context() with { BlockTimeSeconds = BlockTimeSeconds + 1 }).Message, Does.Contain(rule));
 
     [Test]

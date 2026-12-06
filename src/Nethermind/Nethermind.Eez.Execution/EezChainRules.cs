@@ -12,6 +12,9 @@ namespace Nethermind.Eez.Execution;
 
 public sealed class EezChainRules
 {
+    /// <summary>The gas limit of every Rollup0 block, the one its builder sets.</summary>
+    public const ulong Rollup0BlockGasLimit = 30_000_000;
+
     /// <summary>The gas limit of every RollupX block, without the Ethereum 1/1024 drift.</summary>
     public const ulong RollupXBlockGasLimit = 30_000_000;
 

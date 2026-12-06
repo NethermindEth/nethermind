@@ -9,7 +9,4 @@ namespace Nethermind.Eez.Execution.Settlement;
 /// <summary>The deployment an attester signs for: the rollup, its L2 chain and the proof system that verifies it.</summary>
 /// <param name="BlockTimeSeconds">The L2 block cadence derivation adds to each parent's timestamp.</param>
 public sealed record EezSettlementContext(ulong RollupId, ulong ChainId, Address ProofSystem, ValueHash256 VerificationKey, ulong BlockTimeSeconds,
-    ulong GasLimit = EezSettlementContext.DefaultGasLimit)
-{
-    public const ulong DefaultGasLimit = 30_000_000;
-}
+    ulong GasLimit = EezChainRules.Rollup0BlockGasLimit);
