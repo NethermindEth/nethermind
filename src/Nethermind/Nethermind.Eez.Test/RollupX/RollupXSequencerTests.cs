@@ -348,6 +348,29 @@ public class RollupXSequencerTests
     }
 
     [Test]
+    public async Task Advance_CompositionPastItsBudget_BuildsTheSyncBlockWithoutGroups()
+    {
+        IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
+        crossChain.Compose(Arg.Any<FollowerHeads>(), Arg.Any<EezL1Block>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
+            .Returns(static call => UntilCancelled(call.ArgAt<CancellationToken>(3)));
+        Fixture fixture = new(Genesis + 2, due: false, crossChain: crossChain);
+
+        await fixture.Advance(L1(7, Genesis)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.WithCrossChain, Is.Empty, "the Sync block is built empty rather than late");
+            crossChain.DidNotReceiveWithAnyArgs().Begin(null!, null!, null!, null!);
+        }
+    }
+
+    [TestCase(1_002_000UL, 1_550, TestName = "BeforeTheReserve")]
+    [TestCase(1_003_550UL, 0, TestName = "AtTheReserve")]
+    [TestCase(1_004_000UL, 0, TestName = "InsideTheReserve")]
+    public void ComposeBudget_EndsAtTheSubmissionDeadlineLessTheProofTime(ulong nowMs, int budgetMs) =>
+        Assert.That(RollupXSequencer.ComposeBudget(Chiado, new BundleTarget(8, Genesis + 5), nowMs), Is.EqualTo(TimeSpan.FromMilliseconds(budgetMs)));
+
+    [Test]
     public async Task Advance_SlotThatPostsNothing_ComposesNothing()
     {
         IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
@@ -396,6 +419,12 @@ public class RollupXSequencerTests
             crossChain.Received(1).Replaced(attempt);
             Assert.That(fixture.Heads.Head.Hash, Is.Not.EqualTo(sync.Hash));
         }
+    }
+
+    private static async Task<ComposedSync?> UntilCancelled(CancellationToken token)
+    {
+        await Task.Delay(Timeout.Infinite, token);
+        return null;
     }
 
     private static ComposedSync Content() => new([[0x45, 0x01]], [], [], []);

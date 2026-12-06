@@ -62,7 +62,8 @@ internal sealed class CrossChainPoisonException(string message) : Exception(mess
 /// Callbacks from that frame into the calling chain are refused: the calling chain is still inside its transaction.
 /// An inbound group the attesters would replay as an L2 observation is refused too.
 /// </remarks>
-internal sealed class CrossChainSimulator(SimulatedChain l1, SimulatedChain l2)
+/// <param name="budget">Counts the L1 reads of each transaction, when L1 state is read remotely.</param>
+internal sealed class CrossChainSimulator(SimulatedChain l1, SimulatedChain l2, IL1ReadBudget? budget = null)
 {
     /// <summary>Runs blocking simulation work on its own thread, so slow L1 reads do not hold RPC or thread-pool threads.</summary>
     public static Task<T> OffRpcThreads<T>(Func<T> work, CancellationToken token) =>
@@ -74,6 +75,7 @@ internal sealed class CrossChainSimulator(SimulatedChain l1, SimulatedChain l2)
     public SimulationOutcome Simulate(Transaction transaction, CrossChainDirection direction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        budget?.BeginTransaction();
         (SimulatedChain source, SimulatedChain target) = direction == CrossChainDirection.Outbound ? (l2, l1) : (l1, l2);
         Snapshot sourceStart = source.State.TakeSnapshot();
         Snapshot targetStart = target.State.TakeSnapshot();

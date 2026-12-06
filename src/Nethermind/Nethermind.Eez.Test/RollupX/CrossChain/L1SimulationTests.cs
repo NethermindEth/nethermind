@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
@@ -60,7 +61,7 @@ public class L1SimulationTests
             new EthereumVirtualMachine(new TestBlockhashProvider(Specs), Specs, LimboLogs.Instance), new EthereumCodeInfoRepository(direct), LimboLogs.Instance);
         processor.SetBlockExecutionContext(new BlockExecutionContext(target, Spec));
 
-        RpcL1StateReader state = new(rpc, parent.Hash!, parent.StateRoot!, 1_000, ReadTimeout);
+        RpcL1StateReader state = new(rpc, parent.Hash!, parent.StateRoot!, 1_000, int.MaxValue, ReadTimeout, CancellationToken.None);
         using L1Simulation simulation = new(new L1SimulationState(state), parent, target, Specs, new TestBlockhashProvider(Specs), LimboLogs.Instance);
 
         (CallOutputTracer simulated, TransactionResult simulatedResult) = Run(tracer => simulation.Execute(Call(0), tracer));
@@ -103,7 +104,7 @@ public class L1SimulationTests
         (IWorldState remote, IStateReader reader) = TestWorldStateFactory.CreateForTestWithStateReader();
         using IDisposable remoteScope = remote.BeginScope(IWorldState.PreGenesis);
         BlockHeader parent = Parent(Seed(remote));
-        RpcL1StateReader state = new(new StateRpc(reader, parent), parent.Hash!, parent.StateRoot!, 2, ReadTimeout);
+        RpcL1StateReader state = new(new StateRpc(reader, parent), parent.Hash!, parent.StateRoot!, 2, int.MaxValue, ReadTimeout, CancellationToken.None);
         using L1Simulation simulation = new(new L1SimulationState(state), parent, Target(parent), Specs, new TestBlockhashProvider(Specs), LimboLogs.Instance);
 
         Assert.That(() => simulation.Execute(Call(0), new CallOutputTracer()),
@@ -116,7 +117,7 @@ public class L1SimulationTests
         (IWorldState remote, IStateReader reader) = TestWorldStateFactory.CreateForTestWithStateReader();
         using IDisposable remoteScope = remote.BeginScope(IWorldState.PreGenesis);
         BlockHeader parent = Parent(Seed(remote));
-        RpcL1StateReader state = new(new StateRpc(reader, parent), Keccak.Compute("other"), parent.StateRoot!, 100, ReadTimeout);
+        RpcL1StateReader state = new(new StateRpc(reader, parent), Keccak.Compute("other"), parent.StateRoot!, 100, int.MaxValue, ReadTimeout, CancellationToken.None);
         using L1Simulation simulation = new(new L1SimulationState(state), parent, Target(parent), Specs, new TestBlockhashProvider(Specs), LimboLogs.Instance);
 
         Assert.That(() => simulation.Execute(Call(0), new CallOutputTracer()),

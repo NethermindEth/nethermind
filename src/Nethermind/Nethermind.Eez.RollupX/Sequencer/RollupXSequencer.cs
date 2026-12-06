@@ -238,7 +238,7 @@ internal sealed class RollupXSequencer(
     {
         BlockHeader cursor = heads.Safe;
         BlockHeader parent = heads.Head;
-        ComposedSync? content = posting is { } composing && crossChain is not null ? await crossChain.Compose(heads, composing.Parent, composing.Target, token) : null;
+        ComposedSync? content = posting is { } composing && crossChain is not null ? await Compose(heads, composing.Parent, composing.Target, token) : null;
         BlockHeader sync;
         try
         {
@@ -259,6 +259,43 @@ internal sealed class RollupXSequencer(
             _postedThisSlot = true;
             _settling = Settle(cursor, sync, post.Parent, post.Target, token);
         }
+    }
+
+    /// <summary>
+    /// The slot's cross-chain content, composed within <see cref="ComposeBudget"/>: a composition that runs out of time
+    /// yields none, and the Sync block is built empty rather than late.
+    /// </summary>
+    private async Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block parent, BundleTarget target, CancellationToken token)
+    {
+        TimeSpan budget = ComposeBudget(timing, target, NowMs);
+        if (budget <= TimeSpan.Zero)
+        {
+            if (_logger.IsDebug) _logger.Debug($"No time is left to compose the cross-chain groups of the Sync block after {heads.Head.Number}.");
+            return null;
+        }
+
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(budget);
+        try
+        {
+            return await crossChain!.Compose(heads, parent, target, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            if (_logger.IsWarn) _logger.Warn($"The cross-chain groups of the Sync block after {heads.Head.Number} were not composed within {budget}; the block is built without them.");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The time left to compose a Sync slot's cross-chain groups: up to the batch's submission deadline for
+    /// <paramref name="target"/>, less the proof time the batch still needs after them.
+    /// </summary>
+    internal static TimeSpan ComposeBudget(RollupXTiming timing, BundleTarget target, ulong nowMs)
+    {
+        ulong deadline = timing.DeadlineMs(target.Timestamp);
+        ulong end = deadline > timing.ProofTimeMs ? deadline - timing.ProofTimeMs : 0;
+        return end > nowMs ? TimeSpan.FromMilliseconds(end - nowMs) : TimeSpan.Zero;
     }
 
     /// <summary>

@@ -38,6 +38,7 @@ internal sealed class NodeCrossChainSimulations(
     ILogManager logManager) : ICrossChainSimulations
 {
     internal const int MaxL1Reads = 20_000;
+    internal const int MaxL1ReadsPerTransaction = 2_000;
     internal static readonly TimeSpan L1ReadTimeout = TimeSpan.FromSeconds(2);
 
     public async Task<CrossChainSimulation> Open(BlockHeader parent, EezL1Block l1Parent, BundleTarget target, CancellationToken token)
@@ -67,15 +68,16 @@ internal sealed class NodeCrossChainSimulations(
             BaseFeePerGas = BaseFeeCalculator.Calculate(l1ParentHeader, l1Spec),
             MixHash = head.MixHash,
         };
-        RpcL1StateReader reader = new(l1, l1Parent.Hash, head.StateRoot, MaxL1Reads, L1ReadTimeout);
-        L1Simulation l1State = new(new L1SimulationState(reader), l1ParentHeader, l1Target, l1Specs, new RpcL1Blockhashes(l1, L1ReadTimeout), logManager);
+        RpcL1StateReader reader = new(l1, l1Parent.Hash, head.StateRoot, MaxL1Reads, MaxL1ReadsPerTransaction, L1ReadTimeout, token);
+        RpcL1Blockhashes l1Hashes = new(l1, L1ReadTimeout, token);
+        L1Simulation l1State = new(new L1SimulationState(reader), l1ParentHeader, l1Target, l1Specs, l1Hashes, logManager);
 
         WorldState l2State = new(worldStates.CreateReadOnlyQueryWorldState(), logManager);
         IDisposable l2Scope = l2State.BeginScope(parent);
         (BlockHeader sync, _) = headerRules.Build(parent, beneficiary, [], Keccak.Zero);
         CrossChainSimulator simulator = new(
-            new SimulatedChain("L1", EezConstants.L1RollupId, l1State.State, l1Target, l1Manager, l1Specs, new RpcL1Blockhashes(l1, L1ReadTimeout), logManager),
-            new SimulatedChain("L2", rollupId, l2State, sync, l2Manager, l2Specs, l2Hashes, logManager));
+            new SimulatedChain("L1", EezConstants.L1RollupId, l1State.State, l1Target, l1Manager, l1Specs, l1Hashes, logManager),
+            new SimulatedChain("L2", rollupId, l2State, sync, l2Manager, l2Specs, l2Hashes, logManager), reader);
         return new CrossChainSimulation(simulator, l2Scope, l1State);
     }
 

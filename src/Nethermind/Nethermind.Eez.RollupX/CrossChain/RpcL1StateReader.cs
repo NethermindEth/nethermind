@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -11,26 +12,38 @@ using Nethermind.JsonRpc.Client;
 
 namespace Nethermind.Eez.CrossChain;
 
+/// <summary>Counts the L1 reads of each simulated transaction apart.</summary>
+internal interface IL1ReadBudget
+{
+    /// <summary>The next reads belong to a new transaction.</summary>
+    void BeginTransaction();
+}
+
 /// <summary>
 /// Reads the L1 state of one block over JSON-RPC by its hash (EIP-1898): accounts through <c>eth_getProof</c>, slots through
 /// <c>eth_getStorageAt</c> and code through <c>eth_getCode</c>. Every answer is cached, and the reads per simulation are capped.
+/// A transaction that alone reaches <paramref name="maxReadsPerTransaction"/> is poison: it would hold every slot it is in.
+/// Each read waits at most <paramref name="readTimeout"/> and stops when <paramref name="token"/> is cancelled.
 /// </summary>
 /// <remarks>
 /// The reads block the EVM thread, so the simulation runs off the node's request threads. The node must serve state by block hash;
 /// the proofs are not checked, as the sequencer trusts its own L1 node, and the settlement self-check guards the L2 side.
 /// </remarks>
-internal sealed class RpcL1StateReader(IJsonRpcClient rpc, Hash256 blockHash, Hash256 stateRoot, int maxReads, TimeSpan readTimeout)
-    : IL1StateReader
+internal sealed class RpcL1StateReader(IJsonRpcClient rpc, Hash256 blockHash, Hash256 stateRoot, int maxReads, int maxReadsPerTransaction,
+    TimeSpan readTimeout, CancellationToken token) : IL1StateReader, IL1ReadBudget
 {
     private readonly Dictionary<Address, Account?> _accounts = [];
     private readonly Dictionary<(Address, UInt256), UInt256> _slots = [];
     private readonly Dictionary<Address, byte[]> _codes = [];
     private readonly object _block = new { blockHash };
+    private int _transactionReads;
 
     public Hash256 StateRoot => stateRoot;
 
     /// <summary>The JSON-RPC reads made so far.</summary>
     public int Reads { get; private set; }
+
+    public void BeginTransaction() => _transactionReads = 0;
 
     public Account? Account(Address address)
     {
@@ -64,15 +77,18 @@ internal sealed class RpcL1StateReader(IJsonRpcClient rpc, Hash256 blockHash, Ha
 
     private T? Read<T>(string method, params object?[] parameters)
     {
+        if (_transactionReads >= maxReadsPerTransaction)
+            throw new CrossChainPoisonException($"the transaction needs more than {maxReadsPerTransaction} L1 state reads");
         if (Reads >= maxReads) throw new L1SimulationException($"The simulation reached its limit of {maxReads} L1 state reads.");
         Reads++;
+        _transactionReads++;
         Task<T?> read;
         try
         {
             read = rpc.Post<T>(method, parameters);
-            if (!read.Wait(readTimeout)) throw new L1SimulationException($"{method} on L1 took longer than {readTimeout}.");
+            if (!read.Wait(readTimeout, token)) throw new L1SimulationException($"{method} on L1 took longer than {readTimeout}.");
         }
-        catch (Exception e) when (e is not L1SimulationException)
+        catch (Exception e) when (e is not (L1SimulationException or OperationCanceledException))
         {
             throw new L1SimulationException($"{method} on L1 failed: {(e as AggregateException)?.InnerException?.Message ?? e.Message}", e);
         }

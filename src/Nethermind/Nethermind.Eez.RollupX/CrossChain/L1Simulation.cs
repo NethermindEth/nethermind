@@ -49,7 +49,7 @@ internal sealed class L1Simulation : IDisposable
 }
 
 /// <summary>The L1 block hashes <c>BLOCKHASH</c> reads, over JSON-RPC.</summary>
-internal sealed class RpcL1Blockhashes(IJsonRpcClient rpc, TimeSpan readTimeout) : IBlockhashProvider
+internal sealed class RpcL1Blockhashes(IJsonRpcClient rpc, TimeSpan readTimeout, CancellationToken token = default) : IBlockhashProvider
 {
     private const ulong Window = 256;
     private readonly Dictionary<ulong, Hash256?> _hashes = [];
@@ -63,9 +63,9 @@ internal sealed class RpcL1Blockhashes(IJsonRpcClient rpc, TimeSpan readTimeout)
         try
         {
             read = rpc.Post<BlockHash?>("eth_getBlockByNumber", number.ToHexString(true), false);
-            if (!read.Wait(readTimeout)) throw new L1SimulationException($"eth_getBlockByNumber on L1 took longer than {readTimeout}.");
+            if (!read.Wait(readTimeout, token)) throw new L1SimulationException($"eth_getBlockByNumber on L1 took longer than {readTimeout}.");
         }
-        catch (Exception e) when (e is not L1SimulationException)
+        catch (Exception e) when (e is not (L1SimulationException or OperationCanceledException))
         {
             throw new L1SimulationException($"eth_getBlockByNumber on L1 failed: {(e as AggregateException)?.InnerException?.Message ?? e.Message}", e);
         }
