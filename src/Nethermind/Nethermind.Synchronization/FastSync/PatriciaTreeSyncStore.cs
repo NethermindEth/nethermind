@@ -117,7 +117,7 @@ public class PatriciaTreeSyncStore(
             RootHash = stateRoot
         };
 
-        TrieStatsCollector collector = new(codeDb, logManager, cancellationToken);
+        TrieStatsCollector collector = new(codeDb, logManager, cancellationToken, expectAccounts: true, verifyCodeHashes: true);
         stateTree.Accept(new NodeRecordVisitorAdapter<TrieStatsCollector.Context>(collector), stateRoot, new VisitingOptions
         {
             MaxDegreeOfParallelism = Environment.ProcessorCount,
