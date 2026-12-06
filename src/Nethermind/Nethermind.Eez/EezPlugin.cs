@@ -157,12 +157,11 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             { P2PPort: < 1 or > ushort.MaxValue } => "requires a fixed nonzero TCP port",
             _ when !IPAddress.TryParse(config.P2PLocalIp, out _) => "requires a listener IP address",
             _ when !Address.TryParse(config.SequencerAddress, out Address? signer) || signer == Address.Zero => "requires an authorized sequencer signing address",
-            { P2PStaticPeers: null } => "requires a non-null static peer list",
             _ => null
         };
         if (violation is not null)
             throw new InvalidConfigurationException($"Eez.P2PEnabled {violation}.", ExitCodes.ConflictingConfigurations);
-        foreach (string peer in config.P2PStaticPeers!)
+        foreach (string peer in config.StaticPeerAddresses())
         {
             try
             {

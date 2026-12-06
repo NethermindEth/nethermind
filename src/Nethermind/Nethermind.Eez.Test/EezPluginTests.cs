@@ -12,6 +12,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.KeyStore.Config;
+using Nethermind.Libp2p.Core;
 using Nethermind.Specs.ChainSpecStyle;
 using NUnit.Framework;
 
@@ -79,6 +80,21 @@ public class EezPluginTests
         Assert.That(() => EezPlugin.EnsureP2PConfig(config), Throws.Nothing);
     }
 
+    [TestCase(null, 0)]
+    [TestCase("", 0)]
+    [TestCase("first", 1)]
+    [TestCase("first, second,", 2)]
+    public void EnsureP2PConfig_CommaSeparatedStaticPeers_Starts(string? list, int count)
+    {
+        string first = StaticPeer();
+        string second = StaticPeer();
+        EezConfig config = P2PConfig();
+        config.P2PStaticPeers = list?.Replace("first", first).Replace("second", second);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(() => EezPlugin.EnsureP2PConfig(config), Throws.Nothing);
+        Assert.That(config.StaticPeerAddresses(), Is.EqualTo(new[] { first, second }[..count]), "entries are trimmed and empty ones skipped");
+    }
+
     [TestCaseSource(nameof(RefusedRoles))]
     public void ValidateRoles_UnsupportedRoles_RefusesToStart(EezConfig config, EezChainRules rules, string field) =>
         Assert.That(() => EezTestProfiles.ValidateRoles(config, rules), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field),
@@ -96,7 +112,7 @@ public class EezPluginTests
 
     [Test]
     public void EnsureP2PConfig_InvalidCombination_RefusesToStart(
-        [Values("follower", "sequencer", "headKey", "rpc", "zeroPort", "largePort", "host", "signer", "nullPeers", "peerId", "noOverlay")] string field)
+        [Values("follower", "sequencer", "headKey", "rpc", "zeroPort", "largePort", "host", "signer", "peerId", "oneWithoutPeerId", "noOverlay")] string field)
     {
         EezConfig config = field == "noOverlay" ? new EezConfig { SequencerHeadKeyFile = "head.key" } : P2PConfig();
         switch (field)
@@ -109,11 +125,13 @@ public class EezPluginTests
             case "largePort": config.P2PPort = 65536; break;
             case "host": config.P2PLocalIp = "invalid"; break;
             case "signer": config.SequencerAddress = Address.Zero.ToString(); break;
-            case "nullPeers": config.P2PStaticPeers = null!; break;
-            case "peerId": config.P2PStaticPeers = ["/ip4/127.0.0.1/tcp/30304"]; break;
+            case "peerId": config.P2PStaticPeers = "/ip4/127.0.0.1/tcp/30304"; break;
+            case "oneWithoutPeerId": config.P2PStaticPeers = $"{StaticPeer()}, /ip4/127.0.0.1/tcp/30305"; break;
         }
         Assert.That(() => EezPlugin.EnsureP2PConfig(config), Throws.TypeOf<InvalidConfigurationException>());
     }
+
+    private static string StaticPeer() => $"/ip4/127.0.0.1/tcp/30304/p2p/{new Identity().PeerId}";
 
     private static EezConfig P2PConfig() => new() { FollowerEnabled = true, P2PEnabled = true, SequencerAddress = TestItem.AddressA.ToString() };
 

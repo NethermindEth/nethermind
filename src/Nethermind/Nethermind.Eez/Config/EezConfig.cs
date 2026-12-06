@@ -15,7 +15,7 @@ public class EezConfig : IEezConfig
     public string P2PLocalIp { get; set; } = "0.0.0.0";
     public int P2PPort { get; set; } = 30304;
     public string? SequencerAddress { get; set; }
-    public string[] P2PStaticPeers { get; set; } = [];
+    public string? P2PStaticPeers { get; set; }
     public string? SequencerHeadKeyFile { get; set; }
     public string? SequencerRpcUrl { get; set; }
     public string? L1RpcUrl { get; set; }

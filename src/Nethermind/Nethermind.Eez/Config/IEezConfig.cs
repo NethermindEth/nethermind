@@ -32,8 +32,8 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "The authorized sequencer signing address for EEZ unsafe heads.", DefaultValue = "null")]
     string? SequencerAddress { get; set; }
 
-    [ConfigItem(Description = "Static EEZ overlay multiaddresses with peer IDs. Discovery peers must have an identical fork ID.", DefaultValue = "[]")]
-    string[] P2PStaticPeers { get; set; }
+    [ConfigItem(Description = "A comma-separated list of static EEZ overlay multiaddresses with peer IDs. Discovery peers must have an identical fork ID.", DefaultValue = "null")]
+    string? P2PStaticPeers { get; set; }
 
     [ConfigItem(Description = "The file holding the hex private key with which a sequencer signs its unsafe heads for the EEZ overlay. Its address " +
         "must be `Eez.SequencerAddress`, and on Unix only its owner may read it (`chmod 600`). Required when `Eez.SequencerEnabled` and " +

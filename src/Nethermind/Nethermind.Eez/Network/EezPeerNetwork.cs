@@ -155,7 +155,7 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
         await _router.StartAsync(_local, _cancellation.Token);
         _topic.Subscribe();
         PeerStore store = _services.GetRequiredService<PeerStore>();
-        foreach (string address in _config.P2PStaticPeers) Discover(store, Multiaddress.Decode(address), true);
+        foreach (string address in _config.StaticPeerAddresses()) Discover(store, Multiaddress.Decode(address), true);
         _discoveryTask = DiscoverLoop(store, _cancellation.Token);
         if (_logger.IsInfo) _logger.Info($"EEZ signed-head overlay listening on {_config.P2PLocalIp}:{_config.P2PPort}.");
     }
