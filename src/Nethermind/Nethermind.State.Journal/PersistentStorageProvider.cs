@@ -147,7 +147,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         if (!TryCoalesceUpdate(in storageCell, in newValue))
         {
             state.MarkJournalled(in storageCell.Index);
-            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(storageCell, out bool exists);
+            ref nint head = ref GetHeadRefOrAddDefault(in storageCell, out bool exists);
             PushUpdate(in storageCell, in newValue, ref head, exists);
         }
         else
@@ -224,7 +224,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
         // Journal originals (OriginalIdx != -1) only exist above a transaction snapshot, so with none on the
         // stack the captured original is the answer.
-        if (_transactionChangesSnapshots.Count != 0 && _intraBlockCache.Count != 0
+        if (_transactionChangesSnapshots.Count != 0 && HasJournalHeads
             && TryGetJournalledTransactionStartValue(in storageCell, _transactionChangesSnapshots.Peek(), out value))
         {
             return;
@@ -447,6 +447,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
     }
 
+    [SkipLocalsInit]
     private void CommitChanges<TStorageTracing, HasDestroyedAccounts>(
         ReadOnlySpan<Change> changes,
         OptimizedHashSet<AddressAsKey> toUpdateRoots,
@@ -462,41 +463,64 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         // Heads come mostly grouped by contract, so the root set is probed once per run of one.
         Address? lastRootUpdate = null;
         // SaveChange and backend hints must not re-enter the journal while its heads are enumerated.
-        foreach (nint head in _intraBlockCache.Values)
+        if (HeadsIndexed)
         {
-            Debug.Assert((nuint)head < (uint)changes.Length);
-            ref readonly Change change = ref changes[(int)(uint)head];
-            Debug.Assert(change.ChangeType == StorageChangeType.Update);
-            Debug.Assert(_intraBlockCache[change.StorageCell] == head);
-
-            // A SaveChange would resurrect the dead value over the Clear() marker;
-            // tracers still see the cell zeroed, as the journaled path reported it.
-            if (HasDestroyedAccounts.IsActive && _destroyedThisRound.Contains(change.StorageCell.Address))
+            foreach (nint head in _intraBlockCache.Values)
             {
-                if (TStorageTracing.IsActive)
-                {
-                    RequireTrace(trace)[change.StorageCell] = new StorageChangeTrace(UInt256.Zero);
-                }
-
-                continue;
+                Debug.Assert((nuint)head < (uint)changes.Length);
+                Debug.Assert(_intraBlockCache[changes[(int)(uint)head].StorageCell] == head);
+                CommitHead<TStorageTracing, HasDestroyedAccounts>(in changes[(int)(uint)head], toUpdateRoots, trace, hasStorageClears, ref lastRootUpdate);
             }
-
-            if (_logger.IsTrace)
+        }
+        else
+        {
+            Span<int> heads = stackalloc int[SmallJournalSize];
+            foreach (int head in heads[..GetUnindexedHeads(heads)])
             {
-                TraceUpdate(change);
+                CommitHead<TStorageTracing, HasDestroyedAccounts>(in changes[head], toUpdateRoots, trace, hasStorageClears, ref lastRootUpdate);
             }
+        }
+    }
 
-            if (SaveChangeUnlessRoundOriginal(in change, hasStorageClears)
-                && !ReferenceEquals(change.StorageCell.Address, lastRootUpdate))
-            {
-                lastRootUpdate = change.StorageCell.Address;
-                toUpdateRoots.Add(lastRootUpdate);
-            }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CommitHead<TStorageTracing, HasDestroyedAccounts>(
+        in Change change,
+        OptimizedHashSet<AddressAsKey> toUpdateRoots,
+        Dictionary<StorageCell, StorageChangeTrace>? trace,
+        bool hasStorageClears,
+        ref Address? lastRootUpdate)
+        where TStorageTracing : struct, IFlag
+        where HasDestroyedAccounts : struct, IFlag
+    {
+        Debug.Assert(change.ChangeType == StorageChangeType.Update);
 
+        // A SaveChange would resurrect the dead value over the Clear() marker;
+        // tracers still see the cell zeroed, as the journaled path reported it.
+        if (HasDestroyedAccounts.IsActive && _destroyedThisRound.Contains(change.StorageCell.Address))
+        {
             if (TStorageTracing.IsActive)
             {
-                RequireTrace(trace)[change.StorageCell] = new StorageChangeTrace(change.Value);
+                RequireTrace(trace)[change.StorageCell] = new StorageChangeTrace(UInt256.Zero);
             }
+
+            return;
+        }
+
+        if (_logger.IsTrace)
+        {
+            TraceUpdate(change);
+        }
+
+        if (SaveChangeUnlessRoundOriginal(in change, hasStorageClears)
+            && !ReferenceEquals(change.StorageCell.Address, lastRootUpdate))
+        {
+            lastRootUpdate = change.StorageCell.Address;
+            toUpdateRoots.Add(lastRootUpdate);
+        }
+
+        if (TStorageTracing.IsActive)
+        {
+            RequireTrace(trace)[change.StorageCell] = new StorageChangeTrace(change.Value);
         }
     }
 
@@ -559,7 +583,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     /// </remarks>
     public void ClearStorageMap()
     {
-        if (_intraBlockCache.Count != 0) ThrowJournalNotEmpty();
+        if (HasJournalHeads) ThrowJournalNotEmpty();
         EndOriginalsRound();
         _storages.ResetAndClear();
         InvalidateStorageMemo();
@@ -572,7 +596,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     /// </remarks>
     internal void ForgetBlockChanges(ReadOnlyBlockAccessList bal)
     {
-        if (_intraBlockCache.Count != 0) ThrowJournalNotEmpty();
+        if (HasJournalHeads) ThrowJournalNotEmpty();
         foreach (ReadOnlyAccountChanges accountChanges in bal.AccountChanges)
         {
             if (!accountChanges.HasStateChanges || !_storages.Remove(accountChanges.Address, out PerContractState? state)) continue;
@@ -596,7 +620,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     /// <returns>The changes; the caller owns the snapshot and must dispose it.</returns>
     internal IWorldStateScopeProvider.IBlockChangeSnapshot DetachBlockChanges()
     {
-        if (_intraBlockCache.Count != 0) ThrowJournalNotEmpty();
+        if (HasJournalHeads) ThrowJournalNotEmpty();
         EndOriginalsRound();
         foreach (KeyValuePair<AddressAsKey, PerContractState> storage in _storages)
         {
@@ -899,6 +923,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             return;
         }
 
+        // Clearing zeroes cells through their map slots, so the heads must be indexed.
+        EnsureHeadsIndexed();
         EnsureOriginalsIndexed();
         int originalStart = _clearOriginals?.Count ?? 0;
         // Every storage read/write registers the contract before adding originals or journal entries.

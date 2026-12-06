@@ -27,7 +27,7 @@ namespace Nethermind.State
                 return;
             }
 
-            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
+            ref nint head = ref GetHeadRefOrAddDefault(in cell, out bool exists);
             if (exists && value == CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value) return;
             PushUpdate(in cell, in value, ref head, exists);
         }
@@ -35,8 +35,8 @@ namespace Nethermind.State
         /// <remarks>An absent cell already reads zero, so only a present non-zero cell is journaled.</remarks>
         private void SetZero(in StorageCell cell)
         {
-            if (_intraBlockCache.Count == 0) return;
-            ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+            if (!HasJournalHeads) return;
+            ref nint head = ref FindHeadRef(in cell);
             if (Unsafe.IsNullRef(ref head) || CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value.IsZero) return;
             PushUpdate(in cell, in UInt256.Zero, ref head, exists: true);
         }

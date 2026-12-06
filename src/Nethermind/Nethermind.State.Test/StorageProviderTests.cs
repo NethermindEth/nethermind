@@ -518,9 +518,14 @@ public partial class StorageProviderTests(bool useFlat)
             foreach (StorageCell cell in written) provider.Set(in cell, (UInt256)(tx + 2));
             provider.AddToBalance(ctx.Address2, UInt256.One, Osaka.Instance);
 
-            Assert.That(storageCache.Keys.Cast<StorageCell>(), Is.EqualTo(written));
+            IWorldStateTracer tracer = Substitute.For<IWorldStateTracer>();
+            tracer.IsTracingStorage.Returns(true);
+            provider.Commit(Osaka.Instance, tracer, commitRoots: false);
 
-            provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+            StorageCell[] reported = [.. tracer.ReceivedCalls()
+                .Where(static call => call.GetMethodInfo().Name == nameof(IStorageTracer.ReportStorageChange))
+                .Select(static call => (StorageCell)call.GetArguments()[0]!)];
+            Assert.That(reported, Is.EqualTo(written));
 
             using (Assert.EnterMultipleScope())
             {
