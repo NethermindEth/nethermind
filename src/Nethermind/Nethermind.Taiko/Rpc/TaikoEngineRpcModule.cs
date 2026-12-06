@@ -45,6 +45,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         IAsyncHandler<byte[], GetPayloadV4Result?> getPayloadHandlerV4,
         IAsyncHandler<byte[], GetPayloadV5Result?> getPayloadHandlerV5,
         IAsyncHandler<byte[], GetPayloadV6Result?> getPayloadHandlerV6,
+        IAsyncHandler<byte[], GetPayloadV7Result?> getPayloadHandlerV7,
         IAsyncHandler<ExecutionPayload, PayloadStatusV1> newPayloadV1Handler,
         IForkchoiceUpdatedHandler forkchoiceUpdatedV1Handler,
         IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>> executionGetPayloadBodiesByHashV1Handler,
@@ -58,7 +59,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         IGetPayloadBodiesByRangeV2Handler getPayloadBodiesByRangeV2Handler,
         IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
         IInclusionListTxSource inclusionListTxSource,
-        IInclusionListComplianceEvaluator inclusionListComplianceEvaluator,
+        IInclusionChecks inclusionChecks,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
         IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -70,7 +71,6 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         ILogManager logManager,
         ITxPool txPool,
         IBlockFinder blockFinder,
-        IBlockTree blockTree,
         IShareableTxProcessorSource txProcessorSource,
         IRlpDecoder<Transaction> txDecoder,
         IL1OriginStore l1OriginStore,
@@ -81,6 +81,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                 getPayloadHandlerV4,
                 getPayloadHandlerV5,
                 getPayloadHandlerV6,
+                getPayloadHandlerV7,
                 newPayloadV1Handler,
                 forkchoiceUpdatedV1Handler,
                 executionGetPayloadBodiesByHashV1Handler,
@@ -94,7 +95,8 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                 getPayloadBodiesByRangeV2Handler,
                 getInclusionListTransactionsHandler,
                 inclusionListTxSource,
-                inclusionListComplianceEvaluator,
+                inclusionChecks,
+                blockFinder,
                 newPayloadWithWitnessHandlerV4,
                 newPayloadWithWitnessHandlerV5,
                 newPayloadWithWitnessHandlerV6,
@@ -103,8 +105,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                 specProvider,
                 gcKeeper,
                 processingQueue,
-                logManager,
-                blockTree), ITaikoEngineRpcModule
+                logManager), ITaikoEngineRpcModule
 {
     /// <summary>Initializes the module with module-local blob custody tracking.</summary>
     /// <remarks>Use the overload accepting <see cref="IBlobCustodyTracker"/> when custody state must be shared with networking.</remarks>
@@ -115,6 +116,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         IAsyncHandler<byte[], GetPayloadV4Result?> getPayloadHandlerV4,
         IAsyncHandler<byte[], GetPayloadV5Result?> getPayloadHandlerV5,
         IAsyncHandler<byte[], GetPayloadV6Result?> getPayloadHandlerV6,
+        IAsyncHandler<byte[], GetPayloadV7Result?> getPayloadHandlerV7,
         IAsyncHandler<ExecutionPayload, PayloadStatusV1> newPayloadV1Handler,
         IForkchoiceUpdatedHandler forkchoiceUpdatedV1Handler,
         IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>> executionGetPayloadBodiesByHashV1Handler,
@@ -128,7 +130,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         IGetPayloadBodiesByRangeV2Handler getPayloadBodiesByRangeV2Handler,
         IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
         IInclusionListTxSource inclusionListTxSource,
-        IInclusionListComplianceEvaluator inclusionListComplianceEvaluator,
+        IInclusionChecks inclusionChecks,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
         IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -139,7 +141,6 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
         ILogManager logManager,
         ITxPool txPool,
         IBlockFinder blockFinder,
-        IBlockTree blockTree,
         IShareableTxProcessorSource txProcessorSource,
         IRlpDecoder<Transaction> txDecoder,
         IL1OriginStore l1OriginStore,
@@ -151,6 +152,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
             getPayloadHandlerV4,
             getPayloadHandlerV5,
             getPayloadHandlerV6,
+            getPayloadHandlerV7,
             newPayloadV1Handler,
             forkchoiceUpdatedV1Handler,
             executionGetPayloadBodiesByHashV1Handler,
@@ -164,7 +166,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
             getPayloadBodiesByRangeV2Handler,
             getInclusionListTransactionsHandler,
             inclusionListTxSource,
-            inclusionListComplianceEvaluator,
+            inclusionChecks,
             newPayloadWithWitnessHandlerV4,
             newPayloadWithWitnessHandlerV5,
             newPayloadWithWitnessHandlerV6,
@@ -176,7 +178,6 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
             logManager,
             txPool,
             blockFinder,
-            blockTree,
             txProcessorSource,
             txDecoder,
             l1OriginStore,
@@ -284,7 +285,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
 
         Transaction[] txQueue = allTxs.ToArray();
 
-        BlockHeader? head = blockFinder.Head?.Header;
+        BlockHeader? head = _blockFinder.Head?.Header;
 
         if (txQueue.Length is 0 || head?.StateRoot is null)
         {
@@ -644,7 +645,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
     /// <returns>The block ID if found, or null if not found or lookback limit exceeded.</returns>
     private UInt256? GetLastBlockByBatchId(UInt256 batchId)
     {
-        Block? currentBlock = blockFinder.Head;
+        Block? currentBlock = _blockFinder.Head;
         int lookbackCount = 0;
 
         while (currentBlock is not null &&
@@ -685,7 +686,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                 }
             }
 
-            currentBlock = blockFinder.FindBlock(currentBlock.Number - 1);
+            currentBlock = _blockFinder.FindBlock(currentBlock.Number - 1);
         }
 
         return null;

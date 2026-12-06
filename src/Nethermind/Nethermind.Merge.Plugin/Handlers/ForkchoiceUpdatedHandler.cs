@@ -51,7 +51,7 @@ public class ForkchoiceUpdatedHandler(
     ILogManager logManager,
     IBlockProcessingPauseControl pauseControl,
     BlockTreeMutationLock mutationLock,
-    IStateReader stateReader) : IForkchoiceUpdatedHandler
+    IStateReader stateReader) : IForkchoiceUpdatedHandler, IForkchoiceUpdatedBuildHandler
 {
     /// <summary>How long a forkchoice update gives the head block's commit after its verdict before answering SYNCING.</summary>
     /// <remarks>
@@ -72,17 +72,37 @@ public class ForkchoiceUpdatedHandler(
     protected readonly IBlockTree _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
     private readonly IPoSSwitcher _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
     private readonly ILogger _logger = logManager.GetClassLogger<ForkchoiceUpdatedHandler>();
-    private readonly bool _simulateBlockProduction = mergeConfig.SimulateBlockProduction;
+
+    public bool SimulatesBlockProduction { get; } = mergeConfig.SimulateBlockProduction;
 
     public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
+    {
+        (BlockHeader? newHeadHeader, ResultWrapper<ForkchoiceUpdatedV1Result>? result) =
+            await ApplyForkchoiceUpdate(forkchoiceState, payloadAttributes);
+        return result
+            ?? ValidateAttributes(payloadAttributes, version)
+            ?? StartBuildingPayload(newHeadHeader!, forkchoiceState, payloadAttributes);
+    }
+
+    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> HandleWithoutPayloadBuild(ForkchoiceStateV1 forkchoiceState, int fcuVersion)
+    {
+        (_, ResultWrapper<ForkchoiceUpdatedV1Result>? result) = await ApplyForkchoiceUpdate(forkchoiceState, null);
+        return result ?? ForkchoiceUpdatedV1Result.Valid(null, forkchoiceState.HeadBlockHash);
+    }
+
+    public ResultWrapper<ForkchoiceUpdatedV1Result> StartPayloadBuild(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int fcuVersion) =>
+        ValidateAttributes(payloadAttributes, fcuVersion)
+        ?? StartBuildingPayload(GetBlockHeader(forkchoiceState.HeadBlockHash)!, forkchoiceState, payloadAttributes);
+
+    private async Task<(BlockHeader? Header, ResultWrapper<ForkchoiceUpdatedV1Result>? Result)> ApplyForkchoiceUpdate(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
     {
         BlockHeader? newHeadHeader = GetBlockHeader(forkchoiceState.HeadBlockHash);
         // Before ApplyForkchoiceUpdate boosts this thread: an await inside that scope would resume elsewhere and the
         // boost would never be restored.
         if (newHeadHeader is not null) await WaitForHeadCommitAsync(newHeadHeader);
-        return await ApplyForkchoiceUpdate(newHeadHeader, forkchoiceState, payloadAttributes)
-            ?? ValidateAttributes(payloadAttributes, version)
-            ?? StartBuildingPayload(newHeadHeader!, forkchoiceState, payloadAttributes);
+        return (newHeadHeader, await ApplyForkchoiceUpdate(newHeadHeader, forkchoiceState, payloadAttributes));
     }
 
     /// <summary>
@@ -345,7 +365,7 @@ public class ForkchoiceUpdatedHandler(
     private ResultWrapper<ForkchoiceUpdatedV1Result> StartBuildingPayload(BlockHeader newHeadHeader, ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
     {
         string? payloadId = null;
-        bool isPayloadSimulated = _simulateBlockProduction && payloadAttributes is null;
+        bool isPayloadSimulated = SimulatesBlockProduction && payloadAttributes is null;
 
         if (isPayloadSimulated)
         {

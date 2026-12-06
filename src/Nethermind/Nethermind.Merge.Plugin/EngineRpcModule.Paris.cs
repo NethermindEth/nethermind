@@ -55,8 +55,16 @@ public partial class EngineRpcModule : IEngineRpcModule
     public Task<ResultWrapper<PayloadStatusV1>> engine_newPayloadV1(ExecutionPayload executionPayload)
         => NewPayload(executionPayload, EngineApiVersions.NewPayload.V1);
 
-    protected async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdated(
-        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
+    protected Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdated(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version) =>
+        ExecuteForkchoiceUpdated(version, () => _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, version));
+
+    protected Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithoutPayloadBuild(
+        ForkchoiceStateV1 forkchoiceState, int version, IForkchoiceUpdatedBuildHandler handler) =>
+        ExecuteForkchoiceUpdated(version, () => handler.HandleWithoutPayloadBuild(forkchoiceState, version));
+
+    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ExecuteForkchoiceUpdated(
+        int version, Func<Task<ResultWrapper<ForkchoiceUpdatedV1Result>>> handle)
     {
         _engineRequestsTracker.OnForkchoiceUpdatedCalled();
         if (await _locker.WaitAsync(LockTimeout))
@@ -64,7 +72,7 @@ public partial class EngineRpcModule : IEngineRpcModule
             long startTime = Stopwatch.GetTimestamp();
             try
             {
-                return await _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, version);
+                return await handle();
             }
             finally
             {
@@ -97,7 +105,6 @@ public partial class EngineRpcModule : IEngineRpcModule
         _engineRequestsTracker.OnNewPayloadCalled();
         ExecutionPayload executionPayload = executionPayloadParams.ExecutionPayload;
         executionPayload.ExecutionRequests = executionPayloadParams.ExecutionRequests;
-        executionPayload.InclusionListTransactions = executionPayloadParams.InclusionListTransactions;
 
         if (!executionPayload.ValidateForkOnNewPayload(_specProvider, version))
         {

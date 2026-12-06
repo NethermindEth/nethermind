@@ -58,6 +58,7 @@ namespace Nethermind.Merge.Plugin.BlockProduction
                     blockToProduce.Transactions = inclusionList;
                 }
             }
+            blockToProduce.InclusionListCandidates = inclusionListTxSource?.GetProfile2Candidates(payloadAttributes);
             return blockToProduce;
         }
 

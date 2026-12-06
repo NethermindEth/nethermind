@@ -123,6 +123,9 @@ public sealed class FrameTxContext(
     /// <remarks>Write-once for the life of the transaction, apart from a journal restore.</remarks>
     public Address? Payer { get; set; }
 
+    /// <summary>Whether the <c>APPROVE</c> that set <see cref="Payer"/> also approved execution, which EIP-7805 Profile 2 requires.</summary>
+    public bool ApprovedJointly { get; private set; }
+
     /// <summary>The frame the outer loop is currently executing.</summary>
     public TxFrame CurrentFrame => Frames[CurrentFrameIndex];
 
@@ -254,6 +257,7 @@ public sealed class FrameTxContext(
         }
 
         Payer = resolvedTarget;
+        ApprovedJointly = plan.ApprovesExecution;
         if (spec.UseHotAndColdStorage) accessTracker.WarmUp(resolvedTarget);
     }
 
@@ -329,7 +333,11 @@ public sealed class FrameTxContext(
                     break;
                 case FrameJournalKind.ApprovalAdvanced:
                     SenderApproved = entry.Value >= SenderApprovedStage;
-                    if (entry.Value < PaidStage) Payer = null;
+                    if (entry.Value < PaidStage)
+                    {
+                        Payer = null;
+                        ApprovedJointly = false;
+                    }
                     break;
             }
         }
