@@ -234,7 +234,7 @@ public class SimulateTxExecutor<TTrace>(
 
     private static ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> DefaultTimeOverflow(ulong lastBlockTime) =>
         ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
-            $"Block timestamp out of order, the default timestamp after {lastBlockTime} does not fit in uint64",
+            $"Default block timestamp after {lastBlockTime} overflows uint64",
             ErrorCodes.BlockTimestampNotIncreased);
 
     private ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(

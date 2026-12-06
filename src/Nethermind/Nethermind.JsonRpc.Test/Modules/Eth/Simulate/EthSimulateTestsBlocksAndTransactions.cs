@@ -589,7 +589,7 @@ public class EthSimulateTestsBlocksAndTransactions
                 new() { BlockOverrides = new BlockOverride { Time = ulong.MaxValue }, Calls = [] },
                 new()
                 {
-                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 3), Time = 270 } : null,
+                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 3) } : null,
                     Calls = []
                 }
             ]
