@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -15,8 +16,13 @@ public partial class Sha256Precompile : IPrecompile<Sha256Precompile>
 {
     public static Address Address { get; } = Address.FromNumber(2);
 
-    /// <summary>The longest input hashed without a GC transition: about half a microsecond of hashing.</summary>
+    /// <summary>The longest input hashed without a GC transition: about half a microsecond of hashing with SHA instructions.</summary>
     private const int NoTransitionMaxLength = 1024;
+
+    /// <summary>Whether blst hashes with the CPU's SHA instructions, which bounds the time of a call without a GC transition.</summary>
+    /// <remarks>On x64 this reads the CPUID bit (leaf 7, EBX bit 29) that blst reads to pick its SHA-NI code.</remarks>
+    private static readonly bool HasShaInstructions =
+        System.Runtime.Intrinsics.Arm.Sha256.IsSupported || (X86Base.IsSupported && (X86Base.CpuId(7, 0).Ebx & (1 << 29)) != 0);
 
 
     public partial Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec _)
@@ -35,7 +41,7 @@ public partial class Sha256Precompile : IPrecompile<Sha256Precompile>
         fixed (byte* source = input)
         fixed (byte* destination = output)
         {
-            if (input.Length <= NoTransitionMaxLength)
+            if (HasShaInstructions && input.Length <= NoTransitionMaxLength)
                 ((delegate* unmanaged[SuppressGCTransition]<byte*, byte*, nuint, void>)Blst.Sha256)(destination, source, (nuint)input.Length);
             else
                 ((delegate* unmanaged<byte*, byte*, nuint, void>)Blst.Sha256)(destination, source, (nuint)input.Length);
