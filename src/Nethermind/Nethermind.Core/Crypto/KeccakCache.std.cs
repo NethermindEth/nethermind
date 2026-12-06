@@ -40,6 +40,11 @@ public static unsafe partial class KeccakCache
     private const int InputLengthOfKeccak = ValueHash256.MemorySize;
     private const int InputLengthOfAddress = Address.Size;
     private const int CacheLineSizeBytes = 64;
+    private const int MADV_HUGEPAGE = 14;
+    private const nuint HugePageSize = 2 * MemorySizes.MiB;
+
+    [LibraryImport("libc", EntryPoint = "madvise", SetLastError = true)]
+    private static partial int Madvise(void* addr, nuint length, int advice);
 
     private static readonly uint BucketMask;
     private static readonly Entry* Memory;
@@ -51,8 +56,13 @@ public static unsafe partial class KeccakCache
             : DefaultBucketMask;
         nuint size = Count * Entry.Size;
 
-        // Aligned, so that no torn reads if fields of Entry are properly aligned.
-        Memory = (Entry*)NativeMemory.AlignedAlloc(size, BitOperations.RoundUpToPowerOf2(Entry.Size));
+        // Aligned, so that no torn reads if fields of Entry are properly aligned. Lookups land on random
+        // entries all over the table, so with 4 KiB pages nearly every one also misses the TLB and walks
+        // the page tables. On Linux the table is aligned to 2 MiB and advised for transparent huge pages
+        // before the clear first touches it; the advice is only a hint and a refusal changes nothing else.
+        bool hugePages = OperatingSystem.IsLinux() && size >= HugePageSize;
+        Memory = (Entry*)NativeMemory.AlignedAlloc(size, hugePages ? HugePageSize : BitOperations.RoundUpToPowerOf2(Entry.Size));
+        if (hugePages) Madvise(Memory, size, MADV_HUGEPAGE);
         NativeMemory.Clear(Memory, size);
         GC.AddMemoryPressure((long)size);
     }
@@ -111,8 +121,9 @@ public static unsafe partial class KeccakCache
         if (Sse.IsSupported)
         {
             // This would be a GC hole if was managed memory, but it's native.
-            // Regardless, prefetch is non-faulting so it's safe.
-            Sse.PrefetchNonTemporal((byte*)Unsafe.AsPointer(ref e) + CacheLineSizeBytes);
+            // Regardless, prefetch is non-faulting so it's safe. A temporal prefetch: a non-temporal one, which on Intel
+            // cores skips L2 and marks the line for early eviction, measured slower on these random lookups.
+            Sse.Prefetch0((byte*)Unsafe.AsPointer(ref e) + CacheLineSizeBytes);
         }
 
         // The bucket index and tag reject most misses before comparing the complete input.
