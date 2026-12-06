@@ -398,6 +398,31 @@ public class HeldPoolTests
     }
 
     [Test]
+    public void Requeue_Blocked_GoesBehindTheOtherChains_AndLeavesAfterItsSlots()
+    {
+        HeldPool pool = new(Unbounded);
+        Hold(pool, Chain(SenderA, 0, CrossChainDirection.Inbound, 1), 0);
+        Hold(pool, Chain(SenderA, 1, CrossChainDirection.Inbound, 2), 0);
+        Hold(pool, Chain(SenderB, 0, CrossChainDirection.Inbound, 3), 0);
+        HeldTransaction[] claimed = pool.Take(1);
+
+        HeldTransaction[] firstEvicted = pool.Requeue(claimed, HeldCharge.Blocked);
+        Hash256[] order = pool.Candidates().Select(static t => t.Hash).ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstEvicted, Is.Empty);
+            Assert.That(order, Is.EqualTo(new[] { Hash(3), Hash(1), Hash(2) }), "a blocked transaction no longer holds the front; its chain stays in order");
+            Assert.That(pool.Status(Hash(1))?.ExcludedSlots, Is.EqualTo(1));
+        }
+
+        for (int i = 1; i < HeldPool.MaxExcludedSlots - 1; i++) Assert.That(pool.Requeue([Claim(pool, Hash(1))], HeldCharge.Blocked), Is.Empty);
+        HeldTransaction[] evicted = pool.Requeue([Claim(pool, Hash(1))], HeldCharge.Blocked);
+
+        Assert.That(evicted.Select(static t => t.Hash), Is.EqualTo(new[] { Hash(1), Hash(2) }), "a transaction blocked for twelve slots leaves with its chain");
+    }
+
+    [Test]
     public void Requeue_Uncharged_KeepsTheCounters()
     {
         HeldPool pool = new(Unbounded);
@@ -444,6 +469,13 @@ public class HeldPoolTests
 
         Assert.That((pool.Status(Hash(1))?.Terminal?.Reason, pool.Status(Hash(2))?.Terminal?.Reason),
             Is.EqualTo((HeldTerminalReason.Rejected, HeldTerminalReason.NonceGap)));
+    }
+
+    private static HeldTransaction Claim(HeldPool pool, Hash256 hash)
+    {
+        HeldTransaction queued = pool.Candidates().Single(t => t.Hash == hash);
+        Assert.That(pool.Claim(queued), Is.True);
+        return queued;
     }
 
     private static void Hold(HeldPool pool, HeldTransaction transaction, ulong onChain) =>

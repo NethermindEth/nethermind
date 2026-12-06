@@ -138,6 +138,9 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
         ulong blockGasLimit = await source.State.BlockGasLimit(token);
         if (transaction.GasLimit > blockGasLimit)
             return ($"gas limit {transaction.GasLimit} exceeds the source chain's block gas limit {blockGasLimit}", null);
+        UInt256 floor = MinMaxFee(await source.State.BaseFee(token));
+        if (transaction.MaxFeePerGas < floor)
+            return ($"max_fee_per_gas {transaction.MaxFeePerGas} is below {floor}, the source chain's base fee less one block's largest fall; raise the fee cap", null);
         if (!await source.State.HasCode(to, token))
             return ($"target {to} has no code on the source chain: a cross-chain call must target a deployed contract or proxy; " +
                 "create the proxy first or use the bridge, then resubmit", null);
@@ -153,7 +156,7 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
     /// <summary>The checks on the envelope alone, which reject what no block can ever include.</summary>
     /// <remarks>
     /// rX:crates/eez-node/src/ingress.rs:187. Blob and EIP-7702 transactions are out: an authorization bumps other accounts' nonces,
-    /// which breaks the pool's contiguity. A fee cap below the base fee is not refused: it can become valid later.
+    /// which breaks the pool's contiguity. The fee cap is checked against the base fee with the source chain's state.
     /// </remarks>
     internal static string? CheckEnvelope(Transaction transaction, CrossChainSource source)
     {
@@ -169,6 +172,12 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
         ulong intrinsic = IntrinsicGasCalculator.Calculate(transaction, source.State.Spec).MinimalGas;
         return transaction.GasLimit < intrinsic ? $"gas limit {transaction.GasLimit} is below the transaction's intrinsic gas {intrinsic}" : null;
     }
+
+    /// <summary>
+    /// The lowest fee cap held: the base fee less the 1/8 one block can take off it. A lower cap could not run for several
+    /// blocks, and held at the front of the queue it would only keep paying transactions out.
+    /// </summary>
+    internal static UInt256 MinMaxFee(in UInt256 baseFee) => baseFee - baseFee / 8;
 
     /// <returns>value + gas limit * max fee, or <see langword="null"/> on overflow.</returns>
     internal static UInt256? UpfrontCost(Transaction transaction) =>

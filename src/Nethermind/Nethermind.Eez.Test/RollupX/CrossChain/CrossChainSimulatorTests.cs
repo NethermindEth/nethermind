@@ -197,7 +197,7 @@ public class CrossChainSimulatorTests
             Assert.That(composed.Suffix, Has.Length.EqualTo(3), "load and user transaction for the outbound group, one delivery for the inbound one");
             Assert.That(composed.Suffix[1], Is.EqualTo(outbound.Raw));
             Assert.That(composed.Inbound, Is.EqualTo(new[] { inbound.Raw }));
-            Assert.That(pool.Candidates(), Is.EqualTo(new[] { blocked }), "the blocked transaction waits; the poisoned chain leaves");
+            Assert.That(pool.Candidates(), Is.EqualTo(new[] { blocked with { ExcludedSlots = 1 } }), "the blocked transaction waits, charged a slot; the poisoned chain leaves");
             Assert.That(pool.ClaimedCount, Is.EqualTo(2), "the composed sources stay claimed until their settlement");
         }
     }

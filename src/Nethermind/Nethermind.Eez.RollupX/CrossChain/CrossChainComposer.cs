@@ -24,8 +24,9 @@ internal sealed record ComposedSync(byte[][] Suffix, StreamMessage[] Messages, H
 /// the Sync block's 0x45 suffix from the groups that compose.
 /// </summary>
 /// <remarks>
-/// A transaction that cannot compose leaves the pool with its chain's later nonces. One that is blocked, or whose
-/// simulation was cut short, goes back with its chain's later nonces, uncharged. A transient failure stops the slot's
+/// A transaction that cannot compose leaves the pool with its chain's later nonces. One that is blocked goes back behind
+/// the other chains, with its chain's later nonces, and counts an excluded slot. One whose simulation was cut short goes
+/// back with its chain's later nonces, uncharged. A transient failure stops the slot's
 /// composition: the groups composed so far still go. When composition throws, every transaction it still holds goes back.
 /// rX:crates/eez-composer/src/composer.rs:3026.
 /// </remarks>
@@ -56,6 +57,7 @@ internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILo
     {
         List<(HeldTransaction Source, StreamMessage[] Messages)> composed = [];
         List<HeldTransaction> requeued = [];
+        List<HeldTransaction> blocked = [];
         HashSet<(Address, CrossChainDirection)> stopped = [];
         bool transient = false;
         foreach (CrossChainDirection phase in (CrossChainDirection[])[CrossChainDirection.Outbound, CrossChainDirection.Inbound])
@@ -82,6 +84,11 @@ internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILo
                         pool.Evict(held.Sender, held.Direction, held.Nonce);
                         if (_logger.IsInfo) _logger.Info($"Cross-chain transaction {held.Hash} leaves the pool: {poison.Reason}.");
                         break;
+                    case SimulationOutcome.Rejected { Fault: SimulationFault.Blocked } stuck:
+                        stopped.Add((held.Sender, held.Direction));
+                        blocked.Add(held);
+                        if (_logger.IsDebug) _logger.Debug($"Cross-chain transaction {held.Hash} is blocked and waits behind the others: {stuck.Reason}.");
+                        break;
                     case SimulationOutcome.Rejected rejected:
                         stopped.Add((held.Sender, held.Direction));
                         requeued.Add(held);
@@ -92,7 +99,10 @@ internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILo
             }
         }
 
+        HeldTransaction[] expired = pool.Requeue(blocked, HeldCharge.Blocked);
         pool.Requeue(requeued);
+        if (expired.Length != 0 && _logger.IsInfo)
+            _logger.Info($"{expired.Length} cross-chain transactions left the pool after {HeldPool.MaxExcludedSlots} slots blocked, starting with {expired[0].Hash}.");
         if (composed.Count == 0) return null;
 
         List<StreamMessage> messages = [];

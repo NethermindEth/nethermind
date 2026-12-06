@@ -45,6 +45,12 @@ internal enum HeldCharge
 
     /// <summary>The batch landed on L1 without settling its Sync block.</summary>
     Settlement,
+
+    /// <summary>
+    /// The transaction could not run in the slot (fee, balance or nonce): it goes behind the other chains and counts as an
+    /// excluded slot, so blocked transactions neither hold the front of the queue nor stay for good.
+    /// </summary>
+    Blocked,
 }
 
 /// <summary>Why a transaction left the pool for good.</summary>
@@ -228,7 +234,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
                 foreach (HeldTransaction transaction in transactions)
                 {
                     if (!_claimed.TryGetValue(transaction.Hash, out HeldTransaction? claimed)) continue;
-                    HeldTransaction next = charge == HeldCharge.ExcludedSlot
+                    HeldTransaction next = charge is HeldCharge.ExcludedSlot or HeldCharge.Blocked
                         ? claimed with { ExcludedSlots = claimed.ExcludedSlots + 1 }
                         : claimed with { Attempts = claimed.Attempts + 1 };
                     _claimed[transaction.Hash] = next;
@@ -249,7 +255,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
                 }
             }
 
-            RequeueClaimed(transactions);
+            RequeueClaimed(transactions, charge == HeldCharge.Blocked);
             return [.. evicted];
         }
     }
@@ -341,7 +347,8 @@ internal sealed class HeldPool(HeldPoolLimits limits)
         return replaced > UInt256.MaxValue - increase ? UInt256.MaxValue : replaced + increase;
     }
 
-    private void RequeueClaimed(IReadOnlyList<HeldTransaction> transactions)
+    /// <param name="behind">Queue them behind the other chains rather than as early as their chains allow.</param>
+    private void RequeueClaimed(IReadOnlyList<HeldTransaction> transactions, bool behind = false)
     {
         Dictionary<(Address, CrossChainDirection), ulong>? conflicts = null;
         foreach (HeldTransaction transaction in transactions)
@@ -362,7 +369,8 @@ internal sealed class HeldPool(HeldPoolLimits limits)
                 continue;
             }
 
-            Insert(claimed, true);
+            if (behind) InsertBehind(claimed);
+            else Insert(claimed, true);
         }
     }
 
@@ -514,6 +522,16 @@ internal sealed class HeldPool(HeldPoolLimits limits)
         }
 
         _queue.Insert(position, transaction);
+    }
+
+    /// <summary>Queues <paramref name="transaction"/> at the end, and its chain's queued higher nonces after it in order.</summary>
+    private void InsertBehind(HeldTransaction transaction)
+    {
+        if (!_queued.Add(transaction.Hash)) return;
+        List<HeldTransaction> successors = _queue.FindAll(q => q.SameChain(transaction.Sender, transaction.Direction) && q.Nonce > transaction.Nonce);
+        _queue.RemoveAll(q => q.SameChain(transaction.Sender, transaction.Direction) && q.Nonce > transaction.Nonce);
+        _queue.Add(transaction);
+        _queue.AddRange(successors);
     }
 
     private HeldTransaction ClaimAt(int index)

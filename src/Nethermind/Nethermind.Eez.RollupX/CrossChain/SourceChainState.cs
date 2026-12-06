@@ -31,6 +31,9 @@ internal interface ISourceChainState
     Task<bool> HasCode(Address address, CancellationToken token);
 
     Task<ulong> BlockGasLimit(CancellationToken token);
+
+    /// <summary>The base fee of the chain's latest block.</summary>
+    Task<UInt256> BaseFee(CancellationToken token);
 }
 
 internal sealed class SourceChainException(string message) : Exception(message);
@@ -50,6 +53,8 @@ internal sealed class LocalSourceState(IBlockTree blockTree, IStateReader state,
         Task.FromResult(state.GetCodeHash(Head, address) != ValueKeccak.OfAnEmptyString);
 
     public Task<ulong> BlockGasLimit(CancellationToken token) => Task.FromResult(Head.GasLimit);
+
+    public Task<UInt256> BaseFee(CancellationToken token) => Task.FromResult(Head.BaseFeePerGas);
 }
 
 /// <summary>The L1, read over JSON-RPC at its latest block, and its pending nonces.</summary>
@@ -68,7 +73,10 @@ internal sealed class RpcSourceState(IJsonRpcClient rpc) : ISourceChainState
         (await Read<byte[]?>("eth_getCode", "code", token, address, "latest") ?? throw Missing("code")).Length != 0;
 
     public async Task<ulong> BlockGasLimit(CancellationToken token) =>
-        (await Read<GasLimitBlock?>("eth_getBlockByNumber", "block", token, "latest", false) ?? throw Missing("block")).GasLimit;
+        (await Read<LatestBlock?>("eth_getBlockByNumber", "block", token, "latest", false) ?? throw Missing("block")).GasLimit;
+
+    public async Task<UInt256> BaseFee(CancellationToken token) =>
+        (await Read<LatestBlock?>("eth_getBlockByNumber", "block", token, "latest", false) ?? throw Missing("block")).BaseFeePerGas;
 
     private async Task<T?> Read<T>(string method, string what, CancellationToken token, params object?[] parameters)
     {
@@ -84,8 +92,9 @@ internal sealed class RpcSourceState(IJsonRpcClient rpc) : ISourceChainState
 
     private static SourceChainException Missing(string what) => new($"source-chain {what} lookup returned nothing");
 
-    private readonly struct GasLimitBlock
+    private readonly struct LatestBlock
     {
         public ulong GasLimit { get; init; }
+        public UInt256 BaseFeePerGas { get; init; }
     }
 }

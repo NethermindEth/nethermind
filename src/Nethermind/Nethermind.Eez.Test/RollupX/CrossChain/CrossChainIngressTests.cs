@@ -134,6 +134,23 @@ public class CrossChainIngressTests
     }
 
     [Test]
+    public async Task Hold_FeeCapBelowTheBaseFeeFloor_IsRefused()
+    {
+        Fixture fixture = new();
+        fixture.L1.BaseFeePerGas = 100;
+
+        CrossChainSubmission low = await fixture.Hold(Inbound(maxFee: 87).TestObject, CrossChainDirection.Inbound);
+        CrossChainSubmission atFloor = await fixture.Hold(Inbound(maxFee: 88).TestObject, CrossChainDirection.Inbound);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(low.Error, Is.EqualTo("max_fee_per_gas 87 is below 88, the source chain's base fee less one block's largest fall; raise the fee cap"));
+            Assert.That(atFloor.Held, Is.True, "a cap the base fee can fall to in one block may run in the slot");
+            Assert.That(fixture.Pool.Count, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
     public async Task Hold_BoundaryGasLimitsAndEqualTip_AreHeld()
     {
         Fixture fixture = new();
@@ -540,6 +557,7 @@ public class CrossChainIngressTests
         public ulong Nonce { get; set; }
         public bool Code { get; set; } = true;
         public ulong GasLimit { get; set; } = 30_000_000;
+        public UInt256 BaseFeePerGas { get; set; }
         public string? Failure { get; set; }
 
         public IReleaseSpec Spec => Prague.Instance;
@@ -548,5 +566,6 @@ public class CrossChainIngressTests
         public Task<ulong> PendingNonce(Address address, CancellationToken token) => Task.FromResult(Nonce);
         public Task<bool> HasCode(Address address, CancellationToken token) => Task.FromResult(Code);
         public Task<ulong> BlockGasLimit(CancellationToken token) => Task.FromResult(GasLimit);
+        public Task<UInt256> BaseFee(CancellationToken token) => Task.FromResult(BaseFeePerGas);
     }
 }
