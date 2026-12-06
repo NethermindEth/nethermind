@@ -14,6 +14,8 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Eez.Prove;
 using Nethermind.Eez.Prove.V2;
+using Nethermind.Eez.Proving;
+using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
@@ -70,6 +72,47 @@ public partial class EezStatelessExecutorTests
                 new Address(fields.GetProperty("rollup_manager_address").GetString()!), context.RollupId, in anchor, history.Endpoint);
             Assert.That(() => RollupXSettlementVerifier.VerifyNative(built, stream, window, context, genesis.Rules, offline, default), Throws.Nothing,
                 "the sequencer's own batch passes the attesters' native verification");
+        }
+    }
+
+    [TestCase(false, false, TestName = "RichSettlement_CapturedTerminal_SettlesWithItsStream")]
+    [TestCase(true, false, TestName = "RichSettlement_TerminalThatExecutesToAnotherHash_IsRefused")]
+    [TestCase(false, true, TestName = "RichSettlement_StreamWithoutOneOfTheBlocksGroups_IsRefused")]
+    [NonParallelizable]
+    public void RichSettlement_SelfVerify(bool tamperHash, bool dropGroup)
+    {
+        List<ClientFrame> frames = ReadNativeFrames(NativeCapture);
+        NativeGenesisSnapshot genesis = ReadNativeGenesis(NativeCapture);
+        NativeL1HeaderRules headerRules = ReadNativeHeaderRules(NativeCapture);
+        NativeL1HeaderChain history = new();
+        List<BlockWitness> inputs = [.. NativeBlocks(frames)];
+        foreach (BlockWitness input in inputs) AppendL1(history, input, headerRules);
+        ulong rollupId = frames[0].Begin.RollupId;
+        SettlementInput settlement = frames[^1].Finalize.Settlement;
+        NativeStream captured = DecodeNativeStream(settlement, rollupId);
+        int second = Array.FindIndex(captured.Messages, 1, static message => message is StreamMessage.Initiate);
+        byte[] stream = NativeStream.Encode(rollupId, captured.Operations.Span, dropGroup ? captured.Messages[..second] : captured.Messages);
+        BlockWitness last = inputs[^1];
+        FrontWitness witness = new([.. last.Witness.State.Select(static b => b.ToByteArray())], [.. last.Witness.Codes.Select(static b => b.ToByteArray())],
+            [.. last.Witness.Keys.Select(static b => b.ToByteArray())], [.. last.Witness.Headers.Select(static b => b.ToByteArray())]);
+        using (new NativeDecoderScope(genesis.Rules))
+        {
+            BlockHeader first = Rlp.Decode<Block>(inputs[0].Rlp.ToByteArray())!.Header;
+            BlockHeader anchor = new(first.ParentHash!, first.UnclesHash!, first.Beneficiary!, first.Difficulty, first.Number - 1, first.GasLimit, first.Timestamp, [])
+            {
+                Hash = first.ParentHash,
+            };
+            Block terminal = Rlp.Decode<Block>(last.Rlp.ToByteArray())!;
+            if (tamperHash) terminal.Header.Hash = Keccak.Compute("another terminal");
+            RollupXRichSettlement rich = new(genesis.Specs, genesis.Rules, genesis.History, rollupId, LimboLogs.Instance);
+            Action build = () => rich.Build(anchor, terminal, witness, history, new Hash256(settlement.PostingContext.ParentHash.Span), stream,
+                settlement.Blobs.Count, [Address.Zero], default);
+
+            if (tamperHash || dropGroup)
+                Assert.That(() => build(), Throws.TypeOf<EezSequencerException>(),
+                    "a batch whose terminal block does not execute to its hash, or does not settle with its stream, never reaches an attester");
+            else
+                Assert.That(() => build(), Throws.Nothing);
         }
     }
 

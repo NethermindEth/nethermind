@@ -364,6 +364,21 @@ public class RollupXSequencerTests
         }
     }
 
+    [Test]
+    public void SyncTransactions_HistoryImportComesBeforeTheCrossChainSuffix()
+    {
+        byte[] import = [0x46];
+        byte[][] suffix = [[0x45, 0x01], [0x02]];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(RollupXBlocks.SyncTransactions([import], suffix), Is.EqualTo(new[] { import, suffix[0], suffix[1] }),
+                "the 0x46 import must be transaction zero; the 0x45 groups follow it");
+            Assert.That(RollupXBlocks.SyncTransactions([import], null), Is.EqualTo(new[] { import }));
+            Assert.That(RollupXBlocks.SyncTransactions([], suffix), Is.EqualTo(suffix));
+        }
+    }
+
     [TestCase(1_002_000UL, 1_550, TestName = "BeforeTheReserve")]
     [TestCase(1_003_550UL, 0, TestName = "AtTheReserve")]
     [TestCase(1_004_000UL, 0, TestName = "InsideTheReserve")]

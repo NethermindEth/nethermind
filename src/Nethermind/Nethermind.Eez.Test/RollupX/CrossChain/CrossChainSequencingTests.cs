@@ -78,6 +78,36 @@ public class CrossChainSequencingTests
     }
 
     [Test]
+    public void TakeFailed_HealthyOpenAttempt_HandsNothingOver()
+    {
+        (CrossChainSequencing sequencing, HeldPool pool, _, _) = Create();
+        Assert.That(sequencing.TakeFailed(Heads(Parent)), Is.Null, "no attempt yet");
+        sequencing.Begin(Content(pool), Sync, Parent, L1Parent);
+
+        CrossChainAttempt? taken = sequencing.TakeFailed(Heads(Parent));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(taken, Is.Null, "an attempt whose batch has not failed is never replaced");
+            Assert.That(sequencing.Current?.Sync, Is.SameAs(Sync));
+            Assert.That(pool.ClaimedCount, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Begin_AfterAFailure_StartsHealthy()
+    {
+        (CrossChainSequencing sequencing, HeldPool pool, _, _) = Create();
+        sequencing.Begin(Content(pool), Sync, Parent, L1Parent);
+        sequencing.Failed(Sync.Number);
+        sequencing.Replaced(sequencing.TakeFailed(Heads(Parent))!);
+
+        sequencing.Begin(new ComposedSync([], [], pool.Take(1), []), Sync, Parent, L1Parent);
+
+        Assert.That(sequencing.TakeFailed(Heads(Parent)), Is.Null, "a new attempt does not inherit the failure of the one it follows");
+    }
+
+    [Test]
     public void ObserverFailure_HandsTheAttemptOver()
     {
         (CrossChainSequencing sequencing, HeldPool pool, _, _) = Create();
