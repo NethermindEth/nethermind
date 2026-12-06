@@ -63,7 +63,7 @@ public class EezProfileIsolationTests
         IEezConfig config = new EezConfig { Enabled = true };
         INethermindPlugin[] plugins = new INethermindPlugin[count];
         Array.Fill(plugins, new CustomPlugin(new ChainSpec(), config, new InitConfig()));
-        Assert.That(() => EezPlugin.ValidateProfileSet(config, plugins), Throws.TypeOf<InvalidConfigurationException>());
+        Assert.That(() => EezPlugin.EnsureSingleProfile(plugins), Throws.TypeOf<InvalidConfigurationException>());
     }
 
     [Test]

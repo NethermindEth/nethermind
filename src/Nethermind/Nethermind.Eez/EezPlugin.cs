@@ -43,6 +43,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
 
     public void InitTxTypesAndRlpDecoders(INethermindApi api)
     {
+        EnsureSingleProfile(api.Plugins);
         EnsureEezGenesis(chainSpec, Rules);
         ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
@@ -79,10 +80,10 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         return _rules;
     }
 
-    /// <summary>Rejects EEZ startup unless exactly one installed plugin matches the genesis.</summary>
-    public static void ValidateProfileSet(IEezConfig config, IEnumerable<INethermindPlugin> enabledPlugins)
+    /// <summary>Rejects EEZ startup unless exactly one enabled plugin matches the genesis.</summary>
+    internal static void EnsureSingleProfile(IEnumerable<INethermindPlugin> enabledPlugins)
     {
-        if (config.Enabled && enabledPlugins.Count(static plugin => plugin is EezPlugin) != 1)
+        if (enabledPlugins.Count(static plugin => plugin is EezPlugin) != 1)
             throw new InvalidConfigurationException("Eez.Enabled requires exactly one installed plugin matching the genesis EEZ profile.",
                 ExitCodes.ConflictingConfigurations);
     }
