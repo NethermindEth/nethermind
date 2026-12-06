@@ -97,7 +97,8 @@ public partial class StatelessBlockProcessingEnv(
     /// </summary>
     public StatelessBlockProcessingResult Process(Block suggestedBlock, bool validateHashes = true)
     {
-        _ = BlockTree;
+        StatelessBlockTree blockTree = BlockTree;
+        _parentHeader ??= suggestedBlock.Header.ParentHash is { } parentHash ? blockTree.FindHeader(parentHash, BlockTreeLookupOptions.None) : null;
         if (_parentHeader is null || suggestedBlock.Header.ParentHash != _parentHeader.Hash)
         {
             return StatelessBlockProcessingResult.Invalid("Witness is missing the parent header");

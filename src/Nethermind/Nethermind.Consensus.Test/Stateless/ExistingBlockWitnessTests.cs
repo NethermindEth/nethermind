@@ -12,6 +12,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
@@ -52,6 +53,26 @@ public class ExistingBlockWitnessTests
                 Assert.That(result.IsValid, Is.True, result.Error);
                 Assert.That(result.ProcessedBlock?.Header.StateRoot, Is.EqualTo(block.Header.StateRoot));
             }
+        }
+    }
+
+    [Test]
+    public void Stateless_environment_with_a_supplied_block_tree_replays_valid_blocks()
+    {
+        (Block block, Witness witness, ISpecProvider specProvider) = StatelessInputGeneratorTests.CreateBlock(
+            amsterdam: false, currentChainActivation: true);
+        using (witness)
+        {
+            using ArrayPoolList<BlockHeader> headers = witness.DecodeHeaders();
+            StatelessBlockTree blockTree = new(headers);
+            HeaderValidator headerValidator = new(blockTree, Always.Valid, specProvider, LimboLogs.Instance);
+            BlockValidator blockValidator = new(new TxValidator(specProvider.ChainId), headerValidator,
+                new UnclesValidator(blockTree, headerValidator, LimboLogs.Instance), specProvider, LimboLogs.Instance);
+
+            StatelessBlockProcessingResult result = new StatelessBlockProcessingEnv(
+                witness, specProvider, Always.Valid, LimboLogs.Instance, blockTree, blockValidator).Process(block);
+
+            Assert.That(result.IsValid, Is.True, result.Error);
         }
     }
 
