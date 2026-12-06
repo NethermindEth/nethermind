@@ -19,6 +19,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Profiles;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Init.Steps;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
@@ -241,6 +242,26 @@ public class EezProfileIsolationTests
                 Assert.That(() => blockDecoder.Decode(encoded), Throws.TypeOf<RlpReaderException>());
             }
         }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void RollupX_registration_lets_the_block_body_reader_read_native_transaction_gas()
+    {
+        EezChainRules rules = EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0), TestItem.AddressA);
+        INethermindApi api = Substitute.For<INethermindApi>();
+        api.TxValidator.Returns(new TxValidator(123));
+        api.SpecProvider!.ChainId.Returns(123UL);
+        Transaction system = NativeTransaction(rules);
+        Transaction history = new NativeHistoryTransaction(NativeHistoryEnvelope.CreateBlocks(1, [new NativeHistoryBlock(1, TestItem.KeccakA.ValueHash256)]));
+        try
+        {
+            new RollupXModule(new EezConfig { Enabled = true }, rules).RegisterTransactionTypes(api);
+            byte[] encoded = new BlockDecoder().Encode(new Block(Build.A.BlockHeader.TestObject, new BlockBody([system, history], [], null)));
+
+            Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(encoded), Is.EqualTo(new[] { system.GasLimit, history.GasLimit }));
+        }
+        finally { EezTestSetup.RegisterRollupXDecoders(); }
     }
 
     private static Transaction NativeTransaction(EezChainRules rules) =>
