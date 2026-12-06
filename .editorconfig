@@ -193,3 +193,15 @@ dotnet_diagnostic.IDE0130.severity = none
 # usings are required in Merge.Plugin (ImplicitUsings disabled), so suppress the false positive.
 [src/Nethermind/Nethermind.Merge.Plugin/Data/{ExecutionPayload,ExecutionPayloadV4,IExecutionPayloadParams,PayloadTransactionCountGuard}.cs]
 dotnet_diagnostic.IDE0005.severity = none
+
+[*.cs]
+dotnet_diagnostic.CA2012.severity = warning
+
+[src/Nethermind/{*Test*,*Benchmark*}/**.cs]
+dotnet_diagnostic.CA2012.severity = none
+
+[tools/*/{*Test*,*Benchmark*}/**.cs]
+dotnet_diagnostic.CA2012.severity = none
+
+[{scripts,.github}/**.cs]
+dotnet_diagnostic.CA2012.severity = none

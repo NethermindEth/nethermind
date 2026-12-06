@@ -24,7 +24,7 @@ public class EnodeProvider(
     {
         // Resolved on first access (during init). The shared IIPResolver.Resolve result is cached, so the
         // blocking GetResult only does real work once.
-        IPAddress ipAddress = ipResolver.Resolve().GetAwaiter().GetResult().ExternalIp;
+        IPAddress ipAddress = ipResolver.Resolve().AsTask().GetAwaiter().GetResult().ExternalIp;
         Enode enode = new(nodeKey.PublicKey, ipAddress, networkConfig.P2PPort);
         logManager.SetGlobalVariable("enode", enode.ToString());
         return enode;

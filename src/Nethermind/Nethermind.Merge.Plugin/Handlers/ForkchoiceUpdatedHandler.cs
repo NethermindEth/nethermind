@@ -136,7 +136,7 @@ public class ForkchoiceUpdatedHandler(
         if (invalidChainTracker.IsOnKnownInvalidChain(forkchoiceState.HeadBlockHash, out Hash256? lastValidHash))
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
-            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).AsTask().IsCompleted)
             {
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
