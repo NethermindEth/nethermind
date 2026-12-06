@@ -71,13 +71,22 @@ internal static unsafe partial class BN254
 
         fixed (byte* data = &MemoryMarshal.GetReference(input))
         {
-            string? error = DeserializeG1(data, out mclBnG1 x, out _);
+            string? error = DeserializeG1(data, out mclBnG1 x, out bool xIsZero);
             if (error is not null)
                 return error;
 
-            error = DeserializeG1(data + chunkSize, out mclBnG1 y, out _);
+            error = DeserializeG1(data + chunkSize, out mclBnG1 y, out bool yIsZero);
             if (error is not null)
                 return error;
+
+            // The point at infinity is the identity, so the sum is the other point. A point that deserialized has
+            // canonical coordinates (below the modulus) with z = 1, which normalizing and serializing return unchanged,
+            // so its input bytes are the encoded result; two points at infinity sum to the all-zero encoding.
+            if (xIsZero || yIsZero)
+            {
+                new ReadOnlySpan<byte>(yIsZero ? data : data + chunkSize, chunkSize).CopyTo(output);
+                return null;
+            }
 
             ShortCalls.mclBnG1_add(ref x, x, y); // x += y
             ShortCalls.mclBnG1_normalize(ref x, x);
