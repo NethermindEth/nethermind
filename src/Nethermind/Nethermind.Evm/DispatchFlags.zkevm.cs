@@ -24,6 +24,9 @@ internal static partial class DispatchFlags
     /// <summary>The power-of-two check costs guest steps on every other base, so the guest skips it.</summary>
     public const bool PowerOfTwoExp = false;
 
+    /// <summary>The guest keeps every MUL, DIV, SDIV, MOD and SMOD on the routines its accelerators back.</summary>
+    public const bool LimbArithmetic = false;
+
     public static bool Tracing(bool isTracing) => ConstTracing;
 
     public static bool Cancelable(bool tracerIsCancelable) => ConstCancelable;

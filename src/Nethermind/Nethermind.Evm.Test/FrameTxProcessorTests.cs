@@ -8,7 +8,6 @@ using System.Linq;
 using System.Numerics;
 using System.Text.Json;
 using System.Threading;
-using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;

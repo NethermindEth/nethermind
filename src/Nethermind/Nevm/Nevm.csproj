@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Nevm</PackageId>
+    <Description>The Nethermind EVM as a library: execute Ethereum transactions and calls against in-memory or custom state.</Description>
+    <PackageTags>nethermind;ethereum;evm;nevm;interpreter</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nevm.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nethermind.Evm\Nethermind.Evm.csproj" />
+    <ProjectReference Include="..\Nethermind.Evm.Precompiles\Nethermind.Evm.Precompiles.csproj" />
+    <ProjectReference Include="..\Nethermind.State.Journal\Nethermind.State.Journal.csproj" />
+  </ItemGroup>
+  <Import Project="..\Nevm.Packaging.props" />
+</Project>

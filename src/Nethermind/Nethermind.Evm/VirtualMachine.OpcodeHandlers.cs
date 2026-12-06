@@ -68,8 +68,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// dispatch state rather than the virtual machine so it can read the machine again where holding it would take
         /// a register the handler's arguments leave it short of.
         /// </remarks>
+        /// <typeparam name="THeadroom">
+        /// Whether it runs in a headroom handler, which leaves the gas test to the headroom for a charge of at most
+        /// <see cref="CodeAnalysis.JumpDestinationAnalyzer.HeadroomGasPerOpcode"/> and compares the headroom itself
+        /// after any larger one; see <see cref="LeaveHeadroomWhenShort"/>.
+        /// </typeparam>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static virtual bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) => false;
+        static virtual bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+            where THeadroom : struct, IFlag => false;
 
         static abstract EvmExceptionType Execute(
             ref EvmStack stack,
@@ -77,6 +83,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             VirtualMachine<TGasPolicy> vm,
             ref nint programCounter);
     }
+
+    /// <summary>Moves the chain to the checked table once <paramref name="gas"/> no longer covers the code's headroom.</summary>
+    /// <remarks>
+    /// Each headroom handler that charges more than the analysis counts for it, or ends a run, calls this after its
+    /// last charge and before it reads its successor out of the table; see
+    /// <see cref="CodeAnalysis.JumpDestinationAnalyzer.HeadroomGas"/>. Only untraced host dispatch has headroom handlers.
+    /// </remarks>
+    static partial void LeaveHeadroomWhenShort(ref DispatchState state, ulong gas);
 
     /// <summary>Whether <paramref name="spec"/> assigns <paramref name="opcode"/> an operation.</summary>
     /// <remarks>Builds a dispatch table, so it is for diagnostics after a failure, not for execution.</remarks>
@@ -1590,10 +1604,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+            where THeadroom : struct, IFlag
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            if (stack.Head < 1 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+            // The headroom covers the constant, and an unchecked-stack handler's stretch the inputs.
+            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
                 return false;
 
             ref byte slot = ref stack.PeekBytesByRefUnchecked();
@@ -1639,10 +1655,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+            where THeadroom : struct, IFlag
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            if (stack.Head < 2 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+            // The headroom covers the constant, so the subtraction below cannot wrap either, and an unchecked-stack
+            // handler's stretch the inputs.
+            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
@@ -1654,6 +1673,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 return false;
 
             gasLeft -= GasPolicy.VeryLowGasCost.GasCost + expansionCost;
+            // Only an expansion charges past what the headroom counts for the opcode.
+            if (THeadroom.IsActive && expansionCost != 0)
+                LeaveHeadroomWhenShort(ref state, gasLeft);
             // The slot and the memory are found again after the charge rather than held through it, where each would
             // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
             ref byte top = ref stack.PeekBytesByRefUnchecked();
@@ -1691,10 +1713,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+            where THeadroom : struct, IFlag
         {
             ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            if (stack.Head < 2 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+            // The headroom covers the constant, and an unchecked-stack handler's stretch the inputs.
+            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
@@ -1924,8 +1948,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private const ulong MaxFastLength = 1024;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
-            TryCopyInPlace(ref stack, ref gas, ref state.Vm.VmState.Memory);
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+            where THeadroom : struct, IFlag
+        {
+            if (!TryCopyInPlace(ref stack, ref gas, ref state.Vm.VmState.Memory))
+                return false;
+            // The charge grows with the length.
+            if (THeadroom.IsActive)
+                LeaveHeadroomWhenShort(ref state, Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value);
+            return true;
+        }
 
         /// <summary>A copy of <see cref="MaxFastLength"/> bytes at most, within memory already active and initialized, so it needs no expansion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

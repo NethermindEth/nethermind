@@ -1,4 +1,4 @@
-<Project>
+<Project TreatAsLocalProperty="PublishAot;IsAotCompatible">
 
   <PropertyGroup Condition="'$(PublishReadyToRun)' == 'true'">
     <NethermindPgoProfile>$(MSBuildThisFileDirectory)src/Nethermind/Nethermind.Runner/pgo/nethermind.mibc</NethermindPgoProfile>
@@ -7,5 +7,18 @@
   <ItemGroup Condition="'$(PublishReadyToRun)' == 'true' and Exists('$(NethermindPgoProfile)')">
     <PublishReadyToRunPgoFiles Include="$(NethermindPgoProfile)" />
   </ItemGroup>
+
+  <!-- A command-line -p:PublishAot=true is a global property that flows into every referenced project. It only
+       means something for the executable (or NativeLib) being published; on libraries it turns on the trim/AOT
+       analyzers, which libraries opt into with IsAotCompatible, and the netstandard2.0 analyzers, generators and
+       EVM weaver reject it (NETSDK1207). TreatAsLocalProperty above lets them reset it here, after OutputType
+       and TargetFramework are set by the project file. -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true' and '$(OutputType)' != 'Exe' and '$(OutputType)' != 'WinExe' and '$(NativeLib)' == ''">
+    <PublishAot>false</PublishAot>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsAotCompatible)' == 'true' and $(TargetFramework.StartsWith('netstandard'))">
+    <IsAotCompatible>false</IsAotCompatible>
+  </PropertyGroup>
 
 </Project>

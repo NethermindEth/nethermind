@@ -9,6 +9,7 @@ using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.State;

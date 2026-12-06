@@ -88,6 +88,14 @@ public ref partial struct EvmStack
     [Experimental("NMEVM0001")]
     public readonly ref byte StackBase => ref _stack;
 
+    /// <summary>The slot <paramref name="index"/> words from the bottom, for dispatch that holds the head outside <see cref="Head"/>.</summary>
+    /// <remarks>
+    /// Unchecked: the caller must have established <c>0 &lt;= index &lt; MaxStackSize</c>, which keeps the address
+    /// inside the stack's buffer. The index goes through <see langword="nuint"/> so it needs no sign extension.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly ref byte SlotUnchecked(nint index) => ref Unsafe.Add(ref _stack, (nint)((nuint)index * WordSize));
+
     /// <summary>The first byte of the frame's input data, valid for the <see cref="InputDataSize"/> bytes after it.</summary>
     /// <remarks>For frame code runners; set once the stack is ready to execute.</remarks>
     [Experimental("NMEVM0001")]
@@ -1115,7 +1123,16 @@ public ref partial struct EvmStack
             _tracer.TraceBytes(in value, 2);
         }
 
-        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref Unsafe.Add(ref _stack, headOffset * WordSize));
+        WriteTwoByteWord(ref Unsafe.Add(ref _stack, headOffset * WordSize), ref value);
+
+        return EvmExceptionType.None;
+    }
+
+    /// <summary>Writes the big-endian two bytes at <paramref name="value"/> to <paramref name="slot"/> as a whole word.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void WriteTwoByteWord(ref byte slot, ref byte value)
+    {
+        ref EvmWord head = ref Unsafe.As<byte, EvmWord>(ref slot);
 
         // Build the full 32-byte value in a register and emit a single vector store;
         // zero-then-overwrite would be two stores.
@@ -1124,8 +1141,6 @@ public ref partial struct EvmStack
             head = CreateAcceleratedWordFromUInt64(word);
         else
             WriteScalarWordFromUInt64(ref head, word);
-
-        return EvmExceptionType.None;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

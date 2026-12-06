@@ -31,6 +31,9 @@ internal static partial class DispatchFlags
     /// <summary>Whether EXP builds the result of a power-of-two base as one bit.</summary>
     public const bool PowerOfTwoExp = true;
 
+    /// <summary>Whether MUL, DIV, SDIV, MOD and SMOD compute operands that fit two limbs in registers, straight from the stack slots.</summary>
+    public const bool LimbArithmetic = true;
+
     /// <summary>Whether the coming transaction can be cancelled part-way through.</summary>
     public static bool Cancelable(bool tracerIsCancelable) => tracerIsCancelable;
 

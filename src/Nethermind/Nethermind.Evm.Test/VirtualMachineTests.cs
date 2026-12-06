@@ -7,6 +7,7 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -150,26 +151,33 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Opcode_refresh_recaptures_frame_handlers()
+    public unsafe void Untraced_opcode_table_dispatches_straight_to_compiled_handlers()
     {
+        if (!RuntimeFeature.IsDynamicCodeCompiled || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            Assert.Ignore("Only x64 JIT function pointers are resolved past their stubs.");
+
+        IReleaseSpec spec = SpecProvider.GenesisSpec;
         Type tableType = (typeof(VirtualMachine<>).GetNestedType("OpcodeTable", BindingFlags.NonPublic)
             ?? throw new AssertionException("OpcodeTable was renamed or removed."))
             .MakeGenericType(typeof(EthereumGasPolicy));
         object table = Activator.CreateInstance(tableType, nonPublic: true)!;
-        MethodInfo getHandlers = tableType.GetMethod("GetExecutionHandlers")
-            ?? throw new AssertionException("GetExecutionHandlers was renamed or removed.");
-        MethodInfo refresh = tableType.GetMethod("RefreshNonTraced")
-            ?? throw new AssertionException("RefreshNonTraced was renamed or removed.");
-        object[] arguments = [SpecProvider.GenesisSpec];
-        object before = getHandlers.Invoke(table, arguments)!;
+        MethodInfo getHandlers = (tableType.GetMethod("GetHandlers")
+            ?? throw new AssertionException("GetHandlers was renamed or removed.")).MakeGenericMethod(typeof(OffFlag), typeof(OffFlag));
+        MethodInfo resolve = tableType.GetMethod("ResolveNonTraced")
+            ?? throw new AssertionException("ResolveNonTraced was renamed or removed.");
+        nint stub = (nint)VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec)[(int)Instruction.ADD];
 
-        refresh.Invoke(table, arguments);
-        object after = getHandlers.Invoke(table, arguments)!;
+        // PUSH1 1, PUSH1 2, ADD, POP, STOP: runs, and so compiles, the untraced ADD handler.
+        TestAllTracerWithOutput receipt = ExecuteUntraced(100_000UL, [0x60, 0x01, 0x60, 0x02, 0x01, 0x50, 0x00]);
+        object handlers = getHandlers.Invoke(table, [spec])!;
+        resolve.Invoke(table, null);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(after, Is.Not.SameAs(before), "refresh must recapture the frame function pointers");
-            Assert.That(getHandlers.Invoke(table, arguments), Is.SameAs(after), "subsequent transactions reuse the refreshed handlers");
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(Unsafe.As<nint[]>(handlers)[(int)Instruction.ADD], Is.Not.EqualTo(stub),
+                "a compiled handler's entry must be its code, not the stub that jumps to it");
+            Assert.That(getHandlers.Invoke(table, [spec]), Is.SameAs(handlers), "resolution updates the published table in place");
         }
     }
 
@@ -2497,7 +2505,7 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
             Assert.That(first.Frames.Where(static f => f.Depth == 1).Select(static f => f.Env), Is.All.SameAs(Machine.EnvironmentCache[1]));
             Assert.That(first.Frames.Single(static f => f.Depth == 2).Frame, Is.SameAs(Machine.FrameCache[2]));
             Assert.That(first.Frames.Single(static f => f.Depth == 2).Env, Is.SameAs(Machine.EnvironmentCache[2]));
-            Assert.That(Machine.FrameCache[0], Is.Null, "the top-level frame is not cached");
+            Assert.That(Machine.FrameCache[0], Is.Not.Null.And.Not.SameAs(depth1), "the top-level frame takes slot 0");
 
             // Across transactions: the same frame, still holding the same data stack.
             Assert.That(second.Error, Is.Null);
@@ -3223,7 +3231,7 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
         RunAndRestore(code, orphaning);
         VmState<EthereumGasPolicy>?[] frames = Machine.FrameCache;
         Assert.That(orphaning.Orphan, Is.SameAs(frames[3]), "the reused depth-3 frame was orphaned and kept its slot");
-        byte[]?[] stacks = [frames[1]?.DataStack, frames[2]?.DataStack, frames[3]?.DataStack];
+        byte[]?[] stacks = [frames[0]?.DataStack, frames[1]?.DataStack, frames[2]?.DataStack, frames[3]?.DataStack];
         Assert.That(stacks, Has.None.Null, "every cached frame holds a data stack");
 
         DrainSharedStacks(SharedStackCount());
@@ -3236,12 +3244,13 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(returned, Is.EqualTo(2), "the two released frames handed their stacks to the shared tier");
+            Assert.That(returned, Is.EqualTo(3), "the three released frames handed their stacks to the shared tier");
             Assert.That(returnedAgain, Is.EqualTo(returned), "a second disposal returns nothing");
-            Assert.That(rented.Count(s => ReferenceEquals(s, stacks[0])), Is.EqualTo(1), "depth 1's stack, once");
-            Assert.That(rented.Count(s => ReferenceEquals(s, stacks[1])), Is.EqualTo(1), "depth 2's stack, once");
-            Assert.That(new[] { frames[1]!.DataStack, frames[2]!.DataStack }, Is.All.Null, "the released frames gave their stacks up");
-            Assert.That(frames[3]!.DataStack, Is.SameAs(stacks[2]), "the orphan keeps its stack");
+            Assert.That(rented.Count(s => ReferenceEquals(s, stacks[0])), Is.EqualTo(1), "the top level's stack, once");
+            Assert.That(rented.Count(s => ReferenceEquals(s, stacks[1])), Is.EqualTo(1), "depth 1's stack, once");
+            Assert.That(rented.Count(s => ReferenceEquals(s, stacks[2])), Is.EqualTo(1), "depth 2's stack, once");
+            Assert.That(new[] { frames[0]!.DataStack, frames[1]!.DataStack, frames[2]!.DataStack }, Is.All.Null, "the released frames gave their stacks up");
+            Assert.That(frames[3]!.DataStack, Is.SameAs(stacks[3]), "the orphan keeps its stack");
             Assert.That(output, Is.EqualTo(expected), "a disposed VM still runs, from the pools");
             Assert.That(Machine.FrameCache, Is.Empty, "the frame slots are dropped and not refilled");
             Assert.That(Machine.EnvironmentCache, Is.Empty, "and the environment slots");

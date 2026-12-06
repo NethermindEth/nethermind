@@ -163,6 +163,17 @@ public static partial class EvmInstructions
             return EvmExceptionType.None;
         }
 
+        if (DispatchFlags.LimbArithmetic && IsLimbArithmetic<TOpMath>())
+        {
+            if (TCheckDepth.IsActive && !stack.EnsureDepth(2)) goto StackUnderflow;
+            ref byte limbTopRef = ref stack.Pop1Peek32BytesUnchecked();
+            if (!TryLimbArithmetic<TOpMath>(ref limbTopRef))
+                Math2ParamInSlot<TOpMath>(ref limbTopRef);
+
+            if (TTracingInst.IsActive) stack.ReportPushWord(ref limbTopRef);
+            return EvmExceptionType.None;
+        }
+
         // Pop a and peek the new top slot for in-place write; skips the push's overflow check
         // since the net stack delta (-1) cannot overflow a previously non-overflowing stack.
         if (TCheckDepth.IsActive && !stack.EnsureDepth(2)) goto StackUnderflow;

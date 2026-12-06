@@ -443,6 +443,7 @@
           "Nethermind.Evm.Precompiles": "[2.4.0-preview, )",
           "Nethermind.Network.Stats": "[2.4.0-preview, )",
           "Nethermind.Specs": "[2.4.0-preview, )",
+          "Nethermind.Specs.ChainSpec": "[2.4.0-preview, )",
           "Nethermind.State": "[2.4.0-preview, )",
           "Nethermind.TxPool": "[2.4.0-preview, )",
           "Polly": "[8.8.0, )"
@@ -475,6 +476,7 @@
         "type": "Project",
         "dependencies": {
           "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Core.Hosting": "[2.4.0-preview, )",
           "Nethermind.Network.Enr": "[2.4.0-preview, )",
           "NonBlocking": "[2.1.2, )",
           "System.Configuration.ConfigurationManager": "[11.0.0, )"
@@ -501,6 +503,7 @@
           "Nethermind.Facade": "[2.4.0-preview, )",
           "Nethermind.Init": "[2.4.0-preview, )",
           "Nethermind.Specs": "[2.4.0-preview, )",
+          "Nethermind.Specs.ChainSpec": "[2.4.0-preview, )",
           "Nethermind.Synchronization": "[2.4.0-preview, )",
           "Nito.Collections.Deque": "[1.2.1, )"
         }
@@ -523,22 +526,29 @@
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto": "[2.4.0-preview, )",
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
-          "Nethermind.Specs": "[2.4.0-preview, )"
+          "Nethermind.Specs": "[2.4.0-preview, )",
+          "Nethermind.Specs.ChainSpec": "[2.4.0-preview, )"
         }
       },
       "nethermind.core": {
         "type": "Project",
         "dependencies": {
-          "Autofac": "[9.3.4, )",
-          "Autofac.Extensions.DependencyInjection": "[11.0.2, )",
           "FastEnum": "[2.0.8, )",
           "Microsoft.IO.RecyclableMemoryStream": "[3.0.1, )",
-          "Microsoft.IdentityModel.JsonWebTokens": "[8.23.0, )",
           "Nethermind.Crypto.SecP256k1": "[0.8.0.52, )",
           "Nethermind.Logging": "[2.4.0-preview, )",
           "Nethermind.Numerics.Int256": "[1.15.0, )",
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
-          "NonBlocking": "[2.1.2, )",
+          "NonBlocking": "[2.1.2, )"
+        }
+      },
+      "nethermind.core.hosting": {
+        "type": "Project",
+        "dependencies": {
+          "Autofac": "[9.3.4, )",
+          "Autofac.Extensions.DependencyInjection": "[11.0.2, )",
+          "Microsoft.IdentityModel.JsonWebTokens": "[8.23.0, )",
+          "Nethermind.Core": "[2.4.0-preview, )",
           "Testably.Abstractions": "[10.4.0, )"
         }
       },
@@ -549,7 +559,14 @@
           "Ckzg.Bindings": "[2.1.8.1680, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto.Bls": "[0.3.17.15, )",
-          "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
+          "Nethermind.Serialization.Rlp": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.crypto.protection": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Crypto": "[2.4.0-preview, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.0, )"
         }
       },
@@ -712,6 +729,7 @@
           "Nethermind.Network.Dns": "[2.4.0-preview, )",
           "Nethermind.Network.Enr": "[2.4.0-preview, )",
           "Nethermind.Specs": "[2.4.0-preview, )",
+          "Nethermind.Specs.ChainSpec": "[2.4.0-preview, )",
           "Nethermind.State.Flat": "[2.4.0-preview, )",
           "Nethermind.State.Flat.History": "[2.4.0-preview, )",
           "Nethermind.Synchronization": "[2.4.0-preview, )",
@@ -763,6 +781,7 @@
           "Nethermind.Config": "[2.4.0-preview, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto": "[2.4.0-preview, )",
+          "Nethermind.Crypto.Protection": "[2.4.0-preview, )",
           "Nethermind.Serialization.Json": "[2.4.0-preview, )",
           "SCrypt": "[2.0.0.2, )"
         }
@@ -804,6 +823,7 @@
           "Nethermind.Init": "[2.4.0-preview, )",
           "Nethermind.Merge.Plugin": "[2.4.0-preview, )",
           "Nethermind.Specs": "[2.4.0-preview, )",
+          "Nethermind.Specs.ChainSpec": "[2.4.0-preview, )",
           "Nethermind.State": "[2.4.0-preview, )"
         }
       },
@@ -972,7 +992,6 @@
         "dependencies": {
           "Ckzg.Bindings": "[2.1.8.1680, )",
           "Nethermind.Core": "[2.4.0-preview, )",
-          "Nethermind.DotNetty.Buffers": "[0.8.0.11, )",
           "Nethermind.Serialization.FluentRlp": "[2.4.0-preview, )"
         }
       },
@@ -993,9 +1012,15 @@
       "nethermind.specs": {
         "type": "Project",
         "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.specs.chainspec": {
+        "type": "Project",
+        "dependencies": {
           "Nethermind.Config": "[2.4.0-preview, )",
-          "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Serialization.Json": "[2.4.0-preview, )",
+          "Nethermind.Specs": "[2.4.0-preview, )",
           "ZstdSharp.Port": "[0.8.8, )"
         }
       },
@@ -1005,7 +1030,9 @@
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Db": "[2.4.0-preview, )",
           "Nethermind.Evm": "[2.4.0-preview, )",
+          "Nethermind.Serialization.Json": "[2.4.0-preview, )",
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
+          "Nethermind.State.Journal": "[2.4.0-preview, )",
           "Nethermind.Trie": "[2.4.0-preview, )"
         }
       },
@@ -1033,6 +1060,14 @@
           "Nethermind.State": "[2.4.0-preview, )",
           "Nethermind.State.Flat": "[2.4.0-preview, )",
           "Nethermind.Trie": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.state.journal": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Evm": "[2.4.0-preview, )",
+          "Nethermind.Logging": "[2.4.0-preview, )"
         }
       },
       "nethermind.statediff.core": {

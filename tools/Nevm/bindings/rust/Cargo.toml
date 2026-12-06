@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+# SPDX-License-Identifier: LGPL-3.0-only
+#
+# Rust bindings of libnevm (../c/nevm.h). Build and test against a published libnevm:
+#
+#   dotnet publish src/Nethermind/Nevm.Native -c release -r linux-x64 -p:PublishAot=true
+#   NEVM_LIB_DIR=$PWD/src/Nethermind/artifacts/publish/Nevm.Native/release_linux-x64 cargo test
+#
+# nevm-bench is not a default member: `cargo bench -p nevm-bench` builds it with revm and evm2.
+
+[workspace]
+resolver = "3"
+members = ["nevm-sys", "nevm", "nevm-bench"]
+default-members = ["nevm-sys", "nevm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "LGPL-3.0-only"
+repository = "https://github.com/NethermindEth/nethermind"
+publish = false

@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core.Crypto;
@@ -223,6 +224,7 @@ namespace Nethermind.Core.Test
             const int stateLength = 25;
             ulong[] expected = new ulong[stateLength];
             ulong[] actual = new ulong[stateLength];
+            ulong[] rows = new ulong[stateLength];
 
             for (int testCase = 0; testCase < 64; testCase++)
             {
@@ -237,6 +239,7 @@ namespace Nethermind.Core.Test
                 }
 
                 actual.CopyTo(expected, 0);
+                actual.CopyTo(rows, 0);
 
                 KeccakHash.KeccakF1600Scalar(ref expected[0]);
                 if (Sha3.IsSupported)
@@ -245,6 +248,72 @@ namespace Nethermind.Core.Test
                     KeccakHash.KeccakF1600Avx512VL(ref actual[0]);
 
                 Assert.That(actual, Is.EqualTo(expected), $"Permutation mismatch for test case {testCase}.");
+
+                if (KeccakHash.UsesAvx512Rows)
+                {
+                    KeccakHash.KeccakF1600Avx512Rows(ref rows[0]);
+                    Assert.That(rows, Is.EqualTo(expected), $"Row permutation mismatch for test case {testCase}.");
+                }
+            }
+        }
+
+        // Every length through seven rate blocks, so each one-block fast path, every tail length and every rate
+        // boundary meets the vector permutation in use.
+        [Test]
+        public void One_shot_hash_matches_reference_for_every_length_up_to_1000([Values(32, 64)] int hashLength)
+        {
+            byte[] input = new byte[1000];
+            new Random(hashLength).NextBytes(input);
+            byte[] expected = new byte[hashLength];
+            byte[] actual = new byte[hashLength];
+            Org.BouncyCastle.Crypto.Digests.KeccakDigest reference = new(hashLength * 8);
+
+            for (int length = 0; length <= input.Length; length++)
+            {
+                reference.BlockUpdate(input, 0, length);
+                reference.DoFinal(expected, 0);
+
+                KeccakHash.ComputeHash(input.AsSpan(0, length), actual);
+
+                Assert.That(actual, Is.EqualTo(expected), $"Length {length}.");
+            }
+        }
+
+        // Random lengths up to 1000 plus every row and rate boundary, at every alignment, with random bytes on both sides
+        // of the input: a load reaching outside it would change the digest. Checked against BouncyCastle and against the
+        // incremental sponge, which absorbs through the state in memory.
+        [Test]
+        public void Row_absorb_matches_reference_for_random_lengths_and_offsets()
+        {
+            if (!KeccakHash.UsesAvx512Rows || !Avx512BW.IsSupported)
+                Assert.Ignore("The row absorb needs AVX-512BW and the row permutation.");
+
+            Random random = new(1337);
+            List<int> lengths = [0, 1, 7, 8, 19, 20, 21, 31, 32, 33, 39, 40, 41, 63, 64, 65, 79, 80, 81, 103, 104, 119, 120, 121,
+                127, 128, 134, 135, 136, 137, 160, 175, 176, 255, 256, 271, 272, 273, 407, 408, 409, 543, 544, 545, 999, 1000];
+            for (int i = 0; i < 300; i++) lengths.Add(random.Next(0, 1001));
+
+            byte[] expected = new byte[32];
+            byte[] actual = new byte[32];
+            Org.BouncyCastle.Crypto.Digests.KeccakDigest reference = new(256);
+            foreach (int length in lengths)
+            {
+                for (int offset = 0; offset < 8; offset++)
+                {
+                    byte[] buffer = new byte[offset + length + 64];
+                    random.NextBytes(buffer);
+                    ReadOnlySpan<byte> input = buffer.AsSpan(offset, length);
+
+                    reference.BlockUpdate(buffer, offset, length);
+                    reference.DoFinal(expected, 0);
+
+                    KeccakHash.ComputeHash256Avx512RowsBlocks(ref MemoryMarshal.GetReference(input), length, ref actual[0]);
+                    Assert.That(actual, Is.EqualTo(expected), $"Length {length}, offset {offset}.");
+
+                    KeccakHash incremental = KeccakHash.Create();
+                    incremental.Update(input);
+                    Assert.That(incremental.Hash, Is.EqualTo(actual), $"Incremental, length {length}, offset {offset}.");
+                }
             }
         }
 

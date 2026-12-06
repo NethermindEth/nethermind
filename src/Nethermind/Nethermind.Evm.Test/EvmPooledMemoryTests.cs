@@ -14,6 +14,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -21,7 +22,6 @@ using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Evm.State;
-using Nethermind.Blockchain;
 using Nethermind.Core.Test;
 using NUnit.Framework;
 
@@ -330,7 +330,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     [Test]
     public void Fresh_non_pooled_large_allocation_has_zero_gap_and_written_tail()
     {
-        const int memorySize = (4 * 1024 * 1024) + 64;
+        const int memorySize = (16 * 1024 * 1024) + 64;
         int destinationOffset = memorySize - EvmPooledMemory.WordSize;
         byte[] word = CreatePattern(EvmPooledMemory.WordSize, 0x17, 29);
         byte[] expected = new byte[memorySize];
@@ -347,8 +347,8 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             {
                 Assert.That(outOfGas, Is.False);
                 Assert.That(memory.Size, Is.EqualTo((ulong)memorySize));
-                Assert.That(GetBackingMemory(ref memory), Has.Length.EqualTo(8 * 1024 * 1024));
-                Assert.That(GetInitializedSize(ref memory), Is.EqualTo(8UL * 1024 * 1024));
+                Assert.That(GetBackingMemory(ref memory), Has.Length.EqualTo(32 * 1024 * 1024));
+                Assert.That(GetInitializedSize(ref memory), Is.EqualTo(32UL * 1024 * 1024));
                 Assert.That(memory.GetTrace().Slice(0, memorySize), Is.SequenceEqualTo(expected));
             }
         }
@@ -363,7 +363,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     {
         using ThreadCacheReservation cacheReservation = PrimeDirtyBuffer();
         const int prefixOffset = 257;
-        const int memorySize = (4 * 1024 * 1024) + 96;
+        const int memorySize = (16 * 1024 * 1024) + 96;
         int destinationOffset = memorySize - EvmPooledMemory.WordSize;
         byte[] prefix = CreatePattern(97, 0x23, 31);
         byte[] word = CreatePattern(EvmPooledMemory.WordSize, 0x41, 37);

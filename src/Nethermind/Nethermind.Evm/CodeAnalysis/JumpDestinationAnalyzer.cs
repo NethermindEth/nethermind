@@ -103,7 +103,7 @@ public sealed partial class JumpDestinationAnalyzer(CodeInfo codeInfo, bool skip
     }
 
     /// <summary>Whether <paramref name="next"/> is a valid EIP-8024 immediate of <paramref name="op"/>, and so not an instruction.</summary>
-    private static bool IsEip8024Immediate(int op, byte next) => op switch
+    internal static bool IsEip8024Immediate(int op, byte next) => op switch
     {
         (int)Instruction.DUPN or (int)Instruction.SWAPN => EvmInstructions.IsValidEip8024SingleImmediate(next),
         (int)Instruction.EXCHANGE => EvmInstructions.IsValidEip8024PairImmediate(next),

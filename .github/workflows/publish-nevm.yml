@@ -1,0 +1,150 @@
+name: Publish Nevm preview packages
+
+# Packs Nevm and the Nethermind.* packages it depends on as $(VersionPrefix)-preview.<yyyyMMdd>.<short sha>, runs a
+# consumer built from those packages only on Linux, macOS and Windows, and pushes them to nuget.org only when the
+# push input is set and the NuGet trusted-publishing user is configured. Stable versions ship with the client
+# release, from publish-packages.yml, once the PUBLISH_NEVM repository variable is set to 'true'.
+
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push the packages to nuget.org after the smoke tests pass
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pack:
+    name: Pack
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Pack
+        id: pack
+        working-directory: src/Nethermind
+        run: |
+          prefix=$(dotnet msbuild Nevm/Nevm.csproj -getProperty:VersionPrefix)
+          # NuGet rejects a numeric version label with a leading zero, so an all-digit short SHA starting with 0
+          # takes more of the SHA until it has a letter
+          sha=${GITHUB_SHA:0:7}
+          while [[ $sha =~ ^0[0-9]*$ && ${#sha} -lt ${#GITHUB_SHA} ]]; do
+            sha=${GITHUB_SHA:0:${#sha}+1}
+          done
+          suffix="preview.$(date -u +%Y%m%d).$sha"
+          version="$prefix-$suffix"
+          package_output="$RUNNER_TEMP/nevm-packages"
+          mkdir -p "$package_output"
+          # Every project that imports Nevm.Packaging.props: Nevm and the Nethermind.* assemblies it depends on
+          projects=$(grep -l 'Nevm.Packaging.props' -- */*.csproj)
+          for project in $projects; do
+            dotnet pack "$project" -c release -p:VersionSuffix="$suffix" -p:SaveDiskSpace=true --output "$package_output"
+          done
+          for project in $projects; do
+            id=$(basename "$project" .csproj)
+            test -n "$(find "$package_output" -maxdepth 1 -name "$id.$version.nupkg" -print -quit)"
+            test -n "$(find "$package_output" -maxdepth 1 -name "$id.$version.snupkg" -print -quit)"
+          done
+          test -n "$(find "$package_output" -maxdepth 1 -name "Nevm.$version.nupkg" -print -quit)"
+          ls -l "$package_output"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload packages
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: nevm-packages
+          path: ${{ runner.temp }}/nevm-packages
+          retention-days: 7
+
+  smoke:
+    name: Smoke test (${{ matrix.rid }})
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-latest }
+          - { rid: osx-arm64, os: macos-latest }
+          - { rid: win-x64, os: windows-latest }
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Download packages
+        uses: ./.github/actions/download-artifact
+        with:
+          name: nevm-packages
+          path: ${{ runner.temp }}/nevm-packages
+
+      - name: Run a consumer built from the packages
+        env:
+          FEED: ${{ runner.temp }}/nevm-packages
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: dotnet run --file tools/Nevm/smoke-packages.cs -- "$FEED" "$VERSION"
+
+  push:
+    name: Push to nuget.org
+    needs: [pack, smoke]
+    if: inputs.push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check NuGet credentials
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        run: |
+          if ! test -n "$NUGET_USER"; then
+            echo "::error::The NUGET_USER secret is not set; nothing was pushed"
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Download packages
+        uses: ./.github/actions/download-artifact
+        with:
+          name: nevm-packages
+          path: ${{ runner.temp }}/nevm-packages
+
+      - name: NuGet login
+        uses: nuget/login@v1
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push packages
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          # Symbol packages (.snupkg) next to each .nupkg are pushed with it
+          dotnet nuget push "$RUNNER_TEMP/nevm-packages/*.$VERSION.nupkg" --skip-duplicate \
+            -k "$NUGET_API_KEY" -s https://api.nuget.org/v3/index.json

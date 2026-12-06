@@ -71,16 +71,25 @@ internal static unsafe partial class BN254
 
         fixed (byte* data = &MemoryMarshal.GetReference(input))
         {
-            string? error = DeserializeG1(data, out mclBnG1 x, out _);
+            string? error = DeserializeG1(data, out mclBnG1 x, out bool xIsZero);
             if (error is not null)
                 return error;
 
-            error = DeserializeG1(data + chunkSize, out mclBnG1 y, out _);
+            error = DeserializeG1(data + chunkSize, out mclBnG1 y, out bool yIsZero);
             if (error is not null)
                 return error;
 
-            mclBnG1_add(ref x, x, y); // x += y
-            mclBnG1_normalize(ref x, x);
+            // The point at infinity is the identity, so the sum is the other point. A point that deserialized has
+            // canonical coordinates (below the modulus) with z = 1, which normalizing and serializing return unchanged,
+            // so its input bytes are the encoded result; two points at infinity sum to the all-zero encoding.
+            if (xIsZero || yIsZero)
+            {
+                new ReadOnlySpan<byte>(yIsZero ? data : data + chunkSize, chunkSize).CopyTo(output);
+                return null;
+            }
+
+            ShortCalls.mclBnG1_add(ref x, x, y); // x += y
+            ShortCalls.mclBnG1_normalize(ref x, x);
 
             return SerializeG1(x, output) ? null : Errors.Failed;
         }
@@ -113,11 +122,11 @@ internal static unsafe partial class BN254
                 return error;
 
             Unsafe.SkipInit(out mclBnFr y);
-            if (mclBnFr_setBigEndianMod(ref y, data + chunkSize, scalarSize) == -1 || mclBnFr_isValid(y) == 0)
+            if (ShortCalls.mclBnFr_setBigEndianMod(ref y, data + chunkSize, scalarSize) == -1 || ShortCalls.mclBnFr_isValid(y) == 0)
                 return Errors.Failed;
 
             mclBnG1_mul(ref x, x, y);  // x *= y
-            mclBnG1_normalize(ref x, x);
+            ShortCalls.mclBnG1_normalize(ref x, x);
             return SerializeG1(x, output) ? null : Errors.Failed;
         }
     }
@@ -292,8 +301,9 @@ internal static unsafe partial class BN254
     {
         const int chunkSize = 32;
 
-        point = default;
-        isZero = IsZero64(data);
+        // Input is big-endian; MCL call below expects little-endian byte order for Fp
+        byte* tmp = stackalloc byte[2 * chunkSize];
+        isZero = ReadG1(data, tmp, out point);
 
         // Treat all-zero as point at infinity for your calling convention
         if (isZero)
@@ -301,20 +311,30 @@ internal static unsafe partial class BN254
             return null;
         }
 
-        // Input is big-endian; MCL call below expects little-endian byte order for Fp
-        byte* tmp = stackalloc byte[chunkSize];
-
-        // x
-        CopyReverse32(data, tmp);
-        if (mclBnFp_deserialize(ref point.x, tmp, chunkSize) == nuint.Zero)
+        if (ShortCalls.mclBnFp_deserialize(ref point.x, tmp, chunkSize) == nuint.Zero)
             return Errors.InvalidFieldElementEncoding;
-        // y
-        CopyReverse32(data + chunkSize, tmp);
-        if (mclBnFp_deserialize(ref point.y, tmp, chunkSize) == nuint.Zero)
+        if (ShortCalls.mclBnFp_deserialize(ref point.y, tmp + chunkSize, chunkSize) == nuint.Zero)
             return Errors.InvalidFieldElementEncoding;
 
-        mclBnFp_setInt32(ref point.z, 1);
-        return mclBnG1_isValid(point) == 1 ? null : Errors.Bn254NotOnCurve;
+        ShortCalls.mclBnFp_setInt32(ref point.z, 1);
+        return ShortCalls.mclBnG1_isValid(point) == 1 ? null : Errors.Bn254NotOnCurve;
+    }
+
+    /// <summary>Clears <paramref name="point"/> and, unless the 64 bytes at <paramref name="data"/> are all zero, writes both
+    /// coordinates to <paramref name="littleEndian"/> in MCL's byte order.</summary>
+    /// <remarks>Out of line so its vector work ends with the epilog's <c>vzeroupper</c>: the JIT emits none before an
+    /// unmanaged call, and MCL's SSE code pays for upper vector state left dirty by the caller.</remarks>
+    /// <returns>Whether the input is the all-zero encoding of the point at infinity.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ReadG1(byte* data, byte* littleEndian, out mclBnG1 point)
+    {
+        point = default;
+        if (IsZero64(data))
+            return true;
+
+        CopyReverse32(data, littleEndian);
+        CopyReverse32(data + 32, littleEndian + 32);
+        return false;
     }
 
     private static string? DeserializeG2(byte* data, out mclBnG2 point, out bool isZero)
@@ -341,25 +361,25 @@ internal static unsafe partial class BN254
 
         // x.im
         CopyReverse32(data, tmp);
-        if (mclBnFp_deserialize(ref point.x.d1, tmp, chunkSize) == nuint.Zero)
+        if (ShortCalls.mclBnFp_deserialize(ref point.x.d1, tmp, chunkSize) == nuint.Zero)
             return Errors.InvalidFieldElementEncoding;
 
         // x.re
         CopyReverse32(data + chunkSize, tmp);
-        if (mclBnFp_deserialize(ref point.x.d0, tmp, chunkSize) == nuint.Zero)
+        if (ShortCalls.mclBnFp_deserialize(ref point.x.d0, tmp, chunkSize) == nuint.Zero)
             return Errors.InvalidFieldElementEncoding;
 
         // y.im
         CopyReverse32(data + chunkSize * 2, tmp);
-        if (mclBnFp_deserialize(ref point.y.d1, tmp, chunkSize) == nuint.Zero)
+        if (ShortCalls.mclBnFp_deserialize(ref point.y.d1, tmp, chunkSize) == nuint.Zero)
             return Errors.InvalidFieldElementEncoding;
 
         // y.re
         CopyReverse32(data + chunkSize * 3, tmp);
-        if (mclBnFp_deserialize(ref point.y.d0, tmp, chunkSize) == nuint.Zero)
+        if (ShortCalls.mclBnFp_deserialize(ref point.y.d0, tmp, chunkSize) == nuint.Zero)
             return Errors.InvalidFieldElementEncoding;
 
-        mclBnFp_setInt32(ref point.z.d0, 1);
+        ShortCalls.mclBnFp_setInt32(ref point.z.d0, 1);
 
         if (mclBnG2_isValid(point) == 0)
             return Errors.Bn254NotOnCurve;
@@ -427,10 +447,10 @@ internal static unsafe partial class BN254
 
         fixed (byte* ptr = &MemoryMarshal.GetArrayDataReference(output))
         {
-            if (mclBnFp_getLittleEndian(ptr, chunkSize, point.x) == nuint.Zero)
+            if (ShortCalls.mclBnFp_getLittleEndian(ptr, chunkSize, point.x) == nuint.Zero)
                 return false;
 
-            if (mclBnFp_getLittleEndian(ptr + chunkSize, chunkSize, point.y) == nuint.Zero)
+            if (ShortCalls.mclBnFp_getLittleEndian(ptr + chunkSize, chunkSize, point.y) == nuint.Zero)
                 return false;
 
             CopyReverse32(ptr, ptr); // To big-endian

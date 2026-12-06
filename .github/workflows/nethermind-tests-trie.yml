@@ -107,6 +107,7 @@ jobs:
               Nethermind.Network.Discovery.Test
               Nethermind.SendPolicy.Plugin.Test
               Nethermind.StateDiffsWriter.Test
+              Nevm.Test
           - name: Nethermind tests 6
             list: >-
               Nethermind.Consensus.Test

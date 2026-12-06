@@ -45,6 +45,7 @@ jobs:
           - Nethermind.State.Test
           - Nethermind.Trie.Test
           - Nethermind.Trie.PruningTrieStore.Test
+          - Nevm.Test
         filter: ['']
         include:
           # The rate limiter's wall-clock throughput cases starve on one processor.

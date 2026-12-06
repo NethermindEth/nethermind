@@ -138,9 +138,18 @@ dotnet_diagnostic.CA2016.severity = suggestion
 [src/Nethermind/Nethermind.Core/{BloomConverter,Crypto/PublicKeyConverter,Crypto/PublicKeyHashedConverter,JsonConverters/*}.cs]
 dotnet_diagnostic.IDE0130.severity = none
 
+# IDE0130: ExitCodes keeps its Nethermind.Config namespace while living in Nethermind.Core,
+# so the EVM can use it without depending on the Nethermind.Config assembly.
+[src/Nethermind/Nethermind.Core/ExitCodes.cs]
+dotnet_diagnostic.IDE0130.severity = none
+
 # IDE0130: Rlp-side helpers intentionally exposed under Nethermind.Core* namespaces;
 # Eip7702 subfolder follows the project's flat-namespace convention.
-[src/Nethermind/Nethermind.Serialization.Rlp/{NettyBufferMemoryOwner,OwnedBlockBodies,Eip7702/AuthorizationTupleDecoder}.cs]
+[src/Nethermind/Nethermind.Serialization.Rlp/{OwnedBlockBodies,Eip7702/AuthorizationTupleDecoder}.cs]
+dotnet_diagnostic.IDE0130.severity = none
+
+# IDE0130: DotNetty buffer helpers keep the namespaces they had in Nethermind.Serialization.Rlp.
+[src/Nethermind/Nethermind.Network.Core/{ByteBufferExtensions,NethermindBuffers,NettyBufferMemoryOwner}.cs]
 dotnet_diagnostic.IDE0130.severity = none
 
 # IDE0130: Network.Contract config interfaces are exposed under Nethermind.Network.Config
@@ -154,6 +163,11 @@ dotnet_diagnostic.IDE0130.severity = none
 
 # IDE0130: Evm/Instructions is purely organizational; all files use the flat Nethermind.Evm namespace.
 [src/Nethermind/Nethermind.Evm/Instructions/*.cs]
+dotnet_diagnostic.IDE0130.severity = none
+
+# IDE0130: The stateless transaction validators keep the namespaces they had in Nethermind.Consensus and
+# Nethermind.TxPool while living in Nethermind.Evm, so the EVM package can validate without those assemblies.
+[src/Nethermind/Nethermind.Evm/TxValidation/*.cs]
 dotnet_diagnostic.IDE0130.severity = none
 
 # IDE0130: BlockParameter declares a nested JSON converter under Nethermind.JsonRpc.Data.

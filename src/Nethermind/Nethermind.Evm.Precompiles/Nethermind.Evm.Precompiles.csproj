@@ -25,4 +25,6 @@
     <PackageReference Include="Nethermind.MclBindings" />
   </ItemGroup>
 
+  <Import Project="..\Nevm.Packaging.props" />
+
 </Project>

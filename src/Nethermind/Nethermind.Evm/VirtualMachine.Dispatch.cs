@@ -92,8 +92,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TCancelable : struct, IFlag =>
         GetOpcodeTable().GetHandlers<TTracingInst, TCancelable>(Spec);
 
-    /// <summary>Whether the dispatch table should be rebuilt before the coming transaction.</summary>
+    /// <summary>Whether the untraced dispatch tables should be resolved again before the coming transaction.</summary>
     private partial bool ShouldRefreshOpcodes();
+
+    /// <summary>Points the entries of an untraced <paramref name="table"/> whose handlers are compiled straight at their code.</summary>
+    /// <remarks>Nothing in builds whose entries are already the handlers' code.</remarks>
+    static partial void ResolveCompiledEntries(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] table);
 
     /// <summary>Resolves the dispatch table the coming transaction runs on.</summary>
     /// <remarks>
@@ -123,13 +127,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         SpecFlags.Validate(spec);
         OpcodeTable table = GetOpcodeTable();
 
-        // Traced tables are left alone: a tracing run is short, and rebuilding one would cost more than
-        // the promoted code it could pick up.
+        // Traced tables are left alone: a tracing run is short, and resolving one would cost more than the
+        // single jump per opcode it could save.
         if (!TTracingInst.IsActive && ShouldRefreshOpcodes())
-            table.RefreshNonTraced(spec);
+            table.ResolveNonTraced();
 
         _executionHandlers = table.GetExecutionHandlers(spec);
         _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
+        PrepareHeadroomHandlers<TTracingInst, TCancelable>(table, spec);
         PrepareFrameCodeRunner<TTracingInst>(spec);
         if (TTracingInst.IsActive && _txTracer is IInstructionTracingFilter filter)
         {
@@ -141,6 +146,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>Resolves what an attached frame code runner needs for the coming transaction; nothing in builds without one.</summary>
     partial void PrepareFrameCodeRunner<TTracingInst>(IReleaseSpec spec) where TTracingInst : struct, IFlag;
+
+    /// <summary>Resolves the headroom table the coming transaction may dispatch through; nothing in builds without one.</summary>
+    partial void PrepareHeadroomHandlers<TTracingInst, TCancelable>(OpcodeTable table, IReleaseSpec spec)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag;
 
     private void PrepareFilteredOpcodes(UInt256 mask,
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] silent)
@@ -162,9 +172,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    private sealed unsafe class OpcodeTable(bool opcodeHooks)
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }
+
+        private bool OpcodeHooks => opcodeHooks;
 
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTrace;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceCancelable;
@@ -185,6 +197,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>The table for this combination of flags, built on first use.</summary>
         /// <param name="spec">The fork whose opcode set the table describes.</param>
+        /// <remarks>
+        /// An untraced table is resolved before it is published, so handlers that another fork's table has already
+        /// run are reached directly from its first transaction.
+        /// </remarks>
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
             GetHandlers<TTracingInst, TCancelable>(IReleaseSpec spec)
             where TTracingInst : struct, IFlag
@@ -197,22 +213,35 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     ? ref (TCancelable.IsActive ? ref TracedCancelable : ref Traced)
                     : ref (TCancelable.IsActive ? ref NoTraceCancelable : ref NoTrace);
 
-            return table ??= GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
+            if (table is null)
+            {
+                delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] built =
+                    GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
+                if (!TTracingInst.IsActive)
+                    ResolveCompiledEntries(built);
+                table = built;
+            }
+
+            return table;
         }
 
-        /// <summary>Rebuilds both non-traced tables from whatever the JIT has promoted since the last build.</summary>
+        /// <summary>Points both non-traced tables at the handlers the JIT has compiled since they were last resolved.</summary>
         /// <remarks>
-        /// A captured function pointer keeps pointing at the code it was taken from. Both non-traced tables
-        /// share one cadence, so a rebuild has to cover both: which one a given transaction asks for follows
-        /// the node's mix of block processing and RPC, and block processing is what the cadence exists for.
-        /// The tracing flag is fixed to off here rather than taken from the caller, so a caller inside a
-        /// traced run cannot fill the non-traced tables with tracing handlers.
+        /// In place, so a transaction dispatching through a table meanwhile reads each entry either before or after
+        /// its single aligned store, and both call the same code. Both non-traced tables share one cadence: which one a
+        /// given transaction asks for follows the node's mix of block processing and RPC, and block processing is what
+        /// the cadence exists for.
         /// </remarks>
-        public void RefreshNonTraced(IReleaseSpec spec)
+        public void ResolveNonTraced()
         {
-            NoTrace = GenerateOpcodeHandlers<OffFlag, OffFlag>(spec, opcodeHooks);
-            NoTraceCancelable = GenerateOpcodeHandlers<OffFlag, OnFlag>(spec, opcodeHooks);
-            System.Threading.Volatile.Write(ref _executionHandlers, null);
+            if (NoTrace is { } noTrace)
+                ResolveCompiledEntries(noTrace);
+            if (NoTraceCancelable is { } noTraceCancelable)
+                ResolveCompiledEntries(noTraceCancelable);
+            ResolveHeadroomTables();
         }
+
+        /// <summary>Resolves the headroom tables as <see cref="ResolveNonTraced"/> does the tables they stand beside; nothing in builds without them.</summary>
+        partial void ResolveHeadroomTables();
     }
 }

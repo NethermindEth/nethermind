@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
@@ -48,12 +49,17 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Startup heuristic for re-capturing opcode entry points as the runtime warms up.
-    /// The transaction limits bound rebuild overhead; they do not detect JIT tier changes.
+    /// Startup heuristic for reaching handlers directly as the JIT compiles them: at every power of two below the
+    /// interval, so a short run gains it after its first transactions, then once per interval up to the limit.
+    /// The transaction limits bound the overhead; they do not detect compilation.
     /// </remarks>
     private partial bool ShouldRefreshOpcodes()
     {
-        if (_txCount >= OpcodeRefreshLimit || Interlocked.Increment(ref _txCount) % OpcodeRefreshInterval != 0)
+        if (_txCount >= OpcodeRefreshLimit)
+            return false;
+
+        long count = Interlocked.Increment(ref _txCount);
+        if (count < OpcodeRefreshInterval ? !BitOperations.IsPow2(count) : count % OpcodeRefreshInterval != 0)
             return false;
 
         if (_logger.IsDebug) _logger.Debug("Refreshing EVM instruction cache");

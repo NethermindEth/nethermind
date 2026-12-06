@@ -7,7 +7,7 @@ namespace Nethermind.Evm;
 
 public partial struct StackAccessTracker
 {
-    private sealed partial class TrackingState
+    internal sealed partial class TrackingState
     {
         private static EvmObjectPool<TrackingState> _trackerPool => field ??= new(localCapacity: 1);
 

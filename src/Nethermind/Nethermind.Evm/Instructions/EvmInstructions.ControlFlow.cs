@@ -153,25 +153,6 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         => InstructionJumpIf<TGasPolicy, OnFlag>(ref stack, ref gas, vm, programCounter);
 
-    /// <summary>
-    /// <see cref="InstructionJumpIfAndSkipJumpDest{TGasPolicy}"/> inlined into untraced dispatch, counting the
-    /// landed <c>JUMPDEST</c> in the dispatch counter.
-    /// </summary>
-    /// <remarks>
-    /// Inlined, the handler has no call to save its arguments around, so gas, counter and program counter stay in
-    /// registers and the taken jump does not write the machine's counter through memory.
-    /// </remarks>
-    /// <param name="programCounter">Past <c>JUMPI</c> on entry; the destination, past its <c>JUMPDEST</c>, after a taken jump.</param>
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static EvmExceptionType InstructionJumpIfCore<TGasPolicy>(
-        ref EvmStack stack,
-        ref TGasPolicy gas,
-        ref nint programCounter,
-        ref nint jumpOpCodeCount)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        => InstructionJumpIf<TGasPolicy, OnFlag, OffFlag>(ref stack, ref gas, null!, ref programCounter, ref jumpOpCodeCount);
-
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static OpcodeResult InstructionJumpIf<TGasPolicy, TSkipJumpDest>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, nint programCounter)

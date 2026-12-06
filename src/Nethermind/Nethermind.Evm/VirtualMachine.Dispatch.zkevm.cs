@@ -15,6 +15,10 @@ namespace Nethermind.Evm;
 
 public unsafe partial class VirtualMachine<TGasPolicy>
 {
+    /// <summary>Whether a fast path run under <typeparamref name="THeadroom"/> leaves out testing for its inputs; the guest has no headroom tables.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ElidesStackChecks<THeadroom>() where THeadroom : struct, IFlag => false;
+
     internal ref struct DispatchState
     {
         /// <summary>The frame's gas.</summary>

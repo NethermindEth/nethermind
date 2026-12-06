@@ -112,6 +112,36 @@ public partial class VmState<TGasPolicy> : IDisposable
     }
 
     /// <summary>
+    /// Rents a top level <see cref="VmState{TGasPolicy}"/> from slot 0 of <paramref name="frameCache"/>, which child
+    /// frames leave empty, falling back to the pool when the cache has no slots.
+    /// </summary>
+    /// <remarks>Reuse follows the child-frame overload of <c>RentFrame</c>: only a released frame is handed out again.</remarks>
+    internal static VmState<TGasPolicy> RentTopLevel(
+        VmState<TGasPolicy>?[] frameCache,
+        TGasPolicy gas,
+        ExecutionType executionType,
+        ExecutionEnvironment env,
+        in StackAccessTracker accessedItems,
+        in Snapshot snapshot)
+    {
+        VmState<TGasPolicy> state = RentCached(frameCache, depth: 0);
+        state.Initialize(
+            gas,
+            outputDestination: 0L,
+            outputLength: 0L,
+            executionType: executionType,
+            isTopLevel: true,
+            isStatic: false,
+            isCreateOnPreExistingAccount: false,
+            isCreateStateGasCharged: false,
+            newAccountCharged: false,
+            env: env,
+            stateForAccessLists: accessedItems,
+            snapshot: snapshot);
+        return state;
+    }
+
+    /// <summary>
     /// Constructor for a frame <see cref="VmState{TGasPolicy}"/> beneath top level.
     /// </summary>
     public static VmState<TGasPolicy> RentFrame(
@@ -173,10 +203,7 @@ public partial class VmState<TGasPolicy> : IDisposable
         bool isCreateStateGasCharged = false,
         int frameJournalCheckpoint = 0)
     {
-        int depth = env.CallDepth;
-        VmState<TGasPolicy> state = (uint)depth < (uint)frameCache.Length && frameCache[depth] is { IsReleased: true } cached
-            ? cached
-            : RentUncached(frameCache, depth);
+        VmState<TGasPolicy> state = RentCached(frameCache, env.CallDepth);
         state.Initialize(
             gas,
             outputDestination,
@@ -193,6 +220,11 @@ public partial class VmState<TGasPolicy> : IDisposable
             frameJournalCheckpoint: frameJournalCheckpoint);
         return state;
     }
+
+    private static VmState<TGasPolicy> RentCached(VmState<TGasPolicy>?[] frameCache, int depth) =>
+        (uint)depth < (uint)frameCache.Length && frameCache[depth] is { IsReleased: true } cached
+            ? cached
+            : RentUncached(frameCache, depth);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static VmState<TGasPolicy> RentUncached(VmState<TGasPolicy>?[] frameCache, int depth)

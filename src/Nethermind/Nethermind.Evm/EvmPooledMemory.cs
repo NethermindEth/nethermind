@@ -38,6 +38,15 @@ public partial struct EvmPooledMemory
     /// </remarks>
     internal static partial bool IsSwizzled { get; }
 
+    /// <summary>Called when a frame's memory, which grew to <paramref name="size"/> bytes, has returned its buffer.</summary>
+    static partial void OnFrameReleased(ulong size);
+
+    /// <summary>
+    /// Sets <paramref name="array"/> to a buffer of at least <paramref name="minLength"/> bytes sized for the frame's
+    /// expected growth, or leaves it null to rent as usual.
+    /// </summary>
+    static partial void RentForExpectedGrowth(int minLength, ref byte[]? array);
+
     internal EvmPooledMemory(EvmFrameMemory inlineMemoryManager, bool isFresh = false)
     {
         _initializedSize = isFresh ? (ulong)InlineCapacity : 0;
@@ -876,6 +885,7 @@ public partial struct EvmPooledMemory
         {
             _memory = null;
             Return(memory);
+            OnFrameReleased(Size);
         }
 
         _inlineMemoryManager?.SetBackingArray(null);
@@ -1017,6 +1027,17 @@ public partial struct EvmPooledMemory
     // The initialized prefix lets the slow paths preserve that distinction through growth.
     private static byte[] Rent(int minLength, out ulong initializedSize)
     {
+        if (minLength > MaxNewAllocLength)
+        {
+            byte[]? expected = null;
+            RentForExpectedGrowth(minLength, ref expected);
+            if (expected is not null)
+            {
+                initializedSize = 0;
+                return expected;
+            }
+        }
+
         ref ThreadCache threadCache = ref _threadCache;
         byte[]?[]? cache = threadCache.Arrays;
         int cachedArrayCount = threadCache.Count - 1;
@@ -1200,7 +1221,7 @@ public partial struct EvmPooledMemory
     {
         byte[]? memory = _memory;
         return ref memory is null
-            ? ref MemoryMarshal.GetReference(GetInlineSpan())
+            ? ref _inlineMemoryManager!.Reference
             : ref MemoryMarshal.GetArrayDataReference(memory);
     }
 
