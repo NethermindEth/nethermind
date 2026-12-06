@@ -208,7 +208,7 @@ public class FrameTransactionForRpcTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(doc.RootElement.TryGetProperty("signatures", out _), Is.False);
-            Assert.That(frames[0].GetProperty("mode").GetString(), Is.EqualTo("0x4"));
+            Assert.That(frames[0].GetProperty("mode").GetString(), Is.EqualTo("0x3"));
             Assert.That(frames[0].GetProperty("flags").GetString(), Is.EqualTo($"0x{(byte)flags:x}"));
             Assert.That(roundTripped.Frames![0].IsProof, Is.True);
             Assert.That(roundTripped.Frames[0].Flags, Is.EqualTo(flags));
