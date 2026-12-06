@@ -41,16 +41,17 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     public string Author => "Nethermind";
     public bool Enabled => eezConfig.Enabled && SelectRules() is not null;
 
-    public void InitTxTypesAndRlpDecoders(INethermindApi api)
+    public void InitTxTypesAndRlpDecoders(INethermindApi api) => ProfileModule.RegisterTransactionTypes(api);
+
+    /// <summary>Rejects a configuration the selected profile cannot run.</summary>
+    internal void EnsureConfig(IKeyStoreConfig keyStoreConfig)
     {
-        EnsureSingleProfile(api.Plugins);
         EnsureEezGenesis(chainSpec, Rules);
         ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
         EnsureP2PConfig(eezConfig);
-        EnsureSequencerConfig(eezConfig, api.Config<IKeyStoreConfig>());
-        EnsureComposerConfig(eezConfig, Rules, api.Config<IKeyStoreConfig>());
-        ProfileModule.RegisterTransactionTypes(api);
+        EnsureSequencerConfig(eezConfig, keyStoreConfig);
+        EnsureComposerConfig(eezConfig, Rules, keyStoreConfig);
     }
 
     public IModule Module => new EezModule(eezConfig, Rules, ProfileModule);
@@ -81,10 +82,13 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     }
 
     /// <summary>Rejects EEZ startup unless exactly one enabled plugin matches the genesis.</summary>
-    internal static void EnsureSingleProfile(IEnumerable<INethermindPlugin> enabledPlugins)
+    /// <returns>The plugin of the genesis profile.</returns>
+    internal static EezPlugin EnsureSingleProfile(IEnumerable<INethermindPlugin> enabledPlugins)
     {
-        if (enabledPlugins.Count(static plugin => plugin is EezPlugin) != 1)
-            throw new InvalidConfigurationException("Eez.Enabled requires exactly one installed plugin matching the genesis EEZ profile.",
+        EezPlugin[] profiles = [.. enabledPlugins.OfType<EezPlugin>()];
+        return profiles.Length == 1
+            ? profiles[0]
+            : throw new InvalidConfigurationException("Eez.Enabled requires exactly one installed plugin matching the genesis EEZ profile.",
                 ExitCodes.ConflictingConfigurations);
     }
 

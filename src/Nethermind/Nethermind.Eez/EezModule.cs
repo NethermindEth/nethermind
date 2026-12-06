@@ -40,6 +40,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
         base.Load(builder);
 
         builder
+            .AddStep(typeof(InitializeEezPlugin))
             .AddSingleton(rules)
             .AddSingleton(rules.TransactionDecoder)
             .AddSingleton<BlockDecoder, IHeaderDecoder, TxDecoder>(static (header, transaction) => new BlockDecoder(header, transaction))

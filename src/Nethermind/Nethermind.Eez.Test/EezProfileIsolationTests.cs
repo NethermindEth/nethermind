@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
@@ -15,6 +16,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Profiles;
+using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -64,6 +66,23 @@ public class EezProfileIsolationTests
         INethermindPlugin[] plugins = new INethermindPlugin[count];
         Array.Fill(plugins, new CustomPlugin(new ChainSpec(), config, new InitConfig()));
         Assert.That(() => EezPlugin.EnsureSingleProfile(plugins), Throws.TypeOf<InvalidConfigurationException>());
+    }
+
+    [TestCase(false, TestName = "InitializeEezPlugin_WithoutEezPlugin_RefusesToStart")]
+    [TestCase(true, TestName = "InitializeEezPlugin_GenesisWithoutEezl2Predeploy_RefusesToStart")]
+    public void InitializeEezPlugin_InvalidSetup_RefusesToStart(bool withPlugin)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, """{"config":{"eezProfile":"custom"}}""");
+            IEezConfig config = new EezConfig { Enabled = true };
+            INethermindPlugin[] plugins = withPlugin ? [new CustomPlugin(new ChainSpec(), config, new InitConfig { ChainSpecPath = path })] : [];
+            InitializeEezPlugin step = new(plugins, new KeyStoreConfig());
+            Assert.That(() => step.Execute(CancellationToken.None), Throws.TypeOf<InvalidConfigurationException>()
+                .With.Message.Contains(withPlugin ? "EEZL2 predeploy" : "exactly one installed plugin"));
+        }
+        finally { File.Delete(path); }
     }
 
     [Test]
