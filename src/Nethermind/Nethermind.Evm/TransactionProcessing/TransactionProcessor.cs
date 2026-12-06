@@ -177,6 +177,10 @@ namespace Nethermind.Evm.TransactionProcessing
         private TracerFlags _tracerFlags;
         private bool _deferSenderDebit;
         private UInt256 _deferredSenderDebit;
+        // EIP-8298: the accounts created by the system calls run so far at one block access index.
+        // The index they belong to is kept beside them.
+        private HashSet<AddressAsKey>? _systemCallCreates;
+        private uint? _systemCallCreatesIndex;
 
         protected TransactionProcessorBase(
             ITransactionProcessor.IBlobBaseFeeCalculator? blobBaseFeeCalculator,
@@ -211,7 +215,38 @@ namespace Nethermind.Evm.TransactionProcessing
         {
             _blockCumulativeExecutionGas = 0;
             _blockCumulativeStateGas = 0;
+            // A new block starts with no system call creations, here and in the processor that runs system calls.
+            ForgetSystemCallCreates();
+            _systemTransactionProcessor?.ForgetSystemCallCreates();
             VirtualMachine.SetBlockExecutionContext(in blockExecutionContext);
+        }
+
+        /// <summary>EIP-8298: drops the accounts created by earlier system calls.</summary>
+        private protected void ForgetSystemCallCreates()
+        {
+            // Keep the set's storage for the next block, but empty it and forget its index.
+            _systemCallCreates?.Clear();
+            _systemCallCreatesIndex = null;
+        }
+
+        /// <summary>EIP-8298: the accounts created by the earlier system calls at the block access index of the next one.</summary>
+        /// <remarks>
+        /// The index is the one of the block access list being recorded.
+        /// Without one, every system call since the block execution context was set shares the set.
+        /// </remarks>
+        private HashSet<AddressAsKey> GetSystemCallCreates()
+        {
+            // Pre-execution calls run at index 0 and post-execution calls at the last index.
+            uint? index = (WorldState as IBlockAccessListSource)?.GeneratedBlockAccessList?.Index;
+            // A call at a new index shares nothing with the calls at the previous one.
+            if (index != _systemCallCreatesIndex)
+            {
+                _systemCallCreates?.Clear();
+                _systemCallCreatesIndex = index;
+            }
+
+            // Allocated on the first system call, so processors that never run one pay nothing.
+            return _systemCallCreates ??= [with(AddressAsKey.EqualityComparer)];
         }
 
         public void SetBlockExecutionContext(BlockHeader header)
@@ -443,8 +478,12 @@ namespace Nethermind.Evm.TransactionProcessing
             Address? preloadedDelegationAddress)
         {
             bool eip8037 = spec.IsEip8037Enabled;
+            // EIP-8298: the system calls at one block access index count as one transaction for SETCODEFROM sources.
+            // Only a system call sees the accounts created by the earlier ones.
+            HashSet<AddressAsKey>? systemCallCreates = spec.IsEip8298Enabled && tx.IsSystem() ? GetSystemCallCreates() : null;
             VirtualMachine.SetTxExecutionContext(new(tx.SenderAddress!, _codeInfoRepository, tx.BlobVersionedHashes, in opcodeGasPrice)
             {
+                CreatedByEarlierSystemCalls = systemCallCreates,
                 SuppressLogs = !_tracerFlags.IsCollectingLogs && !_tracerFlags.IsTracingLogs,
                 MaterializeLogMemory = _tracerFlags.IsTracingInstructions || _tracerFlags.IsTracingMemory,
                 // EIP-8279: system calls have no floor to settle against, so they are not metered.
@@ -526,6 +565,8 @@ namespace Nethermind.Evm.TransactionProcessing
             int statusCode = !DispatchFlags.Tracing(_tracerFlags.IsTracingInstructions) ?
                 ExecuteEvmCall<OffFlag>(tx, header, spec, tracer, opts, delegationRefunds, executionIntrinsicGas, postIntrinsicStateReservoir, accessTracker, gasAvailable, env, topFrameOutOfGas, out TransactionSubstate substate, out RefundResult refundResult) :
                 ExecuteEvmCall<OnFlag>(tx, header, spec, tracer, opts, delegationRefunds, executionIntrinsicGas, postIntrinsicStateReservoir, accessTracker, gasAvailable, env, topFrameOutOfGas, out substate, out refundResult);
+            // Hand this call's creations to the later system calls at the same index.
+            systemCallCreates?.UnionWith(accessTracker.CreateList);
 
 #if !ZK_EVM
             if (refundResult.Result)

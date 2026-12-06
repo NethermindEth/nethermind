@@ -705,6 +705,9 @@ public static partial class EvmInstructions
         // (not 0xEF-prefixed per EIP-3541/7702). A missing account reads as the empty code hash, so the code check
         // also covers existence. The creation set is the one EIP-6780 SELFDESTRUCT consults.
         if (vmState.AccessTracker.CreateList.Contains(source)) goto InvalidSource;
+        // The system calls at one block access index count as one transaction, so an account an earlier one created
+        // is created in this one too.
+        if (vm.TxExecutionContext.CreatedByEarlierSystemCalls?.Contains(source) == true) goto InvalidSource;
         IWorldState state = vm.WorldState;
         ValueHash256 codeHash = state.GetCodeHash(source);
         if (codeHash == ValueKeccak.OfAnEmptyString) goto InvalidSource;
