@@ -90,7 +90,7 @@ public sealed class EezFollower(
         }
 
         await rules.ValidateL1Reference(token);
-        if (NeedsSnapSync() && !await SyncToFinalizedCommitment(token)) return false;
+        if (NeedsSnapSync() && !await SyncToLastCommitment(token)) return false;
 
         BlockHeader genesis = blockTree.Genesis ?? throw new EezFollowerException("The L2 chain has no genesis.");
         _heads = new FollowerHeads(engine, blockTree, Header(blockTree.FinalizedHash) ?? genesis);
@@ -104,25 +104,26 @@ public sealed class EezFollower(
         && (Header(blockTree.SafeHash) is not { } safe || blockTree.GetInfo(safe.Number, safe.Hash!).Info is not { WasProcessed: true });
 
     /// <summary>
-    /// Points the node at the last commitment of a finalized L1 block, so it syncs the chain and state up to it from its
-    /// peers; every block it takes is an ancestor of that commitment. With fewer than two finalized commitments there is
-    /// no finalized block to sync from, and the follower waits: a node set to snap sync can start a sync of its own from
-    /// peers, which would move its head past the blocks the follower derives.
+    /// Points the node at the last rollup commitment on L1, with the last commitment of a finalized L1 block as
+    /// finalized, so it syncs the chain and state up to it from its peers; every block it takes is an ancestor of that
+    /// commitment. Without a finalized commitment and an older or newer one there is no target, and the follower waits:
+    /// a node set to snap sync can start a sync of its own from peers, which would move its head past the blocks the
+    /// follower derives.
     /// </summary>
     /// <remarks>
-    /// The target is found again on every attempt: the node syncs its state from peers that keep only recent state, so a
-    /// target L1 finalized long ago may no longer be served.
+    /// The target is found again on every attempt, as a consensus client sends each new head: the node syncs its state
+    /// from peers that keep only recent state, so the pivot must move forward with the chain.
     /// </remarks>
-    private async Task<bool> SyncToFinalizedCommitment(CancellationToken token)
+    private async Task<bool> SyncToLastCommitment(CancellationToken token)
     {
         if (await resumePoints.FindSyncTarget(token) is not { } target)
         {
-            if (!_waitsForCommitments && _logger.IsInfo) _logger.Info("EEZ follower waits for two rollup commitments in finalized L1 blocks before the node syncs.");
+            if (!_waitsForCommitments && _logger.IsInfo) _logger.Info("EEZ follower waits for two rollup commitments on L1, one of them finalized, before the node syncs.");
             _waitsForCommitments = true;
             return false;
         }
 
-        if (target != _syncTarget && _logger.IsInfo) _logger.Info($"EEZ follower syncs the node to L2 block {target.Head}, the last rollup commitment of a finalized L1 block.");
+        if (target != _syncTarget && _logger.IsInfo) _logger.Info($"EEZ follower syncs the node to L2 block {target.Head}, the last rollup commitment on L1.");
         _syncTarget = target;
         bool synced = await engine.SyncTo(target.Head, target.Finalized);
         engine.EnsureSoleDriver();
