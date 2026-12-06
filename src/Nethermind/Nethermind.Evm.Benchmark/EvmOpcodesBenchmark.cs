@@ -401,6 +401,8 @@ public unsafe class EvmOpcodesBenchmark
     public void SetupStackForOpcode()
     {
         _iterationId++;
+        // Refresh the dispatch table between iterations so runtime precode-stub resolution applies after warmup JITs the handler.
+        _opcodeHandlers = _vm.GetOpcodeHandlers<OffFlag, OffFlag>();
         bool requiresPerRunRefresh = RequiresPerRunLocationSetup(Opcode);
         if (requiresPerRunRefresh)
         {
