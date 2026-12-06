@@ -368,14 +368,14 @@ namespace Nethermind.Evm.TransactionProcessing
             bool commitBeforeExecution = commit && (simpleTransferRecipient is null || restore || _tracerFlags.IsTracingState);
             if (commitBeforeExecution) WorldState.Commit(spec, _tracerFlags.IsTracingState ? tracer : NullTxTracer.Instance, commitRoots: false);
 
-            if (!(result = CalculateAvailableGas(tx, spec, opts, in intrinsicGas, out TGasPolicy gasAvailable))) return result;
-
+            // The callees compute the available gas first thing, so the 48-byte policy is never copied
+            // across the call.
             if (simpleTransferRecipient is not null)
             {
-                return ExecuteSimpleTransfer(tx, header, spec, tracer, opts, restore, commit, deleteCallerAccount, simpleTransferRecipient, in intrinsicGas, gasAvailable, in opcodeGasPrice, in premiumPerGas, in senderReservedGasPayment, in blobBaseFee);
+                return ExecuteSimpleTransfer(tx, header, spec, tracer, opts, restore, commit, deleteCallerAccount, simpleTransferRecipient, in intrinsicGas, in opcodeGasPrice, in premiumPerGas, in senderReservedGasPayment, in blobBaseFee);
             }
 
-            return ExecuteEvmTransaction(tx, header, spec, tracer, opts, restore, commit, deleteCallerAccount, in intrinsicGas, gasAvailable, in opcodeGasPrice, in premiumPerGas, in senderReservedGasPayment, in blobBaseFee, preloadedCodeInfo, preloadedDelegationAddress);
+            return ExecuteEvmTransaction(tx, header, spec, tracer, opts, restore, commit, deleteCallerAccount, in intrinsicGas, in opcodeGasPrice, in premiumPerGas, in senderReservedGasPayment, in blobBaseFee, preloadedCodeInfo, preloadedDelegationAddress);
         }
 
         /// <summary>
@@ -442,7 +442,6 @@ namespace Nethermind.Evm.TransactionProcessing
             bool commit,
             bool deleteCallerAccount,
             in IntrinsicGas<TGasPolicy> intrinsicGas,
-            TGasPolicy gasAvailable,
             in UInt256 opcodeGasPrice,
             in UInt256 premiumPerGas,
             in UInt256 senderReservedGasPayment,
@@ -450,6 +449,9 @@ namespace Nethermind.Evm.TransactionProcessing
             CodeInfo? preloadedCodeInfo,
             Address? preloadedDelegationAddress)
         {
+            TransactionResult result;
+            if (!(result = CalculateAvailableGas(tx, spec, opts, in intrinsicGas, out TGasPolicy gasAvailable))) return result;
+
             bool eip8037 = spec.IsEip8037Enabled;
             VirtualMachine.SetTxExecutionContext(new(tx.SenderAddress!, _codeInfoRepository, tx.BlobVersionedHashes, in opcodeGasPrice)
             {
@@ -466,7 +468,6 @@ namespace Nethermind.Evm.TransactionProcessing
             using StackAccessTracker accessTracker = new(_tracerFlags.IsTracingAccess);
             long delegationRefunds = 0;
             TGasPolicy executionIntrinsicGasStandard = intrinsicGas.Standard;
-            TransactionResult result;
             TGasPolicy prePreparationGas = gasAvailable;
             // The flag defers the halt to ExecuteEvmCall after the entire preparation phase is rolled back.
             bool topFrameOutOfGas = false;
@@ -600,12 +601,14 @@ namespace Nethermind.Evm.TransactionProcessing
             bool deleteCallerAccount,
             Address recipient,
             in IntrinsicGas<TGasPolicy> intrinsicGas,
-            TGasPolicy gasAvailable,
             in UInt256 opcodeGasPrice,
             in UInt256 premiumPerGas,
             in UInt256 senderReservedGasPayment,
             in UInt256 blobBaseFee)
         {
+            TransactionResult result;
+            if (!(result = CalculateAvailableGas(tx, spec, opts, in intrinsicGas, out TGasPolicy gasAvailable))) return result;
+
             Metrics.IncrementEmptyCalls();
 
             ref readonly UInt256 value = ref tx.ValueRef;
