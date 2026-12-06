@@ -35,6 +35,20 @@ internal sealed class EvmFrameMemory : MemoryManager<byte>
     public override Span<byte> GetSpan()
         => _backingArray is null ? MemoryMarshal.AsBytes((Span<uint>)_inlineMemory) : _backingArray;
 
+    /// <summary>The first byte of <see cref="GetSpan"/>, without building the span.</summary>
+    /// <remarks>Small enough to inline into the memory opcodes' frameless fast paths, where a call would cost a frame.</remarks>
+    internal ref byte Reference
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            byte[]? backingArray = _backingArray;
+            return ref backingArray is null
+                ? ref Unsafe.As<InlineMemory, byte>(ref _inlineMemory)
+                : ref MemoryMarshal.GetArrayDataReference(backingArray);
+        }
+    }
+
     public override MemoryHandle Pin(int elementIndex = 0)
         => (_backingArray ?? Spill()).AsMemory(elementIndex).Pin();
 

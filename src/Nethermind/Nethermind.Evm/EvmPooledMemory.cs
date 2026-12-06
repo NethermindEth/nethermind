@@ -1221,7 +1221,7 @@ public partial struct EvmPooledMemory
     {
         byte[]? memory = _memory;
         return ref memory is null
-            ? ref MemoryMarshal.GetReference(GetInlineSpan())
+            ? ref _inlineMemoryManager!.Reference
             : ref MemoryMarshal.GetArrayDataReference(memory);
     }
 
