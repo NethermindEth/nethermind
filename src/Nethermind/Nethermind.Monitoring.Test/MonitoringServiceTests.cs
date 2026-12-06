@@ -7,6 +7,8 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.Loader;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -152,16 +154,46 @@ public class MonitoringServiceTests
     }
 
     [Test]
-    public async Task Default_prometheus_registry_suppresses_event_counters()
+    public async Task Metrics_controller_keeps_the_host_default_metric_suppression()
     {
-        _ = new MetricsController(new MetricsConfig { InitializeStaticLabels = false }, LimboLogs.Instance);
+        // prometheus-net applies one default-metric setting per process at first collect, so isolate fresh copies.
+        IsolatedPrometheusContext context = new();
+        try
+        {
+            Assembly prometheus = context.LoadFromAssemblyName(typeof(Prometheus.Metrics).Assembly.GetName());
+            Type metrics = prometheus.GetType(typeof(Prometheus.Metrics).FullName!, throwOnError: true)!;
+            Type options = prometheus.GetType(typeof(Prometheus.SuppressDefaultMetricOptions).FullName!, throwOnError: true)!;
+            object hostOptions = Activator.CreateInstance(options)!;
+            options.GetProperty(nameof(Prometheus.SuppressDefaultMetricOptions.SuppressProcessMetrics))!.SetValue(hostOptions, true);
+            metrics.GetMethod(nameof(Prometheus.Metrics.SuppressDefaultMetrics), [options])!.Invoke(null, [hostOptions]);
 
-        await using MemoryStream stream = new();
-        await Prometheus.Metrics.DefaultRegistry.CollectAndExportAsTextAsync(stream);
-        string exported = Encoding.UTF8.GetString(stream.ToArray());
+            Type controller = context.LoadFromAssemblyName(typeof(MetricsController).Assembly.GetName())
+                .GetType(typeof(MetricsController).FullName!, throwOnError: true)!;
+            _ = Activator.CreateInstance(controller, new MetricsConfig { InitializeStaticLabels = false }, LimboLogs.Instance);
 
-        // prometheus-net synchronously registers this metric when constructing EventCounterAdapter on first collect.
-        Assert.That(exported, Does.Not.Contain("prometheus_net_eventcounteradapter_sources_connected_total"));
+            object registry = metrics.GetProperty(nameof(Prometheus.Metrics.DefaultRegistry))!.GetValue(null)!;
+            await using MemoryStream stream = new();
+            await (Task)registry.GetType()
+                .GetMethod(nameof(Prometheus.CollectorRegistry.CollectAndExportAsTextAsync), [typeof(Stream), typeof(CancellationToken)])!
+                .Invoke(registry, [stream, CancellationToken.None])!;
+
+            Assert.That(Encoding.UTF8.GetString(stream.ToArray()), Does.Not.Contain("process_cpu_seconds_total"));
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    private sealed class IsolatedPrometheusContext() : AssemblyLoadContext(nameof(IsolatedPrometheusContext), isCollectible: true)
+    {
+        private static readonly string[] IsolatedAssemblies =
+            [typeof(Prometheus.Metrics).Assembly.GetName().Name!, typeof(MetricsController).Assembly.GetName().Name!];
+
+        protected override Assembly Load(AssemblyName assemblyName) =>
+            Array.IndexOf(IsolatedAssemblies, assemblyName.Name) >= 0
+                ? LoadFromAssemblyPath(Path.Join(AppContext.BaseDirectory, assemblyName.Name + ".dll"))
+                : null;
     }
 
     [TestCase("user", "pass")]
