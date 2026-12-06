@@ -55,17 +55,53 @@ public class EezProfileIsolationTests
     }
 
     [Test]
-    public void Every_installed_plugin_registers_the_startup_check_before_transaction_types()
+    public void Startup_EveryPluginEnabled_RegistersOneStartupCheckBeforeTransactionTypes()
     {
         IEezConfig config = new EezConfig { Enabled = true };
         using IContainer container = Load(Plugins(new ChainSpec(), config, new InitConfig { ChainSpecPath = "missing-genesis.json" }));
         StepInfo[] steps = [.. Steps(container)];
-        Assert.That(steps.Select(static step => step.StepType), Is.EquivalentTo(new[]
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(steps.Select(static step => step.StepType), Is.EqualTo(new[] { typeof(InitializeEezPlugin) }),
+            "an unreadable genesis enables every plugin, and the steps loader still takes one startup check");
+        Assert.That(steps[0].Dependents, Does.Contain(typeof(InitTxTypesAndRlp)), "the check runs before the node registers transaction types");
+    }
+
+    [TestCase(true, "{}", true, false, false, TestName = "Enabled_GenesisOfABuiltInProfile_EnablesOnlyItsPlugin")]
+    [TestCase(true, """{"eezProfile":"custom"}""", true, true, true, TestName = "Enabled_GenesisOfAnotherProfile_KeepsTheBuiltInPluginsToCheckIt")]
+    [TestCase(false, "{}", false, false, false, TestName = "Enabled_EezDisabled_EnablesNoPlugin")]
+    public void Enabled_FollowsTheGenesisProfile(bool eez, string configJson, bool rollup0, bool rollupX, bool custom)
+    {
+        string path = Genesis($"{{\"config\":{configJson}}}");
+        try
         {
-            typeof(InitializeEezPlugin<EezRollup0Plugin>), typeof(InitializeEezPlugin<EezRollupXPlugin>), typeof(InitializeEezPlugin<CustomPlugin>),
-        }), "each plugin brings its own step, so the steps loader takes every one");
-        foreach (StepInfo step in steps)
-            Assert.That(step.Dependents, Does.Contain(typeof(InitTxTypesAndRlp)), "the check runs before the node registers transaction types");
+            INethermindPlugin[] plugins = Plugins(new ChainSpec(), new EezConfig { Enabled = eez }, new InitConfig { ChainSpecPath = path });
+            Assert.That(plugins.Select(static plugin => plugin.Enabled), Is.EqualTo(new[] { rollup0, rollupX, custom }));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Test]
+    public void InitTxTypesAndRlpDecoders_GenesisOfACustomProfile_OnlyItsPluginRegisters()
+    {
+        string path = Genesis("""{"config":{"eezProfile":"custom"}}""");
+        try
+        {
+            IEezConfig config = new EezConfig { Enabled = true };
+            IInitConfig init = new InitConfig { ChainSpecPath = path };
+            INethermindApi api = Substitute.For<INethermindApi>();
+            CustomPlugin custom = new(new ChainSpec(), config, init);
+
+            Assert.That(() => new EezRollup0Plugin(new ChainSpec(), config, init).InitTxTypesAndRlpDecoders(api), Throws.Nothing,
+                "a plugin of another profile skips the registration");
+            Assert.That(() => new EezRollupXPlugin(new ChainSpec(), config, init).InitTxTypesAndRlpDecoders(api), Throws.Nothing,
+                "a plugin of another profile skips the registration");
+            custom.InitTxTypesAndRlpDecoders(api);
+
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(api.ReceivedCalls(), Is.Empty, "the built-in plugins registered no transaction type");
+            Assert.That(custom.Registrations, Is.EqualTo(1), "the plugin of the genesis profile registers its transaction types");
+        }
+        finally { File.Delete(path); }
     }
 
     [TestCase("""{"config":{"eezProfile":"unknown"}}""", "exactly one installed plugin", TestName = "Startup_GenesisOfNoInstalledProfile_RefusesToStart")]
@@ -193,14 +229,17 @@ public class EezProfileIsolationTests
 
     private sealed class CustomPlugin(ChainSpec chain, IEezConfig config, IInitConfig init) : EezPlugin(chain, config, init), INethermindPlugin
     {
+        private readonly CustomModule _module = new();
+        public int Registrations => _module.Registrations;
         protected override EezExecutionProfile ExecutionProfile { get; } = new CustomProfile();
-        protected override EezRollupModule CreateProfileModule(IEezConfig config, EezChainRules rules) => new CustomModule();
+        protected override EezRollupModule CreateProfileModule(IEezConfig config, EezChainRules rules) => _module;
     }
 
     private sealed class CustomModule : EezRollupModule
     {
+        public int Registrations { get; private set; }
         public override void ValidateRoles() { }
-        public override void RegisterTransactionTypes(INethermindApi api) { }
+        public override void RegisterTransactionTypes(INethermindApi api) => Registrations++;
     }
 
     private sealed class CustomProfile : EezExecutionProfile

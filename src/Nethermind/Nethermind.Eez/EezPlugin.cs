@@ -31,6 +31,7 @@ namespace Nethermind.Eez;
 public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInitConfig initConfig)
 {
     private EezChainRules? _rules;
+    private string? _genesisProfileId;
     private EezRollupModule? _profileModule;
     private bool _profileLoaded;
 
@@ -41,11 +42,13 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     public string Name => "Eez " + ExecutionProfile.Id;
     public string Description => "EEZ rollup L2 execution rules";
     public string Author => "Nethermind";
+
     /// <remarks>
-    /// Every installed EEZ plugin is enabled with Eez.Enabled, so each registers <see cref="InitializeEezPlugin{TPlugin}"/>
-    /// and the node refuses to start unless exactly one of them matches the genesis; only that one loads the profile.
+    /// The genesis selects the plugin, as the chain spec selects a consensus plugin. A plugin also stays enabled when the
+    /// genesis cannot be read or selects no built-in profile, so <see cref="InitializeEezPlugin"/> stops a node that no
+    /// installed plugin, or more than one, can run.
     /// </remarks>
-    public bool Enabled => eezConfig.Enabled;
+    public bool Enabled => eezConfig.Enabled && !GenesisSelectsAnotherBuiltInProfile();
 
     public void InitTxTypesAndRlpDecoders(INethermindApi api)
     {
@@ -63,8 +66,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         EnsureComposerConfig(eezConfig, Rules, keyStoreConfig);
     }
 
-    public IModule Module => new EezPluginModule(typeof(InitializeEezPlugin<>).MakeGenericType(GetType()),
-        MatchesGenesis() ? new EezModule(eezConfig, Rules, ProfileModule) : null);
+    public IModule Module => new EezPluginModule(MatchesGenesis() ? new EezModule(eezConfig, Rules, ProfileModule) : null);
 
     private EezChainRules Rules => SelectRules() ?? throw new InvalidOperationException("The selected genesis belongs to another EEZ profile.");
     private EezRollupModule ProfileModule => _profileModule ??= CreateProfileModule(eezConfig, Rules);
@@ -82,6 +84,18 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         }
     }
 
+    private bool GenesisSelectsAnotherBuiltInProfile()
+    {
+        try
+        {
+            return SelectRules() is null && EezExecutionProfile.IsBuiltIn(_genesisProfileId!);
+        }
+        catch (InvalidConfigurationException)
+        {
+            return false;
+        }
+    }
+
     private EezChainRules? SelectRules()
     {
         if (!_profileLoaded)
@@ -89,7 +103,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             string genesisPath = initConfig.ChainSpecPath.GetApplicationResourcePath();
             try
             {
-                _rules = EezChainRules.LoadProfile(genesisPath, ExecutionProfile);
+                _rules = EezChainRules.LoadProfile(genesisPath, ExecutionProfile, out _genesisProfileId);
                 if (_rules is not null)
                     _rules = eezConfig.SkipConsensusLayerCalls ? _rules.WithoutConsensusLayerCalls() : _rules;
                 _profileLoaded = true;
@@ -271,12 +285,12 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         }
     }
 
-    private sealed class EezPluginModule(Type startupStep, EezModule? profile) : Autofac.Module
+    private sealed class EezPluginModule(EezModule? eezModule) : Autofac.Module
     {
         protected override void Load(ContainerBuilder builder)
         {
-            builder.AddStep(startupStep);
-            if (profile is not null) builder.RegisterModule(profile);
+            if (builder.Properties.TryAdd(nameof(InitializeEezPlugin), null)) builder.AddStep(typeof(InitializeEezPlugin));
+            if (eezModule is not null) builder.RegisterModule(eezModule);
         }
     }
 }

@@ -19,6 +19,8 @@ public abstract class EezExecutionProfile
     /// <summary>The profile ID selected by the genesis.</summary>
     public abstract string Id { get; }
 
+    internal static bool IsBuiltIn(string id) => id is Rollup0ExecutionProfile.ProfileId or RollupXExecutionProfile.ProfileId;
+
     internal static string ReadId(in JsonElement config)
     {
         if (config.ValueKind == JsonValueKind.Undefined) return Rollup0ExecutionProfile.ProfileId;

@@ -64,12 +64,14 @@ public sealed class EezChainRules
     }
 
     /// <summary>Loads the genesis rules if the supplied profile matches the genesis ID.</summary>
-    public static EezChainRules? LoadProfile(string path, EezExecutionProfile profile)
+    /// <param name="selectedId">The profile ID the genesis selects.</param>
+    public static EezChainRules? LoadProfile(string path, EezExecutionProfile profile, out string selectedId)
     {
         using JsonDocument document = ReadGenesisFile(path);
         JsonElement genesis = document.RootElement;
         JsonElement config = ReadConfig(genesis);
-        return EezExecutionProfile.ReadId(in config) == profile.Id ? profile.ReadGenesis(in genesis, in config) : null;
+        selectedId = EezExecutionProfile.ReadId(in config);
+        return selectedId == profile.Id ? profile.ReadGenesis(in genesis, in config) : null;
     }
 
     private static JsonElement ReadConfig(JsonElement genesis)
