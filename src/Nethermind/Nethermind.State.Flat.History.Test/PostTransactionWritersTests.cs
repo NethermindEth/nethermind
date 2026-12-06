@@ -65,8 +65,6 @@ public class PostTransactionWritersTests
         {
             Assert.That(writers, Does.Contain(new AddressAsKey(Eip8282Constants.BuilderDepositRequestPredeployAddress)), "the execution-requests processor dequeues from it after the transactions");
             Assert.That(writers, Does.Contain(new AddressAsKey(Eip8282Constants.BuilderExitRequestPredeployAddress)));
-            Assert.That(writers, Does.Contain(new AddressAsKey(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress)));
-            Assert.That(writers, Does.Contain(new AddressAsKey(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress)));
         }
     }
 

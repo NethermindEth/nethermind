@@ -423,8 +423,8 @@ public partial class BlockAccessListManager
 
         if (spec.PqRegistrationRequestsEnabled)
         {
-            if (!HasCanonicalCode(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqValidatorRegistrationCodeHash)) calls++;
-            if (!HasCanonicalCode(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationCodeHash)) calls++;
+            if (!IsCanonicalPredeploy(spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqValidatorRegistrationCodeHash)) calls++;
+            if (!IsCanonicalPredeploy(spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationCodeHash)) calls++;
         }
 
         return calls * (Eip8037Constants.SystemCallBaseGasLimit / GasCostOf.ColdSLoad);

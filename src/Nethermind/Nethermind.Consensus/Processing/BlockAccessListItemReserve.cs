@@ -74,9 +74,9 @@ public static class BlockAccessListItemReserve
 
         if (spec.PqRegistrationRequestsEnabled)
         {
-            reserve += Queue(state, blockAccessList, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+            reserve += Queue(state, blockAccessList, spec.Eip8483ValidatorContractAddress, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
                 Eip8483Constants.PqValidatorRegistrationCodeHash, MaxPqValidatorRegistrationRequestsPerBlock, PqValidatorRegistrationRequestSlots);
-            reserve += Queue(state, blockAccessList, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
+            reserve += Queue(state, blockAccessList, spec.Eip8483BuilderContractAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
                 Eip8483Constants.PqBuilderRegistrationCodeHash, MaxPqBuilderRegistrationRequestsPerBlock, PqBuilderRegistrationRequestSlots);
         }
 

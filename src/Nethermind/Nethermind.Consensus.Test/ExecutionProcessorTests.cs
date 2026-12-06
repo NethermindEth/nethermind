@@ -263,6 +263,25 @@ public class ExecutionProcessorTests
     }
 
     [Test]
+    public void ShouldCallThePqRegistrationContractsConfiguredBySpec()
+    {
+        Address customValidators = TestItem.AddressC;
+        Address customBuilders = TestItem.AddressD;
+        EnablePqRegistrationRequests(customValidators, customBuilders);
+        ReturnFrom(customValidators, PqValidatorRegistrations);
+        ReturnFrom(customBuilders, PqBuilderRegistrations);
+
+        Block block = ProcessBlock();
+
+        Assert.That(block.ExecutionRequests![^2..], Is.EqualTo(new byte[][] { [0x05, .. PqValidatorRegistrations], [0x06, .. PqBuilderRegistrations] }));
+        _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customValidators), Arg.Any<CallOutputTracer>());
+        _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customBuilders), Arg.Any<CallOutputTracer>());
+        _transactionProcessor.DidNotReceive().Execute(
+            Arg.Is<Transaction>(t => t.To == Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress || t.To == Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress),
+            Arg.Any<CallOutputTracer>());
+    }
+
+    [Test]
     public void ShouldAppendPqRegistrationRequestsAfterTheOtherRequestTypes()
     {
         EnableBuilderRequests();
@@ -337,19 +356,25 @@ public class ExecutionProcessorTests
         _stateProvider.InsertCode(Eip8282Constants.BuilderExitRequestPredeployAddress, Eip8282TestConstants.BuilderExit.CodeHash, Eip8282TestConstants.BuilderExit.Code, Prague.Instance);
     }
 
-    private void EnablePqRegistrationRequests(bool deployValidator, bool deployBuilder)
+    private void EnablePqRegistrationRequests(bool deployValidator, bool deployBuilder) =>
+        EnablePqRegistrationRequests(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
+            deployValidator, deployBuilder);
+
+    private void EnablePqRegistrationRequests(Address validatorContract, Address builderContract, bool deployValidator = true, bool deployBuilder = true)
     {
         _spec.PqRegistrationRequestsEnabled.Returns(true);
+        _spec.Eip8483ValidatorContractAddress.Returns(validatorContract);
+        _spec.Eip8483BuilderContractAddress.Returns(builderContract);
         if (deployValidator)
         {
-            _stateProvider.CreateAccount(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 0, Eip8483TestConstants.PqValidatorRegistration.Nonce);
-            _stateProvider.InsertCode(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, Eip8483TestConstants.PqValidatorRegistration.CodeHash, Eip8483TestConstants.PqValidatorRegistration.Code, Prague.Instance);
+            _stateProvider.CreateAccount(validatorContract, 0, Eip8483TestConstants.PqValidatorRegistration.Nonce);
+            _stateProvider.InsertCode(validatorContract, Eip8483TestConstants.PqValidatorRegistration.CodeHash, Eip8483TestConstants.PqValidatorRegistration.Code, Prague.Instance);
         }
 
         if (deployBuilder)
         {
-            _stateProvider.CreateAccount(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 0, Eip8483TestConstants.PqBuilderRegistration.Nonce);
-            _stateProvider.InsertCode(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, Eip8483TestConstants.PqBuilderRegistration.CodeHash, Eip8483TestConstants.PqBuilderRegistration.Code, Prague.Instance);
+            _stateProvider.CreateAccount(builderContract, 0, Eip8483TestConstants.PqBuilderRegistration.Nonce);
+            _stateProvider.InsertCode(builderContract, Eip8483TestConstants.PqBuilderRegistration.CodeHash, Eip8483TestConstants.PqBuilderRegistration.Code, Prague.Instance);
         }
 
         _stateProvider.Commit(_specProvider.GenesisSpec);

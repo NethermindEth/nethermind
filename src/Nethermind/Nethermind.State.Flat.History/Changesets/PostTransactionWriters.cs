@@ -16,7 +16,7 @@ namespace Nethermind.State.Flat.History.Changesets;
 /// EIP-158 pruning, which a system call can leave written.
 /// The contracts the spec names are checked against it by <c>PostTransactionWritersTests</c>, which walks every
 /// contract address of every fork, so a fork that adds one fails the test until it is handled.
-/// The addresses that are constants rather than spec properties, the EIP-8282 and EIP-8483 predeploys, are listed by hand and a
+/// The addresses that are constants rather than spec properties, the EIP-8282 predeploys, are listed by hand and a
 /// fork that adds another one of those has to be added here by hand too.
 /// Only the seal engines in <see cref="Describes"/> are described at all: a chain whose plugin replaces the
 /// withdrawal processor or writes more after the transactions is left to the replay.</summary>
@@ -62,8 +62,8 @@ internal static class PostTransactionWriters
         Add(writers, spec.Eip7251ContractAddress);
         Add(writers, Eip8282Constants.BuilderDepositRequestPredeployAddress);
         Add(writers, Eip8282Constants.BuilderExitRequestPredeployAddress);
-        Add(writers, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress);
-        Add(writers, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress);
+        Add(writers, spec.Eip8483ValidatorContractAddress);
+        Add(writers, spec.Eip8483BuilderContractAddress);
         Add(writers, spec.Eip158IgnoredAccount);
     }
 
