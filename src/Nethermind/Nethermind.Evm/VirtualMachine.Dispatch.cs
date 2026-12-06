@@ -201,6 +201,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         _opcodeHandlers = _filteredOpcodeHandlers!;
     }
 
+    /// <summary>Whether tables of this tracing mode have their precode stubs resolved.</summary>
+    /// <remarks>
+    /// Fully instruction-traced runs call the tracer on every instruction, which dwarfs the extra jump through a stub,
+    /// and their rarely run handlers would otherwise keep the JIT listener running.
+    /// </remarks>
+    private static bool ResolvesPrecodeStubs<TTracingInst>() where TTracingInst : struct, IFlag =>
+        typeof(TTracingInst) == typeof(SilentInstructionFlag) || !TTracingInst.IsActive;
+
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
     private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
@@ -235,7 +243,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
         {
-            EnsureOpcodeStubResolverInitialized();
+            if (ResolvesPrecodeStubs<TTracingInst>())
+                EnsureOpcodeStubResolverInitialized();
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
                 GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
             ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);

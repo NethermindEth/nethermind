@@ -31,8 +31,8 @@ namespace Nethermind.Evm;
 /// <see cref="EventSource"/> (<c>System.Diagnostics.Tracing.EventSource.IsSupported = false</c>), and processes with
 /// startup profiling enabled (<c>DOTNET_ENABLE_PROFILING</c> or <c>CORECLR_ENABLE_PROFILING</c>) skip resolution; a
 /// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
-/// The process-wide EventPipe listener pauses while no live dispatch table holds a stub whose target is unverified,
-/// resumes when one does, and is permanently disposed once <see cref="OnTransactionPrepared"/> has observed the
+/// Fully instruction-traced tables are not resolved. Within a resume cap, the process-wide EventPipe listener pauses while
+/// no live tracked dispatch table holds a stub whose target is unverified, resumes when one does, and is permanently disposed once <see cref="OnTransactionPrepared"/> has observed the
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko); see
 /// <see cref="ListenerLifetime"/>. Resolution is opt-in through the
 /// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes

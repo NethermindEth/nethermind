@@ -1080,7 +1080,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public unsafe void Filtered_dispatch_table_refreshes_when_source_tables_resolve()
+    public unsafe void Filtered_dispatch_table_refreshes_when_its_silent_source_resolves_and_keeps_traced_stubs()
     {
         PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
 
@@ -1109,7 +1109,6 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
         Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
         FieldInfo filteredField = vmType.GetField("_filteredOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!;
         FieldInfo silentSourceField = vmType.GetField("_filteredSilentSource", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        FieldInfo tracedResolvedField = vmType.GetField("_filteredTracedResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
         FieldInfo silentResolvedField = vmType.GetField("_filteredSilentResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
         MethodInfo getOpcodeTableMethod = vmType.GetMethod("GetOpcodeTable", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
@@ -1125,19 +1124,15 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
 
         nint rawAddMod = (nint)rawTraced[(int)Instruction.ADDMOD];
         Stopwatch deadline = Stopwatch.StartNew();
-        while (deadline.Elapsed < TimeSpan.FromSeconds(5))
-        {
-            nint resolvedTracedAddMod = PrecodeStubResolver.ResolveEntry(rawAddMod);
-            nint resolvedSilentPush1 = PrecodeStubResolver.ResolveEntry((nint)silentSource![(int)Instruction.PUSH1]);
-            if (resolvedTracedAddMod != rawAddMod
-                && PrecodeStubResolver.IsVerifiedFinalTier(resolvedTracedAddMod)
-                && PrecodeStubResolver.IsVerifiedFinalTier(resolvedSilentPush1))
-            {
-                break;
-            }
-
+        bool SourcesVerified() =>
+            PrecodeStubResolver.IsVerifiedFinalTier(PrecodeStubResolver.ResolveEntry((nint)silentSource![(int)Instruction.PUSH1]))
+            && PrecodeStubResolver.IsVerifiedFinalTier(PrecodeStubResolver.ResolveEntry(rawAddMod));
+        while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !SourcesVerified())
             Thread.Sleep(5);
-        }
+
+        // A verified traced ADDMOD target makes the stub assertion below fail if traced tables resolve again; a listener
+        // that was paused before this test may never see that event.
+        Assume.That(SourcesVerified(), Is.True, "traced ADDMOD or silent PUSH1 did not reach a verified final tier");
 
         // Second transaction with the same VM and identical mask must refresh _filteredOpcodeHandlers after source resolution.
         TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
@@ -1146,58 +1141,40 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((nint)filtered![(int)Instruction.ADDMOD], Is.Not.EqualTo(rawAddMod), "filtered traced slot must resolve on subsequent tx with same VM and mask");
-            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.ADDMOD]), Is.True);
+            Assert.That((nint)filtered![(int)Instruction.ADDMOD], Is.EqualTo(rawAddMod), "fully traced entries keep their stubs, since the tracer call dwarfs the jump");
             Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.PUSH1]), Is.True, "filtered silent slot must resolve on subsequent tx with same VM and mask");
-        }
-
-        // Traced-source reset: assert immediately after the traced-reset tx before touching the silent slot.
-        filtered![(int)Instruction.ADDMOD] = rawTraced[(int)Instruction.ADDMOD];
-        tracedResolvedField.SetValue(vm, null);
-        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
-        Execute(tracer, code);
-        using (Assert.EnterMultipleScope())
-        {
-            AssertStorage((UInt256)0, (UInt256)2);
-            Assert.That((nint)filtered[(int)Instruction.ADDMOD], Is.Not.EqualTo(rawAddMod), "traced token mismatch must rebuild filtered table");
-            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.ADDMOD]), Is.True);
         }
 
         // Silent-source reset: use a callable unverified stub sentinel (rawTraced[PUSH1]) so a missed refresh fails cleanly without crashing.
         nint callableUnverifiedSentinel = (nint)rawTraced[(int)Instruction.PUSH1];
-        filtered[(int)Instruction.PUSH1] = rawTraced[(int)Instruction.PUSH1];
-        silentResolvedField.SetValue(vm, null);
-        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
-        Execute(tracer, code);
-        using (Assert.EnterMultipleScope())
+        void AssertSilentPush1Refreshes(string because)
         {
-            AssertStorage((UInt256)0, (UInt256)2);
-            Assert.That((nint)filtered[(int)Instruction.PUSH1], Is.Not.EqualTo(callableUnverifiedSentinel), "silent token mismatch must rebuild filtered table");
-            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.PUSH1]), Is.True);
+            filtered[(int)Instruction.PUSH1] = rawTraced[(int)Instruction.PUSH1];
+            TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
+            Execute(tracer, code);
+            using (Assert.EnterMultipleScope())
+            {
+                AssertStorage((UInt256)0, (UInt256)2);
+                Assert.That((nint)filtered[(int)Instruction.PUSH1], Is.Not.EqualTo(callableUnverifiedSentinel), because);
+                Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.PUSH1]), Is.True);
+            }
         }
 
-        // Concurrent publication order: OpcodeTable._tracedResolved holds a ResolvedSlot for a different array at the
+        silentResolvedField.SetValue(vm, null);
+        AssertSilentPush1Refreshes("silent token mismatch must rebuild filtered table");
+
+        // Concurrent publication order: OpcodeTable._silentResolved holds a ResolvedSlot for a different array at the
         // current VerifiedVersion, and this VM captured that same token before its own array resolved in place.
         object opcodeTable = getOpcodeTableMethod.Invoke(vm, null)!;
-        Type opcodeTableType = opcodeTable.GetType();
-        FieldInfo tableTracedResolvedField = opcodeTableType.GetField("_tracedResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        FieldInfo tableSilentResolvedField = opcodeTable.GetType().GetField("_silentResolved", BindingFlags.NonPublic | BindingFlags.Instance)!;
         PrecodeStubResolver.ResolvedSlot foreignResolvedSlot =
             new(new object(), PrecodeStubResolver.VerifiedVersion, PrecodeStubResolver.BackpatchRetryBudget);
-        tableTracedResolvedField.SetValue(opcodeTable, foreignResolvedSlot);
-        tracedResolvedField.SetValue(vm, foreignResolvedSlot);
-        filtered[(int)Instruction.ADDMOD] = rawTraced[(int)Instruction.ADDMOD];
-
-        TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
-        Execute(tracer, code);
-        using (Assert.EnterMultipleScope())
-        {
-            AssertStorage((UInt256)0, (UInt256)2);
-            Assert.That((nint)filtered[(int)Instruction.ADDMOD], Is.Not.EqualTo(rawAddMod), "foreign ResolvedSlot at same version must still trigger rebuild once array resolves");
-            Assert.That(PrecodeStubResolver.IsVerifiedFinalTier((nint)filtered[(int)Instruction.ADDMOD]), Is.True);
-        }
+        tableSilentResolvedField.SetValue(opcodeTable, foreignResolvedSlot);
+        silentResolvedField.SetValue(vm, foreignResolvedSlot);
+        AssertSilentPush1Refreshes("foreign ResolvedSlot at same version must still trigger rebuild once array resolves");
 
         // Cache reuse: retry while queued/background events or same-version backpatch retries publish a new token,
-        // and require an untouched unexecuted slot sentinel to survive once both source token identities stay unchanged.
+        // and require an untouched unexecuted slot sentinel to survive once the source token identity stays unchanged.
         nint reuseSentinel = (nint)rawTraced[(int)Instruction.MULMOD];
         Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.Not.EqualTo(reuseSentinel));
         bool reuseVerified = false;
@@ -1206,7 +1183,6 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
             Execute(tracer, code);
 
-            object? tracedTokenBefore = tracedResolvedField.GetValue(vm);
             object? silentTokenBefore = silentResolvedField.GetValue(vm);
             filtered[(int)Instruction.MULMOD] = rawTraced[(int)Instruction.MULMOD];
 
@@ -1214,11 +1190,9 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Execute(tracer, code);
             AssertStorage((UInt256)0, (UInt256)2);
 
-            object? tracedTokenAfter = tracedResolvedField.GetValue(vm);
-            object? silentTokenAfter = silentResolvedField.GetValue(vm);
-            if (ReferenceEquals(tracedTokenAfter, tracedTokenBefore) && ReferenceEquals(silentTokenAfter, silentTokenBefore))
+            if (ReferenceEquals(silentResolvedField.GetValue(vm), silentTokenBefore))
             {
-                Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.EqualTo(reuseSentinel), "filtered table must be reused when source tokens have not changed");
+                Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.EqualTo(reuseSentinel), "filtered table must be reused when the source token has not changed");
                 reuseVerified = true;
                 break;
             }
@@ -1227,6 +1201,6 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Thread.Sleep(15);
         }
 
-        Assert.That(reuseVerified, Is.True, "Source resolution tokens kept changing across all cache-reuse attempts");
+        Assert.That(reuseVerified, Is.True, "The source resolution token kept changing across all cache-reuse attempts");
     }
 }
