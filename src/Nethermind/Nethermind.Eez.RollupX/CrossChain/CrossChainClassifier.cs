@@ -26,12 +26,15 @@ internal interface ICrossChainClassifier
 }
 
 /// <summary>Runs the transaction on the L2 head this node holds, as <c>debug_traceCall</c> on <c>latest</c> would.</summary>
+/// <remarks>A transaction over the head's gas limit is not run: no block can include it, so it goes to the pool, which refuses it.</remarks>
 internal sealed class LocalCrossChainClassifier(IBlockTree blockTree, IShareableTxProcessorSource processors, ISpecProvider specs, Address manager)
     : ICrossChainClassifier
 {
     public Task<bool?> IsCrossChain(Transaction transaction, Address sender, CancellationToken token)
     {
-        if (blockTree.Head?.Header is not { } head || !processors.TryBuild(head, out IReadOnlyTxProcessingScope? scope)) return Task.FromResult<bool?>(null);
+        if (blockTree.Head?.Header is not { } head) return Task.FromResult<bool?>(null);
+        if (transaction.GasLimit > head.GasLimit) return Task.FromResult<bool?>(false);
+        if (!processors.TryBuild(head, out IReadOnlyTxProcessingScope? scope)) return Task.FromResult<bool?>(null);
         using (scope)
         {
             DispatchTracer tracer = new(manager);

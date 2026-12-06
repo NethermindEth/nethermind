@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -25,9 +26,19 @@ internal readonly record struct CrossChainSubmission(Hash256 Hash, string? Error
 /// Admits cross-chain transactions into the <see cref="HeldPool"/> after the checks that keep out what no Sync slot can ever include:
 /// envelope type, source chain id, fee and gas bounds, a target with code, the balance for the upfront cost, and a contiguous nonce.
 /// </summary>
-/// <remarks>rX:crates/eez-node/src/ingress.rs:66-275.</remarks>
-internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound, CrossChainSource outbound, ILogManager logManager)
+/// <remarks>
+/// rX:crates/eez-node/src/ingress.rs:66-275. A classification runs a transaction anyone can send, so it runs only on an envelope
+/// a block could include, off the request thread, with a deadline and a bound on how many run at once.
+/// </remarks>
+internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound, CrossChainSource outbound, ILogManager logManager,
+    TimeSpan? classificationTimeout = null, int maxClassifications = CrossChainIngress.MaxConcurrentClassifications)
 {
+    /// <summary>The classifications that run at once; a later one waits for a free place until its deadline.</summary>
+    public const int MaxConcurrentClassifications = 4;
+
+    /// <summary>How long a classification may take, waiting included, before the transaction counts as unknown.</summary>
+    public static readonly TimeSpan ClassificationTimeout = TimeSpan.FromSeconds(2);
+
     /// <summary>The per-transaction gas cap of EIP-7825, which both source chains apply.</summary>
     public const ulong TransactionGasCap = 1UL << 24;
 
@@ -38,6 +49,8 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
     private readonly EthereumEcdsa _inboundEcdsa = new(inbound.ChainId);
     private readonly EthereumEcdsa _outboundEcdsa = new(outbound.ChainId);
     private readonly ILogger _logger = logManager.GetClassLogger<CrossChainIngress>();
+    private readonly SemaphoreSlim _classifications = new(maxClassifications);
+    private readonly TimeSpan _classificationTimeout = classificationTimeout ?? ClassificationTimeout;
     private volatile bool _ready;
 
     public HeldPool Pool { get; } = pool;
@@ -47,14 +60,42 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
     /// <summary>Opens the gate once something drains the pool.</summary>
     public void MarkReady() => _ready = true;
 
-    /// <returns>Whether the transaction enters the manager on its source chain; <see langword="null"/> when that is unknown.</returns>
-    public Task<bool?> Classify(Transaction transaction, CrossChainDirection direction, CancellationToken token)
+    /// <returns>Why a submission is refused before anything runs it, or <see langword="null"/> when it may be classified.</returns>
+    public string? Precheck(Transaction transaction, CrossChainDirection direction) => !_ready ? StartingUp : CheckEnvelope(transaction, Source(direction).Source);
+
+    /// <returns>
+    /// Whether the transaction enters the manager on its source chain; <see langword="null"/> when that is unknown, also when
+    /// the classification does not finish in time. An envelope no block can include is not run: it is not cross-chain.
+    /// </returns>
+    public async Task<bool?> Classify(Transaction transaction, CrossChainDirection direction, CancellationToken token)
     {
-        if (transaction.IsContractCreation) return Task.FromResult<bool?>(false);
+        if (transaction.IsContractCreation) return false;
         (CrossChainSource source, EthereumEcdsa ecdsa) = Source(direction);
-        return ecdsa.RecoverAddress(transaction, useSignatureChainId: true) is { } sender
-            ? source.Classifier.IsCrossChain(transaction, sender, token)
-            : Task.FromResult<bool?>(null);
+        if (CheckEnvelope(transaction, source) is not null) return false;
+        if (ecdsa.RecoverAddress(transaction, useSignatureChainId: true) is not { } sender) return null;
+
+        long started = Environment.TickCount64;
+        if (!await _classifications.WaitAsync(_classificationTimeout, token)) return null;
+        TimeSpan left = _classificationTimeout - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+        CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        Task<bool?> run = Task.Run(() => source.Classifier.IsCrossChain(transaction, sender, deadline.Token), CancellationToken.None);
+        _ = run.ContinueWith(static (_, state) =>
+        {
+            (SemaphoreSlim slots, CancellationTokenSource cancellation) = ((SemaphoreSlim, CancellationTokenSource))state!;
+            cancellation.Dispose();
+            slots.Release();
+        }, (_classifications, deadline), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+        try
+        {
+            return await run.WaitAsync(deadline.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            if (_logger.IsDebug) _logger.Debug($"The classification of {transaction.Hash} ({direction}) did not finish in {_classificationTimeout}; it counts as unknown.");
+            return null;
+        }
     }
 
     /// <summary>Checks <paramref name="transaction"/> on its source chain and holds it for the next Sync slot.</summary>

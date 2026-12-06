@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -270,6 +271,73 @@ public class CrossChainIngressTests
     }
 
     [Test]
+    public async Task Classify_EnvelopeNoBlockIncludes_RunsNothing()
+    {
+        Fixture fixture = new();
+
+        bool? overCap = await fixture.Ingress.Classify(Inbound(gasLimit: CrossChainIngress.TransactionGasCap + 1).TestObject, CrossChainDirection.Inbound, CancellationToken.None);
+        bool? wrongChain = await fixture.Ingress.Classify(Typed(L2ChainId, 0, 21_000, 10, 1, false).TestObject, CrossChainDirection.Inbound, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((overCap, wrongChain), Is.EqualTo(((bool?)false, (bool?)false)));
+            await fixture.L1Classifier.DidNotReceiveWithAnyArgs().IsCrossChain(null!, null!, default);
+        }
+    }
+
+    [Test]
+    public async Task Classify_SlowRun_CountsAsUnknownAtItsDeadline()
+    {
+        Fixture fixture = new(classificationTimeout: TimeSpan.FromMilliseconds(100));
+        CancellationToken seen = default;
+        fixture.L1Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Do<CancellationToken>(t => seen = t))
+            .Returns(new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
+
+        bool? result = await fixture.Ingress.Classify(Inbound().TestObject, CrossChainDirection.Inbound, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.Null, "fails closed: rX:crates/eez-node/src/ingress.rs:917");
+            Assert.That(seen.IsCancellationRequested, Is.True, "the run is told its deadline passed");
+        }
+    }
+
+    [Test]
+    public async Task Classify_AtTheConcurrencyBound_WaitsNoLongerThanItsDeadline()
+    {
+        Fixture fixture = new(classificationTimeout: TimeSpan.FromMilliseconds(200), maxClassifications: 1);
+        TaskCompletionSource<bool?> stuck = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.L1Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Any<CancellationToken>()).Returns(stuck.Task);
+
+        Task<bool?> first = fixture.Ingress.Classify(Inbound().TestObject, CrossChainDirection.Inbound, CancellationToken.None);
+        bool? second = await fixture.Ingress.Classify(Inbound(nonce: 1).TestObject, CrossChainDirection.Inbound, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.Null);
+            Assert.That(await first.WaitAsync(TimeSpan.FromSeconds(5)), Is.Null);
+            await fixture.L1Classifier.ReceivedWithAnyArgs(1).IsCrossChain(null!, null!, default);
+        }
+
+        stuck.SetResult(true);
+    }
+
+    [Test]
+    public async Task Rpc_BeforeReady_RefusesWithoutRunningTheTransaction()
+    {
+        Fixture fixture = new(ready: false);
+        EezCrossChainRpcModule rpc = new(fixture.Ingress);
+
+        ResultWrapper<Hash256> sent = await rpc.eez_sendRawCrossChainTransaction(Raw(Inbound().TestObject));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sent.Result.Error, Is.EqualTo(CrossChainIngress.StartingUp));
+            await fixture.L1Classifier.DidNotReceiveWithAnyArgs().IsCrossChain(null!, null!, default);
+        }
+    }
+
+    [Test]
     public void Dispatch_NestedEntrypoint_IsFound()
     {
         EezL1CallFrame ordinary = new() { To = Target, Input = [1, 2, 3, 4] };
@@ -448,10 +516,10 @@ public class CrossChainIngressTests
 
     private sealed class Fixture
     {
-        public Fixture(bool ready = true)
+        public Fixture(bool ready = true, TimeSpan? classificationTimeout = null, int maxClassifications = CrossChainIngress.MaxConcurrentClassifications)
         {
             Ingress = new CrossChainIngress(Pool, Source(CrossChainDirection.Inbound, L1ChainId, L1, L1Classifier),
-                Source(CrossChainDirection.Outbound, L2ChainId, L2, L2Classifier), LimboLogs.Instance);
+                Source(CrossChainDirection.Outbound, L2ChainId, L2, L2Classifier), LimboLogs.Instance, classificationTimeout, maxClassifications);
             if (ready) Ingress.MarkReady();
         }
 
