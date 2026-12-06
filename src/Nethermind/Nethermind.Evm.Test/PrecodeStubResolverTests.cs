@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -422,7 +423,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void ProcessMethodEvent_filters_namespace_tiers_rejit_unloads_and_reordered_payloads()
+    public void ProcessMethodEvent_filters_namespace_tiers_rejit_collectible_copies_and_reordered_payloads()
     {
         ConcurrentDictionary<nint, byte> verified = new();
         int version = 0;
@@ -485,13 +486,14 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             verified,
             ref version);
 
-        // Unload removes address without throwing
-        bool removedOnUnload = PrecodeStubResolver.ProcessMethodEvent(
-            "MethodUnloadVerbose_V2",
+        // A loaded collectible copy reports handlers under the same names, so no event can be attributed to this assembly
+        bool rejectedWithCollectibleCopy = PrecodeStubResolver.ProcessMethodEvent(
+            "MethodLoadVerbose_V2",
             StandardPayloadNames,
-            BuildStandardPayload(0x1000UL, 0u, ValidRawCalliHelperNamespace, reJitId: null),
+            BuildStandardPayload(0x8000UL, (4u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: 1UL),
             verified,
-            ref version);
+            ref version,
+            collectibleCopyLoaded: true);
 
         // Malformed / mismatched / unknown events are safely ignored
         bool ignoredMismatch = PrecodeStubResolver.ProcessMethodEvent(
@@ -516,14 +518,40 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Assert.That(rejectedNamespace, Is.False);
             Assert.That(rejectedTier0, Is.False);
             Assert.That(addedReordered, Is.True);
-            Assert.That(removedOnUnload, Is.True);
+            Assert.That(rejectedWithCollectibleCopy, Is.False);
             Assert.That(ignoredMismatch, Is.False);
             Assert.That(ignoredEvent, Is.False);
             Assert.That(version, Is.EqualTo(3));
-            Assert.That(verified.ContainsKey((nint)0x1000), Is.False);
+            Assert.That(verified.ContainsKey((nint)0x1000), Is.True);
             Assert.That(verified.ContainsKey((nint)0x2000), Is.False);
             Assert.That(verified.ContainsKey((nint)0x3000), Is.True);
             Assert.That(verified.ContainsKey((nint)0x6000), Is.True);
+            Assert.That(verified.ContainsKey((nint)0x8000), Is.False);
+        }
+    }
+
+    [Test]
+    public void IsCollectibleCopyOf_matches_only_a_collectible_copy_of_the_same_assembly()
+    {
+        // A copy of Nethermind.Evm itself would disable verification for the whole test process, so use another assembly.
+        Assembly reference = typeof(UInt256).Assembly;
+        Assembly unrelated = typeof(Address).Assembly;
+        AssemblyLoadContext context = new(nameof(IsCollectibleCopyOf_matches_only_a_collectible_copy_of_the_same_assembly), isCollectible: true);
+        try
+        {
+            Assembly copy = context.LoadFromAssemblyPath(reference.Location);
+            Assembly unrelatedCopy = context.LoadFromAssemblyPath(unrelated.Location);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(PrecodeStubResolver.IsCollectibleCopyOf(copy, reference), Is.True);
+                Assert.That(PrecodeStubResolver.IsCollectibleCopyOf(reference, reference), Is.False);
+                Assert.That(PrecodeStubResolver.IsCollectibleCopyOf(unrelatedCopy, reference), Is.False);
+            }
+        }
+        finally
+        {
+            context.Unload();
         }
     }
 

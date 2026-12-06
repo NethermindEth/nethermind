@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics.Tracing;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -30,7 +31,9 @@ namespace Nethermind.Evm;
 /// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
 /// The process-wide EventPipe listener stays active until <see cref="OnTransactionPrepared"/> has observed the
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko) and is
-/// then permanently disposed via <see cref="StopListening"/>. Already-verified addresses remain cached for future
+/// then permanently disposed via <see cref="StopListening"/>. Once a collectible copy of this assembly loads, the
+/// listener stops verifying addresses: the copy reports handlers under the same names, and its code can be freed and
+/// its addresses reused. Already-verified addresses remain cached for future
 /// tables; handlers compiled for the first time after the listener stops remain on their stubs.
 /// </remarks>
 internal static unsafe class PrecodeStubResolver
@@ -38,7 +41,6 @@ internal static unsafe class PrecodeStubResolver
     private const string DotNetRuntimeEventSourceName = "Microsoft-Windows-DotNETRuntime";
     private const EventKeywords JitKeyword = (EventKeywords)0x10;
     private const string MethodLoadVerboseV2EventName = "MethodLoadVerbose_V2";
-    private const string MethodUnloadVerboseV2EventName = "MethodUnloadVerbose_V2";
     private const string RawCalliHelperNamespacePrefix = "Nethermind.Evm.VirtualMachine`1+RawCalliHelper";
 
     // CoreCLR ClrEtwAll.man MethodFlags encoding:
@@ -99,6 +101,7 @@ internal static unsafe class PrecodeStubResolver
     private static int _verifiedVersion;
     private static long _observedTransactions;
     private static int _listenerState;
+    private static bool _collectibleCopyLoaded;
     private static JitMethodListener? _listener;
 
     internal static int ExpectedPrecodePageStride { get; } =
@@ -129,6 +132,11 @@ internal static unsafe class PrecodeStubResolver
         {
             if (Volatile.Read(ref _listenerState) != ListenerUninitialized)
                 return;
+
+            // Subscribe before scanning so an assembly loaded between the two steps is not missed.
+            AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                ObserveLoadedAssembly(assembly);
 
             _listener = new JitMethodListener();
             Volatile.Write(ref _listenerState, ListenerActive);
@@ -165,8 +173,22 @@ internal static unsafe class PrecodeStubResolver
             _listener = null;
         }
 
+        AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
         toDispose?.Dispose();
     }
+
+    private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args) => ObserveLoadedAssembly(args.LoadedAssembly);
+
+    private static void ObserveLoadedAssembly(Assembly assembly)
+    {
+        if (IsCollectibleCopyOf(assembly, typeof(PrecodeStubResolver).Assembly))
+            Volatile.Write(ref _collectibleCopyLoaded, true);
+    }
+
+    internal static bool IsCollectibleCopyOf(Assembly candidate, Assembly reference) =>
+        candidate.IsCollectible
+        && candidate != reference
+        && string.Equals(candidate.GetName().Name, reference.GetName().Name, StringComparison.Ordinal);
 
     internal static void ResolveIfNeeded<TGasPolicy>(
         ref ResolvedSlot? slot,
@@ -390,9 +412,10 @@ internal static unsafe class PrecodeStubResolver
         ReadOnlyCollection<string>? names,
         ReadOnlyCollection<object?>? payload,
         ConcurrentDictionary<nint, byte> verifiedAddresses,
-        ref int verifiedVersion)
+        ref int verifiedVersion,
+        bool collectibleCopyLoaded = false)
     {
-        if (eventName is not (MethodLoadVerboseV2EventName or MethodUnloadVerboseV2EventName))
+        if (collectibleCopyLoaded || eventName != MethodLoadVerboseV2EventName)
             return false;
 
         if (payload is null || names is null || payload.Count != names.Count)
@@ -407,9 +430,6 @@ internal static unsafe class PrecodeStubResolver
             || !TryReadUInt64(rawStartAddress, out ulong startAddress)
             || startAddress == 0)
             return false;
-
-        if (eventName == MethodUnloadVerboseV2EventName)
-            return verifiedAddresses.TryRemove((nint)startAddress, out _);
 
         if (!TryGetPayloadValue(payload, names, JitMethodListener.MethodFlagsIndex, "MethodFlags", out object? rawFlags)
             || !TryReadUInt32(rawFlags, out uint methodFlags))
@@ -530,6 +550,12 @@ internal static unsafe class PrecodeStubResolver
         }
 
         protected override void OnEventWritten(EventWrittenEventArgs eventData) =>
-            ProcessMethodEvent(eventData.EventName, eventData.PayloadNames, eventData.Payload, _verifiedFinalTierAddresses, ref _verifiedVersion);
+            ProcessMethodEvent(
+                eventData.EventName,
+                eventData.PayloadNames,
+                eventData.Payload,
+                _verifiedFinalTierAddresses,
+                ref _verifiedVersion,
+                Volatile.Read(ref _collectibleCopyLoaded));
     }
 }
