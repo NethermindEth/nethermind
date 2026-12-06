@@ -10,6 +10,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text.Json;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -426,15 +427,16 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     [Test]
     public void Resolution_switch_is_enabled_for_these_tests_and_set_by_the_runner()
     {
-        using StreamReader reader = new(typeof(PrecodeStubResolverTests).Assembly
-            .GetManifestResourceStream("Runner.runtimeconfig.template.json")!);
-        string runnerConfig = reader.ReadToEnd();
+        using Stream template = typeof(PrecodeStubResolverTests).Assembly.GetManifestResourceStream("Runner.runtimeconfig.template.json")!;
+        using JsonDocument runnerConfig = JsonDocument.Parse(template);
+        bool runnerEnables = runnerConfig.RootElement.GetProperty("configProperties")
+            .TryGetProperty(PrecodeStubResolver.ResolutionSwitchName, out JsonElement value) && value.ValueKind == JsonValueKind.True;
 
         using (Assert.EnterMultipleScope())
         {
-            // Without the switch every live test above skips instead of failing.
+            // Without the switch every live resolver test in this file skips instead of failing.
             Assert.That(AppContext.TryGetSwitch(PrecodeStubResolver.ResolutionSwitchName, out bool enabled) && enabled, Is.True);
-            Assert.That(runnerConfig, Does.Contain($"\"{PrecodeStubResolver.ResolutionSwitchName}\": true"));
+            Assert.That(runnerEnables, Is.True);
         }
     }
 
@@ -685,7 +687,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     internal static void AssumeOptimizedLiveResolution()
     {
         if (!PrecodeStubResolver.IsSupported)
-            Assert.Ignore("Precode stub resolution is unsupported on this architecture/runtime.");
+            Assert.Ignore("Precode stub resolution is off: the opt-in switch is unset or the architecture/runtime is unsupported.");
 
         if (typeof(VirtualMachine<EthereumGasPolicy>).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
             Assert.Ignore("JIT optimizations are disabled, so no handler reaches a final optimized tier.");
@@ -738,7 +740,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     public void Traced_and_action_only_transactions_advance_listener_transaction_budget([Values] bool instructionTraced)
     {
         if (!PrecodeStubResolver.IsSupported)
-            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
+            Assert.Ignore("Precode stub resolution is off: the opt-in switch is unset or the architecture/runtime is unsupported.");
 
         PrecodeStubResolver.EnsureInitialized();
         if (!PrecodeStubResolver.IsListenerActive)
