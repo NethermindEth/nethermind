@@ -90,6 +90,7 @@ public sealed class EezL2Engine : IEezL2Engine, IDisposable
         Volatile.Write(ref _expected, new Forkchoice(Head: head, Safe: head, Finalized: finalized, Syncing: true));
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await _engine.engine_forkchoiceUpdatedV3(new ForkchoiceStateV1(head, finalized, head));
         string? status = result.Result.ResultType == ResultType.Success ? result.Data.PayloadStatus.Status : null;
+        if (status == PayloadStatus.Valid) Volatile.Write(ref _expected, new Forkchoice(Head: head, Safe: head, Finalized: finalized, Syncing: false));
         return status switch
         {
             PayloadStatus.Valid => true,
