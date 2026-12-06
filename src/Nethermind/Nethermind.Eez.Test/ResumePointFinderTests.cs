@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -85,6 +86,46 @@ public class ResumePointFinderTests
         Assert.That(await Finder(scanBlocks: 100).Find(100, CancellationToken.None), Is.Null, "with no settlement the follower starts from genesis");
     }
 
+    [Test]
+    public async Task FindSyncTarget_CommitmentsInAdjacentRanges_PairsTheLastTwo()
+    {
+        Finalized(100);
+        SettlementsIn(call => [.. new[] { Settled(40, 0, 0, 5), Settled(41, 0, 0, 7) }.Where(log =>
+            log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4))]);
+        Assert.That(await Finder(scanBlocks: 2).FindSyncTarget(CancellationToken.None), Is.EqualTo((L2(7), L2(5))),
+            "the commitment before the last one can sit in the next range down");
+    }
+
+    [Test]
+    public async Task FindSyncTarget_SameRootSettledTwice_FindsNoTarget()
+    {
+        Finalized(100);
+        Settlements(Settled(40, 0, 0, 5), Settled(30, 0, 0, 5));
+        Assert.That(await Finder(scanBlocks: 100).FindSyncTarget(CancellationToken.None), Is.Null,
+            "a commitment repeated on L1 is still one commitment, with nothing finalized before it");
+    }
+
+    [Test]
+    public async Task FindSyncTarget_LogWithoutRootAboveCommitments_IsSkipped()
+    {
+        Finalized(100);
+        Settlements(Settled(50, 0, 0, 9) with { Data = [] }, Settled(40, 0, 0, 7), Settled(30, 0, 0, 5));
+        Assert.That(await Finder(scanBlocks: 100).FindSyncTarget(CancellationToken.None), Is.EqualTo((L2(7), L2(5))));
+    }
+
+    [TestCase(true, TestName = "FindSyncTarget_LogOfAnotherContract_Throws")]
+    [TestCase(false, TestName = "FindSyncTarget_LogOfAnotherRollup_Throws")]
+    public void FindSyncTarget_LogThatIsNotOurSettlement_Throws(bool otherContract)
+    {
+        Finalized(100);
+        EezL1Log log = Settled(40, 0, 0, 7);
+        Settlements(otherContract
+            ? log with { Address = TestItem.AddressC }
+            : log with { Topics = [L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId + 1)] }, Settled(30, 0, 0, 5));
+        Assert.That(() => Finder(scanBlocks: 100).FindSyncTarget(CancellationToken.None), Throws.TypeOf<L1SourceIncompleteException>(),
+            "the node syncs only to a commitment our registry settled for our rollup");
+    }
+
     private ResumePointFinder Finder(ulong scanBlocks) => new(_l1, _l2, Registry, RollupId, DeployBlock, scanBlocks);
 
     private void Settlements(params EezL1Log[] logs) =>
@@ -111,6 +152,11 @@ public class ResumePointFinderTests
 
     private void L1Block(ulong number, ulong timestamp, Hash256 mixHash) =>
         _l1.GetBlockByNumber(number, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = number, Hash = L1Hash(number), Timestamp = timestamp, MixHash = mixHash });
+
+    private void Finalized(ulong number) =>
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = number, Hash = L1Hash(number), MixHash = Keccak.Zero });
+
+    private Hash256 L2(ulong number) => _l2.FindHeader(number)!.Hash!;
 
     private static Hash256 L1Hash(ulong number) => Keccak.Compute($"L1 block {number}");
 }

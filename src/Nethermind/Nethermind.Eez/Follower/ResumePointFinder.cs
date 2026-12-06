@@ -63,11 +63,12 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
                 EezL1Log log = lastPerBlock[blocks[i]];
                 if (log.BlockNumber < from || log.BlockNumber > to)
                     throw new L1SourceIncompleteException(log.BlockNumber, $"L1 returned a settlement outside blocks {from} to {to}.");
+                if (log.Address != registry || log.Topics is not [{ } topic, { } rollup, ..] || topic != L1BatchScanner.L2ExecutionPerformedTopic || rollup != _rollupTopic)
+                    throw new L1SourceIncompleteException(log.BlockNumber, "L1 returned a log that is not a settlement of this rollup.");
                 if (L1BatchScanner.SettledRootOf(log) is not { } root) continue;
 
                 Hash256 settled = new(root);
                 if (settled == head) continue;
-
 
                 if ((await l1.GetBlockByNumber(log.BlockNumber, token))?.Hash != log.BlockHash)
                     throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockNumber} differs from the block of its settlement.");
