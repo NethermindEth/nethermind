@@ -863,19 +863,12 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         try
         {
-            try
-            {
-                DisposeActiveFrames(topLevel);
-            }
-            finally
-            {
-                ForgetOrphanedFrames();
-                DetachRemainingFramesFromSlab(topLevel);
-            }
+            DisposeActiveFrames(topLevel);
         }
         finally
         {
-            ReleaseStackSlab(topLevel);
+            ForgetOrphanedFrames();
+            FinishUnwindStackSlab(topLevel);
         }
     }
 
@@ -883,9 +876,13 @@ public partial class VirtualMachine<TGasPolicy>(
 
     partial void AttachChildStackSlab(VmState<TGasPolicy> parent, VmState<TGasPolicy> child);
 
-    partial void DetachRemainingFramesFromSlab(VmState<TGasPolicy> topLevel);
+    partial void FinishUnwindStackSlab(VmState<TGasPolicy> topLevel);
 
     partial void ReleaseStackSlab(VmState<TGasPolicy> topLevel);
+
+    partial void OnFrameExecutionCompleted(VmState<TGasPolicy> state);
+
+    partial void OnFrameExecutionFailed(ref EvmStack stack);
 
     /// <summary>
     /// Drops what an exceptional unwind leaves claimed: the cache slots, so the next transaction gets fresh frames
@@ -2144,11 +2141,11 @@ public partial class VirtualMachine<TGasPolicy>(
             VmState<TGasPolicy> state = VmState;
             state.ProgramCounter = (int)programCounter;
             state.DataStackHead = stackHead;
-            state.EndExecutionOnSlab();
+            OnFrameExecutionCompleted(state);
         }
         else
         {
-            VmState.EndFailureOnSlab((int)stack.Head);
+            OnFrameExecutionFailed(ref stack);
             goto ReturnFailure;
         }
 

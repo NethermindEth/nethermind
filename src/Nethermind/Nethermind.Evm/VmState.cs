@@ -28,11 +28,6 @@ public partial class VmState<TGasPolicy> : IDisposable
     /// operands into this field before <c>ExecuteTransaction</c> returns.
     /// </remarks>
     public byte[]? DataStack;
-    // Tracks the StackPool-rented array owned by this frame so caller-supplied DataStack arrays are never returned to StackPool,
-    // and keeps a cached child's prior rental private between activations until claimed or returned on slab attachment.
-    private byte[]? _ownedDataStack;
-
-    internal byte[]? CachedDataStack => _ownedDataStack;
     public TGasPolicy Gas;
     public long InitialStateGasUsed;
     // State-gas refund already made spendable in this frame while its accounting correction
@@ -235,22 +230,7 @@ public partial class VmState<TGasPolicy> : IDisposable
     /// Hands the data stacks of the released frames in <paramref name="frameCache"/> to the shared tier of the stack
     /// pool. A frame that is not released keeps its stack and goes to the GC with it.
     /// </summary>
-    internal static void ReturnCachedStacks(VmState<TGasPolicy>?[] frameCache)
-    {
-        foreach (VmState<TGasPolicy>? frame in frameCache)
-        {
-            if (frame is { IsReleased: true })
-            {
-                byte[]? ownedDataStack = frame._ownedDataStack;
-                frame._ownedDataStack = null;
-                frame.DataStack = null;
-                if (ownedDataStack is not null)
-                {
-                    StackPool.ReturnStacksShared(ownedDataStack);
-                }
-            }
-        }
-    }
+    internal static partial void ReturnCachedStacks(VmState<TGasPolicy>?[] frameCache);
 
     private static VmState<TGasPolicy> Rent()
     {
@@ -351,17 +331,7 @@ public partial class VmState<TGasPolicy> : IDisposable
         _isDisposed = true;
         DetachStackSlab();
         PooledObjectLeakDetector.OnReturn(this);
-
-        if (!_isCached && _ownedDataStack is { } ownedDataStack)
-        {
-            // Only return arrays rented by this frame from StackPool (never caller-supplied DataStack arrays).
-            StackPool.ReturnStacks(ownedDataStack);
-            _ownedDataStack = null;
-        }
-
-        // Always clear public DataStack on disposal: cached frames keep their prior rental private in _ownedDataStack
-        // until the next activation explicitly claims it (pooled path) or returns it to StackPool (slab path).
-        DataStack = null;
+        DisposeDataStack();
 
         if (_canRestore)
         {
@@ -399,11 +369,7 @@ public partial class VmState<TGasPolicy> : IDisposable
     public void InitializeStacks(ReadOnlySpan<byte> codeSpan, out EvmStack stack)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        ref byte dataStack = ref TryGetPublicStackRef();
-        if (Unsafe.IsNullRef(ref dataStack))
-        {
-            dataStack = ref GetPooledStackRef();
-        }
+        ref byte dataStack = ref GetPublicStackRef();
 
         stack = new(DataStackHead, ref dataStack, codeSpan, Env.CodeInfo);
         stack.HoistInputData(Env.InputData.Span);
@@ -414,11 +380,7 @@ public partial class VmState<TGasPolicy> : IDisposable
     public void InitializeStacks(ITxTracer? txTracer, ReadOnlySpan<byte> codeSpan, out EvmStack stack)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        ref byte dataStack = ref TryGetPublicStackRef();
-        if (Unsafe.IsNullRef(ref dataStack))
-        {
-            dataStack = ref GetPooledStackRef();
-        }
+        ref byte dataStack = ref GetPublicStackRef();
 
         stack = new(DataStackHead, txTracer, ref dataStack, codeSpan, Env.CodeInfo);
         stack.HoistInputData(Env.InputData.Span);
@@ -427,15 +389,12 @@ public partial class VmState<TGasPolicy> : IDisposable
     /// <summary>
     /// Builds the frame's EVM stack for synchronous VM dispatch, using the active thread stack slab when attached.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void InitializeExecutionStacks<TTracingInst>(ITxTracer? txTracer, ReadOnlySpan<byte> codeSpan, out EvmStack stack)
         where TTracingInst : struct, IFlag
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        ref byte dataStack = ref TryGetSlabStackRef();
-        if (Unsafe.IsNullRef(ref dataStack))
-        {
-            dataStack = ref GetPooledStackRef();
-        }
+        ref byte dataStack = ref GetExecutionStackRef();
 
         stack = TTracingInst.IsActive
             ? new(DataStackHead, txTracer, ref dataStack, codeSpan, Env.CodeInfo)
@@ -450,11 +409,7 @@ public partial class VmState<TGasPolicy> : IDisposable
     {
         Debug.Assert(IsContinuation && !_isDisposed,
             "A resumed frame retains its initialized stack until disposal.");
-        ref byte dataStack = ref TryGetRestoredSlabStackRef();
-        if (Unsafe.IsNullRef(ref dataStack))
-        {
-            dataStack = ref GetPooledStackRef();
-        }
+        ref byte dataStack = ref GetRestoredStackRef();
 
         stack = TTracingInst.IsActive
             ? new(DataStackHead, txTracer, ref dataStack, codeSpan, Env.CodeInfo)
@@ -462,66 +417,23 @@ public partial class VmState<TGasPolicy> : IDisposable
         stack.HoistInputData(Env.InputData.Span);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ref byte GetPooledStackRef() => ref As32AlignedRef(GetManagedDataStack());
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private byte[] GetManagedDataStack(int requiredBytes = StackPool.StackLength)
-    {
-        byte[]? dataStack = DataStack;
-        if (dataStack is null)
-        {
-            dataStack = _ownedDataStack ??= AllocateStacks();
-            DataStack = dataStack;
-        }
-        else if (!ReferenceEquals(dataStack, _ownedDataStack))
-        {
-            ValidateExternalDataStack(dataStack, requiredBytes);
-        }
-
-        return dataStack;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ValidateExternalDataStack(byte[] externalStack, int requiredBytes)
-    {
-        nuint offset = GetAlignmentOffset32(externalStack);
-        if ((nuint)externalStack.Length < offset + (nuint)requiredBytes)
-        {
-            ThrowShortDataStack();
-        }
-    }
-
-    [DoesNotReturn, StackTraceHidden]
-    private static void ThrowShortDataStack() =>
-        throw new ArgumentOutOfRangeException(nameof(DataStack), "DataStack does not have sufficient capacity for an aligned EVM stack.");
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ZeroUnusedTail(byte[] dataStack, int liveBytes)
-    {
-        if (liveBytes < StackPool.StackLength)
-        {
-            AsAligned32Memory(dataStack, StackPool.StackLength).Span[liveBytes..].Clear();
-        }
-    }
-
     partial void DetachStackSlab();
+
+    partial void DisposeDataStack();
 
     partial void AssertNotSlabBacked();
 
     internal partial void MarkTopLevelStackEphemeral(IVirtualMachine<TGasPolicy> virtualMachine);
 
-    internal partial void EndExecutionOnSlab();
-
-    internal partial void EndFailureOnSlab(int stackHead);
-
-    private partial ref byte TryGetPublicStackRef();
+    private partial ref byte GetPublicStackRef();
 
     private partial bool TryGetPublicSlabMemory(int count, out Memory<byte> memory);
 
-    private partial ref byte TryGetSlabStackRef();
+    private partial ref byte GetExecutionStackRef();
 
-    private partial ref byte TryGetRestoredSlabStackRef();
+    private partial ref byte GetRestoredStackRef();
+
+    private partial byte[] GetManagedDataStack(int requiredBytes = StackPool.StackLength);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static byte[] AllocateStacks() => StackPool.RentStacks();

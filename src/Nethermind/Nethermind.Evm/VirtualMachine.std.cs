@@ -163,7 +163,25 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         }
     }
 
-    partial void DetachRemainingFramesFromSlab(VmState<TGasPolicy> topLevel)
+    partial void FinishUnwindStackSlab(VmState<TGasPolicy> topLevel)
+    {
+        try
+        {
+            DetachRemainingFramesFromSlab(topLevel);
+        }
+        finally
+        {
+            ReleaseStackSlab(topLevel);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    partial void OnFrameExecutionCompleted(VmState<TGasPolicy> state) => state.EndExecutionOnSlab();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    partial void OnFrameExecutionFailed(ref EvmStack stack) => VmState.EndFailureOnSlab((int)stack.Head);
+
+    private void DetachRemainingFramesFromSlab(VmState<TGasPolicy> topLevel)
     {
         try
         {

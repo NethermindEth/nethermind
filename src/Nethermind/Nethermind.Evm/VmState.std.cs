@@ -15,6 +15,9 @@ public partial class VmState<TGasPolicy>
     private static readonly EvmObjectPool<VmState<TGasPolicy>> _statePool = new(
         maxShared: VirtualMachineStatics.MaxCallDepth * 2);
 
+    // Tracks the StackPool-rented array owned by this frame so caller-supplied DataStack arrays are never returned to StackPool,
+    // and keeps a cached child's prior rental private between activations until claimed or returned on slab attachment.
+    private byte[]? _ownedDataStack;
     private StackSlab? _stackSlab;
     private int _slabOffset;
     private bool _isExecutingOnSlab;
@@ -24,6 +27,8 @@ public partial class VmState<TGasPolicy>
     private int _faultLiveWords;
     // Frozen live-word boundary while a child frame is active at _slabOffset + _suspendedLiveWords * WordSize (-1 when not suspended).
     private int _suspendedLiveWords = -1;
+
+    internal byte[]? CachedDataStack => _ownedDataStack;
 
     internal bool IsSlabBacked => _stackSlab is not null;
 
@@ -128,10 +133,10 @@ public partial class VmState<TGasPolicy>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal partial void EndExecutionOnSlab() => _isExecutingOnSlab = false;
+    internal void EndExecutionOnSlab() => _isExecutingOnSlab = false;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal partial void EndFailureOnSlab(int stackHead)
+    internal void EndFailureOnSlab(int stackHead)
     {
         _isExecutingOnSlab = false;
         _faultLiveWords = stackHead;
@@ -217,24 +222,103 @@ public partial class VmState<TGasPolicy>
         }
     }
 
+    internal static partial void ReturnCachedStacks(VmState<TGasPolicy>?[] frameCache)
+    {
+        foreach (VmState<TGasPolicy>? frame in frameCache)
+        {
+            if (frame is { IsReleased: true })
+            {
+                byte[]? ownedDataStack = frame._ownedDataStack;
+                frame._ownedDataStack = null;
+                frame.DataStack = null;
+                if (ownedDataStack is not null)
+                {
+                    StackPool.ReturnStacksShared(ownedDataStack);
+                }
+            }
+        }
+    }
+
     partial void DetachStackSlab()
     {
         _discardStackOnCompletion = false;
         DetachFromSlab();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    partial void DisposeDataStack()
+    {
+        if (!_isCached && _ownedDataStack is { } ownedDataStack)
+        {
+            // Only return arrays rented by this frame from StackPool (never caller-supplied DataStack arrays).
+            StackPool.ReturnStacks(ownedDataStack);
+            _ownedDataStack = null;
+        }
+
+        // Always clear public DataStack on disposal: cached frames keep their prior rental private in _ownedDataStack
+        // until the next activation explicitly claims it (pooled path) or returns it to StackPool (slab path).
+        DataStack = null;
+    }
+
     partial void AssertNotSlabBacked() =>
         Debug.Assert(!IsSlabBacked, "Instruction tracing stack memory must never run on a slab-backed frame.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private partial ref byte TryGetPublicStackRef()
+    private partial ref byte GetPublicStackRef()
     {
         if (_stackSlab is not null)
         {
-            return ref GetPublicStackRefSlow();
+            ref byte slabRef = ref GetPublicStackRefSlow();
+            if (!Unsafe.IsNullRef(ref slabRef))
+            {
+                return ref slabRef;
+            }
         }
 
-        return ref Unsafe.NullRef<byte>();
+        return ref GetPooledStackRef();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte GetPooledStackRef() => ref As32AlignedRef(GetManagedDataStack());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private partial byte[] GetManagedDataStack(int requiredBytes)
+    {
+        byte[]? dataStack = DataStack;
+        if (dataStack is null)
+        {
+            dataStack = _ownedDataStack ??= AllocateStacks();
+            DataStack = dataStack;
+        }
+        else if (!ReferenceEquals(dataStack, _ownedDataStack))
+        {
+            ValidateExternalDataStack(dataStack, requiredBytes);
+        }
+
+        return dataStack;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ValidateExternalDataStack(byte[] externalStack, int requiredBytes)
+    {
+        nuint offset = GetAlignmentOffset32(externalStack);
+        if ((nuint)externalStack.Length < offset + (nuint)requiredBytes)
+        {
+            ThrowShortDataStack();
+        }
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowShortDataStack() =>
+        throw new ArgumentOutOfRangeException(nameof(DataStack), "DataStack does not have sufficient capacity for an aligned EVM stack.");
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ZeroUnusedTail(byte[] dataStack, int liveBytes)
+    {
+        if (liveBytes < StackPool.StackLength)
+        {
+            AsAligned32Memory(dataStack, StackPool.StackLength).Span[liveBytes..].Clear();
+        }
     }
 
     [DoesNotReturn, StackTraceHidden]
@@ -329,7 +413,7 @@ public partial class VmState<TGasPolicy>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private partial ref byte TryGetSlabStackRef()
+    private partial ref byte GetExecutionStackRef()
     {
         StackSlab? slab = _stackSlab;
         if (slab is not null)
@@ -337,7 +421,7 @@ public partial class VmState<TGasPolicy>
             if (DataStack is not null)
             {
                 DetachSlabForExternalDataStack();
-                return ref Unsafe.NullRef<byte>();
+                return ref GetPooledStackRef();
             }
 
             int offset = _slabOffset;
@@ -350,7 +434,7 @@ public partial class VmState<TGasPolicy>
             DetachOnCommitFailure();
         }
 
-        return ref Unsafe.NullRef<byte>();
+        return ref GetPooledStackRef();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -359,7 +443,7 @@ public partial class VmState<TGasPolicy>
         _stackSlab = null;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private partial ref byte TryGetRestoredSlabStackRef()
+    private partial ref byte GetRestoredStackRef()
     {
         int suspended = _suspendedLiveWords;
         _suspendedLiveWords = -1;
@@ -369,7 +453,7 @@ public partial class VmState<TGasPolicy>
             if (DataStack is not null)
             {
                 DetachSlabForExternalDataStack();
-                return ref Unsafe.NullRef<byte>();
+                return ref GetPooledStackRef();
             }
 
             int offset = _slabOffset;
@@ -384,10 +468,14 @@ public partial class VmState<TGasPolicy>
                 return ref slab.GetSlotRef(offset);
             }
 
-            return ref FallbackRestoredSlabToManaged(slab, offset, suspended);
+            ref byte fallbackRef = ref FallbackRestoredSlabToManaged(slab, offset, suspended);
+            if (!Unsafe.IsNullRef(ref fallbackRef))
+            {
+                return ref fallbackRef;
+            }
         }
 
-        return ref Unsafe.NullRef<byte>();
+        return ref GetPooledStackRef();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
