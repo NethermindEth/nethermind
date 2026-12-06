@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -100,6 +101,76 @@ public sealed partial class KeccakHash
         PermuteRows(ref s0, ref s1, ref s2, ref s3, ref s4);
 
         s0.GetLower().StoreUnsafe(ref Unsafe.As<byte, ulong>(ref output));
+    }
+
+    /// <summary>Computes Keccak-256 for an input of any length with <see cref="PermuteRows"/>, XORing every rate block
+    /// and the padded tail straight from the input into the rows, so the state never leaves the registers.</summary>
+    [SkipLocalsInit]
+    internal static unsafe void ComputeHash256Avx512RowsBlocks(ref byte input, int inputLength, ref byte output)
+    {
+        Debug.Assert(UsesAvx512Rows && Avx512BW.IsSupported);
+        Debug.Assert(inputLength >= 0);
+
+        Vector512<ulong> fiveLanes = Lanes(~0UL, ~0UL, ~0UL, ~0UL, ~0UL);
+        Vector512<ulong> twoLanes = Lanes(~0UL, ~0UL, 0, 0, 0);
+        Vector512<ulong> s0 = Vector512<ulong>.Zero, s1 = Vector512<ulong>.Zero, s2 = Vector512<ulong>.Zero;
+        Vector512<ulong> s3 = Vector512<ulong>.Zero, s4 = Vector512<ulong>.Zero;
+
+        // Pinning keeps the pointer valid when the input lives on the heap. Every load stays inside the input: a rate
+        // block is 136 bytes, rows 0 and 1 read bytes 0-63 and 40-103 of it in full, and rows 2 and 3 are masked to
+        // lanes 10-14 (bytes 80-119) and 15-16 (bytes 120-135). The tail loads are masked to its own bytes; masked-off
+        // elements are never read and cannot fault. Lanes 5-7 of a row are ignored, so rows 0-2 may carry the next
+        // row's bytes there.
+        fixed (byte* start = &input)
+        {
+            byte* block = start;
+            int remaining = inputLength;
+            // One permutation site for every block and the padded tail keeps the unrolled rounds in the code once.
+            for (; ; )
+            {
+                bool last = remaining < HASH_DATA_AREA;
+                if (!last)
+                {
+                    s0 = Avx512F.Xor(s0, Vector512.Load((ulong*)block));
+                    s1 = Avx512F.Xor(s1, Vector512.Load((ulong*)(block + 40)));
+                    s2 = Avx512F.Xor(s2, Avx512F.MaskLoad((ulong*)(block + 80), fiveLanes, Vector512<ulong>.Zero));
+                    s3 = Avx512F.Xor(s3, Avx512F.MaskLoad((ulong*)(block + 120), twoLanes, Vector512<ulong>.Zero));
+                }
+                else
+                {
+                    // Multi-rate padding (FIPS 202 sec. 5.1): 0x01 right after the tail's last byte, and 0x80 at byte
+                    // 135, the top bit of lane 16, row 3 lane 1. A tail of 135 bytes puts both in byte 135.
+                    s0 = Avx512F.Xor(s0, TailRow(block, remaining));
+                    s1 = Avx512F.Xor(s1, TailRow(block + 40, remaining - 40));
+                    s2 = Avx512F.Xor(s2, TailRow(block + 80, remaining - 80));
+                    s3 = Avx512F.Xor(s3, Avx512F.Xor(TailRow(block + 120, remaining - 120), Lanes(0, 0x8000000000000000UL, 0, 0, 0)));
+                }
+
+                PermuteRows(ref s0, ref s1, ref s2, ref s3, ref s4);
+                if (last) break;
+
+                block += HASH_DATA_AREA;
+                remaining -= HASH_DATA_AREA;
+            }
+        }
+
+        s0.GetLower().StoreUnsafe(ref Unsafe.As<byte, ulong>(ref output));
+    }
+
+    /// <summary>Loads the tail bytes a row covers, with the 0x01 pad after the last one.</summary>
+    /// <param name="row">The tail's byte at the row's lane 0.</param>
+    /// <param name="length">The tail bytes from <paramref name="row"/> on: from -120, the row lies past the tail, to 135.</param>
+    /// <returns>Bytes <c>0..length - 1</c> of <paramref name="row"/>, at most 64; 0x01 at byte <paramref name="length"/>
+    /// when that is below 64; zero elsewhere. Only bytes 0-39 reach the state; the rest fall in lanes 5-7.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe Vector512<ulong> TailRow(byte* row, int length)
+    {
+        // The load takes bytes below the length clamped to 0-64. The pad goes at the length itself, compared as a byte:
+        // a negative length wraps to 136-255 and one of 64-135 stays there, above every index, so no byte matches.
+        Vector512<byte> count = Vector512.Create((byte)Math.Clamp(length, 0, 64));
+        Vector512<byte> bytes = Avx512BW.MaskLoad(row, Vector512.LessThan(Vector512<byte>.Indices, count), Vector512<byte>.Zero);
+        Vector512<byte> pad = Vector512.Equals(Vector512<byte>.Indices, Vector512.Create((byte)length)) & Vector512<byte>.One;
+        return (bytes | pad).AsUInt64();
     }
 
     /// <summary>Applies the 24 rounds to the five rows of a state, row y in lanes 0-4 of <paramref name="row0"/> to

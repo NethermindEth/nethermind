@@ -23,12 +23,24 @@ public sealed partial class KeccakHash
             return true;
         }
 
-        // One-block fast path for the dominant EVM input sizes: address (20), word or hash (32), two words (64).
-        if (UsesAvx512Rows && input.Length is Address.Size or 32 or 64)
+        if (UsesAvx512Rows)
         {
-            ComputeHash256Avx512Rows(
-                ref MemoryMarshal.GetReference(input), input.Length, ref MemoryMarshal.GetReference(output));
-            return true;
+            // One-block fast path for the dominant EVM input sizes: address (20), word or hash (32), two words (64).
+            if (input.Length is Address.Size or 32 or 64)
+            {
+                ComputeHash256Avx512Rows(
+                    ref MemoryMarshal.GetReference(input), input.Length, ref MemoryMarshal.GetReference(output));
+                return true;
+            }
+
+            // Every other length absorbs in registers too. On Zen 5 the scalar absorb keeps pace per block, so the
+            // row absorb pays off there only up to two blocks; longer inputs take the general path.
+            if (Avx512BW.IsSupported && (PermutesBlocksWithAvx512VL || input.Length < 2 * HASH_DATA_AREA))
+            {
+                ComputeHash256Avx512RowsBlocks(
+                    ref MemoryMarshal.GetReference(input), input.Length, ref MemoryMarshal.GetReference(output));
+                return true;
+            }
         }
 
         return false;
