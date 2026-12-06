@@ -154,8 +154,8 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
 
         if (spec.PqRegistrationRequestsEnabled)
         {
-            AddQueueContract(builder, _pqValidatorRegistrationTransaction.To!);
-            AddQueueContract(builder, _pqBuilderRegistrationTransaction.To!);
+            AddQueueContract(builder, spec.Eip8483ValidatorContractAddress!);
+            AddQueueContract(builder, spec.Eip8483BuilderContractAddress!);
             hasContract = true;
         }
 
@@ -210,11 +210,11 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
 
             if (spec.PqRegistrationRequestsEnabled)
             {
-                ReadRequests(block, state, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, ref requests, _pqValidatorRegistrationTransaction,
+                ReadRequests(block, state, spec.Eip8483ValidatorContractAddress!, ref requests, ForContract(_pqValidatorRegistrationTransaction, spec.Eip8483ValidatorContractAddress!),
                     ExecutionRequestType.PqValidatorRegistrationRequest,
                     BlockErrorMessages.PqValidatorRegistrationsContractEmpty, BlockErrorMessages.PqValidatorRegistrationsContractFailed);
 
-                ReadRequests(block, state, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, ref requests, _pqBuilderRegistrationTransaction,
+                ReadRequests(block, state, spec.Eip8483BuilderContractAddress!, ref requests, ForContract(_pqBuilderRegistrationTransaction, spec.Eip8483BuilderContractAddress!),
                     ExecutionRequestType.PqBuilderRegistrationRequest,
                     BlockErrorMessages.PqBuilderRegistrationsContractEmpty, BlockErrorMessages.PqBuilderRegistrationsContractFailed);
             }
