@@ -17,7 +17,7 @@ parallel, each on its own runner:
 | `protocol` | both | Follower and prover during the full upstream protocol suite |
 | `composer` | RollupX | Composer with a mixed 2-of-3 quorum (`composer.cs`) |
 | `quorum` | both | One quorum member in the upstream quorum tests (`quorum.cs`) |
-| `embedded-*` | both | Follower started inside the upstream integration tests; RollupX also checks SNAP bootstrap |
+| `embedded-*` | both | Follower started inside the upstream integration tests; RollupX also checks snap sync |
 | `contracts` | Rollup0 | Upstream contract tests |
 
 Every observation compares the complete settled prefix, raw transactions and receipts with the upstream

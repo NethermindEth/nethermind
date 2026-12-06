@@ -223,18 +223,18 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
     ensure!(
         before["database_id"] == after["database_id"]
             && before["database_id"] != settings["database_id"],
-        "bootstrap must use one independent database across restarts"
+        "snap sync must use one independent database across restarts"
     );
     ensure!(
         before["container"] != after["container"],
         "consumer restart must replace the process"
     );
-    let result = json!({"result":"pass", "scope":"snap-bootstrap-and-follow", "candidate_revision":settings["candidate_revision"],
+    let result = json!({"result":"pass", "scope":"snap-sync-and-follow", "candidate_revision":settings["candidate_revision"],
         "image_id":settings["image_id"], "case":settings["case"], "phase":settings["phase"], "server_database":settings["database_id"],
         "pivot":pivot, "fresh_database":true, "post_pivot_height":advanced_number, "post_pivot_transactions":post_pivot_transactions,
         "before_restart":before,"after_restart":after,"elapsed_ms":started.elapsed().as_millis()});
     fs::write(
-        Path::new(settings["result_directory"].as_str().unwrap()).join("snap-bootstrap.json"),
+        Path::new(settings["result_directory"].as_str().unwrap()).join("snap-sync.json"),
         serde_json::to_vec_pretty(&result)?,
     )?;
     Ok(())

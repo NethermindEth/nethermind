@@ -10,10 +10,10 @@ impl Candidate {
         Self::start(case, &world.cfg.l2_genesis.0, &env).await
     }
 
-    pub async fn verify_snap_bootstrap(&self, reference: &str, transactions: &Value) -> Result<()> {
+    pub async fn verify_snap_sync(&self, reference: &str, transactions: &Value) -> Result<()> {
         let mut settings = self.settings.clone();
         settings["phase"] = json!("after-settled-restart");
         settings["unsafe_transactions"] = transactions.clone();
-        bootstrap::verify(self, reference, &settings).await
+        snap_sync::verify(self, reference, &settings).await
     }
 }

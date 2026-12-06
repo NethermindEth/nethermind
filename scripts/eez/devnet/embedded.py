@@ -108,7 +108,7 @@ def adapt_native(source):
     end = source.index(marker, position, stop + len(capture)) + len(marker) - 1
     finalization = ('    let finalized = l1.get_block_by_number(alloy_rpc_types_eth::BlockNumberOrTag::Latest).await.unwrap().unwrap();\n'
                     '    world.l1_reorg_control.as_mut().unwrap().finalize_to(finalized.header.number, finalized.header.hash).await.unwrap();\n'
-                    '    candidate.verify_snap_bootstrap(&world.l2_rpc(), &serde_json::json!(snap_sources)).await.unwrap();\n')
+                    '    candidate.verify_snap_sync(&world.l2_rpc(), &serde_json::json!(snap_sources)).await.unwrap();\n')
     source = source[:end] + finalization + source[end:]
     additions.append(finalization)
     restored = source
@@ -263,7 +263,7 @@ def adapt(suite, source):
 def candidate_helper(profile):
     here = Path(__file__).parent
     source = (here / "embedded.rs").read_text() + "\n" + (here / ("embedded." + profile + ".rs")).read_text()
-    return ("mod bootstrap;\n\n" if profile == "rollupx" else "") + source
+    return ("mod snap_sync;\n\n" if profile == "rollupx" else "") + source
 
 
 def prepare_native_finality(upstream):
@@ -320,7 +320,7 @@ def prepare(args):
     helper.parent.mkdir()
     helper.write_text(candidate_helper(profile))
     if profile == "rollupx":
-        helper.with_name("bootstrap.rs").write_text(Path(__file__).with_name("embedded.bootstrap.rs").read_text())
+        helper.with_name("snap_sync.rs").write_text(Path(__file__).with_name("embedded.snap-sync.rs").read_text())
         prepare_native_finality(upstream)
     for path, changed in changes:
         path.write_text(changed)
@@ -510,20 +510,20 @@ def check():
                     item.get("settled_hash", "")) or not 0 < item.get("settled_height", 0) <= item["height"]):
                 raise AssertionError("missing exact scenario settlement evidence")
         if label == "native-source-reorg":
-            bootstrap = read("snap-bootstrap")
-            equal((bootstrap["result"], bootstrap["scope"], bootstrap["fresh_database"], bootstrap["candidate_revision"],
-                   bootstrap["image_id"]), ("pass", "snap-bootstrap-and-follow", True, os.environ["GITHUB_SHA"],
+            snap_sync = read("snap-sync")
+            equal((snap_sync["result"], snap_sync["scope"], snap_sync["fresh_database"], snap_sync["candidate_revision"],
+                   snap_sync["image_id"]), ("pass", "snap-sync-and-follow", True, os.environ["GITHUB_SHA"],
                    os.environ["EEZ_CANDIDATE_IMAGE"]), "fresh SNAP consumer")
-            if bootstrap["post_pivot_height"] <= int(bootstrap["pivot"]["number"], 16) or bootstrap["post_pivot_transactions"] <= 0:
-                raise AssertionError("bootstrap must execute native blocks after the pivot")
-            first, second = bootstrap["before_restart"], bootstrap["after_restart"]
+            if snap_sync["post_pivot_height"] <= int(snap_sync["pivot"]["number"], 16) or snap_sync["post_pivot_transactions"] <= 0:
+                raise AssertionError("snap sync must execute native blocks after the pivot")
+            first, second = snap_sync["before_restart"], snap_sync["after_restart"]
             for item, phase in ((first, "before-reorg"), (second, "after-settled-restart")):
                 equal((item["result"], item["case"], item["phase"], item["candidate_revision"], item["image_id"]),
-                      ("pass", label, phase, os.environ["GITHUB_SHA"], os.environ["EEZ_CANDIDATE_IMAGE"]), "bootstrap observation")
+                      ("pass", label, phase, os.environ["GITHUB_SHA"], os.environ["EEZ_CANDIDATE_IMAGE"]), "snap sync observation")
                 if not item["unsafe_transactions"] or item["verified_native_transactions"] <= 0 or item["verified_receipts"] <= 0:
                     raise AssertionError("SNAP follower must execute and verify native traffic and receipts")
             equal(first["database_id"], second["database_id"], "SNAP consumer restart database")
-            different(first["database_id"], bootstrap["server_database"], "SNAP consumer must use its own fresh database")
+            different(first["database_id"], snap_sync["server_database"], "SNAP consumer must use its own fresh database")
             different(first["container"], second["container"], "SNAP consumer must restart its process")
             before, base, restarted = observations[1:]
             equal(before["unsafe_transactions"], restarted["unsafe_transactions"], "same settled restart transactions")
