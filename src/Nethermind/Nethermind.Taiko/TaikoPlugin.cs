@@ -91,11 +91,7 @@ public class TaikoModule : Module
             .Intercept<ITxPoolConfig>(txPoolConfig => txPoolConfig.BlobsSupport = BlobsSupportMode.Disabled)
 
             // Taiko's ZkGasBlockTracer traces instructions on every block, so keep detailed tracing tables warm at startup.
-            .AddDecorator<IInitConfig>((_, initConfig) =>
-            {
-                initConfig.EvmWarmupTracedHandlers = true;
-                return initConfig;
-            })
+            .Intercept<IInitConfig>(initConfig => initConfig.EvmWarmupTracedHandlers = true)
 
             // Sync modification
             .AddSingleton<IPoSSwitcher>(AlwaysPoS.Instance)
