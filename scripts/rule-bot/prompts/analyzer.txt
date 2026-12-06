@@ -15,7 +15,6 @@ Do this:
 5. Do not write a code fix provider.
 6. Append exactly one row for {{ID}} to src/Nethermind/Nethermind.Analyzers/AnalyzerReleases.Unshipped.md, in the same format as the rows above it. Do not change any other row or any other file.
 7. No code comments; XML docs only where the neighbouring analyzers use them.
-8. Run: dotnet test --project src/Nethermind/Nethermind.Analyzers.Test/Nethermind.Analyzers.Test.csproj -c Release -- --filter 'FullyQualifiedName~<Name>AnalyzerTests' and fix until it passes.
-9. Finally write {{RESULT}} as JSON: {"analyzer": "<path of the analyzer file>", "tests": "<path of the test file>", "test_class": "<Name>AnalyzerTests", "summary": "<one sentence: what is reported and what is not>"}.
+8. Finally write {{RESULT}} as JSON: {"analyzer": "<path of the analyzer file>", "tests": "<path of the test file>", "test_class": "<Name>AnalyzerTests", "summary": "<one sentence: what is reported and what is not>"}.
 
 If the pattern cannot be expressed as a precise syntax or semantic check, write {{RESULT}} as {"skip": "<reason>"} and change no files.

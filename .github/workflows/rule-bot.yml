@@ -198,6 +198,7 @@ jobs:
           fi
 
       - name: Upload analyzer
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: rule-bot-route-b
@@ -400,6 +401,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          submodules: ${{ contains(needs.propose.outputs.rebuild, 'src/Nethermind/EthereumTests.slnx') }}
 
       - name: Keep bot files out of git
         run: echo /rule-bot/ >> .git/info/exclude
@@ -431,18 +433,29 @@ jobs:
             "$RUNNER_TEMP/rule-bot/rule-bot" guard --new-id "$IDS"
           fi
           "$RUNNER_TEMP/rule-bot/rule-bot" overlay --ids "$DATA/package-ids.txt" --exclude-tests
+          mkdir -p "$RUNNER_TEMP/rule-bot-input"
+          cp "$DATA/fix-hits.txt" "$RUNNER_TEMP/rule-bot-input/fix-hits.txt"
 
       - name: Fix the hits
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           IDS: ${{ needs.propose.outputs.ids }}
-          SOLUTIONS: ${{ needs.propose.outputs.rebuild }}
+          RULE_BOT_EXPECT_EDITS: '*.cs'
         run: |
-          RULE_BOT_DENY=$("$RUNNER_TEMP/rule-bot/rule-bot" deny-tools)
-          export RULE_BOT_DENY
-          bash "$RUNNER_TEMP/rule-bot/llm.sh" "$RUNNER_TEMP/rule-bot/prompts/fix.txt" "Read,Glob,Grep,Edit(src/**/*.cs),Edit(tools/**/*.cs),Edit(/$DATA/fix-result.json),Bash(dotnet build:*)" \
-            "IDS=$IDS" "HITS=$DATA/fix-hits.txt" "SOLUTIONS=$SOLUTIONS" "RESULT=$DATA/fix-result.json" > "$DATA/fix-llm.log" 2>&1 || true
+          bash "$RUNNER_TEMP/rule-bot/llm.sh" "$RUNNER_TEMP/rule-bot/prompts/fix.txt" "Read,Edit,Write,Glob,Grep" \
+            "IDS=$IDS" "HITS=$DATA/fix-hits.txt" "RESULT=$DATA/fix-result.json" > "$DATA/fix-llm.log" 2>&1 || { tail -n 40 "$DATA/fix-llm.log"; exit 1; }
           git diff --stat
+
+      - name: Check changed paths
+        env:
+          ROUTE: ${{ needs.propose.outputs.route }}
+          IDS: ${{ needs.propose.outputs.ids }}
+        run: |
+          git add -N .
+          new_id=()
+          [ "$ROUTE" = B ] && new_id=(--new-id "$IDS")
+          git diff HEAD > "$DATA/fix.patch"
+          "$RUNNER_TEMP/rule-bot/rule-bot" guard --patch "$DATA/fix.patch" --files "$RUNNER_TEMP/rule-bot-input/fix-hits.txt" --ids "$IDS" "${new_id[@]}"
 
       - name: Check that no production hit is left
         env:
@@ -454,17 +467,6 @@ jobs:
           "$RUNNER_TEMP/rule-bot/rule-bot" hits --logs "$LOGS" --root "$GITHUB_WORKSPACE" --ids "$IDS" --out "$DATA/after.json"
           left=$(jq '[.counts[].prod] | add' "$DATA/after.json")
           [ "$left" = 0 ] || { echo "fix: $left production hits left"; jq -c '.unfixable[]?' "$DATA/fix-result.json" || true; exit 1; }
-
-      - name: Check changed paths
-        env:
-          ROUTE: ${{ needs.propose.outputs.route }}
-          IDS: ${{ needs.propose.outputs.ids }}
-        run: |
-          git add -N .
-          new_id=()
-          [ "$ROUTE" = B ] && new_id=(--new-id "$IDS")
-          git diff HEAD > "$DATA/fix.patch"
-          "$RUNNER_TEMP/rule-bot/rule-bot" guard --patch "$DATA/fix.patch" --files "$DATA/fix-hits.txt" --ids "$IDS" "${new_id[@]}"
 
       - name: Upload fix
         uses: actions/upload-artifact@v7
