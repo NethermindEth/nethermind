@@ -1,0 +1,124 @@
+using System.Security.Cryptography;
+using Nethermind.PQ.Hashing;
+using Org.BouncyCastle.Crypto.Digests;
+
+/// <summary>
+/// The Keccak engine against two other implementations: the one of the operating system that .NET calls, and the
+/// managed one of BouncyCastle. All three widths of the permutation are run, whatever the machine prefers.
+/// </summary>
+internal static class KeccakTests
+{
+    internal static void Run()
+    {
+        Check.Equal(Check.FromHex("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"), Keccak256(""), "Keccak-256 of nothing");
+        Check.Equal(Check.FromHex("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"), Keccak256("abc"), "Keccak-256 of abc");
+
+        Random random = new(0x4b45);
+        byte[] data = new byte[8 * 700];
+        byte[] expected = new byte[300], actual = new byte[8 * 300];
+        for (int length = 0; length <= 700; length += length < 300 ? 1 : 37)
+        {
+            random.NextBytes(data);
+            ReadOnlySpan<byte> one = data.AsSpan(0, length);
+
+            Keccak.Keccak256(one, actual);
+            KeccakDigest keccak = new(256);
+            keccak.BlockUpdate(one);
+            keccak.DoFinal(expected.AsSpan(0, 32));
+            Check.Equal(expected.AsSpan(0, 32), actual.AsSpan(0, 32), $"Keccak-256, {length} bytes");
+
+            if (SHA3_256.IsSupported)
+            {
+                Keccak.Sha3_256(one, actual);
+                Check.Equal(SHA3_256.HashData(one), actual.AsSpan(0, 32), $"SHA3-256, {length} bytes");
+            }
+            if (Shake256.IsSupported)
+            {
+                int outputLength = 1 + random.Next(300);
+                Keccak.Shake256(one, actual.AsSpan(0, outputLength));
+                Check.Equal(Shake256.HashData(one, outputLength), actual.AsSpan(0, outputLength), $"SHAKE256, {length} bytes");
+                Keccak.Shake128(one, actual.AsSpan(0, outputLength));
+                Check.Equal(Shake128.HashData(one, outputLength), actual.AsSpan(0, outputLength), $"SHAKE128, {length} bytes");
+
+                // The same message in pieces, and the output in pieces.
+                KeccakSponge sponge = new(Keccak.Rate256, Keccak.ShakeSuffix);
+                int cut = random.Next(length + 1);
+                sponge.Absorb(one[..cut]);
+                sponge.Absorb(one[cut..]);
+                int first = random.Next(outputLength + 1);
+                sponge.Squeeze(actual.AsSpan(0, first));
+                sponge.Squeeze(actual.AsSpan(first, outputLength - first));
+                Check.Equal(Shake256.HashData(one, outputLength), actual.AsSpan(0, outputLength), $"SHAKE256 in pieces, {length} bytes");
+            }
+
+            // Eight messages at once against eight messages one by one.
+            int size = 1 + random.Next(300);
+            foreach ((int rate, byte suffix) in new[] { (Keccak.Rate256, Keccak.KeccakSuffix), (Keccak.Rate256, Keccak.ShakeSuffix), (Keccak.Rate128, Keccak.ShakeSuffix) })
+            {
+                Keccak.HashX8(rate, suffix, data, length, actual, size);
+                for (int k = 0; k < 8; k++)
+                {
+                    Keccak.Hash(rate, suffix, data.AsSpan(k * length, length), expected.AsSpan(0, size));
+                    Check.Equal(expected.AsSpan(0, size), actual.AsSpan(k * size, size), $"eight at once, message {k}, {length} bytes");
+                }
+            }
+        }
+
+        // The three widths of the permutation give the same eight states.
+        ulong[] start = new ulong[200], scalar = new ulong[200], other = new ulong[200];
+        for (int round = 0; round < 50; round++)
+        {
+            for (int i = 0; i < start.Length; i++) start[i] = (ulong)random.NextInt64() ^ ((ulong)random.NextInt64() << 1);
+            start.CopyTo(scalar, 0);
+            KeccakF1600.PermuteX8Scalar(ref scalar[0]);
+            ulong[] single = new ulong[25];
+            for (int k = 0; k < 8; k++)
+            {
+                for (int i = 0; i < 25; i++) single[i] = start[8 * i + k];
+                KeccakF1600.Permute(ref single[0]);
+                for (int i = 0; i < 25; i++) Check.True(single[i] == scalar[8 * i + k], "one state against eight states one by one");
+            }
+            if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+            {
+                start.CopyTo(other, 0);
+                KeccakF1600.PermuteX8Avx2(ref other[0]);
+                Check.True(scalar.AsSpan().SequenceEqual(other), "AVX2 permutation");
+            }
+            if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported)
+            {
+                start.CopyTo(other, 0);
+                KeccakF1600.PermuteX8Avx512(ref other[0]);
+                Check.True(scalar.AsSpan().SequenceEqual(other), "AVX-512 permutation");
+            }
+            // The variants that produce only the first four lanes: those lanes agree, the others are untouched.
+            foreach (int path in new[] { 0, 1, 2, 3 })
+            {
+                if (path == 2 && !System.Runtime.Intrinsics.X86.Avx2.IsSupported) continue;
+                if (path == 3 && !System.Runtime.Intrinsics.X86.Avx512F.IsSupported) continue;
+                start.CopyTo(other, 0);
+                switch (path)
+                {
+                    case 0: KeccakF1600.PermuteX8First4(ref other[0]); break;
+                    case 1: KeccakF1600.PermuteX8First4Scalar(ref other[0]); break;
+                    case 2: KeccakF1600.PermuteX8First4Avx2(ref other[0]); break;
+                    default: KeccakF1600.PermuteX8First4Avx512(ref other[0]); break;
+                }
+                Check.True(scalar.AsSpan(0, 32).SequenceEqual(other.AsSpan(0, 32)), $"first four lanes, path {path}");
+                Check.True(start.AsSpan(32).SequenceEqual(other.AsSpan(32)), $"other lanes untouched, path {path}");
+            }
+            for (int i = 0; i < 25; i++) single[i] = start[8 * i];
+            KeccakF1600.PermuteFirst4(ref single[0]);
+            for (int i = 0; i < 25; i++) Check.True(single[i] == (i < 4 ? scalar[8 * i] : start[8 * i]), "first four lanes of one state");
+            start.CopyTo(other, 0);
+            KeccakF1600.PermuteX8(ref other[0]);
+            Check.True(scalar.AsSpan().SequenceEqual(other), "chosen permutation");
+        }
+    }
+
+    private static byte[] Keccak256(string text)
+    {
+        byte[] output = new byte[32];
+        Keccak.Keccak256(System.Text.Encoding.ASCII.GetBytes(text), output);
+        return output;
+    }
+}

@@ -1,0 +1,180 @@
+# nethermind-pq
+
+Efficient, pure C# hash-based signatures for .NET 10 and .NET 11, without native runtime dependencies: the schemes of Ethereum's post-quantum proposals (leanXMSS, leanSPHINCS, leanSig), the standards (SLH-DSA of FIPS 205, XMSS of RFC 8391, LMS and HSS of RFC 8554) and the one-time and few-time schemes they are built from.
+
+A hash-based signature spends nearly all of its time on very many short hashes that do not depend on one another. The code is built around that: Keccak-f[1600] on eight states at once, SHA-256 on sixteen, SHA-512 on eight and Poseidon1 on sixteen, in AVX-512 registers (AVX2 and plain code as fallbacks), and every scheme written so that its hashes arrive in full batches. On one thread it generates SLH-DSA keys and signs two to four times faster than the SPHINCS+ reference implementation in C with AVX2 and about ten times faster than OpenSSL 3.5, with the same keys and signatures. For every scheme here it is faster than the fastest C or Rust implementation that could be built on the test machine; see [benchmarks](#benchmarks).
+
+Development status: implemented and checked against published test vectors, other implementations and second implementations written from the specifications; see [what is checked against what](docs/design.md#checking). leanXMSS and leanSPHINCS make the keys and signatures of their Rust reference implementation, byte for byte. Not audited. Timing depends only on public values, by construction and not by measurement; see [limits](#limits). leanXMSS, leanSPHINCS and leanSig follow drafts that are still changing.
+
+## Packages and schemes
+
+The repository builds two packages:
+
+- **`Nethermind.PQ`**: the standards (SLH-DSA, XMSS, LMS and HSS), the one-time and few-time schemes under them, and the hash engines. It has no dependency.
+- **`Nethermind.PQ.Ethereum`**: the schemes of Ethereum's post-quantum proposals (leanXMSS, leanSPHINCS, leanSig). It depends on `Nethermind.PQ` and uses only what is public there.
+
+| Scheme | Specification | Public key | Signature | Namespace |
+|---|---|---:|---:|---|
+| SLH-DSA | FIPS 205: all twelve parameter sets, pure and pre-hash; the six sets of draft SP 800-230, marked as drafts | 32 to 64 B | 7,856 to 49,856 B | `Nethermind.PQ.SlhDsa` |
+| XMSS, XMSS^MT | RFC 8391, SP 800-208: the SHA-256 sets with n = 32 | 68 B | 2,500 B and up | `Nethermind.PQ.Xmss` |
+| LMS, HSS | RFC 8554, SP 800-208: the SHA-256 sets with n = 32 and n = 24 | 56 B (LMS) | 1,292 B and up | `Nethermind.PQ.Lms` |
+| Lamport, WOTS, WOTS+, target-sum WOTS, HORS, FORS, Merkle tree | the textbook constructions, on one tweakable hash (Keccak-256) | | | `Nethermind.PQ.Primitives` |
+| leanXMSS | draft of November 2026: Keccak-256, 2^32 one-time keys in two layers, WOTS+C | 32 B | 2,404 B | `Nethermind.PQ.Ethereum.LeanXmss` |
+| leanSPHINCS | draft of November 2026: Keccak-256, stateless, 2^30 signatures | 32 B | 7,740 B | `Nethermind.PQ.Ethereum.LeanSphincs` |
+| leanSig | lean consensus specification: Poseidon1 over KoalaBear, generalised XMSS, lifetime 2^32 | 52 B | 2,536 B | `Nethermind.PQ.Ethereum.LeanSig` |
+
+The hash engines are public as well (`Nethermind.PQ.Hashing`): `Keccak`, `KeccakF1600`, `Sha256`, `Sha512`.
+
+## Usage
+
+```csharp
+using Nethermind.PQ.Ethereum.LeanXmss;
+
+// leanXMSS: 2^32 one-time keys; the index is the slot. Zero threads means all processors.
+using LeanXmssPrivateKey key = LeanXmssPrivateKey.Generate(maxDegreeOfParallelism: 0);
+byte[] message = new byte[LeanXmss.MessageSize];                // the 32-byte hash of what is signed
+byte[] signature = new byte[LeanXmss.SignatureSize];            // 2,404 bytes
+key.Sign(index: 7, message, signature, maxDegreeOfParallelism: 0);
+bool valid = LeanXmss.Verify(key.PublicKey, message, signature);
+
+// Many signatures of one message (an attestation): eight are verified together.
+bool[] results = new bool[count];
+LeanXmss.VerifyBatch(publicKeys, message, signatures, results);
+```
+
+A stateful key must never sign two messages with one index. `LeanXmssPrivateKey` refuses an index below one it has used and a second message for the same index, but it cannot know what an earlier run of the program signed: store the last index before a signature leaves the machine, and pass it to `FromSeed(seed, firstUnusedIndex)`. The LMS and XMSS keys count their signatures themselves; `ExportState` gives what has to be stored.
+
+```csharp
+using Nethermind.PQ.Ethereum.LeanSphincs;
+using Nethermind.PQ.SlhDsa;
+
+// leanSPHINCS: stateless, nothing to remember between signatures.
+using LeanSphincsPrivateKey key = LeanSphincsPrivateKey.Generate();
+byte[] signature = new byte[LeanSphincs.SignatureSize];         // 7,740 bytes
+key.Sign(message, signature);
+bool valid = LeanSphincs.Verify(key.PublicKey, message, signature);
+
+// SLH-DSA of FIPS 205: any of the twelve sets, any message length, an optional context.
+SlhDsaParameters set = SlhDsaParameters.Sha2_128f;
+using SlhDsaPrivateKey slhDsa = SlhDsaPrivateKey.Generate(set);
+byte[] signature2 = new byte[set.SignatureSize];
+slhDsa.Sign(message, context: [], signature2);
+bool valid2 = SlhDsa.Verify(set, slhDsa.PublicKey, message, context: [], signature2);
+```
+
+.NET 10 has a type `System.Security.Cryptography.SlhDsa`; a file that imports both namespaces needs an alias for one of them.
+
+```csharp
+using Nethermind.PQ.Ethereum.LeanSig;
+
+// leanSig: the signature of the lean consensus specification, on Poseidon1 over KoalaBear.
+LeanSigParameters parameters = LeanSigParameters.Prod;
+(LeanSigPublicKey publicKey, LeanSigSecretKey secretKey) =
+    LeanSig.GenerateKey(parameters, activationEpoch: 0, activeEpochs: 1 << 17, maxDegreeOfParallelism: 0);
+LeanSigSignature signature = LeanSig.Sign(secretKey, epoch: 5, message);
+bool valid = LeanSig.Verify(publicKey, epoch: 5, message, signature);
+byte[] wire = signature.ToBytes();                              // 2,536 bytes, the SSZ encoding
+```
+
+```csharp
+using Nethermind.PQ.Lms;
+using Nethermind.PQ.Xmss;
+
+using LmsPrivateKey lms = LmsPrivateKey.Generate(LmsParameters.Sha256M32H10, LmotsParameters.Sha256N32W4);
+byte[] signature = new byte[lms.SignatureLength];
+lms.Sign(message, signature);
+bool valid = LmsVerifier.Verify(lms.PublicKey, message, signature);
+byte[] state = lms.ExportState();                               // store this before the signature leaves
+
+using XmssPrivateKey xmss = XmssPrivateKey.Generate(XmssParameters.Sha2_10_256, maxDegreeOfParallelism: 0);
+```
+
+Every operation that can use several threads takes `maxDegreeOfParallelism`: a positive number is that many threads, zero or less is all processors, the default is one. Keys and signatures never depend on it. These examples are compiled and run by the tests (`ReadmeTests.cs`).
+
+## Build and test
+
+Use the .NET 11 SDK in [global.json](global.json). Both packages target `net10.0;net11.0`. The single console test runner defaults to net11.0; use `dotnet run`, not `dotnet test`.
+
+```powershell
+dotnet build Nethermind.PQ.slnx -c Release
+dotnet run --project tests/Nethermind.PQ.Tests -c Release
+dotnet run --project tests/Nethermind.PQ.Tests -c Release -- --quick --filter 'LeanXmss|SlhDsa'
+dotnet run --project tests/Nethermind.PQ.Tests -c Release -p:NethermindPQTestTargetFramework=net10.0
+dotnet pack Nethermind.PQ.slnx -c Release -o artifacts/packages
+```
+
+`--filter` selects test groups by name; `--quick` shortens the long ones. To run the code paths of other machines on a machine with AVX-512, set `DOTNET_EnableAVX512=0` (the AVX2 paths) or `DOTNET_EnableAVX2=0` (no vectors) before the run; the tests also call each path directly where the module exposes it.
+
+## Benchmarks
+
+```powershell
+dotnet run --project benchmarks/Nethermind.PQ.Benchmarks -c Release -- --quick
+dotnet run --project benchmarks/Nethermind.PQ.Benchmarks -c Release -- --group 'SlhDsa|LeanXmss' --filter 'sign|verify'
+```
+
+One program covers the hash engines and every scheme. `--group` selects modules, `--filter` selects rows by a part of their name, `--quick` shortens the rounds. The other implementations in the tables are BouncyCastle 2.7 (managed), the system library through .NET, and OpenSSL: the benchmarks load `libcrypto` from the path in `NETHERMIND_PQ_OPENSSL`, or from the copy that comes with Git for Windows, and print NaN in its column when there is none (`--no-native` skips it, `--require-native` fails without it). On Windows, set `NETHERMIND_PQ_BENCH_PROCESSOR` to pin a logical processor.
+
+Two optional scripts build the C and Rust implementations that the tables compare with. `scripts/build-native-baselines.ps1` downloads a C compiler (w64devkit) and the SPHINCS+ reference implementation with AVX2 and builds one library per parameter set into `artifacts/native`; the SLH-DSA tables of the benchmark then fill their last column (`NETHERMIND_PQ_NATIVE` names another folder under `artifacts`). `scripts/build-native-references.ps1` builds and times the Keccak code package (XKCP), the reference implementations of LMS and XMSS, leanSig and leanVM; the last two need a Rust toolchain. With `-Arch x86-64-v3` both scripts build for a processor without AVX-512.
+
+Measured on a Ryzen 9 9950X3D virtual machine (12 logical processors, AVX-512), Windows 11, .NET 11; one thread. "Fastest C or Rust code" is the fastest other implementation of the scheme that was built on the same machine, compiled for its processor; "×" is how many times faster this library is. The full tables, the method and what each comparison leaves out are in [performance](docs/performance.md).
+
+| Operation | This library | Fastest C or Rust code | × | OpenSSL 3.5 | BouncyCastle 2.7 |
+|---|---:|---:|---:|---:|---:|
+| SLH-DSA-SHA2-128s, key generation | 2.29 ms | 9.71 ms (SPHINCS+) | 4.2 | 28.7 ms | 60.3 ms |
+| SLH-DSA-SHA2-128s, sign | 18.3 ms | 74.9 ms (SPHINCS+) | 4.1 | 219 ms | 534 ms |
+| SLH-DSA-SHA2-128s, verify | 45.1 µs | 109 µs (SPHINCS+) | 2.4 | 217 µs | 475 µs |
+| SLH-DSA-SHAKE-128f, sign | 2.26 ms | 4.53 ms (SPHINCS+) | 2.0 | 23.1 ms | 26.9 ms |
+| SLH-DSA-SHAKE-128f, verify | 169 µs | 355 µs (SPHINCS+) | 2.1 | 1,361 µs | 1,501 µs |
+| leanXMSS, key generation | 264 ms | 314 ms (leanVM) | 1.19 | |  |
+| leanXMSS, sign | 19.4 ms | 21.3 ms (leanVM) | 1.10 | |  |
+| leanXMSS, verify | 10.6 µs | 16.5 µs (leanVM) | 1.56 | |  |
+| leanSPHINCS, key generation | 5.39 ms | 48.0 ms (leanVM) | 8.9 | |  |
+| leanSPHINCS, sign | 5.12 ms | 92.2 ms (leanVM) | 18.0 | |  |
+| leanSPHINCS, verify | 20.2 µs | 91.7 µs (leanVM) | 4.5 | |  |
+| leanSig, key generation of the smallest key | 5.99 s | 8.30 s (leanSig) | 1.38 | |  |
+| leanSig, sign | 234 µs | 4,367 µs (leanSig) | 18.6 | |  |
+| leanSig, verify | 57.5 µs | 335 µs (leanSig) | 5.8 | |  |
+| LMS (height 10, w = 4), key generation | 8.58 ms | 50.0 ms (hash-sigs) | 5.8 | | 204 ms |
+| LMS (height 10, w = 4), sign | 6.34 µs | 27.5 µs (hash-sigs) | 4.3 | | 100 µs |
+| LMS (height 10, w = 4), verify | 12.3 µs | 23.5 µs (hash-sigs) | 1.90 | | 105 µs |
+| XMSS-SHA2_10_256, key generation | 34.6 ms | 814 ms (xmss-reference) | 24 | |  |
+| XMSS-SHA2_10_256, verify | 26.6 µs | 435 µs (xmss-reference) | 16.4 | |  |
+| Keccak-f[1600], eight states | 0.152 µs | 0.165 µs (XKCP) | 1.08 | | |
+| Keccak-256 of eight 64-byte messages | 0.191 µs | | | 1.65 µs | 1.81 µs |
+| SHA-256 of sixteen 55-byte messages | 0.133 µs | | | 1.01 µs | 2.87 µs |
+
+Over all twelve SLH-DSA sets, key generation is 2.0 to 4.3 times faster than the SPHINCS+ code in C and 10.4 to 12.5 times faster than OpenSSL, signing 2.0 to 4.1 and 9.8 to 11.9 times, verification 1.9 to 2.6 and 4.6 to 8.0 times. OpenSSL and BouncyCastle were given the same seeds and messages and produce the same keys and signatures, and so do the Rust references of leanXMSS and leanSPHINCS.
+
+To read the table:
+
+- **One hash at a time there is no such gain.** A single SHA-256 is slower here than in OpenSSL (0.116 µs against 0.065 µs), because .NET cannot use the SHA instructions of the processor.
+- **Signing of LMS and XMSS is not the same work on both sides.** The two references keep a small state and compute part of the tree again for every signature; this library keeps the tree. XMSS signing is left out of the table for that reason.
+- **leanXMSS here is the draft with two layers of trees.** Its reference changed to one tree of height 32 on 5 December 2026; the comparison is with the last commit before that.
+- **With AVX2 only** the order stays the same and the distances shrink; see [limits](#limits).
+
+On one thread, and on all twelve in parentheses (this library only):
+
+| Scheme | Key generation | Sign | Verify | Verify in a batch, each |
+|---|---:|---:|---:|---:|
+| leanXMSS | 264 ms (25.3 ms) | 19.4 ms (1.94 ms) | 10.6 µs | 4.32 µs (1.46 µs) |
+| leanSPHINCS | 5.39 ms (0.961 ms) | 5.12 ms (0.925 ms) | 20.2 µs | 11.6 µs (3.58 µs) |
+| leanSig, production parameters | 5.99 s (0.690 s) | 234 µs | 57.5 µs | 29.1 µs (4.51 µs) |
+| SLH-DSA-SHA2-128s | 2.29 ms (0.466 ms) | 18.3 ms (4.38 ms) | 45.1 µs | 26.7 µs (6.54 µs) |
+| XMSS-SHA2_10_256 | 34.6 ms (4.68 ms) | 18.8 µs | 26.6 µs | |
+
+The folder `work` is ignored by git: it is a place for side projects that build one module at a time and for downloaded test material. Nothing in the solution needs it. One optional leanSig test reads the first key of `leanEthereum/leansig-test-keys` from `work/leansig/downloads/prod-keys` when the archive has been unpacked there.
+
+## Limits
+
+- **Not audited**, and the three lean schemes follow drafts. Do not protect anything of value with this code yet.
+- **Timing.** No branch or memory index depends on a secret: secrets enter only as hash inputs. What does vary is public: chain lengths (digits of a digest that the signature reveals) and the number of trials of a randomizer search (the randomizer is in the signature). This is a property of how the code is written; it has not been measured.
+- **State.** The stateful schemes (leanXMSS, leanSig, XMSS, LMS) are only as safe as the storage of their counter. The key objects refuse to go backwards within a process and nothing more.
+- **Other processors.** The fast paths need AVX-512 (F, BW, DQ, VL). With AVX2 only, the schemes on Keccak and SHA-256 generate keys and sign 2.6 to 3.6 times slower and leanSig 1.5 to 1.7 times slower. They stay ahead of the same references built without AVX-512 (SLH-DSA 1.2 to 1.4 times faster than the SPHINCS+ code, leanXMSS about 1.1 times faster than leanVM), and SLH-DSA is then still about three times faster than OpenSSL (see [performance](docs/performance.md#without-avx-512)). ARM64 runs the plain code. Nothing has been run on ARM64 or on a big-endian machine.
+- **All threads.** The numbers for twelve threads were measured on a virtual machine where they change by 15% and more from hour to hour, and where twelve busy threads cost 20 to 29% more processor time than one (see [performance](docs/performance.md#all-threads)).
+- **Not implemented:** leanXMSS as one tree of height 32 (1,556-byte signatures), which its reference adopted on 5 December 2026; the XMSS sets with SHAKE256 or with n = 24, the LMS sets with SHAKE256, SLH-DSA pre-hash in batch form, and the research variants (SPHINCS+C and SPHINCS-alpha as schemes of their own, SHRINCS, Gravity-SPHINCS).
+
+## Credits and license
+
+The library is written from the specifications, not ported from another implementation. Its tests use vectors of NIST's ACVP server, of RFC 8554, of the `post-quantum-cryptography/KAT` collection and of the lean consensus specification, and keys and signatures made by the Rust reference implementation of leanXMSS and leanSPHINCS (leanVM); the Poseidon1 constants come from the lean specification, which takes them from Plonky3. Details are in [NOTICE](NOTICE). The layout, the test and benchmark runners and the approach follow [bls-net](https://github.com/flcl42/bls-net).
+
+Distributed under the [MIT License](LICENSE).

@@ -1,0 +1,425 @@
+using Nethermind.PQ.Primitives;
+
+/// <summary>
+/// The schemes of the Primitives module against PrimitivesReference (a second implementation with BouncyCastle's Keccak-256, one hash at a
+/// time, written from the definitions), byte for byte, plus the properties that make each scheme what it is.
+/// </summary>
+/// <remarks>
+/// The Python programs of the book (experiments/hash-sigs) were not used for vectors: they use SHA-256 with a different layout
+/// (no public parameter, no fixed tweak, one construction per scheme), and this module is built on Keccak-256 with one tweakable hash.
+/// </remarks>
+internal static class PrimitivesTests
+{
+    private static readonly byte[] Seed = Check.Bytes("primitives seed", 32);
+
+    private static readonly (PrimitivesContext Context, PrimitivesReference.Setting Setting)[] Settings = Build(
+        (32, 32), (32, 16), (16, 32), (16, 16));
+
+    private static (PrimitivesContext, PrimitivesReference.Setting)[] Build(params (int P, int N)[] shapes) =>
+        shapes.Select(shape =>
+        {
+            byte[] p = Check.Bytes($"public parameter {shape.P} {shape.N}", shape.P);
+            return (new PrimitivesContext(p, shape.N), new PrimitivesReference.Setting(p, shape.N));
+        }).ToArray();
+
+    private static readonly KeyAddress[] Addresses = [default, new(7, 12345)];
+
+    private static byte[] Message(int i) => Check.Bytes($"message {i}", i switch { 0 => 0, 1 => 1, 2 => 135, 3 => 136, _ => 20 + 61 * i });
+
+    private static byte[] Flip(byte[] bytes, int position)
+    {
+        byte[] copy = (byte[])bytes.Clone();
+        copy[position] ^= (byte)(1 << (position % 8));
+        return copy;
+    }
+
+    internal static void Run()
+    {
+        Context();
+        Lamports();
+        Winternitz();
+        TargetSums();
+        Forests();
+        Merkle();
+        Retries();
+    }
+
+    private static void Context()
+    {
+        Check.Throws<ArgumentException>(() => new PrimitivesContext(new byte[24]));
+        Check.Throws<ArgumentOutOfRangeException>(() => new PrimitivesContext(new byte[32], 24));
+        Check.Equal(32, PrimitivesContext.Default.N);
+        Check.Throws<ArgumentException>(() => Lamport.GenerateKey(PrimitivesContext.Default, new byte[31], new byte[32]));
+        Check.Throws<ArgumentException>(() => Lamport.GenerateKey(PrimitivesContext.Default, Seed, new byte[31]));
+        Check.Throws<ArgumentOutOfRangeException>(() => Wots.SignatureLength(PrimitivesContext.Default, 8));
+        Check.Throws<ArgumentOutOfRangeException>(() => new TargetSumParameters(10, 3, 5));
+        Check.Throws<ArgumentOutOfRangeException>(() => new TargetSumParameters(10, 4, 31));
+        Check.Throws<ArgumentOutOfRangeException>(() => new ForestParameters(0, 4));
+    }
+
+    /// <summary>
+    /// Runs the common checks of a one-time or few-time scheme: key and signature equal to the reference for several messages and
+    /// addresses, acceptance, and rejection of every kind of change.
+    /// </summary>
+    private static void Compare(string name, PrimitivesContext context, int signatureLength,
+        Func<KeyAddress, byte[]> generate, Func<byte[], KeyAddress, byte[]> sign, Func<byte[], byte[], byte[], KeyAddress, bool> verify,
+        Func<KeyAddress, byte[]> referenceKey, Func<byte[], KeyAddress, byte[]> referenceSign, Func<byte[], byte[], byte[], KeyAddress, bool> referenceVerify,
+        int messages = 4, bool changes = true)
+    {
+        foreach (KeyAddress address in Addresses)
+        {
+            byte[] publicKey = generate(address);
+            Check.Equal(referenceKey(address), publicKey, $"{name}: public key at {address}");
+            Check.Equal(context.N, publicKey.Length, $"{name}: public key length");
+            for (int m = 0; m < messages; m++)
+            {
+                byte[] message = Message(m), signature = sign(message, address);
+                Check.Equal(signatureLength, signature.Length, $"{name}: signature length");
+                Check.Equal(referenceSign(message, address), signature, $"{name}: signature {m} at {address}");
+                Check.True(verify(publicKey, message, signature, address), $"{name}: verifies");
+                Check.True(referenceVerify(publicKey, message, signature, address), $"{name}: the reference verifies it");
+                if (!changes || m > 1) continue;
+
+                Check.True(!verify(publicKey, Message(m + 10), signature, address), $"{name}: other message");
+                if (message.Length > 0) Check.True(!verify(publicKey, Flip(message, message.Length / 2), signature, address), $"{name}: message bit");
+                Check.True(!verify(publicKey, message, signature, new KeyAddress(address.Tree, address.Index + 1)), $"{name}: other key index");
+                Check.True(!verify(publicKey, message, signature, new KeyAddress(address.Tree + 1, address.Index)), $"{name}: other tree");
+                Check.True(!verify(publicKey, message, signature[..^1], address), $"{name}: short signature");
+                Check.True(!verify(publicKey, message, [.. signature, 0], address), $"{name}: long signature");
+                Check.True(!verify(publicKey[..^1], message, signature, address), $"{name}: short key");
+                for (int i = 0; i < publicKey.Length; i += 5) Check.True(!verify(Flip(publicKey, i), message, signature, address), $"{name}: key byte {i}");
+                int step = Math.Max(1, signature.Length / 40);
+                for (int i = 0; i < signature.Length; i += step)
+                    Check.True(!verify(publicKey, message, Flip(signature, i), address), $"{name}: signature byte {i}");
+                Check.True(!verify(publicKey, message, Flip(signature, signature.Length - 1), address), $"{name}: last signature byte");
+            }
+        }
+    }
+
+    private static void Lamports()
+    {
+        foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in Settings)
+        {
+            PrimitivesReference.OneTime reference = PrimitivesReference.Lamport(setting, Seed);
+            Compare($"Lamport n={context.N} P={context.PublicParameter.Length}", context, Lamport.SignatureLength(context),
+                a => { byte[] pk = new byte[context.N]; Lamport.GenerateKey(context, Seed, pk, a); return pk; },
+                (m, a) => { byte[] s = new byte[Lamport.SignatureLength(context)]; Lamport.Sign(context, Seed, m, s, a); return s; },
+                (pk, m, s, a) => Lamport.Verify(context, pk, m, s, a),
+                a => reference.PublicKey(a.Tree, a.Index), (m, a) => reference.Sign(m, a.Tree, a.Index), (pk, m, s, a) => reference.Verify(pk, m, s, a.Tree, a.Index),
+                messages: 3, changes: ReferenceEquals(context, Settings[0].Context));
+        }
+    }
+
+    private static void Winternitz()
+    {
+        foreach (bool plus in new[] { false, true })
+            foreach (int w in new[] { 4, 16, 256 })
+                foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in Settings)
+                {
+                    PrimitivesReference.OneTime reference = PrimitivesReference.Winternitz(setting, Seed, w, plus);
+                    string name = $"{(plus ? "WOTS+" : "WOTS")} w={w} n={context.N} P={context.PublicParameter.Length}";
+                    int length = plus ? WotsPlus.SignatureLength(context, w) : Wots.SignatureLength(context, w);
+                    Check.Equal(context.N * (w switch { 4 => 133, 16 => 67, _ => 34 }), length, $"{name}: L chains");
+                    Compare(name, context, length,
+                        a => { byte[] pk = new byte[context.N]; if (plus) WotsPlus.GenerateKey(context, w, Seed, pk, a); else Wots.GenerateKey(context, w, Seed, pk, a); return pk; },
+                        (m, a) => { byte[] s = new byte[length]; if (plus) WotsPlus.Sign(context, w, Seed, m, s, a); else Wots.Sign(context, w, Seed, m, s, a); return s; },
+                        (pk, m, s, a) => plus ? WotsPlus.Verify(context, w, pk, m, s, a) : Wots.Verify(context, w, pk, m, s, a),
+                        a => reference.PublicKey(a.Tree, a.Index), (m, a) => reference.Sign(m, a.Tree, a.Index), (pk, m, s, a) => reference.Verify(pk, m, s, a.Tree, a.Index));
+                }
+
+        // The plain and the tweaked chains give different keys (the tweak per step is the whole difference).
+        byte[] plain = new byte[32], tweaked = new byte[32];
+        Wots.GenerateKey(PrimitivesContext.Default, 16, Seed, plain);
+        WotsPlus.GenerateKey(PrimitivesContext.Default, 16, Seed, tweaked);
+        Check.True(!plain.AsSpan().SequenceEqual(tweaked), "WOTS and WOTS+ differ");
+
+        // The digits and the checksum, against the reference; and the property the checksum is for.
+        Random random = new(5);
+        PrimitivesReference.Setting s = Settings[0].Setting;
+        foreach (int w in new[] { 4, 16, 256 })
+        {
+            int bits = (int)Math.Log2(w), len1 = 256 / bits, count = Wots.ChainCount(w);
+            int[] digits = new int[count];
+            for (int trial = 0; trial < 200; trial++)
+            {
+                byte[] digest = new byte[32];
+                random.NextBytes(digest);
+                Wots.Encode(w, digest, digits);
+                Check.True(digits.AsSpan().SequenceEqual(PrimitivesReference.WotsDigits(w, digest)), $"w={w}: digits equal to the reference");
+
+                // Raise one message digit by one step: the new code word is not above the old one in every place.
+                int position = random.Next(len1);
+                if (digits[position] == w - 1) continue;
+                byte[] raised = (byte[])digest.Clone();
+                for (int b = 0; b < bits; b++)
+                {
+                    int bit = position * bits + b, value = digits[position] + 1;
+                    int on = value >> (bits - 1 - b) & 1;
+                    raised[bit / 8] = (byte)(raised[bit / 8] & ~(0x80 >> (bit % 8)) | on * (0x80 >> (bit % 8)));
+                }
+                int[] other = new int[count];
+                Wots.Encode(w, raised, other);
+                Check.Equal(digits[position] + 1, other[position], "raised digit");
+                Check.True(Enumerable.Range(0, len1).All(j => other[j] >= digits[j]), "the message digits dominate the old ones");
+                Check.True(Enumerable.Range(len1, count - len1).Any(j => other[j] < digits[j]), "a checksum digit is lower, so a chain would have to run backwards");
+            }
+        }
+
+        // The forgery itself with the reference chains: from the signature of digits d, advance one chain to forge digits d + e_i.
+        foreach (bool plus in new[] { false, true })
+        {
+            const int w = 16;
+            byte[] digest = Check.Bytes("forgery digest", 32);
+            int[] d = PrimitivesReference.WotsDigits(w, digest), forged = (int[])d.Clone();
+            int len1 = 64, i = Array.FindIndex(d, 0, len1, x => x < w - 1);
+            forged[i]++;
+            int[] code2 = PrimitivesReference.WotsDigits(w, ToDigest(forged[..len1]));
+            Check.True(code2[..len1].SequenceEqual(forged[..len1]), "digest of the forged digits");
+            byte[] Sk(int chain) => PrimitivesReference.Prf(s, Seed, PrimitivesReference.T(0x02, 0, chain, 0, 0, 0));
+            List<byte[]> attacker = [], realEnds = [], forgedEnds = [];
+            for (int j = 0; j < d.Length; j++)
+            {
+                byte[] value = PrimitivesReference.Walk(s, plus, 0, 0, j, Sk(j), 0, d[j]);
+                // The attacker walks forward where the new digit is larger and cannot go back where it is smaller.
+                attacker.Add(code2[j] >= d[j] ? PrimitivesReference.Walk(s, plus, 0, 0, j, value, d[j], code2[j] - d[j]) : value);
+                realEnds.Add(PrimitivesReference.Walk(s, plus, 0, 0, j, value, d[j], w - 1 - d[j]));
+                forgedEnds.Add(PrimitivesReference.Walk(s, plus, 0, 0, j, attacker[j], code2[j], w - 1 - code2[j]));
+            }
+            int kind = plus ? 0x24 : 0x22;
+            Check.True(!PrimitivesReference.Tree(s, kind, 0, 0, 0, realEnds).AsSpan().SequenceEqual(PrimitivesReference.Tree(s, kind, 0, 0, 0, forgedEnds)),
+                "with the checksum the forged signature does not lead to the public key");
+            Check.True(PrimitivesReference.Tree(s, kind, 0, 0, 0, realEnds[..len1]).AsSpan().SequenceEqual(PrimitivesReference.Tree(s, kind, 0, 0, 0, forgedEnds[..len1])),
+                "without the checksum chains the forged signature leads to the public key");
+        }
+    }
+
+    private static byte[] ToDigest(int[] nibbles)
+    {
+        byte[] digest = new byte[32];
+        for (int i = 0; i < nibbles.Length; i += 2) digest[i / 2] = (byte)(nibbles[i] << 4 | nibbles[i + 1]);
+        return digest;
+    }
+
+    private static void TargetSums()
+    {
+        TargetSumParameters[] all = [TargetSumParameters.V58, TargetSumParameters.V64, new(12, 4, 20), new(20, 16, 160), new(9, 8, 30), new(40, 2, 24)];
+        foreach (TargetSumParameters p in all)
+            foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in p.Dimension > 30 ? Settings[..2] : Settings)
+            {
+                PrimitivesReference.OneTime reference = PrimitivesReference.TargetSum(setting, Seed, p.Dimension, p.Base, p.TargetSum);
+                int length = TargetSum.SignatureLength(context, p);
+                Check.Equal(16 + p.Dimension * context.N, length, "target sum signature length");
+                Compare($"target sum v={p.Dimension} b={p.Base} T={p.TargetSum} n={context.N} P={context.PublicParameter.Length}", context, length,
+                    a => { byte[] pk = new byte[context.N]; TargetSum.GenerateKey(context, p, Seed, pk, a); return pk; },
+                    (m, a) => { byte[] s = new byte[length]; TargetSum.Sign(context, p, Seed, m, s, a); return s; },
+                    (pk, m, s, a) => TargetSum.Verify(context, p, pk, m, s, a),
+                    a => reference.PublicKey(a.Tree, a.Index), (m, a) => reference.Sign(m, a.Tree, a.Index), (pk, m, s, a) => reference.Verify(pk, m, s, a.Tree, a.Index),
+                    messages: p.TargetSum > 100 ? 2 : 4, changes: p.Dimension <= 20 || ReferenceEquals(context, Settings[0].Context));
+            }
+
+        // A signature always has the target sum; walking one chain forward changes the digits' sum, so the sum check rejects it.
+        PrimitivesContext c = PrimitivesContext.Default;
+        TargetSumParameters t = TargetSumParameters.V58;
+        byte[] pk58 = new byte[32], sig = new byte[TargetSum.SignatureLength(c, t)];
+        TargetSum.GenerateKey(c, t, Seed, pk58);
+        for (int m = 0; m < 5; m++)
+        {
+            byte[] message = Message(m + 20);
+            TargetSum.Sign(c, t, Seed, message, sig);
+
+            byte[] digest = DigestOf(message, sig[..16], t.DigestLength);
+            int[] digits = new int[t.Dimension];
+            TargetSum.Encode(t, digest, digits);
+            Check.Equal(t.TargetSum, digits.Sum(), "digits add up to the target");
+            Check.True(digits.AsSpan().SequenceEqual(PrimitivesReference.TargetSumDigits(t.Dimension, t.Base, digest)), "digits equal to the reference");
+
+            // Raising digit i by one: the forged chain value is one step further (computable by anyone), the sum is target + 1.
+            int i = Array.FindIndex(digits, x => x < t.Base - 1);
+            byte[] chainValue = sig[(16 + 32 * i)..(16 + 32 * (i + 1))];
+            byte[] further = PrimitivesReference.TargetSumWalk(new PrimitivesReference.Setting(new byte[32], 32), 0, 0, i, chainValue, digits[i], 1);
+            byte[] forged = (byte[])sig.Clone();
+            further.CopyTo(forged, 16 + 32 * i);
+            Check.True(!TargetSum.Verify(c, t, pk58, message, forged), "forward-walked chain is rejected");
+            digits[i]++;
+            Check.Equal(t.TargetSum + 1, digits.Sum(), "the forged digits would have sum target + 1");
+        }
+    }
+
+    private static byte[] DigestOf(byte[] message, byte[] randomizer, int length)
+    {
+        PrimitivesReference.Setting s = new(new byte[32], 32);
+        return PrimitivesReference.Digest(s, 0, 0, randomizer, message, length);
+    }
+
+    private static void Forests()
+    {
+        (bool Fors, ForestParameters Parameters, bool Slow)[] cases =
+        [
+            (false, new(6, 8), false), (false, new(10, 12), false), (false, new(1, 3), false), (false, new(8, 40), false),
+            (true, new(4, 6), false), (true, new(6, 10), false), (true, new(3, 9), false), (true, new(1, 2), false), (true, new(8, 33), false),
+            (true, new(12, 14), true), (false, new(14, 22), true),
+        ];
+        foreach ((bool fors, ForestParameters p, bool slow) in cases)
+        {
+            if (slow && TestOptions.Quick) continue;
+            foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in slow ? Settings[..1] : Settings[..3])
+            {
+                string name = $"{(fors ? "FORS" : "HORS")} a={p.A} k={p.K} n={context.N} P={context.PublicParameter.Length}";
+                int length = fors ? Fors.SignatureLength(context, p) : Hors.SignatureLength(context, p);
+                Check.Equal(p.K * (p.A + 1) * context.N, length, $"{name}: length");
+                Compare(name, context, length,
+                    a => { byte[] pk = new byte[context.N]; if (fors) Fors.GenerateKey(context, p, Seed, pk, a); else Hors.GenerateKey(context, p, Seed, pk, a); return pk; },
+                    (m, a) => { byte[] s = new byte[length]; if (fors) Fors.Sign(context, p, Seed, m, s, a); else Hors.Sign(context, p, Seed, m, s, a); return s; },
+                    (pk, m, s, a) => fors ? Fors.Verify(context, p, pk, m, s, a) : Hors.Verify(context, p, pk, m, s, a),
+                    a => PrimitivesReference.ForestPublicKey(setting, Seed, fors, p.A, p.K, a.Tree, a.Index),
+                    (m, a) => PrimitivesReference.ForestSign(setting, Seed, fors, p.A, p.K, m, a.Tree, a.Index),
+                    (pk, m, s, a) => PrimitivesReference.ForestVerify(setting, fors, p.A, p.K, pk, m, s, a.Tree, a.Index),
+                    messages: slow ? 1 : 3, changes: !slow && p.A * p.K >= 24);
+            }
+        }
+
+        // A few-time key signs several messages; the indices are those of the reference; a signature for other parameters is refused.
+        PrimitivesContext c = PrimitivesContext.Default;
+        ForestParameters small = new(5, 7);
+        byte[] pk1 = new byte[32], pk2 = new byte[32], signature = new byte[Fors.SignatureLength(c, small)];
+        Fors.GenerateKey(c, small, Seed, pk1);
+        for (int m = 0; m < 6; m++)
+        {
+            Fors.Sign(c, small, Seed, Message(m), signature);
+            Check.True(Fors.Verify(c, small, pk1, Message(m), signature), "FORS signs several messages");
+        }
+        Check.True(!Fors.Verify(c, new ForestParameters(5, 6), pk1, Message(5), signature), "other parameters");
+        Hors.GenerateKey(c, small, Seed, pk2);
+        Check.True(!pk1.AsSpan().SequenceEqual(pk2), "HORS and FORS keys differ");
+        Random random = new(11);
+        int[] indices = new int[7];
+        for (int trial = 0; trial < 100; trial++)
+        {
+            byte[] digest = new byte[5];
+            random.NextBytes(digest);
+            Fors.Indices(small, digest, indices);
+            Check.True(indices.AsSpan().SequenceEqual(PrimitivesReference.ForestIndices(5, 7, digest)), "indices equal to the reference");
+            Check.True(indices.All(x => x is >= 0 and < 32), "indices in range");
+        }
+
+        // Trees that do not fit in one group of the builder (more than 8 MB per tree): a = 17, k = 3.
+        if (TestOptions.Quick) return;
+        PrimitivesReference.Setting setting32 = Settings[0].Setting;
+        ForestParameters big = new(17, 3);
+        byte[] pk = new byte[32], bigSignature = new byte[Fors.SignatureLength(c, big)];
+        PrimitivesContext c32 = Settings[0].Context;
+        Fors.GenerateKey(c32, big, Seed, pk);
+        Check.Equal(PrimitivesReference.ForestPublicKey(setting32, Seed, true, 17, 3, 0, 0), pk, "FORS with several groups: key");
+        Fors.Sign(c32, big, Seed, Message(1), bigSignature);
+        Check.Equal(PrimitivesReference.ForestSign(setting32, Seed, true, 17, 3, Message(1), 0, 0), bigSignature, "FORS with several groups: signature");
+        Check.True(Fors.Verify(c32, big, pk, Message(1), bigSignature), "FORS with several groups: verify");
+    }
+
+    private static void Merkle()
+    {
+        (string Name, OneTimeScheme Scheme, Func<PrimitivesReference.Setting, PrimitivesReference.OneTime> Reference)[] kinds =
+        [
+            ("Lamport", OneTimeScheme.ForLamport(), s => PrimitivesReference.Lamport(s, Seed)),
+            ("WOTS w=16", OneTimeScheme.ForWots(16), s => PrimitivesReference.Winternitz(s, Seed, 16, false)),
+            ("WOTS+ w=4", OneTimeScheme.ForWotsPlus(4), s => PrimitivesReference.Winternitz(s, Seed, 4, true)),
+            ("WOTS+ w=256", OneTimeScheme.ForWotsPlus(256), s => PrimitivesReference.Winternitz(s, Seed, 256, true)),
+            ("target sum 58", OneTimeScheme.ForTargetSum(TargetSumParameters.V58), s => PrimitivesReference.TargetSum(s, Seed, 58, 4, 106)),
+            ("target sum 12", OneTimeScheme.ForTargetSum(new TargetSumParameters(12, 4, 20)), s => PrimitivesReference.TargetSum(s, Seed, 12, 4, 20)),
+        ];
+        foreach ((string name, OneTimeScheme scheme, var makeReference) in kinds)
+            foreach ((PrimitivesContext context, PrimitivesReference.Setting setting) in new[] { Settings[0], Settings[3] })
+            {
+                const int height = 3;
+                const uint tree = 9;
+                PrimitivesReference.Merkle reference = new(setting, makeReference(setting), height, tree);
+                using MerkleSignatureKey key = MerkleSignatureKey.Create(context, scheme, height, Seed, tree);
+                Check.Equal(reference.PublicKey, key.PublicKey, $"{name}: Merkle root");
+                Check.Equal(8L, key.Remaining, $"{name}: remaining");
+                byte[] publicKey = key.PublicKey;
+                int length = MerkleSignature.SignatureLength(context, scheme, height);
+                Check.Equal(length, key.SignatureLength, $"{name}: length");
+                byte[][] signatures = new byte[8][];
+                for (int i = 0; i < 8; i++)
+                {
+                    Check.Equal((long)i, key.NextIndex, $"{name}: next index");
+                    byte[] message = Message(i % 4), signature = new byte[length];
+                    key.Sign(message, signature);
+                    signatures[i] = signature;
+                    Check.Equal(reference.Sign(message, (uint)i), signature, $"{name}: signature {i}");
+                    Check.True(MerkleSignature.Verify(context, scheme, height, publicKey, message, signature, tree), $"{name}: verify {i}");
+                    Check.True(reference.Verify(publicKey, message, signature, scheme.SignatureLength(context)), $"{name}: reference verifies {i}");
+                    if (i > 1) continue;
+                    Check.True(!MerkleSignature.Verify(context, scheme, height, publicKey, Message(i + 5), signature, tree), $"{name}: other message");
+                    Check.True(!MerkleSignature.Verify(context, scheme, height, publicKey, message, signature, tree + 1), $"{name}: other tree");
+                    for (int position = 0; position < length; position += Math.Max(1, length / 60))
+                        Check.True(!MerkleSignature.Verify(context, scheme, height, publicKey, message, Flip(signature, position), tree), $"{name}: changed byte {position}");
+                    for (int position = length - 3 * context.N; position < length; position += 7)
+                        Check.True(!MerkleSignature.Verify(context, scheme, height, publicKey, message, Flip(signature, position), tree), $"{name}: changed path byte {position}");
+                    Check.True(!MerkleSignature.Verify(context, scheme, height, publicKey, message, signature[..^1], tree), $"{name}: short");
+                    Check.True(!MerkleSignature.Verify(context, scheme, height, Flip(publicKey, 3), message, signature, tree), $"{name}: other root");
+                    // The same signature under another index: the index is part of the tweaks and the path.
+                    byte[] moved = (byte[])signature.Clone();
+                    moved[0] ^= 1;
+                    Check.True(!MerkleSignature.Verify(context, scheme, height, publicKey, message, moved, tree), $"{name}: other index");
+                    moved[3] = 1;
+                    Check.True(!MerkleSignature.Verify(context, scheme, height, publicKey, message, moved, tree), $"{name}: index out of range");
+                }
+                Check.Equal(0L, key.Remaining, $"{name}: used up");
+                Check.Throws<InvalidOperationException>(() => key.Sign(Message(0), new byte[length]), $"{name}: no reuse after the last index");
+                Check.Equal(8L, key.NextIndex, $"{name}: index stays");
+                Check.True(signatures[0].AsSpan().SequenceEqual(signatures[1]) is false, $"{name}: different keys give different signatures");
+
+                // A key restored at index 5 continues with 5, and a parallel build gives the same tree.
+                using MerkleSignatureKey restored = MerkleSignatureKey.Create(context, scheme, height, Seed, tree, nextIndex: 5, maxDegreeOfParallelism: 4);
+                Check.Equal(publicKey, restored.PublicKey, $"{name}: parallel build");
+                byte[] again = new byte[length];
+                restored.Sign(Message(1), again);
+                Check.Equal(signatures[5].Length, again.Length);
+                Check.Equal(BitConverter.ToUInt32(again), 5u, $"{name}: restored index");
+                Check.Equal(reference.Sign(Message(1), 5), again, $"{name}: restored signature");
+                Check.Throws<ArgumentException>(() => restored.Sign(Message(0), new byte[length - 1]), $"{name}: buffer length");
+                Check.Equal(6L, restored.NextIndex, $"{name}: a refused call does not use a key");
+            }
+
+        MerkleSignatureKey disposed = MerkleSignatureKey.Create(PrimitivesContext.Default, OneTimeScheme.ForWotsPlus(16), 2, Seed);
+        disposed.Dispose();
+        Check.Throws<ObjectDisposedException>(() => disposed.Sign(Message(0), new byte[disposed.SignatureLength]), "disposed key");
+        Check.Throws<ArgumentOutOfRangeException>(() => MerkleSignatureKey.Create(PrimitivesContext.Default, OneTimeScheme.ForLamport(), 21, Seed));
+        Check.Throws<ArgumentOutOfRangeException>(() => MerkleSignatureKey.Create(PrimitivesContext.Default, OneTimeScheme.ForLamport(), 2, Seed, nextIndex: 5));
+
+        // A taller tree with several one-time keys per batch and a partial last batch.
+        if (TestOptions.Quick) return;
+        using MerkleSignatureKey tall = MerkleSignatureKey.Create(PrimitivesContext.Default, OneTimeScheme.ForWotsPlus(16), 7, Seed, maxDegreeOfParallelism: 3);
+        PrimitivesReference.Merkle tallReference = new(new PrimitivesReference.Setting(new byte[32], 32), PrimitivesReference.Winternitz(new(new byte[32], 32), Seed, 16, true), 7, 0);
+        Check.Equal(tallReference.PublicKey, tall.PublicKey, "height 7 root");
+    }
+
+    /// <summary>The number of attempts of the target-sum signer against the probability computed from the parameters.</summary>
+    private static void Retries()
+    {
+        foreach ((TargetSumParameters p, int count, double tolerance) in new[]
+        {
+            (new TargetSumParameters(16, 4, 24), 4000, 0.08), (new TargetSumParameters(12, 2, 6), 4000, 0.06), (TargetSumParameters.V58, 1000, 0.20), (TargetSumParameters.V64, 120, 0.35),
+        })
+        {
+            if (TestOptions.Quick && count < 1000) continue;
+            double probability = TargetSum.TargetProbability(p), expected = 1 / probability, total = 0;
+            byte[] signature = new byte[TargetSum.SignatureLength(PrimitivesContext.Default, p)];
+            for (int i = 0; i < count; i++)
+            {
+                TargetSum.Sign(PrimitivesContext.Default, p, Seed, Check.Bytes($"retry {i}", 16), signature, out int attempts);
+                total += attempts;
+            }
+            double mean = total / count;
+            Console.WriteLine($"  target sum v={p.Dimension} b={p.Base} T={p.TargetSum}: P = {probability:G4}, expected attempts {expected:F1}, measured {mean:F1} over {count} signatures");
+            Check.True(Math.Abs(mean / expected - 1) < tolerance, $"mean attempts {mean} against {expected}");
+        }
+
+        // The probability itself, against counting all digit vectors.
+        TargetSumParameters brute = new(5, 4, 7);
+        int hits = 0;
+        for (int x = 0; x < 1 << 10; x++)
+            if (Enumerable.Range(0, 5).Sum(i => x >> (2 * i) & 3) == 7) hits++;
+        Check.True(Math.Abs(TargetSum.TargetProbability(brute) - hits / 1024.0) < 1e-12, "target probability");
+    }
+}

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>true</Optimize>
+    <PackageId>Nethermind.PQ</PackageId>
+    <Description>Efficient C# hash-based signatures of the standards: SLH-DSA (FIPS 205), XMSS (RFC 8391), LMS and HSS (RFC 8554) and the one-time and few-time schemes under them, on vectorised Keccak and SHA-2 engines.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nethermind.PQ.Tests" />
+    <InternalsVisibleTo Include="Nethermind.PQ.Benchmarks" />
+  </ItemGroup>
+</Project>

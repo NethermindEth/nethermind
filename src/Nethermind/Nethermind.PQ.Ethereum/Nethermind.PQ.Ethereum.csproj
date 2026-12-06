@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>true</Optimize>
+    <PackageId>Nethermind.PQ.Ethereum</PackageId>
+    <Description>Efficient C# hash-based signatures of Ethereum's post-quantum proposals: leanXMSS, leanSPHINCS and leanSig, on the vectorised hash engines of Nethermind.PQ.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Nethermind.PQ/Nethermind.PQ.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nethermind.PQ.Tests" />
+    <InternalsVisibleTo Include="Nethermind.PQ.Benchmarks" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <TargetFramework>$(NethermindPQTestTargetFramework)</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>true</Optimize>
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <TieredPGO>true</TieredPGO>
+    <NoWarn>$(NoWarn);SYSLIB5006</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Nethermind.PQ/Nethermind.PQ.csproj" />
+    <ProjectReference Include="../../src/Nethermind.PQ.Ethereum/Nethermind.PQ.Ethereum.csproj" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <!-- The plain implementations that the tests check against are also the "simple code" column of some tables. -->
+    <Compile Include="../../tests/Nethermind.PQ.Tests/PrimitivesReference.cs" Link="Reference/PrimitivesReference.cs" />
+    <Compile Include="../../tests/Nethermind.PQ.Tests/LeanSphincsTestsReference.cs" Link="Reference/LeanSphincsTestsReference.cs" />
+  </ItemGroup>
+</Project>
