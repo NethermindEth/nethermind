@@ -17,6 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Composer;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
@@ -124,7 +125,7 @@ public class StreamingProverTests
         using StreamingAttester attester = new(GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions { HttpHandler = app.GetTestServer().CreateHandler() }),
             ProveService.V2, TestItem.AddressA, TestItem.AddressB);
         ProveRequest request = new(1, 1, 1, RollupXAnchorBatch.Build(1, Keccak.Zero, Keccak.Zero, 1, [TestItem.AddressA]), new Begin(),
-            [new BlockWitness { Number = 1, Hash = ByteString.CopyFrom(new byte[32]) }],
+            [new BlockWitness { Number = 1, Hash = ByteString.CopyFrom(new byte[32]) }], RollupXPublicInputs.Instance,
             new BlobSettlement(new ShardBlobNetworkWrapper([new byte[1]], [], [], ProofVersion.V1), [Keccak.Compute("blob")], new L1PostingContext()));
         Assert.That(() => attester.Prove(request, CancellationToken.None), Throws.TypeOf<ProveException>());
         await attester.Capabilities(CancellationToken.None);

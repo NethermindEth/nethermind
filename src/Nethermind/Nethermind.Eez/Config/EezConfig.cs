@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Eez.Posting;
-using Nethermind.Eez.Sequencer;
 
 namespace Nethermind.Eez.Config;
 
@@ -34,6 +33,17 @@ public class EezConfig : IEezConfig
     public uint L1BlockTimeMs { get; set; } = 12_000;
     public uint ProofTimeMs { get; set; } = 2_000;
     public uint SubmissionSlackMs { get; set; } = 100;
+    public uint SettlementStartAfterBlock { get; set; }
+    public uint SettlementStartDelayMs { get; set; }
+    public string? SettlementPureL2Mode { get; set; }
+    public ulong SettlementPureL2IntervalMs { get; set; }
+    public ulong SettlementMaxUnsettledL2Blocks { get; set; }
+    public ushort SettlementBlobFullnessBps { get; set; }
+    public bool CrossChainEnabled { get; set; }
+    public int CrossChainMaxHeldTransactions { get; set; } = 4096;
+    public int CrossChainMaxHeldPerSender { get; set; } = 16;
+    public long CrossChainMaxHeldBytes { get; set; } = 64 * 1024 * 1024;
+    public int CrossChainMaxTransactionsPerBundle { get; set; } = 16;
     public string[] Provers { get; set; } = [];
     public int AttestationGraceMs { get; set; } = 250;
     public string? PosterAddress { get; set; }
@@ -41,7 +51,7 @@ public class EezConfig : IEezConfig
     public string? L1BuilderRpcUrl { get; set; }
     public ulong PostBatchPriorityFee { get; set; } = 10_000_000_000;
     public ulong MaxPostBatchGas { get; set; } = PostBatchGas.DefaultLimit;
-    public ulong MaxBlocksPerBatch { get; set; } = RollupTiming.MaxBlocksPerCatchup;
+    public ulong? MaxBlocksPerBatch { get; set; }
     public ulong MaxSpeculativeDepth { get; set; } = 64;
     public string? SequencerFeeRecipient { get; set; }
     public bool ComposerEnabled { get; set; }
