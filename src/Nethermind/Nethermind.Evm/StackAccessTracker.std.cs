@@ -9,7 +9,7 @@ namespace Nethermind.Evm;
 
 public partial struct StackAccessTracker
 {
-    private sealed partial class TrackingState
+    internal sealed partial class TrackingState
     {
         // Rented once per top-level execution, not per frame, so one slot per thread is the whole win;
         // the collections a returned state keeps sized would otherwise be retained a slot at a time.

@@ -13,9 +13,22 @@ using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
-public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
+public partial struct StackAccessTracker : IDisposable
 {
     public StackAccessTracker() : this(false) { }
+
+    public StackAccessTracker(bool isTracingAccess)
+    {
+        _isTracingAccess = isTracingAccess;
+        _trackingState = TrackingState.RentState();
+    }
+
+    /// <summary>Tracks with the state <paramref name="keeper"/> holds, or with a pooled one while that state is out.</summary>
+    internal StackAccessTracker(bool isTracingAccess, StateKeeper keeper)
+    {
+        _isTracingAccess = isTracingAccess;
+        _trackingState = keeper.Take();
+    }
 
     public readonly JournalSet<AddressAsKey> AccessedAddresses => _trackingState.AccessedAddresses;
     public readonly JournalSet<StorageCell> AccessedStorageCells => _trackingState.AccessedStorageCells;
@@ -23,8 +36,8 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
-    private bool _isTracingAccess = isTracingAccess;
-    private TrackingState _trackingState = TrackingState.RentState();
+    private bool _isTracingAccess;
+    private TrackingState _trackingState;
 
     // Word-sized: every call frame stores all four, and zkVMs charge a 32-bit store several times a 64-bit one.
     private nint _addressesSnapshots;
@@ -169,8 +182,43 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         TrackingState.ResetAndReturn(state);
     }
 
-    private sealed partial class TrackingState
+    /// <summary>One tracked state kept for reuse by an owner that runs one execution at a time.</summary>
+    /// <remarks>
+    /// A tracker built from the pool reads the per-thread pool tier once to rent its state and once to return it.
+    /// A transaction processor instead keeps one state and hands it to each transaction. While that state is out,
+    /// a further tracker built through this keeper (a nested or re-entrant execution) rents from the pool as any
+    /// other, so the kept state never backs two trackers at once. Not thread-safe: the owner's executions must not
+    /// overlap across threads.
+    /// </remarks>
+    internal sealed class StateKeeper
     {
+        // Created on first use and then kept: handing it out and back writes only the flag, never a reference,
+        // so neither direction takes a GC write barrier.
+        private TrackingState? _state;
+        private bool _isOut;
+
+        internal TrackingState Take()
+        {
+            if (_isOut) return TrackingState.RentState();
+            _isOut = true;
+            return _state ?? Create();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private TrackingState Create() => _state = new TrackingState(this);
+
+        internal void Release() => _isOut = false;
+    }
+
+    internal sealed partial class TrackingState
+    {
+        // Created by a keeper and returned to it rather than to the pool; null for pooled states.
+        private readonly StateKeeper? _keeper;
+
+        public TrackingState() { }
+
+        public TrackingState(StateKeeper keeper) => _keeper = keeper;
+
         public static TrackingState RentState()
         {
             if (_trackerPool.TryDequeue(out TrackingState? tracker)) return tracker;
@@ -180,6 +228,12 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public static void ResetAndReturn(TrackingState state)
         {
             state.Clear();
+            if (state._keeper is { } keeper)
+            {
+                keeper.Release();
+                return;
+            }
+
             _trackerPool.Enqueue(state);
         }
 

@@ -174,6 +174,8 @@ namespace Nethermind.Evm.TransactionProcessing
         protected readonly ILogManager _logManager;
         private readonly bool _parallel;
         private BalDataMeter? _balDataMeter;
+        // The access tracker state of the transaction being executed, kept across transactions instead of pooled.
+        private readonly StackAccessTracker.StateKeeper _accessStateKeeper = new();
         private ulong _blockCumulativeExecutionGas;
         private ulong _blockCumulativeStateGas;
         private TracerFlags _tracerFlags;
@@ -465,7 +467,7 @@ namespace Nethermind.Evm.TransactionProcessing
             // Top-level CREATE tx; the opcode-level CREATE/CREATE2 path bumps this counter from EvmInstructions.Create.
             if (tx.IsContractCreation) Metrics.IncrementCreates();
             // substate.Logs contains a reference to accessTracker.Logs so we can't Dispose until end of the method
-            using StackAccessTracker accessTracker = new(_tracerFlags.IsTracingAccess);
+            using StackAccessTracker accessTracker = new(_tracerFlags.IsTracingAccess, _accessStateKeeper);
             long delegationRefunds = 0;
             TGasPolicy executionIntrinsicGasStandard = intrinsicGas.Standard;
             TGasPolicy prePreparationGas = gasAvailable;
