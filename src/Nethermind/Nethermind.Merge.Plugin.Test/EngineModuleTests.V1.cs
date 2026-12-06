@@ -1333,7 +1333,12 @@ public partial class EngineModuleTests
     [NonParallelizable]
     public async Task forkChoiceUpdatedV1_waits_for_the_commit_of_a_block_answered_valid_before_it(int commitHeldMs, int budgetMs, bool committedInBudget)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = budgetMs });
+        // The commit is held on this clock rather than the wall clock, so a stalled runner cannot spend the wait's
+        // budget on a commit that is released within it.
+        ManualTimeProvider clock = new();
+        using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = budgetMs },
+            configurer: builder => builder.RegisterType<ForkchoiceUpdatedHandler>().As<IForkchoiceUpdatedHandler>()
+                .WithParameter("timeProvider", clock).SingleInstance());
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Block head = chain.BlockTree.Head!;
         Block block = Build.A.Block.WithNumber(head.Number + 1).WithParent(head).WithNonce(0).WithDifficulty(0).WithStateRoot(head.StateRoot!).TestObject;
@@ -1348,9 +1353,19 @@ public partial class EngineModuleTests
         // The call runs synchronously up to its wait for the commit - the engine API's lock is free - so by the
         // time it returns the task it is parked there.
         Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoice = rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(block.Hash!, head.Hash!, head.Hash!));
-        Assert.That(forkchoice.IsCompleted, Is.False, "precondition: the forkchoice waits for the commit");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(forkchoice.IsCompleted, Is.False, "precondition: the forkchoice waits for the commit");
+            Assert.That(clock.TimerCreated.IsCompleted, Is.True, "precondition: the forkchoice's wait is bounded on the test clock");
+        }
 
-        bool answeredWhileHeld = await Task.WhenAny(forkchoice, Task.Delay(commitHeldMs)) == forkchoice;
+        if (TimeSpan.FromMilliseconds(commitHeldMs) >= clock.TimerDueTime)
+        {
+            clock.AdvanceAndFireTimer(clock.TimerDueTime);
+            await forkchoice.WaitAsync(GateTimeout);
+        }
+
+        bool answeredWhileHeld = forkchoice.IsCompleted;
         commit.Release();
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoice;
 
