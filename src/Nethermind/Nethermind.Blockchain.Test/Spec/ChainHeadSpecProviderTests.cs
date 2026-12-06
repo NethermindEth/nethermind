@@ -173,7 +173,19 @@ public class ChainHeadSpecProviderTests
         for (int w = 0; w < workers; w++)
         {
             int index = w;
-            threads[w] = new Thread(() => failures[index] = body()) { IsBackground = true };
+            // An exception escaping a dedicated thread would kill the testhost, so record it as a failure.
+            threads[w] = new Thread(() =>
+            {
+                try
+                {
+                    failures[index] = body();
+                }
+                catch (Exception e)
+                {
+                    failures[index] = e.ToString();
+                }
+            })
+            { IsBackground = true };
             threads[w].Start();
         }
 
