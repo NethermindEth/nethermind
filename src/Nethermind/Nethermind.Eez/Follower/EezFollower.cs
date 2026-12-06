@@ -43,10 +43,10 @@ public sealed class EezFollower(
     IBlockTree blockTree,
     IEezL2Engine engine,
     IEezConfig config,
+    ISyncConfig syncConfig,
     ILogManager logManager,
     IEezL1History? l1History = null,
-    IFollowerStateRecovery? stateRecovery = null,
-    ISyncConfig? syncConfig = null)
+    IFollowerStateRecovery? stateRecovery = null)
 {
     /// <summary>
     /// How many settling L1 blocks are kept while L1 finalizes none of them, as on a chain without a finalized tag; an
@@ -78,11 +78,7 @@ public sealed class EezFollower(
     /// Whether the follower booted; a transient failure is logged and left to the next attempt, as is a node still
     /// syncing to the commitment it boots from.
     /// </returns>
-    public async Task<bool> TryBoot(CancellationToken token)
-    {
-        bool booted = false;
-        return await Attempt(async attemptToken => booted = await Boot(attemptToken), token) && booted;
-    }
+    public Task<bool> TryBoot(CancellationToken token) => Attempt(Boot, token);
 
     /// <returns>Whether the follower booted; <see langword="false"/> while the node syncs to the commitment it boots from.</returns>
     internal async Task<bool> Boot(CancellationToken token)
@@ -104,7 +100,7 @@ public sealed class EezFollower(
 
     /// <summary>A node set to snap sync syncs first unless it holds a processed safe head, which only the follower moves.</summary>
     private bool NeedsSnapSync() =>
-        syncConfig?.SnapSync == true
+        syncConfig.SnapSync && config is { SequencerEnabled: false, ComposerEnabled: false }
         && (Header(blockTree.SafeHash) is not { } safe || blockTree.GetInfo(safe.Number, safe.Hash!).Info is not { WasProcessed: true });
 
     /// <summary>
@@ -144,12 +140,18 @@ public sealed class EezFollower(
             : _followedLatest is null ? FollowerProgress.Behind : FollowerProgress.CaughtUp;
     }
 
-    private async Task<bool> Attempt(Func<CancellationToken, Task> step, CancellationToken token)
+    private Task<bool> Attempt(Func<CancellationToken, Task> step, CancellationToken token) =>
+        Attempt(async attemptToken =>
+        {
+            await step(attemptToken);
+            return true;
+        }, token);
+
+    private async Task<bool> Attempt(Func<CancellationToken, Task<bool>> step, CancellationToken token)
     {
         try
         {
-            await step(token);
-            return true;
+            return await step(token);
         }
         catch (Exception e) when (IsTransient(e, token))
         {

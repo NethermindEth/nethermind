@@ -19,6 +19,7 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
@@ -95,6 +96,38 @@ public class EezModuleTests
         Assert.That(container.Resolve<EezFollower>(), Is.Not.Null, "the follower and everything it drives resolve");
         using IDerivedBlockSession session = container.Resolve<IDerivedBlockExecutor>().BeginSession();
         Assert.That(session, Is.Not.Null, "a derived block session opens its own processing scope with the strict executor");
+    }
+
+    [Test]
+    public async Task Resolve_FollowerEnabled_BootsWithTheNodeSnapSyncSetting([Values] bool snapSync)
+    {
+        EezConfig config = new()
+        {
+            FollowerEnabled = true,
+            L1RpcUrl = "http://127.0.0.1:8545",
+            L1ChainId = 3151908,
+            RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+            RollupId = 1,
+        };
+        IEezL1Api l1 = Substitute.For<IEezL1Api>();
+        l1.GetChainId(Arg.Any<CancellationToken>()).Returns(config.L1ChainId);
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<IEezConfig>(config)
+            .AddSingleton(Substitute.For<IEngineRpcModule>())
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
+            .AddSingleton(l1)
+            .AddSingleton<ISyncConfig>(new SyncConfig { SnapSync = snapSync })
+            .Build();
+        IBlockTree tree = container.Resolve<IBlockTree>();
+        Block genesis = Build.A.Block.Genesis.TestObject;
+        tree.SuggestBlock(genesis);
+        tree.TryUpdateMainChain(genesis.Header, true, true);
+
+        bool booted = await container.Resolve<EezFollower>().TryBoot(CancellationToken.None);
+
+        Assert.That(booted, Is.False, "precondition: L1 serves no block here");
+        await l1.Received(snapSync ? 1 : 0).GetFinalizedBlock(Arg.Any<CancellationToken>());
     }
 
     [Test]

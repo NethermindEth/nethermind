@@ -15,7 +15,9 @@ public interface IEezConfig : IConfig
     bool SkipConsensusLayerCalls { get; set; }
 
     [ConfigItem(Description = "Whether to follow the rollup from L1: derive every L2 block from the batches L1 settled. Requires `Eez.Enabled`. " +
-        "The follower must be the only driver of the node's engine API: a consensus client that moves the forkchoice shuts the node down.", DefaultValue = "false")]
+        "The follower must be the only driver of the node's engine API: a consensus client that moves the forkchoice shuts the node down. " +
+        "With `Sync.SnapSync`, a follower without a processed safe head first syncs the node from its peers to the last rollup commitment " +
+        "of a finalized L1 block; a sequencer or composer derives from L1 instead.", DefaultValue = "false")]
     bool FollowerEnabled { get; set; }
 
     [ConfigItem(Description = "Whether the node joins the EEZ peer overlay of a Rollup0 chain. A follower " +

@@ -180,9 +180,8 @@ public class EezFollowerTests
         Assert.That(_engine.Syncs, Has.Count.EqualTo(unprocessed ? 1 : 0));
     }
 
-    [TestCase(0)]
-    [TestCase(1)]
-    public async Task Boot_SnapSyncWithFewerThanTwoFinalizedCommitments_WaitsWithoutDriving(int commitments)
+    [Test]
+    public async Task Boot_SnapSyncWithFewerThanTwoFinalizedCommitments_WaitsWithoutDriving([Values(0, 1)] int commitments)
     {
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
         SettledRootLogs().Returns(commitments == 0 ? [] : [SettledRoot(2, 2)]);
@@ -194,12 +193,12 @@ public class EezFollowerTests
     }
 
     [Test]
-    public async Task Boot_ForeignForkchoiceDuringSnapSync_StopsBeforeResuming()
+    public async Task Boot_ForeignForkchoiceDuringSnapSync_StopsBeforeResuming([Values] bool synced)
     {
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
         SettledRootLogs().Returns([SettledRoot(2, 2), SettledRoot(SettlingL1Block, 4)]);
         IEezL2Engine engine = Substitute.For<IEezL2Engine>();
-        engine.SyncTo(Arg.Any<Hash256>(), Arg.Any<Hash256>()).Returns(true);
+        engine.SyncTo(Arg.Any<Hash256>(), Arg.Any<Hash256>()).Returns(synced);
         engine.When(static e => e.EnsureSoleDriver()).Throw(new EezFollowerException("foreign"));
         _follower = Follower(engine, snapSync: true);
         Assert.That(() => _follower.TryBoot(CancellationToken.None), Throws.TypeOf<EezFollowerException>());
@@ -217,6 +216,18 @@ public class EezFollowerTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(await _follower.TryBoot(CancellationToken.None), Is.False);
         Assert.That(_engine.Syncs, Is.Empty, "the node syncs only to a commitment finalized L1 holds");
+    }
+
+    [Test]
+    public async Task Boot_SnapSyncOnASequencerOrComposer_DerivesFromL1WithoutSyncing([Values] bool composer)
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        SettledRootLogs().Returns([SettledRoot(2, 2), SettledRoot(SettlingL1Block, 4)]);
+        (_config.SequencerEnabled, _config.ComposerEnabled) = (!composer, composer);
+        _follower = Follower(_engine, snapSync: true);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(await _follower.TryBoot(CancellationToken.None), Is.True, "a node that builds the chain has no peer to sync it from");
+        Assert.That(_engine.Syncs, Is.Empty);
     }
 
     [Test]
@@ -571,8 +582,8 @@ public class EezFollowerTests
     {
         rules ??= Rollup0FollowerRules.Instance;
         ResumePointFinder resumePoints = new(_l1, _chain, Registry, RollupId, _config.RegistryDeployBlock, _config.L1LogScanBlocks);
-        return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config, LimboLogs.Instance, history, recovery,
-            new SyncConfig { SnapSync = snapSync });
+        return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config,
+            new SyncConfig { SnapSync = snapSync }, LimboLogs.Instance, history, recovery);
     }
 
     private sealed class RejectingFollowerRules : IEezFollowerRules
