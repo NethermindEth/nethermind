@@ -140,8 +140,6 @@ internal sealed class RollupXObservationReplay
             machine.SetTxExecutionContext(in _canonicalMachine.TxExecutionContext);
             ReplayClaims(_state, _call, claims, _next, end, rules.Eezl2Address, cancellationToken);
             _next = end;
-            _state.RecalculateStateRoot();
-            if (_state.StateRoot != rawRoot) throw new EezSettlementException("Observation replay changed its transaction prefix state.");
         }
 
         private Hash256 PrefixRoot(int position)

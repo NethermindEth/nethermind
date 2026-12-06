@@ -72,8 +72,10 @@ public class RollupXCheckpointPlanTests
     {
         RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(Terminal("UUNUN"));
 
-        Assert.Throws<EezSettlementException>(() => plan.ObservationPositions([TestItem.KeccakB, TestItem.KeccakA], Checkpoints(), TestItem.KeccakD, 5),
-            "a static read cannot move back to state before an earlier applied mutation");
+        EezSettlementException failure = Assert.Throws<EezSettlementException>(() =>
+            plan.ObservationPositions([TestItem.KeccakB, TestItem.KeccakA], Checkpoints(), TestItem.KeccakD, 5))!;
+
+        Assert.That(failure.Message, Does.Contain("outside FIFO transaction order"), "a static read cannot move back to state before an earlier applied mutation");
     }
 
     [Test]
