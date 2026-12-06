@@ -22,6 +22,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -672,6 +673,173 @@ public class FrameTxValidationPrefixSimulationTests
         {
             Assert.That(tracer.ViolationReason, eip8298 && held == Instruction.SETCODEFROM ? Is.EqualTo($"deploy frame target {Factory} has mutable code") : Is.Null);
             Assert.That(tracer.CodeDependencies.Select(d => d.Account), eip8298 && held == Instruction.DELEGATECALL ? Is.EqualTo(new[] { Factory }) : Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Simulate_DelegatedPaymasterTarget_ResolvesAndClassifiesDelegateCode(
+        [Values] bool eip8298,
+        [Values(Instruction.STOP, Instruction.SETCODEFROM, Instruction.DELEGATECALL, Instruction.CALLCODE)] Instruction held)
+    {
+        UseBogotaWithFrames(eip8298);
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
+        // Delegate address intentionally carries 0xf6 (SETCODEFROM) so scanning the 23-byte designation would false-positive.
+        Address delegateAddress = new("0x000000000000000000000000000000000000f601");
+        byte[] delegateCode = held == Instruction.STOP
+            ? ApproveCode(FrameFlags.ApprovePayment)
+            : [.. ApproveCode(FrameFlags.ApprovePayment), (byte)Instruction.STOP, (byte)held];
+        DeployContract(delegateAddress, delegateCode);
+        DeployContract(Sponsor, [.. Eip7702Constants.DelegationHeader, .. delegateAddress.Bytes], 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default));
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        bool refused = eip8298 && held == Instruction.SETCODEFROM;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, refused ? Does.Contain("has mutable code") : Is.Null);
+            if (!refused) Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.Payer, refused ? Is.Null : Is.EqualTo(Sponsor));
+            Assert.That(tracer.CodeDependencies, refused
+                ? Is.Empty
+                : Is.EqualTo(new[] { new FrameTxCodeDependency(delegateAddress, ValueKeccak.Compute(delegateCode), InPaymasterFrame: true) }));
+        }
+    }
+
+    public enum ForbiddenPaymasterDelegate
+    {
+        Codeless,
+        ChainedDelegation,
+        SelfDelegation,
+        Precompile,
+    }
+
+    [Test]
+    public void Simulate_DelegatedPaymasterTargetWithForbiddenDelegate_RecordsViolation([Values] ForbiddenPaymasterDelegate kind)
+    {
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
+        Address delegateAddress;
+        switch (kind)
+        {
+            case ForbiddenPaymasterDelegate.Codeless:
+                delegateAddress = TestItem.AddressC;
+                break;
+            case ForbiddenPaymasterDelegate.ChainedDelegation:
+                DeployContract(TestItem.AddressE, ApproveCode(FrameFlags.ApprovePayment));
+                DeployContract(TestItem.AddressC, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]);
+                delegateAddress = TestItem.AddressC;
+                break;
+            case ForbiddenPaymasterDelegate.SelfDelegation:
+                delegateAddress = Sponsor;
+                break;
+            case ForbiddenPaymasterDelegate.Precompile:
+                delegateAddress = IdentityPrecompile;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
+        }
+
+        DeployContract(Sponsor, [.. Eip7702Constants.DelegationHeader, .. delegateAddress.Bytes], 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default));
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        Assert.That(tracer.ViolationReason, Does.Contain("not an undelegated contract"));
+    }
+
+    [Test]
+    public void Simulate_DelegatedPaymasterDelegate_EnforcesValidationTraceRules()
+    {
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
+        byte[] delegateCode = [.. Prepare.EvmCode.Op(Instruction.TIMESTAMP).Op(Instruction.POP).Done, .. ApproveCode(FrameFlags.ApprovePayment)];
+        DeployContract(TestItem.AddressC, delegateCode);
+        DeployContract(Sponsor, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressC.Bytes], 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default));
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        Assert.That(tracer.ViolationReason, Does.Contain("TIMESTAMP"));
+    }
+
+    [Test]
+    public void Simulate_NonPaymasterPrefixTargetWithEip7702Delegation_RecordsViolation()
+    {
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
+        DeployContract(TestItem.AddressE, [(byte)Instruction.STOP]);
+        DeployContract(TestItem.AddressC, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]);
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.None, TestItem.AddressC, gasLimit: 200_000, UInt256.Zero, default),
+            SelfVerifyFrame());
+
+        (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        Assert.That(tracer.ViolationReason, Does.Contain("delegated"));
+    }
+
+    [Test]
+    public void Simulate_PaymasterTargetWithMutableCode_IsClassifiedByItsCode(
+        [Values] bool eip8298,
+        [Values(Instruction.SETCODEFROM, Instruction.DELEGATECALL, Instruction.CALLCODE)] Instruction held)
+    {
+        UseBogotaWithFrames(eip8298);
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
+        byte[] sponsorCode = [.. ApproveCode(FrameFlags.ApprovePayment), (byte)Instruction.STOP, (byte)held];
+        DeployContract(Sponsor, sponsorCode, 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default));
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateAllowingAbort(tx);
+
+        bool refused = eip8298 && held == Instruction.SETCODEFROM;
+        bool tracked = eip8298 && held is Instruction.DELEGATECALL or Instruction.CALLCODE;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, refused ? Does.Contain("has mutable code") : Is.Null);
+            if (!refused) Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.Payer, refused ? Is.Null : Is.EqualTo(Sponsor));
+            Assert.That(tracer.CodeDependencies, tracked
+                ? Is.EqualTo(new[] { new FrameTxCodeDependency(Sponsor, ValueKeccak.Compute(sponsorCode), InPaymasterFrame: true) })
+                : Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Simulate_CodelessEoaSponsor_Allowed()
+    {
+        UseBogotaWithFrames(eip8298: true);
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
+        FundAccount(Sponsor, 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, Sponsor, gasLimit: 200_000, UInt256.Zero, default));
+        tx.FrameSignatures =
+        [
+            FrameTxTestFrames.Secp256k1Signature(Sender),
+            FrameTxTestFrames.Secp256k1Signature(Sponsor),
+        ];
+        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
+        Ecdsa ecdsa = new();
+        tx.FrameSignatures =
+        [
+            new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, Sender, default, FrameTxTestFrames.Secp256k1SignatureBytes(ecdsa.Sign(TestItem.PrivateKeyA, sigHash))),
+            new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, Sponsor, default, FrameTxTestFrames.Secp256k1SignatureBytes(ecdsa.Sign(TestItem.PrivateKeyD, sigHash))),
+        ];
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ViolationReason, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.Payer, Is.EqualTo(Sponsor));
+            Assert.That(tracer.CodeDependencies, Is.Empty);
         }
     }
 

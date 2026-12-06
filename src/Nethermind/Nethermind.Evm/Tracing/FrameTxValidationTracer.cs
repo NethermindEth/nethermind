@@ -106,8 +106,8 @@ public sealed class FrameTxValidationTracer(
 
     public ulong MaxVerifyGas => maxVerifyGas;
 
-    /// <summary>Accounts the prefix relied on whose code could change: EIP-8298 targets reachable through DELEGATECALL or
-    /// CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
+    /// <summary>Accounts the prefix relied on whose code could change: EIP-7702 delegates of paymasters, EIP-8298
+    /// targets reachable through DELEGATECALL or CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>
     public IReadOnlyList<FrameTxCodeDependency> CodeDependencies => _codeDependencies ?? (IReadOnlyList<FrameTxCodeDependency>)[];
 
     private List<FrameTxCodeDependency>? _codeDependencies;
@@ -135,16 +135,48 @@ public sealed class FrameTxValidationTracer(
         _inExpiryFrame = _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
         _inPaymasterFrame = frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0 && target != sender;
 
-        // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
-        // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
-        // authority, which is the dependency that rule exists to close.
-        if (isDeployFrame && IsForbiddenCallTarget(target))
+        // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below.
+        // A deploy frame requires an undelegated existing contract; a delegated non-canonical paymaster runs
+        // its EIP-7702 delegate under the EIP-8141 paymaster cap, so its delegate must be an undelegated
+        // contract satisfying the EIP-8298 mutability rule and is tracked in CodeDependencies; any other
+        // non-sender prefix frame may be a codeless EOA running default verify code, must not be delegated,
+        // and must satisfy EIP-8298 mutability.
+        if (isDeployFrame)
         {
-            Violate($"deploy frame target {target} is not an undelegated contract");
+            if (IsForbiddenCallTarget(target))
+            {
+                Violate($"deploy frame target {target} is not an undelegated contract");
+            }
+            else if (HasMutableCode(target))
+            {
+                Violate($"deploy frame target {target} has mutable code");
+            }
         }
-        else if (isDeployFrame && HasMutableCode(target))
+        else if (target != sender && !spec.IsPrecompile(target))
         {
-            Violate($"deploy frame target {target} has mutable code");
+            if (spec.IsEip7702Enabled && ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(target), out Address? delegateAddress))
+            {
+                if (!_inPaymasterFrame)
+                {
+                    Violate($"prefix frame target {target} is a delegated account");
+                }
+                else if (spec.IsPrecompile(delegateAddress) || !state.IsContract(delegateAddress) || state.IsDelegatedCode(delegateAddress))
+                {
+                    Violate($"prefix frame target {target} delegate {delegateAddress} is not an undelegated contract");
+                }
+                else if (HasMutableCode(delegateAddress))
+                {
+                    Violate($"prefix frame target {target} delegate {delegateAddress} has mutable code");
+                }
+                else if (delegateAddress != sender)
+                {
+                    AddCodeDependency(delegateAddress, state.GetCodeHash(delegateAddress));
+                }
+            }
+            else if (HasMutableCode(target))
+            {
+                Violate($"prefix frame target {target} has mutable code");
+            }
         }
     }
 
