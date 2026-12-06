@@ -87,39 +87,41 @@ public partial struct EvmPooledMemory
     internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
 
     /// <summary>
-    /// The power-of-two size (8 or 16 MiB) of the memory the last frame on this thread that outgrew the thread cache
-    /// actually used, or 0 when that frame used 4 MiB or less; cleared when a rent takes it.
+    /// The power-of-two size (512 KiB to 16 MiB) of the memory the last frame on this thread that outgrew the thread cache
+    /// actually used, or 0 when that frame used more than 16 MiB; cleared when a rent takes it.
     /// </summary>
-    [ThreadStatic] private static int _hugeFrameSizeHint;
+    [ThreadStatic] private static int _frameSizeHint;
 
     static partial void OnFrameReleased(ulong size)
     {
         // Frames that fit the thread cache leave the hint alone, so the small nested frames of a transaction do not
-        // erase what its large top frame used; any larger frame replaces it, so the hint decays as soon as such a
-        // frame ends below 4 MiB.
+        // erase what its large top frame used; any larger frame replaces it, so the hint follows the last such frame.
         if (size <= MaxThreadCachedArrayLength) return;
-        _hugeFrameSizeHint = size > MaxLargePooledArrayLength && size <= MaxHugePooledArrayLength
+        _frameSizeHint = size <= MaxHugePooledArrayLength
             ? ArrayPoolUtilities.GetPowerOfTwoCapacity((int)size)
             : 0;
     }
 
+    static partial void RentForExpectedGrowth(int minLength, ref byte[]? array)
+    {
+        // Memory that grows past the plainly allocated sizes tends to keep growing, and each doubling on the way copies
+        // all of it. When the last frame on this thread that outgrew the thread cache used more, such a frame takes a
+        // pooled buffer of that size at once, so a run of similar transactions grows each frame's memory once rather
+        // than through every power of two up to it. The huge sizes never allocate for the hint: with no free buffer,
+        // growth is as usual. The other sizes rent from the same bounded pools that growth reaches.
+        int hint = _frameSizeHint;
+        if (hint < minLength) return;
+
+        _frameSizeHint = 0;
+        array = hint > MaxLargePooledArrayLength
+            ? TryTakeHuge(hint)
+            : hint > MaxSharedArrayLength
+                ? _largeArrayPool.Rent(hint)
+                : SafeArrayPool<byte>.Shared.Rent(hint);
+    }
+
     private static byte[] RentLarge(int minLength, out ulong initializedSize)
     {
-        // Memory that outgrows the thread cache tends to keep growing, and each doubling on the way copies all of it.
-        // When the last such frame on this thread used more than 4 MiB, a frame that outgrows the cache takes a free
-        // pooled buffer of that size at once, so a run of similar transactions grows each frame's memory once rather
-        // than through every power of two up to it. The hint never allocates: with no free buffer, growth is as usual.
-        int hint = _hugeFrameSizeHint;
-        if (hint >= minLength && minLength > MaxThreadCachedArrayLength)
-        {
-            _hugeFrameSizeHint = 0;
-            if (TryTakeHuge(hint) is { } hinted)
-            {
-                initializedSize = 0;
-                return hinted;
-            }
-        }
-
         if (minLength > MaxLargePooledArrayLength)
         {
             int length = ArrayPoolUtilities.GetPowerOfTwoCapacity(minLength);
