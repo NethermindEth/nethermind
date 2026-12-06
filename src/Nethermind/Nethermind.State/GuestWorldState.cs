@@ -68,7 +68,7 @@ public sealed partial class GuestWorldState : IWorldState
     private int[] _slotBuckets = new int[16_384];
     private SlotEntry[] _slots = new SlotEntry[8_192];
     private int _slotCount;
-    private int _lastSlot;
+    private int _lastSlot = NoSlot;
 
     // Whether the entries of the last scope's block are still to be cleared; see EndScope.
     private bool _blockChangesLeft;
@@ -93,9 +93,9 @@ public sealed partial class GuestWorldState : IWorldState
     private int _txId = 1;
     private int _lastTxId = 1;
     private int _windowId = 1;
-    // Storage accesses are numbered, so a slot tells whether the commit window touched it.
-    private int _accessTick;
-    private int _windowStartTick;
+    // Only clears and commit windows distinguish the order of slot accesses.
+    private nuint _accessTick = 1;
+    private nuint _windowStartTick;
     private int _lastClearEpoch;
 
     private Dictionary<ValueHash256, byte[]>? _insertedCode;
@@ -634,7 +634,7 @@ public sealed partial class GuestWorldState : IWorldState
         // The zkVM guest keeps a cell's hash in the cell, so taking it costs a load there.
         long hash = cell.GetHashCode64();
         int last = _lastSlot;
-        if ((uint)last < (uint)_slotCount && IsCell(ref _slots[last], in cell, hash)) return last;
+        if (last != NoSlot && IsCell(ref _slots[last], in cell, hash)) return last;
 
         int[] buckets = _slotBuckets;
         int mask = buckets.Length - 1;
@@ -764,7 +764,7 @@ public sealed partial class GuestWorldState : IWorldState
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly UInt256 ReadSlotInRound(int index)
     {
-        _slots[index].RoundTick = ++_accessTick;
+        _slots[index].RoundTick = _accessTick;
         return ref ReadSlot(index);
     }
 
@@ -773,17 +773,20 @@ public sealed partial class GuestWorldState : IWorldState
     {
         int index = SlotOf(in storageCell);
         ref SlotEntry slot = ref _slots[index];
-        slot.RoundTick = ++_accessTick;
+        slot.RoundTick = _accessTick;
         if (slot.TxStamp == _txId) value = slot.TxOriginal;
         else value = ReadSlot(index);
     }
 
     /// <inheritdoc/>
-    public void Set(in StorageCell storageCell, in UInt256 newValue) => SetSlot(SlotOf(in storageCell), in newValue);
-
-    private void SetSlot(int index, in UInt256 newValue)
+    public void Set(in StorageCell storageCell, in UInt256 newValue)
     {
-        UInt256 current = ReadSlot(index);
+        int index = SlotOf(in storageCell);
+        SetSlot(index, in newValue, ReadSlot(index));
+    }
+
+    private void SetSlot(int index, in UInt256 newValue, in UInt256 current)
+    {
         ref SlotEntry slot = ref _slots[index];
 
         ref Undo undo = ref PushUndo(UndoKind.Slot, index);
@@ -801,13 +804,14 @@ public sealed partial class GuestWorldState : IWorldState
         ref AccountEntry owner = ref _accounts[slot.Account];
         slot.Current = newValue;
         slot.Epoch = owner.ClearEpoch;
-        slot.RoundTick = ++_accessTick;
+        slot.RoundTick = _accessTick;
         MarkStorageToFlush(slot.Account, ref owner);
         _needsStateRootUpdate = true;
     }
 
     /// <inheritdoc/>
-    public void Set(in StorageCell storageCell, in UInt256 newValue, in UInt256 currentValue) => Set(in storageCell, in newValue);
+    public void Set(in StorageCell storageCell, in UInt256 newValue, in UInt256 currentValue) =>
+        SetSlot(SlotOf(in storageCell), in newValue, in currentValue);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void MarkStorageToFlush(int account, ref AccountEntry owner)
@@ -833,7 +837,7 @@ public sealed partial class GuestWorldState : IWorldState
         undo.Aux = owner.ClearEpoch;
         undo.Stamp = owner.ClearTxStamp;
         undo.Extra = owner.TxStartClearEpoch;
-        undo.Tick = _accessTick;
+        undo.Tick = _accessTick++;
 
         // The slots the commit window read or wrote keep their values as originals; any other slot reads its
         // original as zero, as WorldState captures originals only for the slots of its round. A slot made under a
@@ -1143,7 +1147,7 @@ public sealed partial class GuestWorldState : IWorldState
 
         _windowAccounts.Clear();
         _windowId++;
-        _windowStartTick = _accessTick;
+        _windowStartTick = _accessTick++;
     }
 
     /// <summary>Writes every committed change to the trie, storage before accounts, as <see cref="WorldState"/> flushes.</summary>
@@ -1271,7 +1275,7 @@ public sealed partial class GuestWorldState : IWorldState
         _transientCode?.Clear();
         _windowAccounts.Clear();
         _windowId++;
-        _windowStartTick = _accessTick;
+        _windowStartTick = _accessTick++;
         _needsStateRootUpdate = false;
 
         if (resetBlockChanges) ResetBlockChanges();
@@ -1286,7 +1290,7 @@ public sealed partial class GuestWorldState : IWorldState
         Array.Clear(_slotBuckets);
         Array.Clear(_slots, 0, _slotCount);
         _slotCount = 0;
-        _lastSlot = 0;
+        _lastSlot = NoSlot;
         _accountsToFlush.Clear();
         _storageToFlush.Clear();
         _insertedCode?.Clear();
@@ -1320,7 +1324,7 @@ public sealed partial class GuestWorldState : IWorldState
         public int Stamp;
         public int Aux;
         public int Extra;
-        public int Tick;
+        public nuint Tick;
         public Account? Account;
         public Account? TxStart;
         public UInt256 Value;
@@ -1366,8 +1370,8 @@ public sealed partial class GuestWorldState : IWorldState
         public UInt256 TxOriginal;
         public int TxStamp;
         public int Epoch;
-        // The access tick of the slot's last read or write.
-        public int RoundTick;
+        // The interval containing the last read or write of the slot.
+        public nuint RoundTick;
         // The value at the start of the transaction stamped by BeforeClearStamp, which cleared the slot.
         public UInt256 BeforeClear;
         public int BeforeClearStamp;

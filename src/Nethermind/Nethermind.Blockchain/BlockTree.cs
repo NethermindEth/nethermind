@@ -2044,7 +2044,7 @@ namespace Nethermind.Blockchain
                 this.FindParentHeader(current, BlockTreeLookupOptions.TotalDifficultyNotNeeded)
                 ?? throw new InvalidOperationException($"An orphaned block on the chain {current}");
 
-            Stack<BlockHeader> ancestorsWithoutTotalDifficulty = new();
+            Stack<(BlockHeader Header, bool WasProcessed)> ancestorsWithoutTotalDifficulty = new();
             BlockHeader ancestor = GetParentHeader(header);
             UInt256 ancestorTotalDifficulty;
             while (true)
@@ -2060,21 +2060,24 @@ namespace Nethermind.Blockchain
                     break;
                 }
 
-                if (GetStoredTotalDifficulty(ancestor) is { } ancestorStoredTotalDifficulty)
+                BlockInfo? ancestorInfo = LoadInfo(ancestor.Number, ancestor.Hash!, true).Info;
+                if (ancestorInfo?.TotalDifficulty is { IsZero: false } ancestorStoredTotalDifficulty)
                 {
                     ancestorTotalDifficulty = ancestorStoredTotalDifficulty;
                     break;
                 }
 
                 if (Logger.IsTrace) Logger.Trace($"Calculating total difficulty for {ancestor.ToString(BlockHeader.Format.Short)}");
-                ancestorsWithoutTotalDifficulty.Push(ancestor);
+                ancestorsWithoutTotalDifficulty.Push((ancestor, ancestorInfo?.WasProcessed ?? false));
                 ancestor = GetParentHeader(ancestor);
             }
 
-            while (ancestorsWithoutTotalDifficulty.TryPop(out BlockHeader child))
+            while (ancestorsWithoutTotalDifficulty.TryPop(out (BlockHeader Header, bool WasProcessed) entry))
             {
+                BlockHeader child = entry.Header;
                 ancestorTotalDifficulty += child.Difficulty;
-                UpdateOrCreateLevel(child.Number, new BlockInfo(child.Hash, ancestorTotalDifficulty), keepExistingMetadata: true);
+                // The stored info differs only in total difficulty, which InsertBlockInfo needs to match to keep the processed flag.
+                UpdateOrCreateLevel(child.Number, new BlockInfo(child.Hash, ancestorTotalDifficulty) { WasProcessed = entry.WasProcessed }, keepExistingMetadata: true);
                 if (Logger.IsTrace) Logger.Trace($"Calculated total difficulty for {child} is {ancestorTotalDifficulty}");
             }
 

@@ -1697,6 +1697,27 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Repairing_an_ancestor_total_difficulty_keeps_it_processed()
+    {
+        BlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
+        Block genesis = blockTree.Head!;
+        Block block1 = Build.A.Block.WithParent(genesis).WithDifficulty(2).TestObject;
+        blockTree.Insert(block1.Header, UInt256.Zero, BlockTreeInsertHeaderOptions.None);
+        blockTree.Insert(block1);
+        blockTree.MarkChainAsProcessed([block1]);
+        BlockHeader header2 = Build.A.BlockHeader.WithParent(block1.Header).WithDifficulty(3).TestObject;
+
+        blockTree.Insert(header2, null, BlockTreeInsertHeaderOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockTree.GetTotalDifficulty(header2), Is.EqualTo((UInt256?)(genesis.Difficulty + 5)));
+            Assert.That(blockTree.GetInfo(block1.Number, block1.Hash!).Info!.TotalDifficulty, Is.EqualTo(genesis.Difficulty + 2));
+            Assert.That(blockTree.WasProcessed(block1.Number, block1.Hash!), Is.True);
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void Total_difficulty_is_null_when_no_parent()
     {
         BlockTree blockTree = BuildBlockTree();

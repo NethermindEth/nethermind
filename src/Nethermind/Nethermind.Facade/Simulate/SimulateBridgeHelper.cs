@@ -137,7 +137,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             Block callBlock = new(callHeader, AssembleBody(calls, blockCall.BlockOverrides?.Withdrawals, spec));
 
             request.Validate = payload.Validation;
-            request.BlobBaseFeeOverride = spec.IsEip4844Enabled ? blockCall.BlockOverrides?.BlobBaseFee : null;
+            // Without validation the blob base fee is zero unless the block overrides it, as the base fee is.
+            request.BlobBaseFeeOverride = spec.IsEip4844Enabled
+                ? blockCall.BlockOverrides?.BlobBaseFee ?? (payload.Validation ? null : UInt256.Zero)
+                : null;
 
             (Block processedBlock, _) = env.BlockProcessor.ProcessOne(callBlock, processingFlags, cancellationBlockTracer, spec, cancellationToken);
             Hash256 blockHash = FinalizeBlock(processedBlock, spec, env.WorldState, tracer);

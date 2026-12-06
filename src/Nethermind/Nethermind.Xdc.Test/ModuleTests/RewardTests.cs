@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -15,11 +17,18 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Evm;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.JsonRpc.Test;
 using Nethermind.Logging;
+using Nethermind.Network;
+using Nethermind.State;
 using Nethermind.Xdc.Contracts;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Test.Helpers;
 using Nethermind.Xdc.Types;
+using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
 using System.Collections.Generic;
@@ -695,7 +704,7 @@ public class RewardTests
 
         Assert.That(rewardsFirstPass, Is.Empty);
         mintedRecordContract.Received(1).UpdateAccounting(
-            Arg.Any<ITransactionProcessor>(), checkpointHeader, xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
+            Arg.Any<ITransactionProcessor>(), checkpointHeader, Arg.Any<XdcBlockHeader?>(), xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
         mintedRecordContract.ClearReceivedCalls();
 
         // Simulate a stale cached result left over from an earlier processing pass.
@@ -707,7 +716,7 @@ public class RewardTests
 
         Assert.That(rewardsSecondPass, Is.Empty, "the stale cached reward must not be returned - CalculateRewards must always recalculate");
         mintedRecordContract.Received(1).UpdateAccounting(
-            Arg.Any<ITransactionProcessor>(), checkpointHeader, xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
+            Arg.Any<ITransactionProcessor>(), checkpointHeader, Arg.Any<XdcBlockHeader?>(), xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
     }
 
     [Test]
@@ -806,6 +815,98 @@ public class RewardTests
         return isSubnet
             ? new XdcSubnetRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor)
             : new XdcRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor);
+    }
+
+    [Test]
+    public async Task TraceOfHistoricalCheckpoint_ReportsTheRewardsTheChainPaid()
+    {
+        const ulong epochLength = 50;
+        // A signature of a block in the second epoch is rewarded at the checkpoint ending the third. Earlier
+        // checkpoints would count signatures back to the test genesis, which carries no V1 masternodes.
+        const ulong checkpoint = 3 * epochLength;
+        IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
+        votingContract.GetCandidateOwner(Arg.Any<IWorldState>(), Arg.Any<Address>()).Returns(ci => ci.ArgAt<Address>(1));
+        using XdcTestBlockchain chain = await XdcTestBlockchain.Create(configurer: builder => builder
+            // The RPC modules need a fork id, which the test chain spec cannot provide.
+            .AddSingleton(Substitute.For<IForkInfo>())
+            .AddScoped<IRewardCalculator>(ctx => new FromBlockRewardCalculator(checkpoint, new XdcRewardCalculator(
+                ctx.Resolve<IEpochSwitchManager>(),
+                ctx.Resolve<ISpecProvider>(),
+                ctx.Resolve<IBlockTree>(),
+                votingContract,
+                ctx.Resolve<IMintedRecordContract>(),
+                ctx.Resolve<ISigningTxCache>(),
+                ctx.Resolve<ITransactionProcessor>()))));
+        chain.ChangeReleaseSpec(spec =>
+        {
+            spec.EpochLength = epochLength;
+            spec.MergeSignRange = 5;
+        });
+        IXdcReleaseSpec spec = chain.SpecProvider.GetXdcSpec((XdcBlockHeader)chain.BlockTree.Head!.Header, chain.XdcContext.CurrentRound);
+
+        await chain.AddBlocks(spec.EpochLength + spec.MergeSignRange - chain.BlockTree.Head!.Number);
+        BlockHeader signedHeader = chain.BlockTree.Head!.Header;
+        await chain.AddBlock(BuildSigningTx(spec, signedHeader.Number, signedHeader.Hash!, chain.Signer.Key!,
+            chain.ReadOnlyState.GetNonce(chain.Signer.Address)));
+        await chain.AddBlocks(checkpoint + 2 - chain.BlockTree.Head!.Number);
+
+        BlockHeader checkpointHeader = chain.BlockTree.FindHeader(checkpoint)!;
+        BlockHeader parentHeader = chain.BlockTree.FindHeader(checkpoint - 1)!;
+        UInt256 foundationReward = chain.StateReader.GetBalance(checkpointHeader, spec.FoundationWallet)
+            - chain.StateReader.GetBalance(parentHeader, spec.FoundationWallet);
+        Assert.That(foundationReward, Is.Not.EqualTo(UInt256.Zero), "precondition: the checkpoint pays rewards");
+
+        ITraceRpcModule trace = chain.Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>().Create();
+        string traceResponse = await RpcTest.TestSerializedRequest(trace, "trace_block", $"0x{checkpoint:x}");
+        IDebugRpcModule debug = chain.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+        string debugResponse = await RpcTest.TestSerializedRequest(debug, "debug_traceBlockByNumber", $"0x{checkpoint:x}");
+
+        JToken[] rewards = [.. JToken.Parse(traceResponse)["result"]!.Where(t => (string?)t["type"] == "reward")];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(debugResponse)["error"], Is.Null, debugResponse);
+            Assert.That(rewards, Has.Length.EqualTo(2), traceResponse);
+            Assert.That(rewards
+                    .Where(r => (string?)r["action"]!["author"] == spec.FoundationWallet.ToString())
+                    .Select(r => new UInt256(Bytes.FromHexString((string)r["action"]!["value"]!), isBigEndian: true)),
+                Is.EqualTo(new[] { foundationReward }), traceResponse);
+        }
+    }
+
+    [Test]
+    public void UpdateAccounting_CarriesTotalsFromParentEpoch_WhenRoundIsFarAhead()
+    {
+        const ulong epochLength = 900;
+        IXdcReleaseSpec spec = Substitute.For<IXdcReleaseSpec>();
+        spec.EpochLength.Returns(epochLength);
+        IWorldState worldState = TestWorldStateFactory.CreateForTest(TestMemDbProvider.Init(), LimboLogs.Instance);
+        using IDisposable _ = worldState.BeginScope(IWorldState.PreGenesis);
+        XdcTransactionProcessor transactionProcessor = CreateXdcTransactionProcessor(
+            Substitute.For<ISpecProvider>(), Substitute.For<IMasternodeVotingContract>(), worldState);
+        MintedRecordContract contract = new();
+        XdcBlockHeader onset = HeaderAtRound(1, 3 * epochLength);
+        contract.UpdateAccounting(transactionProcessor, onset, null, spec, 100, 10);
+
+        // A block replayed without header validation can claim any round; its real parent is the onset block.
+        const ulong craftedRound = ulong.MaxValue - 1;
+        contract.UpdateAccounting(transactionProcessor, HeaderAtRound(2, craftedRound), onset, spec, 5, 1);
+
+        MintedRecordAccounting accounting = contract.GetEpochAccounting(worldState, craftedRound / epochLength);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accounting.Minted, Is.EqualTo((UInt256)105));
+            Assert.That(accounting.Burned, Is.EqualTo((UInt256)11));
+        }
+
+        static XdcBlockHeader HeaderAtRound(ulong number, ulong round) => Build.A.XdcBlockHeader()
+            .WithNumber(number)
+            .WithExtraConsensusData(new ExtraFieldsV2(round, Build.A.QuorumCertificate().TestObject))
+            .TestObject;
+    }
+
+    private sealed class FromBlockRewardCalculator(ulong firstBlock, IRewardCalculator inner) : IRewardCalculator
+    {
+        public BlockReward[] CalculateRewards(Block block) => block.Number < firstBlock ? [] : inner.CalculateRewards(block);
     }
 
     private static XdcTransactionProcessor CreateXdcTransactionProcessor(

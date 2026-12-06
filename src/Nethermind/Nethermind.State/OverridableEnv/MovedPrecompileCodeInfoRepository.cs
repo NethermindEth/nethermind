@@ -14,18 +14,21 @@ using Nethermind.Evm.State;
 
 namespace Nethermind.State.OverridableEnv;
 
-/// <summary>Applies the precompile overrides of an overridable env over a per-transaction code repository.</summary>
+/// <summary>Applies the precompile overrides of an overridable env over the code repository of a block access list worker.</summary>
 /// <remarks>
-/// Block access list execution gives each transaction its own code repository. Code overrides are already in the
-/// world state, so only what changes precompile dispatch, which lives in the env's <see cref="CodeOverrideStore"/>,
-/// needs applying: a moved precompile runs at its destination, and an overridden precompile address runs its code
-/// unless its env retained native dispatch. Both retain the account's visible code and plain delegation view.
-/// Every other lookup reads through <paramref name="codeInfoRepository"/>, which sees later state changes such as
-/// EIP-7702 delegations.
+/// A worker keeps one code repository for every transaction it runs, and resolves code against its execution world
+/// state. Code overrides are already in that state, so only what changes precompile dispatch, which lives in the env's
+/// <see cref="CodeOverrideStore"/>, needs applying: a moved precompile runs at its destination, and an overridden
+/// precompile address runs its code unless its env retained native dispatch. Both retain the account's visible code
+/// and plain delegation view. Every other lookup reads through <paramref name="codeInfoRepository"/>, which sees later
+/// state changes such as EIP-7702 delegations.
 /// </remarks>
 public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepository, IWorldState worldState, CodeOverrideStore overrides) : ICodeInfoRepository
 {
-    /// <summary>Views of overridden addresses whose code changed after the override, kept for this transaction only.</summary>
+    /// <summary>
+    /// Views of overridden addresses whose code changed after the override, kept for the worker's lifetime: a view is
+    /// reused only while the account has the code hash and the entry has the precompile it was built for.
+    /// </summary>
     private Dictionary<Address, (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash)>? _refreshed;
 
     public bool IsCodeOverridable => true;
@@ -50,7 +53,9 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
         TryGetMoved(codeSource, out CodeInfo? codeInfo) ? codeInfo.Precompile
-        : TryGetOverriddenPrecompileAddress(codeSource, vmSpec, out codeInfo) ? codeInfo.Precompile
+        // Reads no state: the current entry selects native dispatch, and the code lookup reuses a rebuilt view only for
+        // the code hash and the precompile it was built with, so both lookups agree.
+        : TryGetOverrideEntry(codeSource, vmSpec, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) entry) ? entry.codeInfo.Precompile
         : codeInfoRepository.GetPrecompile(codeSource, vmSpec);
 
     /// <inheritdoc/>
@@ -94,8 +99,7 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
     /// </remarks>
     private bool TryGetOverriddenPrecompileAddress(Address codeSource, IReleaseSpec vmSpec, [NotNullWhen(true)] out CodeInfo? codeInfo, bool forDelegation = false)
     {
-        if (overrides.Code.Count != 0 && overrides.Code.TryGetValue(codeSource, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) entry) &&
-            (vmSpec.IsPrecompile(codeSource) || entry.codeInfo.IsPrecompile))
+        if (TryGetOverrideEntry(codeSource, vmSpec, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) entry))
         {
             ValueHash256 codeHash = worldState.GetCodeHash(codeSource);
             if (codeHash != entry.codeHash)
@@ -109,10 +113,25 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
         return false;
     }
 
+    /// <summary>
+    /// Finds the env's store entry when it applies at a precompile address: one of <paramref name="vmSpec"/>, a
+    /// moved-away origin included, or one where the env retained native dispatch.
+    /// </summary>
+    private bool TryGetOverrideEntry(Address codeSource, IReleaseSpec vmSpec, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) entry)
+    {
+        if (overrides.Code.Count != 0 && overrides.Code.TryGetValue(codeSource, out entry))
+            return vmSpec.IsPrecompile(codeSource) || entry.codeInfo.IsPrecompile;
+
+        entry = default;
+        return false;
+    }
+
     private (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) GetRefreshedViews(Address codeSource, IPrecompile? precompile, in ValueHash256 codeHash)
     {
         _refreshed ??= [];
-        if (_refreshed.TryGetValue(codeSource, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) refreshed) && refreshed.codeHash == codeHash)
+        // A view built under an earlier override of this address may carry that override's native dispatch.
+        if (_refreshed.TryGetValue(codeSource, out (CodeInfo codeInfo, CodeInfo delegatedCodeInfo, ValueHash256 codeHash) refreshed)
+            && refreshed.codeHash == codeHash && ReferenceEquals(refreshed.codeInfo.Precompile, precompile))
             return refreshed;
 
         CodeInfo delegatedCodeInfo = codeHash == ValueKeccak.OfAnEmptyString ? CodeInfo.Empty : new CodeInfo(worldState.GetCode(codeSource));
