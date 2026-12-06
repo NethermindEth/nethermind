@@ -39,15 +39,16 @@ jobs:
   rollupx:
     name: RollupX, Nethermind follower and prover
     needs: image
-    uses: eez-association/eez-rollupX/.github/workflows/kurtosis-e2e.yml@f2ef00b0b36b6b7e7925e1627635c627014981c2
+    uses: eez-association/eez-rollupX/.github/workflows/kurtosis-e2e.yml@fce7d3debf8f0b6ac14c51276b422b1dd9336122
     permissions:
       contents: read
       packages: read
     with:
       source-repository: eez-association/eez-rollupX
-      source-sha: d484ec63fdfc1f0fb50b9c0c4bab36d700400bb0
-      runtime-ref: ghcr.io/eez-association/eez-rollupx-ci-runtime@sha256:3fb84eec4ae95f3b05224da5b9ccbb6fd4a4e90cda225e1afd02e8c49f1076d5
-      scenarios: '["waves", "protocol"]'
+      source-sha: fce7d3debf8f0b6ac14c51276b422b1dd9336122
+      runtime-ref: ghcr.io/eez-association/eez-rollupx-ci-runtime@sha256:22f0cf28fbf905bae3b8d193eae01ed374668a38a3667c9cccb3dc385b86bbd3
+      scenarios: '["waves-basic", "waves-chaining", "protocol-1-of-3", "protocol-2-of-3", "protocol-3-of-3"]'
+      forge-build-threads: "0"
       extra-followers: '[{"name": "nethermind", "image": "nethermind:eez-follower", "env": {"EEZ_PROFILE": "rollupx"}}]'
       proof-signer-image: nethermind:eez-prover
       images-artifact: eez-images
