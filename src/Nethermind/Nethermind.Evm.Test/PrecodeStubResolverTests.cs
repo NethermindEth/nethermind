@@ -558,12 +558,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     [Test]
     public unsafe void Live_dispatch_table_resolves_executed_opcodes_to_verified_native_handlers()
     {
-        if (!PrecodeStubResolver.IsSupported)
-            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
-
-        PrecodeStubResolver.EnsureInitialized();
-        if (!PrecodeStubResolver.IsListenerActive)
-            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+        AssumeOptimizedLiveResolution();
 
         Instruction[] opcodes = [Instruction.PUSH1, Instruction.ADD, Instruction.MSTORE, Instruction.MLOAD, Instruction.SSTORE, Instruction.RETURN];
         byte[] code = Prepare.EvmCode
@@ -588,43 +583,30 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] raw =
             VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
         VirtualMachine<EthereumGasPolicy> vm = (VirtualMachine<EthereumGasPolicy>)Machine;
-
-        bool optimizerDisabled = typeof(VirtualMachine<EthereumGasPolicy>).Assembly
-            .GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true;
-
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] table =
             vm.GetOpcodeHandlers<OffFlag, OffFlag>();
 
-        if (!optimizerDisabled)
+        // EventPipe delivers MethodLoadVerbose_V2 asynchronously on a background dispatcher thread;
+        // poll with a bounded timeout until all executed handlers resolve before running the verified table.
+        Stopwatch deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(5))
         {
-            // EventPipe delivers MethodLoadVerbose_V2 asynchronously on a background dispatcher thread;
-            // poll with a bounded timeout until all executed handlers resolve before running the verified table.
-            Stopwatch deadline = Stopwatch.StartNew();
-            while (deadline.Elapsed < TimeSpan.FromSeconds(5))
-            {
-                table = vm.GetOpcodeHandlers<OffFlag, OffFlag>();
-                bool allResolved = true;
-                foreach (Instruction opcode in opcodes)
-                {
-                    nint resolved = (nint)table[(int)opcode];
-                    if (resolved == (nint)raw[(int)opcode] || !PrecodeStubResolver.IsVerifiedFinalTier(resolved))
-                    {
-                        allResolved = false;
-                        break;
-                    }
-                }
-
-                if (allResolved)
-                    break;
-
-                Thread.Sleep(5);
-            }
-        }
-        else
-        {
-            // Allow EventPipe's dispatcher one cycle to confirm MinOptJitted events are never accepted.
-            Thread.Sleep(30);
             table = vm.GetOpcodeHandlers<OffFlag, OffFlag>();
+            bool allResolved = true;
+            foreach (Instruction opcode in opcodes)
+            {
+                nint resolved = (nint)table[(int)opcode];
+                if (resolved == (nint)raw[(int)opcode] || !PrecodeStubResolver.IsVerifiedFinalTier(resolved))
+                {
+                    allResolved = false;
+                    break;
+                }
+            }
+
+            if (allResolved)
+                break;
+
+            Thread.Sleep(5);
         }
 
         // Execute again AFTER resolution so the test exercises the resolved direct native handlers end to end.
@@ -637,27 +619,33 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             foreach (Instruction opcode in opcodes)
             {
                 nint resolved = (nint)table[(int)opcode];
-                nint stub = (nint)raw[(int)opcode];
-                if (optimizerDisabled)
-                {
-                    Assert.That(resolved, Is.EqualTo(stub), $"{opcode} should stay on its stub when JIT optimizations are disabled (MinOptJitted)");
-                    Assert.That(PrecodeStubResolver.IsVerifiedFinalTier(resolved), Is.False, $"{opcode} MinOptJitted code must not be marked final optimized");
-                }
-                else
-                {
-                    Assert.That(resolved, Is.Not.EqualTo(stub), $"{opcode} should bypass its precode stub after compilation");
-                    Assert.That(PrecodeStubResolver.IsVerifiedFinalTier(resolved), Is.True, $"{opcode} must point to a verified final-tier handler");
-                }
+                Assert.That(resolved, Is.Not.EqualTo((nint)raw[(int)opcode]), $"{opcode} should bypass its precode stub after compilation");
+                Assert.That(PrecodeStubResolver.IsVerifiedFinalTier(resolved), Is.True, $"{opcode} must point to a verified final-tier handler");
             }
 
-            if (!optimizerDisabled)
-            {
-                delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] singleVerified =
-                    [raw[(int)Instruction.ADD]];
-                Assert.That(PrecodeStubResolver.ResolveTable(singleVerified), Is.True, "ResolveTable must return true when resolving a verified stub");
-                Assert.That(PrecodeStubResolver.ResolveTable(singleVerified), Is.False, "ResolveTable must return false when no entries change");
-            }
+            delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] singleVerified =
+                [raw[(int)Instruction.ADD]];
+            Assert.That(PrecodeStubResolver.ResolveTable(singleVerified), Is.True, "ResolveTable must return true when resolving a verified stub");
+            Assert.That(PrecodeStubResolver.ResolveTable(singleVerified), Is.False, "ResolveTable must return false when no entries change");
         }
+    }
+
+    /// <summary>Skips a test unless the live listener is active and handlers can reach a final optimized tier.</summary>
+    /// <remarks>
+    /// Without JIT optimizations handlers compile at MinOpts, which the resolver never accepts; the deterministic
+    /// <see cref="PrecodeStubResolver.IsFinalOptimizedJitMethod"/> cases cover that rejection.
+    /// </remarks>
+    internal static void AssumeOptimizedLiveResolution()
+    {
+        if (!PrecodeStubResolver.IsSupported)
+            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
+
+        if (typeof(VirtualMachine<EthereumGasPolicy>).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
+            Assert.Ignore("JIT optimizations are disabled, so no handler reaches a final optimized tier.");
+
+        PrecodeStubResolver.EnsureInitialized();
+        if (!PrecodeStubResolver.IsListenerActive)
+            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
     }
 
     private static unsafe void WriteSyntheticPrecodeStub(nint stubAddr, int pageStride, Architecture arch)
@@ -721,12 +709,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     [Test]
     public unsafe void Filtered_dispatch_table_refreshes_when_source_tables_resolve()
     {
-        if (!PrecodeStubResolver.IsSupported)
-            Assert.Ignore("Precode stub resolution is disabled on this architecture/runtime.");
-
-        PrecodeStubResolver.EnsureInitialized();
-        if (!PrecodeStubResolver.IsListenerActive)
-            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+        PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
 
         UInt256 mask = UInt256.One << (int)Instruction.ADDMOD;
         byte[] code = Prepare.EvmCode
@@ -767,42 +750,26 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Assert.That(silentSource, Is.Not.Null);
         }
 
-        bool optimizerDisabled = typeof(VirtualMachine<EthereumGasPolicy>).Assembly
-            .GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true;
-
         nint rawAddMod = (nint)rawTraced[(int)Instruction.ADDMOD];
-        if (!optimizerDisabled)
+        Stopwatch deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(5))
         {
-            Stopwatch deadline = Stopwatch.StartNew();
-            while (deadline.Elapsed < TimeSpan.FromSeconds(5))
+            nint resolvedTracedAddMod = PrecodeStubResolver.ResolveEntry(rawAddMod);
+            nint resolvedSilentPush1 = PrecodeStubResolver.ResolveEntry((nint)silentSource![(int)Instruction.PUSH1]);
+            if (resolvedTracedAddMod != rawAddMod
+                && PrecodeStubResolver.IsVerifiedFinalTier(resolvedTracedAddMod)
+                && PrecodeStubResolver.IsVerifiedFinalTier(resolvedSilentPush1))
             {
-                nint resolvedTracedAddMod = PrecodeStubResolver.ResolveEntry(rawAddMod);
-                nint resolvedSilentPush1 = PrecodeStubResolver.ResolveEntry((nint)silentSource![(int)Instruction.PUSH1]);
-                if (resolvedTracedAddMod != rawAddMod
-                    && PrecodeStubResolver.IsVerifiedFinalTier(resolvedTracedAddMod)
-                    && PrecodeStubResolver.IsVerifiedFinalTier(resolvedSilentPush1))
-                {
-                    break;
-                }
-
-                Thread.Sleep(5);
+                break;
             }
-        }
-        else
-        {
-            Thread.Sleep(30);
+
+            Thread.Sleep(5);
         }
 
         // Second transaction with the same VM and identical mask must refresh _filteredOpcodeHandlers after source resolution.
         TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
         Execute(tracer, code);
         AssertStorage((UInt256)0, (UInt256)2);
-
-        if (optimizerDisabled)
-        {
-            Assert.That((nint)filtered![(int)Instruction.ADDMOD], Is.EqualTo(rawAddMod));
-            return;
-        }
 
         using (Assert.EnterMultipleScope())
         {
