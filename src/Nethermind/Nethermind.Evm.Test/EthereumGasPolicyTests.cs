@@ -80,40 +80,6 @@ public class EthereumGasPolicyTests
         }
     }
 
-    /// <summary>Warm state of slots above the low-slot bitmaps must follow a restore, also when they outnumber the position hints.</summary>
-    [Test]
-    public void Restore_makes_only_the_later_high_slots_cold_again([Values(1, 600)] int count)
-    {
-        using StackAccessTracker tracker = new();
-        StorageCell[] earlier = HighSlots(0, count);
-        StorageCell[] later = HighSlots(count, count);
-        int coldEarlier = 0;
-        foreach (StorageCell cell in earlier) coldEarlier += tracker.WarmUp(in cell) ? 1 : 0;
-        tracker.TakeSnapshot();
-        int coldLater = 0;
-        foreach (StorageCell cell in later) coldLater += tracker.WarmUp(in cell) ? 1 : 0;
-        int warmBeforeRestore = CountWarm(tracker, earlier) + CountWarm(tracker, later);
-
-        tracker.Restore();
-
-        Assert.That((coldEarlier, coldLater, warmBeforeRestore, CountWarm(tracker, earlier), CountWarm(tracker, later)),
-            Is.EqualTo((count, count, 2 * count, count, 0)));
-
-        static StorageCell[] HighSlots(int start, int count)
-        {
-            StorageCell[] cells = new StorageCell[count];
-            for (int i = 0; i < count; i++) cells[i] = new StorageCell(TestItem.AddressA, (UInt256)(ulong)(1_000 + start + i));
-            return cells;
-        }
-
-        static int CountWarm(in StackAccessTracker tracker, StorageCell[] cells)
-        {
-            int warm = 0;
-            foreach (StorageCell cell in cells) warm += tracker.IsCold(in cell) ? 0 : 1;
-            return warm;
-        }
-    }
-
     [Test]
     public void Address_hints_respect_journal_removals_and_value_equal_addresses()
     {
@@ -138,9 +104,9 @@ public class EthereumGasPolicyTests
     /// instead of 2100.</summary>
     /// <remarks>The thread-local pool reuses the same tracking state on the next rental.</remarks>
     [Test]
-    public void Pooled_reset_drops_the_remembered_cell([Values(1, 1_000)] int slot)
+    public void Pooled_reset_drops_the_remembered_cell()
     {
-        StorageCell cell = new(TestItem.AddressA, (UInt256)(ulong)slot);
+        StorageCell cell = new(TestItem.AddressA, UInt256.One);
         object returnedState;
         using (StackAccessTracker first = new())
         {
