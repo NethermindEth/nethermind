@@ -14,6 +14,8 @@ internal readonly struct VmTracerFlags
     public readonly bool IsTracingRefunds;
     public readonly bool IsTracingAccess;
     public readonly bool IsTracingOpLevelStorage;
+    public readonly bool IsTracingBlockHash;
+    public readonly bool IsTracingCallOutputMemory;
     public readonly bool IsTracingInstructions;
     public readonly bool IsTracingLogs;
     public readonly bool IsCancelable;
@@ -32,6 +34,8 @@ internal readonly struct VmTracerFlags
         IsTracingRefunds = tracer.IsTracingRefunds;
         IsTracingAccess = tracer.IsTracingAccess;
         IsTracingOpLevelStorage = tracer.IsTracingOpLevelStorage;
+        IsTracingBlockHash = tracer.IsTracingBlockHash;
+        IsTracingCallOutputMemory = tracer.IsTracingCallOutputMemory;
         IsTracingInstructions = tracer.IsTracingInstructions;
         IsTracingLogs = tracer.IsTracingLogs;
         IsCancelable = tracer.IsCancelable;

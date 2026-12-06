@@ -15,6 +15,8 @@ internal readonly struct VmTracerFlags(ITxTracer tracer)
     public bool IsTracingRefunds { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => DispatchFlags.ConstTracing; }
     public bool IsTracingAccess { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => DispatchFlags.ConstTracing; }
     public bool IsTracingOpLevelStorage { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => DispatchFlags.ConstTracing; }
+    public bool IsTracingBlockHash { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => DispatchFlags.ConstTracing; }
+    public readonly bool IsTracingCallOutputMemory = tracer.IsTracingCallOutputMemory;
     public bool IsTracingInstructions { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => DispatchFlags.ConstTracing; }
     public bool IsTracingLogs { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => DispatchFlags.ConstTracing; }
     public bool IsCancelable { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => DispatchFlags.ConstCancelable; }

@@ -2486,7 +2486,8 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
 
         RecordingTracer first = Run(code, traced);
         VmState<EthereumGasPolicy> depth1 = Machine.FrameCache[1]!;
-        byte[]? depth1Stack = depth1.DataStack;
+        byte[]? depth1PublicStack = depth1.DataStack;
+        byte[]? depth1Stack = depth1.CachedDataStack;
         RecordingTracer second = Run(code, traced);
 
         using (Assert.EnterMultipleScope())
@@ -2499,11 +2500,13 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
             Assert.That(first.Frames.Single(static f => f.Depth == 2).Env, Is.SameAs(Machine.EnvironmentCache[2]));
             Assert.That(Machine.FrameCache[0], Is.Null, "the top-level frame is not cached");
 
-            // Across transactions: the same frame, still holding the same data stack.
+            // Across transactions: the same frame, keeping its prior rental private in CachedDataStack (DataStack cleared on disposal).
             Assert.That(second.Error, Is.Null);
             Assert.That(second.Frames.Where(static f => f.Depth == 1).Select(static f => f.Frame), Is.All.SameAs(depth1));
+            Assert.That(depth1PublicStack, Is.Null, "disposal clears public DataStack");
+            Assert.That(Machine.FrameCache[1]!.DataStack, Is.Null);
             Assert.That(depth1Stack, Is.Not.Null);
-            Assert.That(Machine.FrameCache[1]!.DataStack, Is.SameAs(depth1Stack));
+            Assert.That(Machine.FrameCache[1]!.CachedDataStack, Is.SameAs(depth1Stack));
             Assert.That(IsDisposed(depth1), Is.True, "a cached frame is disposed between uses");
             Assert.That(Machine.EnvironmentCache[1]!.IsInUse, Is.False, "a cached environment is released between uses");
         }
@@ -2966,7 +2969,8 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(orphan.DataStack, Is.Not.Null, "with the data stack it kept from its previous use");
+            Assert.That(orphan.DataStack, Is.Null, "public DataStack stays null until initialized in the new activation");
+            Assert.That(orphan.CachedDataStack, Is.Not.Null, "with the data stack it kept from its previous use");
             Assert.That(IsDisposed(orphan), Is.False, "the orphan is not disposed");
             Assert.That(orphanEnv.ExecutingAccount, Is.EqualTo(Chain), "nor is its environment");
             Assert.That(Machine.FrameCache[orphanDepth], Is.Null, "the orphan's slot is emptied");
@@ -3218,13 +3222,14 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
             .CALL(CallGas * 5, Chain, 0, 0, 32, 0, 0).Op(Instruction.POP)
             .Op(Instruction.STOP)
             .Done;
+
         byte[]? expected = RunAndRestore(code, traced: false);
         RecordingTracer orphaning = new(Machine) { ThrowEvmExceptionWhenStagedAtDepth = 3 };
         RunAndRestore(code, orphaning);
         VmState<EthereumGasPolicy>?[] frames = Machine.FrameCache;
         Assert.That(orphaning.Orphan, Is.SameAs(frames[3]), "the reused depth-3 frame was orphaned and kept its slot");
-        byte[]?[] stacks = [frames[1]?.DataStack, frames[2]?.DataStack, frames[3]?.DataStack];
-        Assert.That(stacks, Has.None.Null, "every cached frame holds a data stack");
+        byte[]?[] stacks = [frames[1]?.CachedDataStack, frames[2]?.CachedDataStack, frames[3]?.CachedDataStack];
+        Assert.That(stacks, Has.None.Null, "every cached frame holds a cached data stack");
 
         DrainSharedStacks(SharedStackCount());
         EvmObjectPoolTests.RunOnNewThread(Machine.Dispose);
@@ -3240,8 +3245,8 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
             Assert.That(returnedAgain, Is.EqualTo(returned), "a second disposal returns nothing");
             Assert.That(rented.Count(s => ReferenceEquals(s, stacks[0])), Is.EqualTo(1), "depth 1's stack, once");
             Assert.That(rented.Count(s => ReferenceEquals(s, stacks[1])), Is.EqualTo(1), "depth 2's stack, once");
-            Assert.That(new[] { frames[1]!.DataStack, frames[2]!.DataStack }, Is.All.Null, "the released frames gave their stacks up");
-            Assert.That(frames[3]!.DataStack, Is.SameAs(stacks[2]), "the orphan keeps its stack");
+            Assert.That(new[] { frames[1]!.CachedDataStack, frames[2]!.CachedDataStack }, Is.All.Null, "the released frames gave their stacks up");
+            Assert.That(frames[3]!.CachedDataStack, Is.SameAs(stacks[2]), "the orphan keeps its stack");
             Assert.That(output, Is.EqualTo(expected), "a disposed VM still runs, from the pools");
             Assert.That(Machine.FrameCache, Is.Empty, "the frame slots are dropped and not refilled");
             Assert.That(Machine.EnvironmentCache, Is.Empty, "and the environment slots");
@@ -3267,7 +3272,7 @@ public class CallFrameCacheTests(bool amsterdam) : VirtualMachineTestsBase
         {
             Assert.That(disposing.Error, Is.Null);
             Assert.That(output, Is.EqualTo(expected));
-            Assert.That(frames.Select(static f => f.DataStack), Has.None.Null, "every cached frame keeps its stack");
+            Assert.That(frames.Select(static f => f.CachedDataStack), Has.None.Null, "every cached frame keeps its stack");
             Assert.That(disposing.Frames.Where(static f => f.Depth > 3).Select(static f => f.Frame).Intersect(frames), Is.Empty,
                 "the frames entered after the disposal come from the pools");
             Assert.That(Machine.FrameCache, Is.Empty, "the slots are dropped all the same");

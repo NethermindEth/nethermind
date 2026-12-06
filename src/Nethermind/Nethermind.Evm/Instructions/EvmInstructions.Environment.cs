@@ -873,7 +873,7 @@ public static partial class EvmInstructions
         BlockHeader header = vm.BlockExecutionContext.Header;
         bool outOfRange = !a.IsUint64 || a.u0 >= header.Number;
 
-        if (DispatchFlags.ConstTracing && vm.TxTracer.IsTracingBlockHash)
+        if (DispatchFlags.ConstTracing && vm.IsTracingBlockHash)
         {
             Hash256? blockHash = outOfRange ? null : vm.BlockHashProvider.GetBlockhash(header, a.u0, vm.Spec);
             EvmExceptionType tracedPush = stack.PushBytes<TTracingInst>(blockHash is not null ? blockHash.Bytes : BytesZero32);
@@ -946,7 +946,7 @@ public static partial class EvmInstructions
         vm.WorldState.Get(in storageCell, out UInt256 value);
         EvmExceptionType pushResult = stack.PushUInt256<TTracingInst>(in value);
 
-        if (DispatchFlags.ConstTracing && vm.TxTracer.IsTracingBlockHash && !value.IsZero)
+        if (DispatchFlags.ConstTracing && vm.IsTracingBlockHash && !value.IsZero)
         {
             vm.TxTracer.ReportBlockHash(new Hash256(value.ToBigEndian()));
         }
