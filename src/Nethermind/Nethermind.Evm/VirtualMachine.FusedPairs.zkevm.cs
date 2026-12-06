@@ -204,9 +204,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (handlers[(int)Instruction.MSTORE] == Entry(&ExecuteMStoreInsideBacking))
                     SetEntry(paired, (int)Instruction.MSTORE, Entry(&ExecutePush1MStore));
                 if (handlers[(int)Instruction.JUMP] == Entry(&ExecuteJumpToAnalyzedDestination))
-                    SetEntry(paired, (int)Instruction.JUMP, Entry(&ExecutePush1Jump<OffFlag>));
+                    SetEntry(paired, (int)Instruction.JUMP, Entry(&ExecutePush1Jump<OffFlag, OffFlag>));
                 if (handlers[(int)Instruction.JUMPI] == Entry(&ExecuteJumpIfToAnalyzedDestination))
-                    SetEntry(paired, (int)Instruction.JUMPI, Entry(&ExecutePush1Jump<OnFlag>));
+                    SetEntry(paired, (int)Instruction.JUMPI, Entry(&ExecutePush1Jump<OnFlag, OffFlag>));
                 if (handlers[(int)Instruction.SHL] == ShiftLeftStep.Handler &&
                     handlers[(int)Instruction.SUB] == BinaryStep<SubtractOperation>.Handler &&
                     handlers[(int)Instruction.AND] == BinaryStep<AndOperation>.Handler)
@@ -778,10 +778,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// Code shorter than 256 bytes pushes its destinations with PUSH1. A taken jump into the code that the bitmap does
         /// not hold yet pushes and goes to <see cref="ExecuteJumpToUnanalyzedDestination{TConditional}"/>. Every case that
         /// could fault - short gas, a full stack or a JUMPI's condition missing - runs the PUSH1 alone, and the jump after it.
+        /// <para>
+        /// Where the chain carries the handler cache, the first jump that passes the bound and the bitmap tests caches the
+        /// <typeparamref name="TVerified"/> variant at its PUSH1, which skips both: the destination is a constant of the
+        /// code, and a destination the bitmap holds stays in it for as long as the cache lives.
+        /// </para>
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecutePush1Jump<TConditional>(
+        internal static EvmExceptionType ExecutePush1Jump<TConditional, TVerified>(
             ref EvmStack stack,
             nuint gas,
             ref DispatchState state,
@@ -791,6 +796,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
             where TConditional : struct, IFlag
+            where TVerified : struct, IFlag
         {
             if (head < EvmStack.MaxStackSize - 1 && (!TConditional.IsActive || head > 0))
             {
@@ -814,9 +820,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 nuint destination = Unsafe.Add(ref ip, 1);
                 ulong jumpGas = JumpAndJumpDestGas<TConditional>();
-                if (destination < (nuint)stack.CodeLength && TryCharge(ref gas, VeryLowGasCost.GasCost + jumpGas))
+                if ((TVerified.IsActive || destination < (nuint)stack.CodeLength) && TryCharge(ref gas, VeryLowGasCost.GasCost + jumpGas))
                 {
-                    if (!stack.IsAnalyzedJumpDestination(destination))
+                    if (!TVerified.IsActive && !stack.IsAnalyzedJumpDestination(destination))
                     {
                         // The analysis charges the jump itself.
                         gas += (nuint)jumpGas;
@@ -827,6 +833,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         nint analyze = Entry(&ExecuteJumpToUnanalyzedDestination<TConditional>);
                         return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, analyze);
                     }
+
+                    if (CachesHandlers && !TVerified.IsActive)
+                        CacheVerified(handlers, ref ip, ref state, Entry(&ExecutePush1Jump<TConditional, OnFlag>));
 
                     if (TConditional.IsActive)
                     {
@@ -878,6 +887,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
         {
             nint next = ResolveHandler(state.PairedHandlers, ref ip);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+        }
+
+        /// <summary>
+        /// <see cref="ExecuteUncached"/> where an empty slot is tested for rather than jumped through (see
+        /// <see cref="JumpsThroughZero"/>), for a writable cache and the read-only shared one alike.
+        /// </summary>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ExecuteUncachedTested(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+        {
+            nint next = ResolveHandler(state.PairedHandlers, ref ip);
+            if (state.HandlerCacheWritable)
+                *HandlerSlot(handlers, ref ip) = next;
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
