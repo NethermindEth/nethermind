@@ -559,7 +559,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         Scan(lifetime, pending, ref noTraceSlot, noTrace, 2);
         bool activeWhileOneTablePending = lifetime.IsActive;
 
-        // The cancelable table resolves without another scan of its own, as on a node with no RPC traffic.
+        // The cancelable table resolves without another scan of its own.
         pending.Remove(cancelable);
         Scan(lifetime, pending, ref noTraceSlot, noTrace, 3);
         bool pausedOnceNoTablePending = lifetime.IsPaused;
@@ -648,10 +648,45 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         PrecodeStubResolver.ResolvedSlot? slot = null;
         int evaluations = 0;
         lifetime.EnsureStarted();
-        for (int i = 0; i < 1 + PrecodeStubResolver.BackpatchRetryBudget + 10; i++)
+        for (int i = 0; i < 1 + PrecodeStubResolver.BackpatchRetryBudget; i++)
             PrecodeStubResolver.ResolveIfNeeded(ref slot, table, 1, static _ => false, _ => ++evaluations > 0, lifetime);
 
-        Assert.That(evaluations, Is.EqualTo(1 + PrecodeStubResolver.BackpatchRetryBudget), "transaction preparation must not re-check live tables once the retries are spent");
+        int evaluationsWhileScanning = evaluations;
+        for (int i = 0; i < 10; i++)
+            PrecodeStubResolver.ResolveIfNeeded(ref slot, table, 1, static _ => false, _ => ++evaluations > 0, lifetime);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(evaluationsWhileScanning, Is.GreaterThan(0));
+            Assert.That(evaluations, Is.EqualTo(evaluationsWhileScanning), "transaction preparation must not re-check live tables once the retries are spent");
+        }
+    }
+
+    [Test]
+    public void Paused_listener_resumes_before_a_new_table_with_pending_stubs_is_scanned()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object resolvedTable = new(), newTable = new();
+        PrecodeStubResolver.ResolvedSlot? resolvedSlot = null, newSlot = null;
+        lifetime.EnsureStarted();
+        Scan(lifetime, pending, ref resolvedSlot, resolvedTable, 1);
+        bool pausedBeforeScan = lifetime.IsPaused;
+        pending.Add(newTable);
+        bool activeDuringScan = false;
+
+        PrecodeStubResolver.ResolveIfNeeded(ref newSlot, newTable, 1, _ =>
+        {
+            activeDuringScan = lifetime.IsActive;
+            return false;
+        }, pending.Contains, lifetime);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pausedBeforeScan, Is.True);
+            Assert.That(activeDuringScan, Is.True, "JIT events that arrive while the new table is scanned must not be lost");
+        }
     }
 
     [Test]
@@ -727,13 +762,28 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         Assert.That(lifetime.IsStopped, Is.True);
     }
 
-    private static PrecodeStubResolver.ListenerLifetime CreateLifetime(List<Reactive.AnonymousDisposable> listeners, int maxStarts = int.MaxValue) =>
+    [Test]
+    public void Listener_that_fails_to_pause_stops_without_failing_the_scan()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, throwOnDispose: true);
+        HashSet<object> pending = [];
+        object table = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        lifetime.EnsureStarted();
+
+        Assert.DoesNotThrow(() => Scan(lifetime, pending, ref slot, table, 1));
+        Assert.That(lifetime.IsStopped, Is.True, "a listener whose disposal failed must not be restarted");
+    }
+
+    private static PrecodeStubResolver.ListenerLifetime CreateLifetime(
+        List<Reactive.AnonymousDisposable> listeners, int maxStarts = int.MaxValue, bool throwOnDispose = false) =>
         new(() =>
         {
             if (listeners.Count >= maxStarts)
                 throw new InvalidOperationException("EventPipe session unavailable");
 
-            Reactive.AnonymousDisposable listener = new(static () => { });
+            Reactive.AnonymousDisposable listener = new(throwOnDispose ? static () => throw new InvalidOperationException("EventPipe session stuck") : static () => { });
             listeners.Add(listener);
             return listener;
         });
