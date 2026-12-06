@@ -25,6 +25,12 @@ public interface IEezL2Engine
     /// <exception cref="EezEngineUnavailableException">The node has not applied the forkchoice yet; retry.</exception>
     Task UpdateForkchoice(Hash256 head, Hash256 safe, Hash256 finalized);
 
+    /// <summary>Points the node at a head it may not hold yet, which it then syncs from its peers as it would for a consensus client.</summary>
+    /// <returns>Whether the node holds <paramref name="head"/> processed.</returns>
+    /// <exception cref="EezFollowerException">The node finds the forkchoice invalid.</exception>
+    /// <exception cref="EezEngineUnavailableException">The node is busy; retry.</exception>
+    Task<bool> SyncTo(Hash256 head, Hash256 finalized);
+
     /// <exception cref="EezFollowerException">Something other than the follower moved the node's forkchoice.</exception>
     void EnsureSoleDriver();
 }
@@ -73,6 +79,23 @@ public sealed class EezL2Engine : IEezL2Engine, IDisposable
             throw Refusal(status, result.ErrorCode, $"The node does not accept head {head}, safe {safe}, finalized {finalized}: " +
                 $"{status ?? result.Result.Error} {result.Data?.PayloadStatus.ValidationError}");
         }
+    }
+
+    /// <remarks>
+    /// Sent before the follower drives the node, so it does not count as the follower's forkchoice: a syncing node
+    /// applies the finalized and safe hashes before it holds the head.
+    /// </remarks>
+    public async Task<bool> SyncTo(Hash256 head, Hash256 finalized)
+    {
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await _engine.engine_forkchoiceUpdatedV3(new ForkchoiceStateV1(head, finalized, head));
+        string? status = result.Result.ResultType == ResultType.Success ? result.Data.PayloadStatus.Status : null;
+        return status switch
+        {
+            PayloadStatus.Valid => true,
+            PayloadStatus.Syncing => false,
+            _ => throw Refusal(status, result.ErrorCode, $"The node does not sync to head {head}, finalized {finalized}: " +
+                $"{status ?? result.Result.Error} {result.Data?.PayloadStatus.ValidationError}"),
+        };
     }
 
     public void EnsureSoleDriver()

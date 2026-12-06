@@ -288,8 +288,7 @@ namespace Nethermind.Synchronization.ParallelSync
 
         private bool ShouldBeInFastSyncMode(Snapshot best)
         {
-            if (!FastSyncEnabled ||
-                (_syncConfig.StaticSnapPivot && best.PivotNumber != 0 && best.Header >= best.PivotNumber))
+            if (!FastSyncEnabled)
             {
                 return false;
             }

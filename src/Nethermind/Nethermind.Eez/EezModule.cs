@@ -26,7 +26,6 @@ using Nethermind.Network;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
-using Nethermind.Synchronization.FastSync;
 
 namespace Nethermind.Eez;
 
@@ -99,18 +98,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
                 ctx.Resolve<IEezConfig>() is { PeerSyncEnabled: true, SequencerEnabled: false } ? ctx.Resolve<EezPeerNetwork>() : null,
                 ctx.Resolve<IEezConfig>() is { PeerSyncEnabled: true, SequencerEnabled: true } ? ctx.Resolve<SequencerHeadPublisher>() : null));
 
-        if (config.SnapBootstrapEnabled)
-        {
-            builder.AddSingleton<StartEezDriver>()
-                .AddSingleton<EezSnapBootstrap>()
-                .AddDecorator<IStateSyncRunner, EezSnapSyncRunner>()
-                .AddStep(typeof(PrepareEezSnapBootstrap))
-                .AddStep(typeof(StartEezSnapBootstrap));
-        }
-        else
-        {
-            builder.AddStep(typeof(StartEezDriver));
-        }
+        builder.AddStep(typeof(StartEezDriver));
 
         if (config.PeerSyncEnabled)
         {

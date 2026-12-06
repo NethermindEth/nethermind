@@ -154,6 +154,8 @@ public class NativeReplayTests
             return Task.CompletedTask;
         }
 
+        public Task<bool> SyncTo(Hash256 head, Hash256 finalized) => throw new NotSupportedException();
+
         public void EnsureSoleDriver() { }
     }
 }

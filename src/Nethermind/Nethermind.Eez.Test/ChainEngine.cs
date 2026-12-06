@@ -19,6 +19,10 @@ internal sealed class ChainEngine(IBlockTree chain) : IEezL2Engine
 
     public HashSet<Hash256> Rejected { get; } = [];
 
+    public List<(Hash256 Head, Hash256 Finalized)> Syncs { get; } = [];
+
+    public bool Syncing { get; set; }
+
     public Task Insert(Block block)
     {
         if (Rejected.Contains(block.Hash!)) throw new EezFollowerException($"The node does not accept block {block.Number}.");
@@ -32,6 +36,16 @@ internal sealed class ChainEngine(IBlockTree chain) : IEezL2Engine
         Forkchoices.Add((head, safe, finalized));
         chain.TryUpdateMainChain(chain.FindHeader(head)!, true, true);
         return Task.CompletedTask;
+    }
+
+    public Task<bool> SyncTo(Hash256 head, Hash256 finalized)
+    {
+        Syncs.Add((head, finalized));
+        if (Syncing) return Task.FromResult(false);
+
+        chain.TryUpdateMainChain(chain.FindHeader(head)!, true, true);
+        chain.ForkChoiceUpdated(finalized, head);
+        return Task.FromResult(true);
     }
 
     public void EnsureSoleDriver() { }

@@ -4,7 +4,6 @@
 using Autofac.Core;
 using Nethermind.Api.Extensions;
 using Nethermind.Api;
-using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core;
@@ -14,7 +13,6 @@ using Nethermind.Eez.Execution.Profiles;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
-using Nethermind.JsonRpc;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
 using Nethermind.Specs.ChainSpecStyle;
@@ -49,8 +47,6 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
         EnsurePeerSyncConfig(eezConfig);
-        if (eezConfig.SnapBootstrapEnabled)
-            EnsureSnapBootstrapConfig(eezConfig, Rules, api.Config<ISyncConfig>(), initConfig, api.Config<IJsonRpcConfig>());
         EnsureSequencerConfig(eezConfig, api.Config<IKeyStoreConfig>());
         EnsureComposerConfig(eezConfig, Rules, api.Config<IKeyStoreConfig>());
         ProfileModule.RegisterTransactionTypes(api);
@@ -91,22 +87,6 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
                 ExitCodes.ConflictingConfigurations);
     }
 
-    internal static void EnsureSnapBootstrapConfig(IEezConfig config, EezChainRules rules, ISyncConfig sync, IInitConfig init, IJsonRpcConfig rpc)
-    {
-        string? violation = !rules.IsRollupX || !config.FollowerEnabled || config.SequencerEnabled
-            ? "requires a native EEZ follower"
-            : string.IsNullOrEmpty(config.SequencerRpcUrl) ? "requires a pivot block source in Eez.SequencerRpcUrl"
-            : sync.PivotNumber == 0 || sync.PivotHash is not { Length: 66 } pivot || !pivot.StartsWith("0x", StringComparison.Ordinal) || pivot.AsSpan(2).ContainsAnyExcept("0123456789abcdefABCDEF") ? "requires Sync.PivotNumber and Sync.PivotHash"
-            : sync.SynchronizationEnabled && (!sync.NetworkingEnabled || !sync.FastSync || !sync.SnapSync || !sync.StaticSnapPivot
-                || !sync.DownloadHeadersInFastSync
-                || sync.ExitOnSynced || init.ProcessingEnabled || rpc.Enabled || !init.PeerManagerEnabled)
-                ? "download requires networking, peer management, fast/static SNAP sync, all headers, and disabled processing, RPC and automatic sync exit"
-            : !sync.SynchronizationEnabled && !init.ProcessingEnabled ? "checkpoint installation requires Init.ProcessingEnabled=true"
-            : null;
-        if (violation is not null)
-            throw new InvalidConfigurationException($"Eez.SnapBootstrapEnabled {violation}.", ExitCodes.ConflictingConfigurations);
-    }
-
     internal static void EnsureFollowerConfig(IEezConfig config)
     {
         if (!config.FollowerEnabled) return;
@@ -144,7 +124,6 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             { FollowerEnabled: false } => "requires an L1 follower",
             { SequencerEnabled: true, SequencerHeadKeyFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} on a sequencer",
             { SequencerEnabled: false, SequencerHeadKeyFile: { Length: > 0 } } => "signs heads only on a sequencer",
-            { SnapBootstrapEnabled: true } => "cannot run during static SNAP bootstrap",
             { SequencerRpcUrl: { Length: > 0 } } => "excludes sequencer RPC",
             { SequencerP2PPort: < 1 or > ushort.MaxValue } => "requires a fixed nonzero TCP port",
             _ when !IPAddress.TryParse(config.SequencerP2PHost, out _) => "requires a listener IP address",

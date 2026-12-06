@@ -18,9 +18,6 @@ public interface IEezConfig : IConfig
         "The follower must be the only driver of the node's engine API: a consensus client that moves the forkchoice shuts the node down.", DefaultValue = "false")]
     bool FollowerEnabled { get; set; }
 
-    [ConfigItem(Description = "Whether to bootstrap a native EEZ follower from a finalized L1-authorized static SNAP pivot. First run with synchronization enabled and processing and RPC disabled. After the verified download exits, restart with synchronization disabled and processing enabled on the same database and pivot.", DefaultValue = "false")]
-    bool SnapBootstrapEnabled { get; set; }
-
     [ConfigItem(Description = "Whether the node joins the EEZ peer overlay of a Rollup0 chain. A follower " +
         "receives the sequencer's signed unsafe heads there instead of over sequencer RPC; a sequencer signs its heads with " +
         "`Eez.SequencerHeadKeyFile` and publishes them there.", DefaultValue = "false")]

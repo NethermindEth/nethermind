@@ -67,6 +67,32 @@ public class EezL2EngineTests
             "only an invalid forkchoice stops the follower; one the node has not processed yet is asked again");
     }
 
+    [TestCaseSource(nameof(SyncOutcomes))]
+    public async Task SyncTo_NodeAnswers_ReportsWhetherItHoldsTheHead(ResultWrapper<ForkchoiceUpdatedV1Result> result, bool synced)
+    {
+        _engine.engine_forkchoiceUpdatedV3(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>()).Returns(result);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(await _l2.SyncTo(Head.Hash!, Finalized), Is.EqualTo(synced));
+        await _engine.Received().engine_forkchoiceUpdatedV3(Arg.Is<ForkchoiceStateV1>(state =>
+            state.HeadBlockHash == Head.Hash && state.SafeBlockHash == Head.Hash && state.FinalizedBlockHash == Finalized), Arg.Any<PayloadAttributes?>());
+    }
+
+    [Test]
+    public void SyncTo_InvalidForkchoice_Throws()
+    {
+        _engine.engine_forkchoiceUpdatedV3(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>()).Returns(ForkchoiceUpdatedV1Result.Invalid(Keccak.Zero));
+        Assert.That(() => _l2.SyncTo(Head.Hash!, Finalized), Throws.TypeOf<EezFollowerException>());
+    }
+
+    [Test]
+    public async Task EnsureSoleDriver_NodeAppliesTheSyncForkchoiceBeforeItHoldsTheHead_Passes()
+    {
+        _engine.engine_forkchoiceUpdatedV3(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>()).Returns(ForkchoiceUpdatedV1Result.Syncing);
+        await _l2.SyncTo(Head.Hash!, Finalized);
+        Applied(Build.A.Block.WithNumber(0).TestObject, Head.Hash!, Finalized);
+        Assert.DoesNotThrow(_l2.EnsureSoleDriver, "a syncing node applies the finalized and safe hashes before it holds the head");
+    }
+
     [TestCaseSource(nameof(PayloadOutcomes))]
     public void Insert_NodeDoesNotValidateIt_ThrowsByWhetherItClears(ResultWrapper<PayloadStatusV1> result, Type expected)
     {
@@ -81,6 +107,13 @@ public class EezL2EngineTests
         new(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("Timed out", ErrorCodes.Timeout), typeof(EezEngineUnavailableException)) { TestName = "LockTimedOut" },
         new TestCaseData(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("not an ancestor", MergeErrorCodes.InvalidForkchoiceState), typeof(EezFollowerException))
             { TestName = "InvalidForkchoiceState" },
+    ];
+
+    private static TestCaseData[] SyncOutcomes() =>
+    [
+        new(ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV1 { Status = PayloadStatus.Valid } }), true)
+            { TestName = "SyncTo_NodeHoldsTheHead_ReturnsTrue" },
+        new(ForkchoiceUpdatedV1Result.Syncing, false) { TestName = "SyncTo_NodeSyncing_ReturnsFalse" },
     ];
 
     private static TestCaseData[] PayloadOutcomes() =>

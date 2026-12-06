@@ -8,6 +8,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Config;
@@ -44,7 +45,8 @@ public sealed class EezFollower(
     IEezConfig config,
     ILogManager logManager,
     IEezL1History? l1History = null,
-    IFollowerStateRecovery? stateRecovery = null)
+    IFollowerStateRecovery? stateRecovery = null,
+    ISyncConfig? syncConfig = null)
 {
     /// <summary>
     /// How many settling L1 blocks are kept while L1 finalizes none of them, as on a chain without a finalized tag; an
@@ -64,16 +66,25 @@ public sealed class EezFollower(
     private Hash256? _followedLatest;
     private ulong _nextL1;
     private bool _restoreFinalized;
+    private (Hash256 Head, Hash256 Finalized)? _syncTarget;
 
     internal FollowerHeads Heads => _heads;
 
     /// <summary>The latest L1 block the last poll saw, or <see langword="null"/> before the first.</summary>
     public EezL1Block? LatestL1 { get; private set; }
 
-    /// <returns>Whether the follower booted; a transient failure is logged and left to the next attempt.</returns>
-    public Task<bool> TryBoot(CancellationToken token) => Attempt(Boot, token);
+    /// <returns>
+    /// Whether the follower booted; a transient failure is logged and left to the next attempt, as is a node still
+    /// syncing to the commitment it boots from.
+    /// </returns>
+    public async Task<bool> TryBoot(CancellationToken token)
+    {
+        bool booted = false;
+        return await Attempt(async attemptToken => booted = await Boot(attemptToken), token) && booted;
+    }
 
-    internal async Task Boot(CancellationToken token)
+    /// <returns>Whether the follower booted; <see langword="false"/> while the node syncs to the commitment it boots from.</returns>
+    internal async Task<bool> Boot(CancellationToken token)
     {
         ulong chainId = await l1.GetChainId(token) ?? throw new L1SourceIncompleteException(0, "L1 does not report its chain ID.");
         if (chainId != config.L1ChainId)
@@ -82,9 +93,36 @@ public sealed class EezFollower(
         }
 
         await rules.ValidateL1Reference(token);
+        if (NeedsSnapSync() && !await SyncToFinalizedCommitment(token)) return false;
+
         BlockHeader genesis = blockTree.Genesis ?? throw new EezFollowerException("The L2 chain has no genesis.");
         _heads = new FollowerHeads(engine, blockTree, Header(blockTree.FinalizedHash) ?? genesis);
         await Resume(await Latest(token), fromGenesis: Header(blockTree.SafeHash) is not { } safe || safe.Number == 0, token);
+        return true;
+    }
+
+    /// <summary>A node set to snap sync syncs first unless it holds a processed safe head, which only the follower moves.</summary>
+    private bool NeedsSnapSync() =>
+        syncConfig?.SnapSync == true
+        && (Header(blockTree.SafeHash) is not { } safe || blockTree.GetInfo(safe.Number, safe.Hash!).Info is not { WasProcessed: true });
+
+    /// <summary>
+    /// Points the node at the last commitment of a finalized L1 block, so it syncs the chain and state up to it from its
+    /// peers; every block it takes is an ancestor of that commitment. With fewer than two finalized commitments the
+    /// follower derives the short chain from genesis instead.
+    /// </summary>
+    private async Task<bool> SyncToFinalizedCommitment(CancellationToken token)
+    {
+        if (_syncTarget is null)
+        {
+            _syncTarget = await resumePoints.FindSyncTarget(token);
+            if (_syncTarget is not { } found) return true;
+
+            if (_logger.IsInfo) _logger.Info($"EEZ follower syncs the node to L2 block {found.Head}, the last rollup commitment of a finalized L1 block.");
+        }
+
+        (Hash256 head, Hash256 finalized) = _syncTarget.Value;
+        return await engine.SyncTo(head, finalized);
     }
 
     internal async Task<FollowerProgress> Poll(CancellationToken token)

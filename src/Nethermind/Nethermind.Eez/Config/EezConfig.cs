@@ -12,7 +12,6 @@ public class EezConfig : IEezConfig
     public bool Enabled { get; set; }
     public bool SkipConsensusLayerCalls { get; set; }
     public bool FollowerEnabled { get; set; }
-    public bool SnapBootstrapEnabled { get; set; }
     public bool PeerSyncEnabled { get; set; }
     public string SequencerP2PHost { get; set; } = "0.0.0.0";
     public int SequencerP2PPort { get; set; } = 30304;

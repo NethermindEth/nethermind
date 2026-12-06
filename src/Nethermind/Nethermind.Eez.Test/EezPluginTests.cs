@@ -96,7 +96,7 @@ public class EezPluginTests
 
     [Test]
     public void EnsurePeerSyncConfig_InvalidCombination_RefusesToStart(
-        [Values("follower", "sequencer", "headKey", "snap", "rpc", "zeroPort", "largePort", "host", "signer", "nullPeers", "peerId", "noOverlay")] string field)
+        [Values("follower", "sequencer", "headKey", "rpc", "zeroPort", "largePort", "host", "signer", "nullPeers", "peerId", "noOverlay")] string field)
     {
         EezConfig config = field == "noOverlay" ? new EezConfig { SequencerHeadKeyFile = "head.key" } : PeerSyncConfig();
         switch (field)
@@ -104,7 +104,6 @@ public class EezPluginTests
             case "follower": config.FollowerEnabled = false; break;
             case "sequencer": config.SequencerEnabled = true; break;
             case "headKey": config.SequencerHeadKeyFile = "head.key"; break;
-            case "snap": config.SnapBootstrapEnabled = true; break;
             case "rpc": config.SequencerRpcUrl = "http://127.0.0.1:8545"; break;
             case "zeroPort": config.SequencerP2PPort = 0; break;
             case "largePort": config.SequencerP2PPort = 65536; break;

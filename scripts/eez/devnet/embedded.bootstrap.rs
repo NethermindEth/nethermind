@@ -138,20 +138,9 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
         .context("server data mount missing")?;
     *mount = format!("{}:/data", directory.path().display());
     for (name, value) in [
-        ("--Eez.SnapBootstrapEnabled", "true".to_owned()),
         ("--Sync.SynchronizationEnabled", "true".to_owned()),
         ("--Sync.FastSync", "true".to_owned()),
         ("--Sync.SnapSync", "true".to_owned()),
-        ("--Sync.StaticSnapPivot", "true".to_owned()),
-        ("--Sync.MaxAttemptsToUpdatePivot", "0".to_owned()),
-        ("--Sync.PivotNumber", pivot_number.to_string()),
-        (
-            "--Sync.PivotHash",
-            pivot["hash"]
-                .as_str()
-                .context("pivot hash missing")?
-                .to_owned(),
-        ),
         ("--Sync.DownloadHeadersInFastSync", "true".to_owned()),
         ("--Sync.DownloadBodiesInFastSync", "true".to_owned()),
         ("--Sync.DownloadReceiptsInFastSync", "true".to_owned()),
@@ -162,8 +151,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
             "--Init.StaticNodesPath",
             "/data/static-nodes.json".to_owned(),
         ),
-        ("--Init.ProcessingEnabled", "false".to_owned()),
-        ("--JsonRpc.Enabled", "false".to_owned()),
+        ("--JsonRpc.Enabled", "true".to_owned()),
     ] {
         option(&mut args, name, value);
     }
@@ -188,37 +176,22 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
         port: 0,
         generation: 0,
     };
-    consumer.spawn()?;
+    consumer.launch().await?;
     let until = Instant::now() + Duration::from_secs(180);
     loop {
+        let log = fs::read_to_string(consumer.directory.path().join("console.log"))?;
         if let Some(status) = consumer.child.as_mut().unwrap().try_wait()? {
-            let log = fs::read_to_string(consumer.directory.path().join("console.log"))?;
-            ensure!(status.success(), "SNAP consumer failed: {status}: {log}");
-            ensure!(
-                download_completed(&log),
-                "consumer did not complete the actual SNAP runner: {log}"
-            );
+            anyhow::bail!("SNAP consumer exited during sync: {status}: {log}");
+        }
+        if snap_completed(&log) {
             break;
         }
         ensure!(
             Instant::now() < until,
-            "SNAP consumer did not finish within 180s"
+            "SNAP consumer did not complete the SNAP sync within 180s: {log}"
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    consumer.stop();
-    option(
-        &mut consumer.args,
-        "--Sync.SynchronizationEnabled",
-        "false".to_owned(),
-    );
-    option(
-        &mut consumer.args,
-        "--Init.ProcessingEnabled",
-        "true".to_owned(),
-    );
-    option(&mut consumer.args, "--JsonRpc.Enabled", "true".to_owned());
-    consumer.launch().await?;
     let details = json!({"unsafe_transactions": settings["unsafe_transactions"]});
     consumer
         .observe(reference, 1, "before-reorg", details.clone())
@@ -305,9 +278,9 @@ fn quantity(value: &Value) -> Result<u64> {
     )?)
 }
 
-fn download_completed(log: &str) -> bool {
+fn snap_completed(log: &str) -> bool {
     let plain = without_console_colors(log);
-    plain.contains("EEZ SNAP download verified.") && plain.contains("Snap sync completed.")
+    plain.contains("EEZ follower syncs the node to L2 block") && plain.contains("Snap sync completed.")
 }
 
 fn without_console_colors(mut text: &str) -> String {
@@ -329,29 +302,29 @@ fn without_console_colors(mut text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_completed, without_console_colors};
+    use super::{snap_completed, without_console_colors};
 
     #[test]
-    fn completion_requires_both_original_markers_with_or_without_console_colors() {
+    fn completion_requires_both_markers_with_or_without_console_colors() {
         for (log, expected) in [
-            ("EEZ SNAP download verified.\nSnap sync completed.", true),
+            ("EEZ follower syncs the node to L2 block 0x1\nSnap sync completed.", true),
             (
-                "EEZ SNAP download verified.\n\x1b[96mSnap\x1b[97m sync completed. \x1b[0m",
+                "EEZ follower syncs the node to L2 block 0x1\n\x1b[96mSnap\x1b[97m sync completed. \x1b[0m",
                 true,
             ),
             (
-                "\x1b[97mEEZ SNAP download verified.\x1b[m\nSnap sync \x1b[38;2;1;2;3mcompleted.\x1b[0m",
+                "\x1b[97mEEZ follower syncs the node to L2 block 0x1\x1b[m\nSnap sync \x1b[38;2;1;2;3mcompleted.\x1b[0m",
                 true,
             ),
-            ("EEZ SNAP download verified.", false),
+            ("EEZ follower syncs the node to L2 block 0x1", false),
             ("Snap sync completed.", false),
             (
-                "EEZ SNAP download verified.\nSnap\x1b[broken sync completed.",
+                "EEZ follower syncs the node to L2 block 0x1\nSnap\x1b[broken sync completed.",
                 false,
             ),
             ("", false),
         ] {
-            assert_eq!(download_completed(log), expected, "completion log: {log:?}");
+            assert_eq!(snap_completed(log), expected, "completion log: {log:?}");
         }
     }
 

@@ -42,6 +42,44 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
         return null;
     }
 
+    /// <summary>
+    /// The last rollup commitment of a finalized L1 block and the commitment before it. A node without state syncs to
+    /// the first and takes the second as finalized, so the state it downloads is at or below a commitment L1 finalized.
+    /// </summary>
+    /// <returns><see langword="null"/> while L1 has finalized fewer than two different commitments.</returns>
+    /// <exception cref="L1SourceIncompleteException">L1 cannot serve the search yet, or its logs disagree with its blocks.</exception>
+    public async Task<(Hash256 Head, Hash256 Finalized)?> FindSyncTarget(CancellationToken token)
+    {
+        EezL1Block finalized = await l1.GetFinalizedBlock(token) ?? throw new L1SourceIncompleteException(0, "L1 does not report a finalized block.");
+        Hash256? head = null;
+        foreach ((ulong from, ulong to) in RangesDown(finalized.Number, deployBlock, scanBlocks))
+        {
+            List<EezL1Log> logs = await l1.GetAllLogs(registry, L1BatchScanner.L2ExecutionPerformedTopic, _rollupTopic, from, to, token);
+            Dictionary<ulong, EezL1Log> lastPerBlock = LastPerBlock(logs);
+            List<ulong> blocks = [.. lastPerBlock.Keys];
+            blocks.Sort();
+            for (int i = blocks.Count - 1; i >= 0; i--)
+            {
+                EezL1Log log = lastPerBlock[blocks[i]];
+                if (log.BlockNumber < from || log.BlockNumber > to)
+                    throw new L1SourceIncompleteException(log.BlockNumber, $"L1 returned a settlement outside blocks {from} to {to}.");
+                if (L1BatchScanner.SettledRootOf(log) is not { } root) continue;
+
+                Hash256 settled = new(root);
+                if (settled == head) continue;
+
+
+                if ((await l1.GetBlockByNumber(log.BlockNumber, token))?.Hash != log.BlockHash)
+                    throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockNumber} differs from the block of its settlement.");
+                if (head is not null) return (head, settled);
+
+                head = settled;
+            }
+        }
+
+        return null;
+    }
+
     internal static IEnumerable<(ulong From, ulong To)> RangesDown(ulong head, ulong deployBlock, ulong scanBlocks)
     {
         for (ulong to = head; to >= deployBlock;)

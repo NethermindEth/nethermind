@@ -8,6 +8,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -123,6 +124,83 @@ public class EezFollowerTests
         Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
         Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(l2Finalized).Hash));
         Assert.That(_engine.Forkchoices[^1].Finalized, Is.EqualTo(L2(l2Finalized).Hash));
+    }
+
+    /// <summary>
+    /// A node set to snap sync boots without a processed safe head:
+    /// 1. the follower points it at the last commitment of a finalized L1 block, the commitment before it as finalized;
+    /// 2. while the node syncs, the follower does not boot and moves no head;
+    /// 3. once the node holds the commitment, the follower resumes from it.
+    /// </summary>
+    [Test]
+    public async Task Boot_SnapSyncWithoutProcessedSafeHead_SyncsToTheLastFinalizedCommitmentFirst()
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        EezL1Log unfinalized = SettledRoot(4, 5) with { Data = [.. TestItem.KeccakD.Bytes, .. new byte[32]] };
+        EezL1Log superseded = SettledRoot(SettlingL1Block, 3);
+        EezL1Log last = SettledRoot(SettlingL1Block, 4) with { TransactionIndex = 1 };
+        SettledRootLogs().Returns(call =>
+        [
+            .. new[] { SettledRoot(2, 2), superseded, last, unfinalized }.Where(log =>
+                log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
+        ]);
+        _engine.Syncing = true;
+        _follower = Follower(_engine, snapSync: true);
+        bool whileSyncing = await _follower.TryBoot(CancellationToken.None);
+        bool forkchoicesWhileSyncing = _engine.Forkchoices.Count != 0;
+        _engine.Syncing = false;
+        bool synced = await _follower.TryBoot(CancellationToken.None);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((whileSyncing, forkchoicesWhileSyncing, synced), Is.EqualTo((false, false, true)));
+        Assert.That(_engine.Syncs, Is.EqualTo(new[] { (L2(4).Hash, L2(2).Hash), (L2(4).Hash, L2(2).Hash) }),
+            "the node syncs to the last commitment of the finalized L1 block, and a retry keeps the target");
+        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
+    }
+
+    [TestCase(false, TestName = "Boot_SnapSyncWithProcessedSafeHead_ResumesWithoutSyncing")]
+    [TestCase(true, TestName = "Boot_SnapSyncWithUnprocessedSafeHead_SyncsAgain")]
+    public async Task Boot_SnapSyncAfterRestart_SyncsOnlyWithoutAProcessedSafeHead(bool unprocessed)
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        SettledRootLogs().Returns([SettledRoot(2, 2), SettledRoot(SettlingL1Block, 4)]);
+        Hash256 safe = L2(4).Hash!;
+        if (unprocessed)
+        {
+            Block stored = Build.A.Block.WithParent(L2(5)).TestObject;
+            _chain.SuggestBlock(stored, BlockTreeSuggestOptions.None);
+            safe = stored.Hash!;
+        }
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: safe);
+        _engine.Syncing = true;
+        _follower = Follower(_engine, snapSync: true);
+        bool booted = await _follower.TryBoot(CancellationToken.None);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(booted, Is.Not.EqualTo(unprocessed));
+        Assert.That(_engine.Syncs, Has.Count.EqualTo(unprocessed ? 1 : 0));
+    }
+
+    [Test]
+    public async Task Boot_SnapSyncWithOneFinalizedCommitment_DerivesFromGenesis()
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        SettledRootLogs().Returns([SettledRoot(2, 2)]);
+        _follower = Follower(_engine, snapSync: true);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(await _follower.TryBoot(CancellationToken.None), Is.True);
+        Assert.That(_engine.Syncs, Is.Empty, "a chain with one finalized commitment is short enough to derive");
+    }
+
+    [TestCase(false, TestName = "Boot_SnapSyncSettlementOnAnotherL1Block_RetriesWithoutSyncing")]
+    [TestCase(true, TestName = "Boot_SnapSyncSettlementOutsideTheRequestedRange_RetriesWithoutSyncing")]
+    public async Task Boot_SnapSyncSettlementL1DoesNotHold_RetriesWithoutSyncing(bool outsideRange)
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        EezL1Log suspect = outsideRange ? SettledRoot(4, 5) : SettledRoot(SettlingL1Block, 4) with { BlockHash = TestItem.KeccakD };
+        SettledRootLogs().Returns([SettledRoot(2, 2), suspect]);
+        _follower = Follower(_engine, snapSync: true);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(await _follower.TryBoot(CancellationToken.None), Is.False);
+        Assert.That(_engine.Syncs, Is.Empty, "the node syncs only to a commitment finalized L1 holds");
     }
 
     [Test]
@@ -472,11 +550,13 @@ public class EezFollowerTests
 
     private static ManualTimestamper Clock() => new(DateTime.UnixEpoch.AddSeconds(1_000));
 
-    private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null, IEezFollowerRules? rules = null)
+    private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null, IEezFollowerRules? rules = null,
+        bool snapSync = false)
     {
         rules ??= Rollup0FollowerRules.Instance;
         ResumePointFinder resumePoints = new(_l1, _chain, Registry, RollupId, _config.RegistryDeployBlock, _config.L1LogScanBlocks);
-        return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config, LimboLogs.Instance, history, recovery);
+        return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config, LimboLogs.Instance, history, recovery,
+            new SyncConfig { FastSync = snapSync, SnapSync = snapSync });
     }
 
     private sealed class RejectingFollowerRules : IEezFollowerRules
