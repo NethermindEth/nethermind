@@ -1,0 +1,64 @@
+name: EEZ upstream caller test
+
+on:
+  push:
+    branches: [eez-upstream-caller-test]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  image:
+    name: Build Nethermind follower image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and save
+        run: |
+          docker build -t nethermind:eez-base --build-arg COMMIT_HASH="$GITHUB_SHA" -f Dockerfile .
+          docker build -t nethermind:eez-follower --build-arg BASE_IMAGE=nethermind:eez-base scripts/eez/upstream
+          mkdir -p images
+          docker save nethermind:eez-follower -o images/nethermind.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eez-follower-images
+          path: images
+          compression-level: 1
+          retention-days: 1
+
+  rollupx:
+    name: RollupX
+    needs: image
+    uses: eez-association/eez-rollupX/.github/workflows/kurtosis-e2e.yml@d484ec63fdfc1f0fb50b9c0c4bab36d700400bb0
+    permissions:
+      contents: read
+      packages: read
+    with:
+      source-repository: eez-association/eez-rollupX
+      source-sha: d484ec63fdfc1f0fb50b9c0c4bab36d700400bb0
+      runtime-ref: ghcr.io/eez-association/eez-rollupx-ci-runtime@sha256:3fb84eec4ae95f3b05224da5b9ccbb6fd4a4e90cda225e1afd02e8c49f1076d5
+      scenarios: '["waves", "protocol", "faults"]'
+      extra-followers: '[{"name": "nethermind", "image": "nethermind:eez-follower", "env": {"EEZ_PROFILE": "rollupx"}}]'
+      extra-images-artifact: eez-follower-images
+
+  rollupx-wrong-reference:
+    name: RollupX with a wrong follower (must fail)
+    needs: image
+    uses: eez-association/eez-rollupX/.github/workflows/kurtosis-e2e.yml@d484ec63fdfc1f0fb50b9c0c4bab36d700400bb0
+    permissions:
+      contents: read
+      packages: read
+    with:
+      source-repository: eez-association/eez-rollupX
+      source-sha: d484ec63fdfc1f0fb50b9c0c4bab36d700400bb0
+      runtime-ref: ghcr.io/eez-association/eez-rollupx-ci-runtime@sha256:3fb84eec4ae95f3b05224da5b9ccbb6fd4a4e90cda225e1afd02e8c49f1076d5
+      scenarios: '["faults"]'
+      extra-followers: >-
+        [{"name": "nethermind", "image": "nethermind:eez-follower", "env": {"EEZ_PROFILE": "rollupx"}},
+         {"name": "wrong-chain", "image": "ghcr.io/paradigmxyz/reth:latest",
+          "cmd": ["node", "--dev", "--datadir", "/tmp/reth", "--http", "--http.addr", "0.0.0.0", "--http.port", "8545"]}]
+      extra-images-artifact: eez-follower-images
