@@ -83,7 +83,7 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
         _tree = tree;
         _logger = logManager.GetClassLogger<EezPeerNetwork>();
         Codec = new SequencerHeadCodec(specProvider.ChainId, new Address(config.RegistryAddress!), config.RollupId,
-            new Address(config.SequencerP2PSigner!), rules.TransactionDecoder);
+            new Address(config.SequencerAddress!), rules.TransactionDecoder);
         _validator = new SequencerGossipValidator(Codec, Tracker, clock);
         _validator.HeadAccepted += OnHead;
         _services = new ServiceCollection()
@@ -148,16 +148,16 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
         _router = _services.GetRequiredService<PubsubRouter>();
         _router.VerifyMessage = (_, message) => Validate(message);
         _topic = _router.GetTopic(Codec.Topic);
-        string family = IPAddress.Parse(_config.SequencerP2PHost).AddressFamily == AddressFamily.InterNetwork ? "ip4" : "ip6";
-        Multiaddress listen = Multiaddress.Decode($"/{family}/{_config.SequencerP2PHost}/tcp/{_config.SequencerP2PPort}");
+        string family = IPAddress.Parse(_config.P2PLocalIp).AddressFamily == AddressFamily.InterNetwork ? "ip4" : "ip6";
+        Multiaddress listen = Multiaddress.Decode($"/{family}/{_config.P2PLocalIp}/tcp/{_config.P2PPort}");
         await _local.StartListenAsync([listen], _cancellation.Token).WaitAsync(token);
         _store.OnNewPeer += ConfigurePeer;
         await _router.StartAsync(_local, _cancellation.Token);
         _topic.Subscribe();
         PeerStore store = _services.GetRequiredService<PeerStore>();
-        foreach (string address in _config.SequencerP2PStaticPeers) Discover(store, Multiaddress.Decode(address), true);
+        foreach (string address in _config.P2PStaticPeers) Discover(store, Multiaddress.Decode(address), true);
         _discoveryTask = DiscoverLoop(store, _cancellation.Token);
-        if (_logger.IsInfo) _logger.Info($"EEZ signed-head overlay listening on {_config.SequencerP2PHost}:{_config.SequencerP2PPort}.");
+        if (_logger.IsInfo) _logger.Info($"EEZ signed-head overlay listening on {_config.P2PLocalIp}:{_config.P2PPort}.");
     }
 
     internal void Discover(NodeRecord record) => _discovery.Writer.TryWrite(record);

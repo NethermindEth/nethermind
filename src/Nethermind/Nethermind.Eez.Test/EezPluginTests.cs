@@ -69,14 +69,14 @@ public class EezPluginTests
         Assert.That(() => EezPlugin.EnsureFollowerConfig(follower ? FollowerConfig() : new EezConfig()), Throws.Nothing,
             "every field the follower needs is set, and a node that only executes EEZ blocks needs no L1");
 
-    [TestCase(false, false, TestName = "EnsurePeerSyncConfig_ValidFollower_Starts")]
-    [TestCase(true, false, TestName = "EnsurePeerSyncConfig_Disabled_DoesNotChangeOtherProfiles")]
-    [TestCase(false, true, TestName = "EnsurePeerSyncConfig_SequencerWithHeadKey_Starts")]
-    public void EnsurePeerSyncConfig_Starts(bool disabled, bool sequencer)
+    [TestCase(false, false, TestName = "EnsureP2PConfig_ValidFollower_Starts")]
+    [TestCase(true, false, TestName = "EnsureP2PConfig_Disabled_DoesNotChangeOtherProfiles")]
+    [TestCase(false, true, TestName = "EnsureP2PConfig_SequencerWithHeadKey_Starts")]
+    public void EnsureP2PConfig_Starts(bool disabled, bool sequencer)
     {
-        EezConfig config = disabled ? new EezConfig() : PeerSyncConfig();
+        EezConfig config = disabled ? new EezConfig() : P2PConfig();
         if (sequencer) (config.SequencerEnabled, config.SequencerHeadKeyFile) = (true, "head.key");
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config), Throws.Nothing);
+        Assert.That(() => EezPlugin.EnsureP2PConfig(config), Throws.Nothing);
     }
 
     [TestCaseSource(nameof(RefusedRoles))]
@@ -86,36 +86,36 @@ public class EezPluginTests
 
     private static TestCaseData[] RefusedRoles() =>
     [
-        new(NativeFollowerConfig(peerSync: true), RollupX, nameof(IEezConfig.PeerSyncEnabled)) { TestName = "ValidateRoles_RollupXPeerSync_RefusesRollup0PeerRules" },
+        new(NativeFollowerConfig(p2p: true), RollupX, nameof(IEezConfig.P2PEnabled)) { TestName = "ValidateRoles_RollupXP2P_RefusesRollup0PeerRules" },
         new(NativeFollowerConfig(sequencer: true), RollupX, nameof(IEezConfig.SequencerEnabled)) { TestName = "ValidateRoles_RollupXSequencer_RefusesToStart" },
     ];
 
     [Test]
-    public void ValidateRoles_Rollup0PeerSyncWith0x45_Starts() =>
-        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), EezChainRules.Rollup0), Throws.Nothing);
+    public void ValidateRoles_Rollup0P2PWith0x45_Starts() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(P2PConfig(), EezChainRules.Rollup0), Throws.Nothing);
 
     [Test]
-    public void EnsurePeerSyncConfig_InvalidCombination_RefusesToStart(
+    public void EnsureP2PConfig_InvalidCombination_RefusesToStart(
         [Values("follower", "sequencer", "headKey", "rpc", "zeroPort", "largePort", "host", "signer", "nullPeers", "peerId", "noOverlay")] string field)
     {
-        EezConfig config = field == "noOverlay" ? new EezConfig { SequencerHeadKeyFile = "head.key" } : PeerSyncConfig();
+        EezConfig config = field == "noOverlay" ? new EezConfig { SequencerHeadKeyFile = "head.key" } : P2PConfig();
         switch (field)
         {
             case "follower": config.FollowerEnabled = false; break;
             case "sequencer": config.SequencerEnabled = true; break;
             case "headKey": config.SequencerHeadKeyFile = "head.key"; break;
             case "rpc": config.SequencerRpcUrl = "http://127.0.0.1:8545"; break;
-            case "zeroPort": config.SequencerP2PPort = 0; break;
-            case "largePort": config.SequencerP2PPort = 65536; break;
-            case "host": config.SequencerP2PHost = "invalid"; break;
-            case "signer": config.SequencerP2PSigner = Address.Zero.ToString(); break;
-            case "nullPeers": config.SequencerP2PStaticPeers = null!; break;
-            case "peerId": config.SequencerP2PStaticPeers = ["/ip4/127.0.0.1/tcp/30304"]; break;
+            case "zeroPort": config.P2PPort = 0; break;
+            case "largePort": config.P2PPort = 65536; break;
+            case "host": config.P2PLocalIp = "invalid"; break;
+            case "signer": config.SequencerAddress = Address.Zero.ToString(); break;
+            case "nullPeers": config.P2PStaticPeers = null!; break;
+            case "peerId": config.P2PStaticPeers = ["/ip4/127.0.0.1/tcp/30304"]; break;
         }
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config), Throws.TypeOf<InvalidConfigurationException>());
+        Assert.That(() => EezPlugin.EnsureP2PConfig(config), Throws.TypeOf<InvalidConfigurationException>());
     }
 
-    private static EezConfig PeerSyncConfig() => new() { FollowerEnabled = true, PeerSyncEnabled = true, SequencerP2PSigner = TestItem.AddressA.ToString() };
+    private static EezConfig P2PConfig() => new() { FollowerEnabled = true, P2PEnabled = true, SequencerAddress = TestItem.AddressA.ToString() };
 
     [TestCaseSource(nameof(IncompleteSequencerConfigs))]
     public void EnsureSequencerConfig_FieldMissingOrInvalid_RefusesToStart(EezConfig config, KeyStoreConfig keyStoreConfig, string field) =>
@@ -147,15 +147,15 @@ public class EezPluginTests
             "a native follower reads its batches from blobs on the L1 the genesis is pinned to");
     }
 
-    private static EezConfig NativeFollowerConfig(bool peerSync = false, bool sequencer = false) => new()
+    private static EezConfig NativeFollowerConfig(bool p2p = false, bool sequencer = false) => new()
     {
         FollowerEnabled = true,
         L1ChainConfigPath = "l1-genesis.json",
         L1BeaconUrl = "http://beacon.test/",
         L1ChainId = 10200,
-        PeerSyncEnabled = peerSync,
+        P2PEnabled = p2p,
         SequencerEnabled = sequencer,
-        SequencerP2PSigner = peerSync ? TestItem.AddressA.ToString() : null,
+        SequencerAddress = p2p ? TestItem.AddressA.ToString() : null,
     };
 
     [Test]

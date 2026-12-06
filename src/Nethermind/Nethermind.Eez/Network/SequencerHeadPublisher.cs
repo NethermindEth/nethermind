@@ -74,7 +74,7 @@ public sealed class SequencerHeadPublisher : IDisposable
         if (key.Address == signer) return key;
         key.Dispose();
         throw new InvalidConfigurationException(
-            $"The key in {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} does not belong to {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerP2PSigner)}.",
+            $"The key in {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} does not belong to {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerAddress)}.",
             ExitCodes.ConflictingConfigurations);
     }
 

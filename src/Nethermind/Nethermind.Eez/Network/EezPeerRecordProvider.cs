@@ -31,7 +31,7 @@ internal sealed class EezPeerRecordProvider(INodeRecordProvider inner, IEezConfi
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (ReferenceEquals(source, _source)) return _advertised!;
             NodeRecord record = NodeRecord.FromEnrString(source.ToString());
-            record.SetEntry(new PortEntry(config.SequencerP2PPort));
+            record.SetEntry(new PortEntry(config.P2PPort));
             record.EnrSequence = Math.Max(source.EnrSequence, _advertised is null ? 0 : checked(_advertised.EnrSequence + 1));
             new NodeRecordSigner(ecdsa, _key).Sign(record);
             _source = source;

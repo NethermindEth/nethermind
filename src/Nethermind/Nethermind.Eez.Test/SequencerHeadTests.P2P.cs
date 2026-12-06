@@ -32,7 +32,7 @@ public partial class SequencerHeadTests
     [Test]
     public async Task Peer_head_imports_hash_bound_ancestors_in_order()
     {
-        await using PeerSyncFixture fixture = PeerSyncFixture.Create();
+        await using P2PFixture fixture = P2PFixture.Create();
         Block[] branch = fixture.Branch(fixture.Heads.Safe, 3, 0x71);
         fixture.Announce(branch, 1);
         await fixture.Advance();
@@ -50,7 +50,7 @@ public partial class SequencerHeadTests
     [Test]
     public async Task L1_hold_prevents_peer_fetch_and_engine_changes()
     {
-        await using PeerSyncFixture fixture = PeerSyncFixture.Create();
+        await using P2PFixture fixture = P2PFixture.Create();
         fixture.Announce(fixture.Branch(fixture.Heads.Safe, 2, 0x72), 1);
         fixture.Heads.UnsafeHeadHeld = true;
         await fixture.Advance();
@@ -61,7 +61,7 @@ public partial class SequencerHeadTests
     [Test]
     public async Task New_signed_counter_replaces_only_the_unsafe_branch()
     {
-        await using PeerSyncFixture fixture = PeerSyncFixture.Create();
+        await using P2PFixture fixture = P2PFixture.Create();
         Block[] first = fixture.Branch(fixture.Heads.Safe, 2, 0x73);
         fixture.Announce(first, 1);
         await fixture.Advance();
@@ -79,7 +79,7 @@ public partial class SequencerHeadTests
     [TestCase(true, TestName = "Rejected_engine_block_does_not_change_safe_or_try_an_older_claim")]
     public async Task Failed_highest_claim_does_not_select_an_older_claim(bool engineRejects)
     {
-        await using PeerSyncFixture fixture = PeerSyncFixture.Create();
+        await using P2PFixture fixture = P2PFixture.Create();
         fixture.Announce(fixture.Branch(fixture.Heads.Safe, 1, engineRejects ? (byte)0x7a : (byte)0x75), 1);
         Block[] highest = fixture.Branch(fixture.Heads.Safe, engineRejects ? 1 : 2, engineRejects ? (byte)0x7b : (byte)0x76);
         fixture.Announce(highest, 2, serve: engineRejects);
@@ -93,7 +93,7 @@ public partial class SequencerHeadTests
     [Test]
     public async Task A_claim_conflicting_with_safe_can_fall_back_to_a_compatible_claim()
     {
-        await using PeerSyncFixture fixture = PeerSyncFixture.Create();
+        await using P2PFixture fixture = P2PFixture.Create();
         Block safe = fixture.Branch(fixture.Heads.Safe, 1, 0x77)[0];
         await fixture.Engine.Insert(safe);
         await fixture.Heads.AdvanceSafe(safe.Header);
@@ -111,7 +111,7 @@ public partial class SequencerHeadTests
     [Test]
     public async Task Peer_body_owns_transaction_data_after_the_network_buffer_is_released()
     {
-        await using PeerSyncFixture fixture = PeerSyncFixture.Create();
+        await using P2PFixture fixture = P2PFixture.Create();
         byte[] bytes = [1, 2, 3, 4];
         Transaction transaction = Build.A.Transaction.WithData(bytes).Signed().TestObject;
         Block expected = Build.A.Block.WithTransactions(transaction).TestObject;
@@ -138,7 +138,7 @@ public partial class SequencerHeadTests
         }
     }
 
-    private sealed class PeerSyncFixture : IAsyncDisposable
+    private sealed class P2PFixture : IAsyncDisposable
     {
         private readonly IContainer _container;
         private readonly Dictionary<Hash256, Block> _remote = [];
@@ -147,7 +147,7 @@ public partial class SequencerHeadTests
         internal FollowerHeads Heads { get; }
         internal ISyncPeer Peer { get; } = Substitute.For<ISyncPeer>();
 
-        private PeerSyncFixture(IContainer container)
+        private P2PFixture(IContainer container)
         {
             _container = container;
             Tree = container.Resolve<IBlockTree>();
@@ -171,7 +171,7 @@ public partial class SequencerHeadTests
             Assert.That(Peer.IsInitialized, Is.True);
         }
 
-        internal static PeerSyncFixture Create()
+        internal static P2PFixture Create()
         {
             IContainer container = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(London.Instance))
@@ -179,7 +179,7 @@ public partial class SequencerHeadTests
                 .AddSingleton<ISpecProvider>(DerivedChain.SpecProvider).AddSingleton(DerivedChain.Context).AddSingleton<IDerivedHeaderRules, Rollup0HeaderRules>()
                 .AddSingleton<SequencerHeadTracker>().AddSingleton<SequencerPeerBlocks>().AddSingleton<SequencerPeerHeadSource>()
                 .Build();
-            try { return new PeerSyncFixture(container); }
+            try { return new P2PFixture(container); }
             catch { container.Dispose(); throw; }
         }
 

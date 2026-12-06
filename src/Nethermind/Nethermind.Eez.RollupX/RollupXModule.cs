@@ -35,7 +35,7 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
             { FollowerEnabled: true, L1ChainConfigPath: null or "" } =>
                 $"{nameof(IEezConfig.L1ChainConfigPath)} is required for a native RollupX follower",
             { SequencerEnabled: true } => $"{nameof(IEezConfig.SequencerEnabled)} is not supported on a RollupX chain yet",
-            { PeerSyncEnabled: true } => $"{nameof(IEezConfig.PeerSyncEnabled)} is not supported on a RollupX chain",
+            { P2PEnabled: true } => $"{nameof(IEezConfig.P2PEnabled)} is not supported on a RollupX chain",
             { FollowerEnabled: true } when !Uri.TryCreate(config.L1BeaconUrl, UriKind.Absolute, out _) =>
                 $"{nameof(IEezConfig.FollowerEnabled)} on a RollupX chain requires a valid {nameof(IEezConfig.L1BeaconUrl)}, its batches being in blobs",
             { FollowerEnabled: true } when config.L1ChainId != schedule.L1Reference.ChainId =>

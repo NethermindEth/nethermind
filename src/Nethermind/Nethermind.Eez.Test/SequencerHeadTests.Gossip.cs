@@ -370,9 +370,9 @@ public partial class SequencerHeadTests
     private static EezConfig GossipConfig() => new()
     {
         FollowerEnabled = true,
-        PeerSyncEnabled = true,
+        P2PEnabled = true,
         RegistryAddress = Registry.ToString(),
-        SequencerP2PSigner = Signer.ToString(),
+        SequencerAddress = Signer.ToString(),
         RollupId = 1,
         L1RpcUrl = "http://127.0.0.1:8545"
     };
@@ -380,8 +380,8 @@ public partial class SequencerHeadTests
     private static async Task OverWire(Func<EezPeerNetwork, WireHeadSender, CancellationToken, Task> exchange)
     {
         EezConfig config = GossipConfig();
-        config.SequencerP2PHost = "127.0.0.1";
-        config.SequencerP2PPort = 0;
+        config.P2PLocalIp = "127.0.0.1";
+        config.P2PPort = 0;
         await using IContainer container = GossipContainer(config);
         EezPeerNetwork network = container.Resolve<EezPeerNetwork>();
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(20));

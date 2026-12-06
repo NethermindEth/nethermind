@@ -98,7 +98,7 @@ public class EezModuleTests
     }
 
     [Test]
-    public async Task Resolve_PeerSync_IsOptInAndAdvancesTheDriverBetweenL1Polls([Values] bool enabled)
+    public async Task Resolve_P2P_IsOptInAndAdvancesTheDriverBetweenL1Polls([Values] bool enabled)
     {
         IEezL2Engine engine = Substitute.For<IEezL2Engine>();
         await using IContainer container = OverlayContainer(OverlayConfig(enabled), engine);
@@ -131,7 +131,7 @@ public class EezModuleTests
         EnrForkId advertised = record.GetValue<EnrForkId>(EnrContentKey.Eth)!.Value;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(decoded, Is.EqualTo(config.SequencerP2PPort));
+            Assert.That(decoded, Is.EqualTo(config.P2PPort));
             Assert.That(verifier.Verify(record), Is.True);
             Assert.That(advertised.ForkHash, Is.EqualTo(fork.HashBytes));
             Assert.That(advertised.Next, Is.EqualTo(fork.Next));
@@ -150,10 +150,10 @@ public class EezModuleTests
     private static EezConfig OverlayConfig(bool enabled) => new()
     {
         FollowerEnabled = true,
-        PeerSyncEnabled = enabled,
+        P2PEnabled = enabled,
         L1RpcUrl = "http://127.0.0.1:8545",
         RegistryAddress = TestItem.AddressA.ToString(),
-        SequencerP2PSigner = TestItem.AddressB.ToString(),
+        SequencerAddress = TestItem.AddressB.ToString(),
         RollupId = 1
     };
 
@@ -250,9 +250,9 @@ public class EezModuleTests
             Provers = [prover ?? "http://127.0.0.1:50061=0x70997970c51812dc3a010c7d01b50e0d17dc79c8=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"],
             PosterAddress = TestItem.PrivateKeyA.Address.ToString(),
             PosterPasswordFile = TempFile("poster"),
-            PeerSyncEnabled = headKeyFile is not null,
+            P2PEnabled = headKeyFile is not null,
             SequencerHeadKeyFile = headKeyFile,
-            SequencerP2PSigner = TestItem.PrivateKeyB.Address.ToString(),
+            SequencerAddress = TestItem.PrivateKeyB.Address.ToString(),
         };
         IKeyStore keyStore = Substitute.For<IKeyStore>();
         keyStore.GetProtectedKey(TestItem.PrivateKeyA.Address, Arg.Any<SecureString>())

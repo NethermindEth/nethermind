@@ -46,7 +46,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         EnsureEezGenesis(chainSpec, Rules);
         ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
-        EnsurePeerSyncConfig(eezConfig);
+        EnsureP2PConfig(eezConfig);
         EnsureSequencerConfig(eezConfig, api.Config<IKeyStoreConfig>());
         EnsureComposerConfig(eezConfig, Rules, api.Config<IKeyStoreConfig>());
         ProfileModule.RegisterTransactionTypes(api);
@@ -110,12 +110,12 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         }
     }
 
-    internal static void EnsurePeerSyncConfig(IEezConfig config)
+    internal static void EnsureP2PConfig(IEezConfig config)
     {
-        if (!config.PeerSyncEnabled)
+        if (!config.P2PEnabled)
         {
             if (!string.IsNullOrEmpty(config.SequencerHeadKeyFile))
-                throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} requires Eez.PeerSyncEnabled.",
+                throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} requires Eez.P2PEnabled.",
                     ExitCodes.ConflictingConfigurations);
             return;
         }
@@ -125,15 +125,15 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             { SequencerEnabled: true, SequencerHeadKeyFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} on a sequencer",
             { SequencerEnabled: false, SequencerHeadKeyFile: { Length: > 0 } } => "signs heads only on a sequencer",
             { SequencerRpcUrl: { Length: > 0 } } => "excludes sequencer RPC",
-            { SequencerP2PPort: < 1 or > ushort.MaxValue } => "requires a fixed nonzero TCP port",
-            _ when !IPAddress.TryParse(config.SequencerP2PHost, out _) => "requires a listener IP address",
-            _ when !Address.TryParse(config.SequencerP2PSigner, out Address? signer) || signer == Address.Zero => "requires an authorized sequencer signing address",
-            { SequencerP2PStaticPeers: null } => "requires a non-null static peer list",
+            { P2PPort: < 1 or > ushort.MaxValue } => "requires a fixed nonzero TCP port",
+            _ when !IPAddress.TryParse(config.P2PLocalIp, out _) => "requires a listener IP address",
+            _ when !Address.TryParse(config.SequencerAddress, out Address? signer) || signer == Address.Zero => "requires an authorized sequencer signing address",
+            { P2PStaticPeers: null } => "requires a non-null static peer list",
             _ => null
         };
         if (violation is not null)
-            throw new InvalidConfigurationException($"Eez.PeerSyncEnabled {violation}.", ExitCodes.ConflictingConfigurations);
-        foreach (string peer in config.SequencerP2PStaticPeers!)
+            throw new InvalidConfigurationException($"Eez.P2PEnabled {violation}.", ExitCodes.ConflictingConfigurations);
+        foreach (string peer in config.P2PStaticPeers!)
         {
             try
             {
