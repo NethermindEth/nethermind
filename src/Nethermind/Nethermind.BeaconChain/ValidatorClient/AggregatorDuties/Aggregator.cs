@@ -23,32 +23,35 @@ public sealed class Aggregator(IBeaconNodeValidatorApi node, IAggregatorApi aggr
 {
     private readonly ILogger _logger = logManager.GetClassLogger<Aggregator>();
 
-    // The duties the node was told of, with the selection proof of each one that aggregates.
-    private readonly Dictionary<AttesterDuty, BlsSignature?> _subscribedDuties = [];
+    // The selection proof of each duty signed for, or null when it does not select its validator to aggregate.
+    private readonly Dictionary<AttesterDuty, BlsSignature?> _selectionProofs = [];
+    // The duties the node was told of.
+    private readonly HashSet<AttesterDuty> _subscribedDuties = [];
 
     /// <summary>Signs the selection proof of each of <paramref name="knownDuties"/> from <paramref name="slot"/> on that the node was not told of yet, and subscribes the node to their committees.</summary>
-    /// <remarks>A duty whose selection proof or subscription failed is tried again next slot.</remarks>
+    /// <remarks>A duty whose selection proof or subscription failed is tried again next slot; a selection proof is signed only once, as it never changes.</remarks>
     internal async Task SubscribeAsync(ulong slot, IEnumerable<DutiesResult<AttesterDuty>> knownDuties, CancellationToken cancellationToken)
     {
-        foreach (AttesterDuty subscribed in _subscribedDuties.Keys)
+        foreach (AttesterDuty signedFor in _selectionProofs.Keys)
         {
-            if (subscribed.Slot < slot) _subscribedDuties.Remove(subscribed);
+            if (signedFor.Slot < slot) _selectionProofs.Remove(signedFor);
         }
 
+        _subscribedDuties.RemoveWhere(subscribed => subscribed.Slot < slot);
         List<AttesterDuty> duties = [];
         foreach (DutiesResult<AttesterDuty> epochDuties in knownDuties)
         {
             foreach (AttesterDuty duty in epochDuties.Duties)
             {
-                if (duty.Slot >= slot && !_subscribedDuties.ContainsKey(duty)) duties.Add(duty);
+                if (duty.Slot >= slot && !_subscribedDuties.Contains(duty)) duties.Add(duty);
             }
         }
 
-        if (duties.Count == 0) return;
-        Task<BlsSignature?>[] signing = new Task<BlsSignature?>[duties.Count];
+        List<AttesterDuty> unsigned = duties.FindAll(duty => !_selectionProofs.ContainsKey(duty));
+        Task<BlsSignature?>[] signing = new Task<BlsSignature?>[unsigned.Count];
         for (int i = 0; i < signing.Length; i++)
         {
-            AttesterDuty duty = duties[i];
+            AttesterDuty duty = unsigned[i];
             signing[i] = ValidatorDuty.SignAsync(() => signer.SignAggregationSlot(duty.PublicKey, duty.Slot, cancellationToken), (_, _, detail) =>
             {
                 if (_logger.IsWarn) _logger.Warn($"No selection proof for the duty of validator {duty.ValidatorIndex} at slot {duty.Slot}; asking again next slot: {detail}");
@@ -56,22 +59,26 @@ public sealed class Aggregator(IBeaconNodeValidatorApi node, IAggregatorApi aggr
         }
 
         BlsSignature?[] selectionProofs = await Task.WhenAll(signing);
-        List<BeaconCommitteeSubscription> subscriptions = [];
-        Dictionary<AttesterDuty, BlsSignature?> subscribing = [];
-        for (int i = 0; i < duties.Count; i++)
+        for (int i = 0; i < unsigned.Count; i++)
         {
-            if (selectionProofs[i] is not { } selectionProof) continue;
-            AttesterDuty duty = duties[i];
-            bool aggregator = BeaconStateAccessors.IsAggregator((int)duty.CommitteeLength, selectionProof);
-            subscriptions.Add(new BeaconCommitteeSubscription(duty.ValidatorIndex, duty.CommitteeIndex, duty.CommitteesAtSlot, duty.Slot, aggregator));
-            subscribing[duty] = aggregator ? selectionProof : null;
+            if (selectionProofs[i] is { } selectionProof)
+                _selectionProofs[unsigned[i]] = BeaconStateAccessors.IsAggregator((int)unsigned[i].CommitteeLength, selectionProof) ? selectionProof : null;
+        }
+
+        List<BeaconCommitteeSubscription> subscriptions = [];
+        List<AttesterDuty> subscribing = [];
+        foreach (AttesterDuty duty in duties)
+        {
+            if (!_selectionProofs.TryGetValue(duty, out BlsSignature? selectionProof)) continue;
+            subscriptions.Add(new BeaconCommitteeSubscription(duty.ValidatorIndex, duty.CommitteeIndex, duty.CommitteesAtSlot, duty.Slot, IsAggregator: selectionProof is not null));
+            subscribing.Add(duty);
         }
 
         if (subscriptions.Count == 0) return;
         try
         {
             await aggregatorApi.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
-            foreach ((AttesterDuty duty, BlsSignature? selectionProof) in subscribing) _subscribedDuties[duty] = selectionProof;
+            _subscribedDuties.UnionWith(subscribing);
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -85,7 +92,7 @@ public sealed class Aggregator(IBeaconNodeValidatorApi node, IAggregatorApi aggr
         List<(AttesterDuty Duty, BlsSignature SelectionProof)> aggregations = [];
         foreach (AttesterDuty duty in duties)
         {
-            if (_subscribedDuties.GetValueOrDefault(duty) is { } selectionProof) aggregations.Add((duty, selectionProof));
+            if (_subscribedDuties.Contains(duty) && _selectionProofs.GetValueOrDefault(duty) is { } selectionProof) aggregations.Add((duty, selectionProof));
         }
 
         return aggregations;

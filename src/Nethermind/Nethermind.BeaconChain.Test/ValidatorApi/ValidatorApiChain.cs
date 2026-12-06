@@ -30,6 +30,8 @@ public static class ValidatorApiChain
     public static readonly Hash256 HeadRoot = Keccak.Compute("head");
     public static readonly Hash256 SiblingRoot = Keccak.Compute("sibling of the boundary block");
     public static readonly Hash256 OrphanRoot = Keccak.Compute("block off the finalized chain");
+    /// <summary>A block at the last slot before the epoch preceding the head epoch, off the head's chain, so the head epoch's shuffling differs on its chain.</summary>
+    public static readonly Hash256 OtherShufflingRoot = Keccak.Compute("block of another shuffling");
 
     public static readonly ForkChoiceSnapshotNode[] Nodes =
     [
@@ -39,6 +41,7 @@ public static class ValidatorApiChain
         Node(EpochStart, SiblingRoot, ParentRoot),
         Node(HeadSlot, HeadRoot, BoundaryRoot),
         Node(EpochStart - 5, OrphanRoot, null),
+        Node(EpochStart - Presets.SlotsPerEpoch - 1, OtherShufflingRoot, Finalized.Root),
     ];
 
     public static async Task<MessageValidity> Deliver(ValidatorNode node, ulong subnet, SingleAttestation attestation)

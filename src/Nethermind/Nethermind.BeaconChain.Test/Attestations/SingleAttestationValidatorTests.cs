@@ -15,7 +15,7 @@ namespace Nethermind.BeaconChain.Test.Attestations;
 
 public class SingleAttestationValidatorTests
 {
-    public enum GossipFlaw { None, AlreadySeen, NonZeroIndex, UnknownBlock, FailedBlock, CommitteeIndex, WrongSubnet, FutureSlot, StaleEpoch, TargetEpoch, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, UnjoinedSubnet }
+    public enum GossipFlaw { None, AlreadySeen, NonZeroIndex, UnknownBlock, FailedBlock, CommitteeIndex, WrongSubnet, FutureSlot, StaleEpoch, TargetEpoch, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, UnjoinedSubnet, OtherShuffling }
 
     // electra/p2p-interface.md beacon_attestation_{subnet_id}: each case breaks one rule, and gets that rule's verdict.
     [TestCase(GossipFlaw.None, MessageValidity.Accepted)]
@@ -33,6 +33,8 @@ public class SingleAttestationValidatorTests
     [TestCase(GossipFlaw.TargetNotAncestor, MessageValidity.Rejected)]
     [TestCase(GossipFlaw.NotFinalizedDescendant, MessageValidity.Ignored)]
     [TestCase(GossipFlaw.UnjoinedSubnet, MessageValidity.Ignored)]
+    // An attester outside the head's committee may be in the committee of a chain with another shuffling, which the head cannot check.
+    [TestCase(GossipFlaw.OtherShuffling, MessageValidity.Ignored)]
     public async Task Gossip_attestation_on_a_joined_subnet_gets_the_verdict_of_the_rule_it_breaks_and_only_an_accepted_one_is_voted_and_pooled(GossipFlaw flaw, MessageValidity expected)
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
@@ -60,6 +62,10 @@ public class SingleAttestationValidatorTests
             case GossipFlaw.StaleEpoch: node.Clock.Add(TimeSpan.FromSeconds(2 * Presets.SlotsPerEpoch * node.Spec.SecondsPerSlot)); break;
             case GossipFlaw.TargetEpoch: data.Target!.Epoch -= 1; break;
             case GossipFlaw.NotInCommittee: attestation.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index)); break;
+            case GossipFlaw.OtherShuffling:
+                attestation.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index));
+                data.BeaconBlockRoot = data.Target!.Root = OtherShufflingRoot;
+                break;
             case GossipFlaw.TargetNotAncestor: data.BeaconBlockRoot = SiblingRoot; break;
             case GossipFlaw.NotFinalizedDescendant: data.BeaconBlockRoot = data.Target!.Root = OrphanRoot; break;
         }

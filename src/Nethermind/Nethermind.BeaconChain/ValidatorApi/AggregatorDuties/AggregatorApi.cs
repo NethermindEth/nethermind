@@ -17,7 +17,8 @@ namespace Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 /// <remarks>
 /// A submitted aggregate goes through the <c>beacon_aggregate_and_proof</c> checks a gossip aggregate does: the stateless ones in
 /// <see cref="GossipRouter"/> on the calling thread, then the aggregator's and the aggregate's on the worker, which feeds it to fork
-/// choice. The call waits for that verdict, at most a third of a slot, and publishes the aggregate once accepted.
+/// choice. The aggregate is published once accepted, whether or not the call still waits for the verdict, which it does for at most a third
+/// of a slot: one accepted later is in fork choice and marked seen, so it would otherwise never reach peers, as a resubmission is ignored.
 /// </remarks>
 public sealed class AggregatorApi(
     BeaconChainSpec spec,
@@ -115,17 +116,17 @@ public sealed class AggregatorApi(
         MessageValidity checkedHere = gossip.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, compressed, verdict);
         if (!verdict.IsHandedOff) verdict.Complete(checkedHere);
 
-        MessageValidity validity;
         try
         {
-            validity = await verdictGiven.Task.WaitAsync(_aggregateVerdictTimeout, cancellationToken);
+            return await PublishOnceChecked().WaitAsync(_aggregateVerdictTimeout, cancellationToken);
         }
         catch (TimeoutException)
         {
-            return "The node did not finish checking the aggregate in time.";
+            return "The node did not finish checking the aggregate in time; it is published if accepted later.";
         }
 
-        return validity switch
+        // Runs to the verdict even when the call stops waiting for it.
+        async Task<string?> PublishOnceChecked() => await verdictGiven.Task switch
         {
             MessageValidity.Ignored when gossip.IsAggregateSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) => null,
             MessageValidity.Accepted => apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(attestation.Data.Slot)), GossipTopics.BeaconAggregateAndProof), compressed, "aggregate"),

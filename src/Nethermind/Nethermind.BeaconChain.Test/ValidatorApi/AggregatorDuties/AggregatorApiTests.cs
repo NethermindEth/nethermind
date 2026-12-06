@@ -137,21 +137,42 @@ public class AggregatorApiTests
         Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(refusal is null ? new[] { 1 } : [0, 1]), "a seen aggregate is no failure");
         Assert.That(failures.Count > 1 ? failures[0].Message : null, refusal is null ? Is.Null : Does.Contain(refusal));
         Assert.That(node.Published, Is.EqualTo(refusal is null ? new[] { (topic, Snappy.CompressToArray(SignedAggregateAndProof.Encode(checkedOnWorker))) } : []));
-
-        static SignedAggregateAndProof Aggregate(ulong aggregator, int member, AttestationData data) => new()
-        {
-            Message = new AggregateAndProof
-            {
-                AggregatorIndex = aggregator,
-                Aggregate = new Attestation
-                {
-                    AggregationBits = new BitArray(2) { [member] = true },
-                    Data = data,
-                    CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [0] = true },
-                },
-            },
-        };
     }
+
+    [Test]
+    public async Task Aggregate_accepted_after_the_call_stopped_waiting_is_still_published()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        node.Heads.Current = Head(HeadState(HeadSlot), HeadRoot, executionInSync: true);
+        node.Store.PutBlock(HeadRoot, TestChain.CreateBlock(HeadSlot, BoundaryRoot));
+        node.Orchestrator.GossipStarted = true;
+        SignedAggregateAndProof aggregate = Aggregate(aggregator: 1, member: 0, await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None));
+        GossipVerdict? pending = null;
+        node.Gossip.AggregateAndProofReceived += (_, verdict) => pending = verdict;
+        using CancellationTokenSource stopWaiting = new();
+
+        Task<IReadOnlyList<SubmissionFailure>> submission = node.Aggregator.SubmitAggregateAndProofs([aggregate], stopWaiting.Token).AsTask();
+        await stopWaiting.CancelAsync();
+        Assert.That(async () => await submission, Throws.InstanceOf<OperationCanceledException>());
+        pending!.Complete(MessageValidity.Accepted);
+
+        string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), GossipTopics.BeaconAggregateAndProof);
+        Assert.That(() => node.Published, Is.EqualTo(new[] { (topic, Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate))) }).After(5000, 10));
+    }
+
+    private static SignedAggregateAndProof Aggregate(ulong aggregator, int member, AttestationData data) => new()
+    {
+        Message = new AggregateAndProof
+        {
+            AggregatorIndex = aggregator,
+            Aggregate = new Attestation
+            {
+                AggregationBits = new BitArray(2) { [member] = true },
+                Data = data,
+                CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [0] = true },
+            },
+        },
+    };
 
     /// <summary>The subnets joined on <paramref name="digest"/>, set in <c>MetaData.attnets</c> and in the ENR <c>attnets</c> entry, and the metadata sequence number.</summary>
     private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, byte[] digest)

@@ -77,6 +77,7 @@ public sealed class BeaconDiscovery(
     private EnrForkId? _currentForkId;
 
     private BeaconNodeRecordProvider? _localEnr;
+    private Attnets _localAttnets = Attnets.None;
     private CryptoRandom? _cryptoRandom;
     private PrivateKey? _nodeKey;
     private IContainer? _discv5Services;
@@ -308,16 +309,24 @@ public sealed class BeaconDiscovery(
     }
 
     /// <summary>Republishes the ENR with <paramref name="attnets"/> under its <c>attnets</c> entry, with a bumped sequence number when it changed.</summary>
-    /// <remarks>phase0/p2p-interface.md: the ENR MUST carry <c>MetaData.attnets</c> while any bit is set. Before <see cref="Start"/> there is no record to update.</remarks>
+    /// <remarks>
+    /// phase0/p2p-interface.md: the ENR MUST carry <c>MetaData.attnets</c> while any bit is set. Before <see cref="Start"/> there is no record
+    /// to update; the record carries the latest <paramref name="attnets"/> once it is built.
+    /// </remarks>
     internal void UpdateLocalAttnets(Attnets attnets)
     {
         lock (_enrLock)
         {
-            if (_localEnr is null) return;
-            // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
-            PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
-            if (_localEnr.UpdateAttnets(attnets) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR attnets, sequence {LocalNodeRecord.EnrSequence}");
+            _localAttnets = attnets;
+            if (_localEnr is not null) PublishLocalAttnets();
         }
+    }
+
+    private void PublishLocalAttnets()
+    {
+        // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
+        PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
+        if (_localEnr!.UpdateAttnets(_localAttnets) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR attnets, sequence {LocalNodeRecord.EnrSequence}");
     }
 
     public async Task Stop()
@@ -768,7 +777,12 @@ public sealed class BeaconDiscovery(
             throw;
         }
 
-        _localEnr = localEnr;
+        lock (_enrLock)
+        {
+            _localEnr = localEnr;
+            if (!_localAttnets.IsEmpty) PublishLocalAttnets();
+        }
+
         _cryptoRandom = cryptoRandom;
         _nodeKey = nodeKey;
         _discv5Services = discv5Services;

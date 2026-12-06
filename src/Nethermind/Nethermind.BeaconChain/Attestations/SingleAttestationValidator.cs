@@ -24,8 +24,9 @@ namespace Nethermind.BeaconChain.Attestations;
 /// <remarks>
 /// <para>
 /// Every check reads one <see cref="HeadSnapshot"/>, whose post-state and fork-choice copy are never mutated after publication, so it runs
-/// on the calling thread and never waits for the import worker. The committees and the signature domain come from the head state, as in the
-/// spec; fork choice checks the vote again on the worker against its target state.
+/// on the calling thread and never waits for the import worker. The committees and the signature domain come from the head state; fork choice
+/// checks the vote again on the worker against its target state. The spec takes the committees from the vote's target state, which is not
+/// held, so a vote on a chain whose shuffling differs from the head's is ignored rather than rejected by the head's committees.
 /// </para>
 /// <para>
 /// The rules run in the spec's order, so a REJECT is returned only once every IGNORE ordered before it passed. The committees are those of
@@ -72,7 +73,7 @@ public sealed class SingleAttestationValidator(
         if (subnet is not null && _seenAttesters.Get(seenKey))
             return AttestationCheck.Ignore(GossipDropReason.Duplicate, $"An attestation of validator {attestation.AttesterIndex} for target epoch {target.Epoch} was already seen.");
         if (data.Index != 0) return AttestationCheck.Reject(GossipDropReason.InvalidField, "The attestation data index is not zero.");
-        if (headSnapshots.Current is not { ForkChoice: { } forkChoice, State: ForkedBeaconState.OfFulu { State: { } state } })
+        if (headSnapshots.Current is not { Status.HeadRoot: { } headRoot, ForkChoice: { } forkChoice, State: ForkedBeaconState.OfFulu { State: { } state } })
             return AttestationCheck.Ignore(GossipDropReason.Unverifiable, "The head state is not captured yet.");
 
         Dictionary<Hash256, ForkChoiceSnapshotNode> nodes = NodesOf(forkChoice);
@@ -88,6 +89,13 @@ public sealed class SingleAttestationValidator(
         // MIN_SEED_LOOKAHEAD: a state knows the shufflings of its previous, current and next epochs.
         if (epoch > headEpoch + 1 || epoch + 1 < headEpoch)
             return AttestationCheck.Ignore(GossipDropReason.Unverifiable, $"The head at epoch {headEpoch} does not know the committees of epoch {epoch}.");
+        // The shuffling of an epoch is fixed by the last block before the previous epoch; at epoch 0 and 1 every chain shares genesis.
+        if (epoch > 1)
+        {
+            ulong dependentSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch - 1) - 1;
+            if (AncestorAtSlot(nodes, blockRoot, dependentSlot) is { } dependentRoot && dependentRoot != AncestorAtSlot(nodes, headRoot, dependentSlot))
+                return AttestationCheck.Ignore(GossipDropReason.Unverifiable, $"Block {blockRoot} is on a chain whose shuffling of epoch {epoch} differs from the head's.");
+        }
 
         CommitteeCache epochCommittees = committees.GetOrBuild(state, epoch);
         if (attestation.CommitteeIndex >= (ulong)epochCommittees.CommitteesPerSlot)
@@ -148,6 +156,17 @@ public sealed class SingleAttestationValidator(
         }
 
         return indexed!.Nodes;
+    }
+
+    /// <returns>The latest block of <paramref name="blockRoot"/>'s chain at or before <paramref name="slot"/>, or <c>null</c> when that block is below the snapshot.</returns>
+    private static Hash256? AncestorAtSlot(Dictionary<Hash256, ForkChoiceSnapshotNode> nodes, Hash256 blockRoot, ulong slot)
+    {
+        for (ForkChoiceSnapshotNode? node = nodes.GetValueOrDefault(blockRoot); node is not null; node = node.ParentRoot is { } parent ? nodes.GetValueOrDefault(parent) : null)
+        {
+            if (node.Slot <= slot) return node.Root;
+        }
+
+        return null;
     }
 
     /// <summary>fork-choice.md <c>get_checkpoint_block</c> over the snapshot: the latest block of <paramref name="blockRoot"/>'s chain at or before the first slot of <paramref name="epoch"/>.</summary>

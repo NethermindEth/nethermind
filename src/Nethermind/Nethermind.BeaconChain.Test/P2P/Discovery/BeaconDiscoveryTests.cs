@@ -306,6 +306,21 @@ public class BeaconDiscoveryTests
     }
 
     [Test]
+    public async Task Attnets_set_before_the_record_is_built_are_advertised_once_it_is()
+    {
+        using MemColumnsDb<BeaconChainDbColumns> columns = new();
+        BeaconChainStore store = new(columns);
+        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store,
+            new RangeSyncTests.FixedIPResolver(PublicIp), Timestamper.Default, LimboLogs.Instance);
+        Attnets attnets = Attnets.None.With(5);
+
+        discovery.UpdateLocalAttnets(attnets);
+        discovery.CreateDiscv5Services(PublicIp);
+
+        Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(attnets));
+    }
+
+    [Test]
     [CancelAfter(15_000)]
     public async Task Concurrent_enr_updates_wait_for_the_earlier_sequence_to_be_persisted(CancellationToken token)
     {

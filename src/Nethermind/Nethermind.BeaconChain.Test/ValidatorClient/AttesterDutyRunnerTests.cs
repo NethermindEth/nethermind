@@ -234,6 +234,26 @@ public class AttesterDutyRunnerTests
         Assert.That(Metrics.BeaconChainValidatorAggregatesSubmitted - submittedBefore, Is.EqualTo(1UL));
     }
 
+    [Test]
+    public async Task A_refused_subscription_is_sent_again_next_slot_without_signing_the_selection_proofs_again()
+    {
+        Harness harness = new(Spec, [(1, LastSlot), (2, LastSlot)]);
+        harness.Signer.Configure().SignAggregationSlot(Key(1), LastSlot, Arg.Any<CancellationToken>()).Returns(new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+        harness.Node.Configure().SubscribeToBeaconCommittees(default!, default).ReturnsForAnyArgs(call =>
+        {
+            harness.Subscriptions.Add([.. call.ArgAt<IReadOnlyList<BeaconCommitteeSubscription>>(0)]);
+            return harness.Subscriptions.Count == 1 ? throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "busy") : ValueTask.CompletedTask;
+        });
+
+        await harness.RunFrom(LastSlot - 2, until: LastSlot + 1);
+
+        BeaconCommitteeSubscription[] subscriptions = [new(1, 1, 64, LastSlot, IsAggregator: true), new(2, 2, 64, LastSlot, IsAggregator: false)];
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Subscriptions, Is.EqualTo(new[] { subscriptions, subscriptions }));
+        Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignAggregationSlot)), Is.EqualTo(2), "a selection proof never changes");
+        Assert.That(harness.SubmittedAggregates, Is.EqualTo(new[] { new[] { Aggregate(LastSlot, 1) } }));
+    }
+
     private static IEnumerable<TestCaseData> FailedAggregations()
     {
         yield return Failure("NotFound", static harness => harness.Node.Configure().GetAggregateAttestation(FailingSlot, Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
