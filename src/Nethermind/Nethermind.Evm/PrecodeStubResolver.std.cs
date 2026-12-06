@@ -31,7 +31,9 @@ namespace Nethermind.Evm;
 /// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
 /// The process-wide EventPipe listener stays active until <see cref="OnTransactionPrepared"/> has observed the
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko) and is
-/// then permanently disposed via <see cref="StopListening"/>. Once a collectible copy of this assembly loads, the
+/// then permanently disposed via <see cref="StopListening"/>. Resolution is opt-in through the
+/// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes do not
+/// run the listener or perturb JIT tiering unless they enable it. Once a collectible copy of this assembly loads, the
 /// listener stops verifying addresses: the copy reports handlers under the same names, and its code can be freed and
 /// its addresses reused. Already-verified addresses remain cached for future
 /// tables; handlers compiled for the first time after the listener stops remain on their stubs.
@@ -42,6 +44,7 @@ internal static unsafe class PrecodeStubResolver
     private const EventKeywords JitKeyword = (EventKeywords)0x10;
     private const string MethodLoadVerboseV2EventName = "MethodLoadVerbose_V2";
     private const string RawCalliHelperNamespacePrefix = "Nethermind.Evm.VirtualMachine`1+RawCalliHelper";
+    private const string ResolutionSwitchName = "Nethermind.Evm.ResolvePrecodeStubs";
 
     // CoreCLR ClrEtwAll.man MethodFlags encoding:
     //   bit 3 (0x008): Jitted
@@ -119,7 +122,8 @@ internal static unsafe class PrecodeStubResolver
             : Math.Max(BasePrecodePageStride, Environment.SystemPageSize);
 
     internal static bool IsSupported { get; } =
-        RuntimeFeature.IsDynamicCodeSupported
+        AppContext.TryGetSwitch(ResolutionSwitchName, out bool resolutionEnabled) && resolutionEnabled
+        && RuntimeFeature.IsDynamicCodeSupported
         && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
         && !typeof(PrecodeStubResolver).Assembly.IsCollectible
         && (!AppContext.TryGetSwitch("System.Diagnostics.Tracing.EventSource.IsSupported", out bool isEventSourceSupported) || isEventSourceSupported)

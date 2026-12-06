@@ -35,4 +35,8 @@
          under deterministic builds, where the compiler rewrites source paths. -->
     <EmbeddedResource Include="../Nethermind.Evm/SpecFlags.zkevm.cs" LogicalName="SpecFlags.zkevm.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The precode stub resolver is opt-in; enable it here so its live tests run against real dispatch tables. -->
+    <RuntimeHostConfigurationOption Include="Nethermind.Evm.ResolvePrecodeStubs" Value="true" />
+  </ItemGroup>
 </Project>
