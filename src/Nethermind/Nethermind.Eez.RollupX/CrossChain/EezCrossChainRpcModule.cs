@@ -65,7 +65,8 @@ internal sealed class EezCrossChainRpcModule(CrossChainIngress ingress, IRollupX
         }
 
         if (decoded is null) return ResultWrapper<Hash256>.Fail("invalid transaction encoding: no transaction", ErrorCodes.InvalidInput);
-        if (ingress.Precheck(decoded, CrossChainDirection.Inbound) is { } refused) return ResultWrapper<Hash256>.Fail(refused, ErrorCodes.TransactionRejected);
+        if ((ingress.Precheck(decoded, CrossChainDirection.Inbound) ?? await ingress.CheckFunds(decoded, CrossChainDirection.Inbound, CancellationToken.None)) is { } refused)
+            return ResultWrapper<Hash256>.Fail(refused, ErrorCodes.TransactionRejected);
 
         if (!decoded.IsContractCreation && await ingress.Classify(decoded, CrossChainDirection.Inbound, CancellationToken.None) == false)
             return ResultWrapper<Hash256>.Fail("the transaction makes no cross-chain call on L1; send it to an L1 node instead", ErrorCodes.TransactionRejected);

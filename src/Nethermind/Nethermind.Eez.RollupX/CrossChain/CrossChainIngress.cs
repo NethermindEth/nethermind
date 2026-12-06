@@ -28,16 +28,18 @@ internal readonly record struct CrossChainSubmission(Hash256 Hash, string? Error
 /// </summary>
 /// <remarks>
 /// rX:crates/eez-node/src/ingress.rs:66-275. A classification runs a transaction anyone can send, so it runs only on an envelope
-/// a block could include, off the request thread, with a deadline and a bound on how many run at once.
+/// a block could include and a sender that can pay for it, off the request thread, with a deadline and a bound on how many run
+/// at once. Each direction has its own bound, as upstream serves each source chain on its own front: L1 submissions cannot
+/// hold up the L2 ones. The admission checks have the same deadline and bound.
 /// </remarks>
 internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound, CrossChainSource outbound, ILogManager logManager,
-    TimeSpan? classificationTimeout = null, int maxClassifications = CrossChainIngress.MaxConcurrentClassifications)
+    TimeSpan? checkTimeout = null, int maxChecks = CrossChainIngress.MaxConcurrentChecks)
 {
-    /// <summary>The classifications that run at once; a later one waits for a free place until its deadline.</summary>
-    public const int MaxConcurrentClassifications = 4;
+    /// <summary>The source-chain checks that run at once in one direction; a later one waits for a free place until its deadline.</summary>
+    public const int MaxConcurrentChecks = 4;
 
-    /// <summary>How long a classification may take, waiting included, before the transaction counts as unknown.</summary>
-    public static readonly TimeSpan ClassificationTimeout = TimeSpan.FromSeconds(2);
+    /// <summary>How long a classification or an admission check may take, waiting included.</summary>
+    public static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>The per-transaction gas cap of EIP-7825, which both source chains apply.</summary>
     public const ulong TransactionGasCap = 1UL << 24;
@@ -46,22 +48,48 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
     /// <remarks>rX:crates/eez-node/src/ingress.rs:302, the message clients match.</remarks>
     public const string StartingUp = "eez node is starting up; cross-chain submissions are not accepted yet";
 
-    private readonly EthereumEcdsa _inboundEcdsa = new(inbound.ChainId);
-    private readonly EthereumEcdsa _outboundEcdsa = new(outbound.ChainId);
+    private const string UpfrontCostOverflow = "upfront cost overflow: value + gas_limit * max_fee_per_gas";
+    private const string SignatureRecoveryFailed = "signature recovery failed";
+
+    private readonly Gate _inbound = new(inbound, new EthereumEcdsa(inbound.ChainId), new SemaphoreSlim(maxChecks));
+    private readonly Gate _outbound = new(outbound, new EthereumEcdsa(outbound.ChainId), new SemaphoreSlim(maxChecks));
     private readonly ILogger _logger = logManager.GetClassLogger<CrossChainIngress>();
-    private readonly SemaphoreSlim _classifications = new(maxClassifications);
-    private readonly TimeSpan _classificationTimeout = classificationTimeout ?? ClassificationTimeout;
+    private readonly TimeSpan _checkTimeout = checkTimeout ?? CheckTimeout;
     private volatile bool _ready;
 
     public HeldPool Pool { get; } = pool;
 
     public bool IsReady => _ready;
 
-    /// <summary>Opens the gate once something drains the pool.</summary>
     public void MarkReady() => _ready = true;
 
     /// <returns>Why a submission is refused before anything runs it, or <see langword="null"/> when it may be classified.</returns>
-    public string? Precheck(Transaction transaction, CrossChainDirection direction) => !_ready ? StartingUp : CheckEnvelope(transaction, Source(direction).Source);
+    public string? Precheck(Transaction transaction, CrossChainDirection direction) => !_ready ? StartingUp : CheckEnvelope(transaction, Gates(direction).Source);
+
+    /// <returns>Why the sender cannot pay the transaction's upfront cost on its source chain, or <see langword="null"/> when it can.</returns>
+    /// <remarks>One balance read, before a classification runs the transaction: a key with no funds cannot keep the classifications busy.</remarks>
+    public async Task<string?> CheckFunds(Transaction transaction, CrossChainDirection direction, CancellationToken token)
+    {
+        Gate gate = Gates(direction);
+        if (UpfrontCost(transaction) is not { } cost) return UpfrontCostOverflow;
+        if (gate.Ecdsa.RecoverAddress(transaction, useSignatureChainId: true) is not { } sender) return SignatureRecoveryFailed;
+
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(_checkTimeout);
+        try
+        {
+            UInt256 balance = await gate.Source.State.Balance(sender, deadline.Token);
+            return balance < cost ? InsufficientBalance(sender, balance, cost) : null;
+        }
+        catch (SourceChainException e)
+        {
+            return e.Message;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return TimedOut();
+        }
+    }
 
     /// <returns>
     /// Whether the transaction enters the manager on its source chain; <see langword="null"/> when that is unknown, also when
@@ -70,22 +98,30 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
     public async Task<bool?> Classify(Transaction transaction, CrossChainDirection direction, CancellationToken token)
     {
         if (transaction.IsContractCreation) return false;
-        (CrossChainSource source, EthereumEcdsa ecdsa) = Source(direction);
-        if (CheckEnvelope(transaction, source) is not null) return false;
-        if (ecdsa.RecoverAddress(transaction, useSignatureChainId: true) is not { } sender) return null;
+        Gate gate = Gates(direction);
+        try
+        {
+            if (CheckEnvelope(transaction, gate.Source) is not null) return false;
+        }
+        catch (SourceChainException)
+        {
+            return null;
+        }
+
+        if (gate.Ecdsa.RecoverAddress(transaction, useSignatureChainId: true) is not { } sender) return null;
 
         long started = Environment.TickCount64;
-        if (!await _classifications.WaitAsync(_classificationTimeout, token)) return null;
-        TimeSpan left = _classificationTimeout - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+        if (!await gate.Checks.WaitAsync(_checkTimeout, token)) return null;
+        TimeSpan left = _checkTimeout - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
         CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(left > TimeSpan.Zero ? left : TimeSpan.Zero);
-        Task<bool?> run = Task.Run(() => source.Classifier.IsCrossChain(transaction, sender, deadline.Token), CancellationToken.None);
+        Task<bool?> run = Task.Run(() => gate.Source.Classifier.IsCrossChain(transaction, sender, deadline.Token), CancellationToken.None);
         _ = run.ContinueWith(static (_, state) =>
         {
             (SemaphoreSlim slots, CancellationTokenSource cancellation) = ((SemaphoreSlim, CancellationTokenSource))state!;
             cancellation.Dispose();
             slots.Release();
-        }, (_classifications, deadline), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }, (gate.Checks, deadline), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
         try
         {
@@ -93,7 +129,7 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            if (_logger.IsDebug) _logger.Debug($"The classification of {transaction.Hash} ({direction}) did not finish in {_classificationTimeout}; it counts as unknown.");
+            if (_logger.IsDebug) _logger.Debug($"The classification of {transaction.Hash} ({direction}) did not finish in {_checkTimeout}; it counts as unknown.");
             return null;
         }
     }
@@ -104,16 +140,30 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
     {
         Hash256 hash = Keccak.Compute(raw);
         if (!_ready) return new(hash, StartingUp);
-        (CrossChainSource source, EthereumEcdsa ecdsa) = Source(direction);
+        Gate gate = Gates(direction);
         string? error;
         HeldTransaction? held = null;
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(_checkTimeout);
         try
         {
-            (error, held) = await Check(transaction, raw, hash, source, ecdsa, token);
+            await gate.Checks.WaitAsync(deadline.Token);
+            try
+            {
+                (error, held) = await Check(transaction, raw, hash, gate.Source, gate.Ecdsa, deadline.Token);
+            }
+            finally
+            {
+                gate.Checks.Release();
+            }
         }
         catch (SourceChainException e)
         {
             error = e.Message;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            error = TimedOut();
         }
 
         if (error is null && held is not null)
@@ -130,22 +180,22 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
         EthereumEcdsa ecdsa, CancellationToken token)
     {
         if (CheckEnvelope(transaction, source) is { } envelope) return (envelope, null);
-        if (UpfrontCost(transaction) is not { } cost) return ("upfront cost overflow: value + gas_limit * max_fee_per_gas", null);
-        if (ecdsa.RecoverAddress(transaction, useSignatureChainId: true) is not { } sender) return ("signature recovery failed", null);
+        if (UpfrontCost(transaction) is not { } cost) return (UpfrontCostOverflow, null);
+        if (ecdsa.RecoverAddress(transaction, useSignatureChainId: true) is not { } sender) return (SignatureRecoveryFailed, null);
         if (transaction.To is not { } to)
             return ("creations are not cross-chain: a contract creation has no target; submit deploys to the chain's own RPC", null);
 
-        ulong blockGasLimit = await source.State.BlockGasLimit(token);
-        if (transaction.GasLimit > blockGasLimit)
-            return ($"gas limit {transaction.GasLimit} exceeds the source chain's block gas limit {blockGasLimit}", null);
-        UInt256 floor = MinMaxFee(await source.State.BaseFee(token));
+        LatestBlock latest = await source.State.Latest(token);
+        if (transaction.GasLimit > latest.GasLimit)
+            return ($"gas limit {transaction.GasLimit} exceeds the source chain's block gas limit {latest.GasLimit}", null);
+        UInt256 floor = MinMaxFee(latest.BaseFeePerGas);
         if (transaction.MaxFeePerGas < floor)
             return ($"max_fee_per_gas {transaction.MaxFeePerGas} is below {floor}, the source chain's base fee less one block's largest fall; raise the fee cap", null);
         if (!await source.State.HasCode(to, token))
             return ($"target {to} has no code on the source chain: a cross-chain call must target a deployed contract or proxy; " +
                 "create the proxy first or use the bridge, then resubmit", null);
         UInt256 balance = await source.State.Balance(sender, token);
-        if (balance < cost) return ($"insufficient balance for {sender}: have {balance}, need {cost} (value + gas_limit * max_fee)", null);
+        if (balance < cost) return (InsufficientBalance(sender, balance, cost), null);
         ulong onChain = await source.State.PendingNonce(sender, token);
 
         HeldTransaction held = new(raw, hash, sender, transaction.Nonce, source.Direction, transaction.MaxFeePerGas, transaction.MaxPriorityFeePerGas);
@@ -197,6 +247,12 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
         _ => "the cross-chain pool is full; retry later",
     };
 
-    private (CrossChainSource Source, EthereumEcdsa Ecdsa) Source(CrossChainDirection direction) =>
-        direction == CrossChainDirection.Inbound ? (inbound, _inboundEcdsa) : (outbound, _outboundEcdsa);
+    private static string InsufficientBalance(Address sender, in UInt256 balance, in UInt256 cost) =>
+        $"insufficient balance for {sender}: have {balance}, need {cost} (value + gas_limit * max_fee)";
+
+    private string TimedOut() => $"the source-chain checks did not finish in {_checkTimeout}; retry";
+
+    private Gate Gates(CrossChainDirection direction) => direction == CrossChainDirection.Inbound ? _inbound : _outbound;
+
+    private sealed record Gate(CrossChainSource Source, EthereumEcdsa Ecdsa, SemaphoreSlim Checks);
 }

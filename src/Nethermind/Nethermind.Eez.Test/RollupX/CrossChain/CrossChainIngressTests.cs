@@ -305,7 +305,7 @@ public class CrossChainIngressTests
     [Test]
     public async Task Classify_SlowRun_CountsAsUnknownAtItsDeadline()
     {
-        Fixture fixture = new(classificationTimeout: TimeSpan.FromMilliseconds(100));
+        Fixture fixture = new(checkTimeout: TimeSpan.FromMilliseconds(100));
         CancellationToken seen = default;
         fixture.L1Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Do<CancellationToken>(t => seen = t))
             .Returns(new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
@@ -322,7 +322,7 @@ public class CrossChainIngressTests
     [Test]
     public async Task Classify_AtTheConcurrencyBound_WaitsNoLongerThanItsDeadline()
     {
-        Fixture fixture = new(classificationTimeout: TimeSpan.FromMilliseconds(200), maxClassifications: 1);
+        Fixture fixture = new(checkTimeout: TimeSpan.FromMilliseconds(200), maxChecks: 1);
         TaskCompletionSource<bool?> stuck = new(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.L1Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Any<CancellationToken>()).Returns(stuck.Task);
 
@@ -337,6 +337,47 @@ public class CrossChainIngressTests
         }
 
         stuck.SetResult(true);
+    }
+
+    [Test]
+    public async Task Rpc_SenderCannotPay_IsRefusedBeforeTheTrace()
+    {
+        Fixture fixture = new();
+        fixture.L1.Funds = 21_000 * 10;
+        EezCrossChainRpcModule rpc = new(fixture.Ingress);
+
+        ResultWrapper<Hash256> sent = await rpc.eez_sendRawCrossChainTransaction(Raw(Inbound().TestObject));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sent.Result.Error, Is.EqualTo($"insufficient balance for {TestItem.AddressA}: have 210000, need 210001 (value + gas_limit * max_fee)"));
+            await fixture.L1Classifier.DidNotReceiveWithAnyArgs().IsCrossChain(null!, null!, default);
+        }
+    }
+
+    [Test]
+    public async Task Hold_SourceReadsOutlastTheDeadline_IsRefused()
+    {
+        Fixture fixture = new(checkTimeout: TimeSpan.FromMilliseconds(100));
+        fixture.L1.Stalled = true;
+
+        CrossChainSubmission submission = await fixture.Hold(Inbound().TestObject, CrossChainDirection.Inbound).WaitAsync(TimeSpan.FromSeconds(5));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(submission.Error, Does.StartWith("the source-chain checks did not finish"));
+            Assert.That(fixture.Pool.Count, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Hold_ReadsTheLatestBlockOnce()
+    {
+        Fixture fixture = new();
+
+        CrossChainSubmission submission = await fixture.Hold(Inbound().TestObject, CrossChainDirection.Inbound);
+
+        Assert.That((submission.Held, fixture.L1.LatestReads), Is.EqualTo((true, 1)), "the gas limit and the base fee come from one read");
     }
 
     [Test]
@@ -373,12 +414,13 @@ public class CrossChainIngressTests
         }
     }
 
-    [Test]
-    public async Task TxSender_OrdinaryTransaction_GoesToThePool()
+    [TestCase(false)]
+    [TestCase(null)]
+    public async Task TxSender_OrdinaryOrUnknown_GoesToThePool(bool? crossChain)
     {
         Fixture fixture = new();
         ITxSender inner = Inner();
-        fixture.L2Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<bool?>(false));
+        fixture.L2Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(crossChain));
         Transaction transaction = Outbound().TestObject;
 
         (Hash256 hash, AcceptTxResult? result) = await new CrossChainTxSender(inner, fixture.Ingress).SendTransaction(new MempoolTransaction(transaction, null), TxHandlingOptions.None);
@@ -391,22 +433,76 @@ public class CrossChainIngressTests
         }
     }
 
-    [TestCase(true)]
-    [TestCase(null)]
-    public async Task TxSender_CrossChainOrUnknown_IsHeld(bool? crossChain)
+    [Test]
+    public async Task TxSender_CrossChain_IsHeld()
     {
         Fixture fixture = new();
         ITxSender inner = Inner();
-        fixture.L2Classifier.IsCrossChain(Arg.Any<Transaction>(), TestItem.AddressA, Arg.Any<CancellationToken>()).Returns(Task.FromResult(crossChain));
+        fixture.L2Classifier.IsCrossChain(Arg.Any<Transaction>(), TestItem.AddressA, Arg.Any<CancellationToken>()).Returns(Task.FromResult<bool?>(true));
         Transaction transaction = Outbound().TestObject;
 
         (Hash256 hash, AcceptTxResult? result) = await new CrossChainTxSender(inner, fixture.Ingress).SendTransaction(new MempoolTransaction(transaction, null), TxHandlingOptions.None);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((hash, result), Is.EqualTo((transaction.Hash, (AcceptTxResult?)AcceptTxResult.Accepted)), "fails closed: rX:crates/eez-node/src/ingress.rs:917");
+            Assert.That((hash, result), Is.EqualTo((transaction.Hash, (AcceptTxResult?)AcceptTxResult.Accepted)));
             Assert.That(fixture.Pool.Locate(transaction.Hash!), Is.EqualTo(HeldLocation.Queued));
             await inner.DidNotReceiveWithAnyArgs().SendTransaction(null!, default);
+        }
+    }
+
+    [Test]
+    public async Task TxSender_InboundChecksAtTheirBound_DoNotHoldUpTheL2()
+    {
+        Fixture fixture = new(checkTimeout: TimeSpan.FromSeconds(1), maxChecks: 1);
+        ITxSender inner = Inner();
+        TaskCompletionSource<bool?> stuck = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.L1Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Any<CancellationToken>()).Returns(stuck.Task);
+        fixture.L2Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<bool?>(true));
+        Task<bool?> inbound = fixture.Ingress.Classify(Inbound().TestObject, CrossChainDirection.Inbound, CancellationToken.None);
+        Transaction transaction = Outbound().TestObject;
+
+        await new CrossChainTxSender(inner, fixture.Ingress).SendTransaction(new MempoolTransaction(transaction, null), TxHandlingOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inbound.IsCompleted, Is.False, "precondition: the inbound check holds its only place");
+            await fixture.L2Classifier.ReceivedWithAnyArgs(1).IsCrossChain(null!, null!, default);
+            Assert.That(fixture.Pool.Locate(transaction.Hash!), Is.EqualTo(HeldLocation.Queued), "the L2 classification has places of its own");
+        }
+
+        stuck.SetResult(true);
+    }
+
+    [Test]
+    public async Task TxSender_SenderCannotPay_GoesToThePoolUnclassified()
+    {
+        Fixture fixture = new();
+        ITxSender inner = Inner();
+        fixture.L2.Funds = 0;
+
+        await new CrossChainTxSender(inner, fixture.Ingress).SendTransaction(new MempoolTransaction(Outbound().TestObject, null), TxHandlingOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            await inner.ReceivedWithAnyArgs(1).SendTransaction(null!, default);
+            await fixture.L2Classifier.DidNotReceiveWithAnyArgs().IsCrossChain(null!, null!, default);
+        }
+    }
+
+    [Test]
+    public async Task TxSender_NoL2HeadYet_GoesToThePool()
+    {
+        Fixture fixture = new();
+        ITxSender inner = Inner();
+        fixture.L2.HeadFailure = "the L2 has no head yet";
+
+        await new CrossChainTxSender(inner, fixture.Ingress).SendTransaction(new MempoolTransaction(Outbound().TestObject, null), TxHandlingOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await fixture.Ingress.Classify(Outbound().TestObject, CrossChainDirection.Outbound, CancellationToken.None), Is.Null);
+            await inner.ReceivedWithAnyArgs(1).SendTransaction(null!, default);
         }
     }
 
@@ -533,10 +629,10 @@ public class CrossChainIngressTests
 
     private sealed class Fixture
     {
-        public Fixture(bool ready = true, TimeSpan? classificationTimeout = null, int maxClassifications = CrossChainIngress.MaxConcurrentClassifications)
+        public Fixture(bool ready = true, TimeSpan? checkTimeout = null, int maxChecks = CrossChainIngress.MaxConcurrentChecks)
         {
             Ingress = new CrossChainIngress(Pool, Source(CrossChainDirection.Inbound, L1ChainId, L1, L1Classifier),
-                Source(CrossChainDirection.Outbound, L2ChainId, L2, L2Classifier), LimboLogs.Instance, classificationTimeout, maxClassifications);
+                Source(CrossChainDirection.Outbound, L2ChainId, L2, L2Classifier), LimboLogs.Instance, checkTimeout, maxChecks);
             if (ready) Ingress.MarkReady();
         }
 
@@ -559,13 +655,26 @@ public class CrossChainIngressTests
         public ulong GasLimit { get; set; } = 30_000_000;
         public UInt256 BaseFeePerGas { get; set; }
         public string? Failure { get; set; }
+        public string? HeadFailure { get; set; }
+        public bool Stalled { get; set; }
+        public int LatestReads { get; private set; }
 
-        public IReleaseSpec Spec => Prague.Instance;
+        public IReleaseSpec Spec => HeadFailure is null ? Prague.Instance : throw new SourceChainException(HeadFailure);
 
         public Task<UInt256> Balance(Address address, CancellationToken token) => Failure is null ? Task.FromResult(Funds) : throw new SourceChainException(Failure);
         public Task<ulong> PendingNonce(Address address, CancellationToken token) => Task.FromResult(Nonce);
         public Task<bool> HasCode(Address address, CancellationToken token) => Task.FromResult(Code);
-        public Task<ulong> BlockGasLimit(CancellationToken token) => Task.FromResult(GasLimit);
-        public Task<UInt256> BaseFee(CancellationToken token) => Task.FromResult(BaseFeePerGas);
+
+        public Task<LatestBlock> Latest(CancellationToken token)
+        {
+            LatestReads++;
+            return Stalled ? Stall(token) : Task.FromResult(new LatestBlock { GasLimit = GasLimit, BaseFeePerGas = BaseFeePerGas });
+        }
+
+        private static async Task<LatestBlock> Stall(CancellationToken token)
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return default;
+        }
     }
 }

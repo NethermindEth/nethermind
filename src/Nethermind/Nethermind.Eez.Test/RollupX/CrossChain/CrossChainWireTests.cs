@@ -42,7 +42,7 @@ public class CrossChainWireTests
         UInt256 balance = await state.Balance(TestItem.AddressA, CancellationToken.None);
         ulong nonce = await state.PendingNonce(TestItem.AddressA, CancellationToken.None);
         bool code = await state.HasCode(Target, CancellationToken.None);
-        ulong gasLimit = await state.BlockGasLimit(CancellationToken.None);
+        ulong gasLimit = (await state.Latest(CancellationToken.None)).GasLimit;
 
         using (Assert.EnterMultipleScope())
         {
