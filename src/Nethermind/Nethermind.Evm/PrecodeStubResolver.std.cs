@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Tracing;
@@ -30,16 +31,18 @@ namespace Nethermind.Evm;
 /// <see cref="EventSource"/> (<c>System.Diagnostics.Tracing.EventSource.IsSupported = false</c>), and processes with
 /// startup profiling enabled (<c>DOTNET_ENABLE_PROFILING</c> or <c>CORECLR_ENABLE_PROFILING</c>) skip resolution; a
 /// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
-/// The process-wide EventPipe listener stays active until <see cref="OnTransactionPrepared"/> has observed the
-/// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko) and is
-/// then permanently disposed via <see cref="ListenerLifetime.Stop"/>. Resolution is opt-in through the
+/// The process-wide EventPipe listener pauses while no live dispatch table holds a stub whose target is unverified,
+/// resumes when one does, and is permanently disposed once <see cref="OnTransactionPrepared"/> has observed the
+/// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko); see
+/// <see cref="ListenerLifetime"/>. Resolution is opt-in through the
 /// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes
 /// do not run the listener or perturb JIT tiering unless they enable it. Once a collectible assembly loads that is a
 /// copy of this one or references it, the listener stops verifying addresses: handlers that assembly compiles (a
 /// copy, or instantiations over its own gas policy types) report under the same names, and their code can be freed
 /// and the addresses reused. A collectible dynamic assembly that adds the reference after loading is not detected.
-/// Already-verified addresses remain cached for future tables; handlers compiled for the first time after the
-/// listener stops remain on their stubs.
+/// Already-verified addresses remain cached for future tables. A handler that reaches its final tier while the listener
+/// is paused or stopped stays on its stub, and while paused it keeps the listener running to the budget once a scanned
+/// table holds it.
 /// </remarks>
 internal static unsafe class PrecodeStubResolver
 {
@@ -79,6 +82,8 @@ internal static unsafe class PrecodeStubResolver
     internal const int ListenerUninitialized = 0;
     internal const int ListenerActive = 1;
     internal const int ListenerStopped = 2;
+    internal const int ListenerPaused = 3;
+    internal const int MaxListenerResumes = 8;
     internal const int BackpatchRetryBudget = 2;
 
     internal sealed class ResolvedSlot(object handlers, int version, int remainingRetries)
@@ -114,6 +119,7 @@ internal static unsafe class PrecodeStubResolver
     private static readonly ConcurrentDictionary<nint, byte> _verifiedFinalTierAddresses = new();
     private static int _verifiedVersion;
     private static bool _collectibleCopyLoaded;
+    private static bool _observingAssemblyLoads;
     private static readonly ListenerLifetime _lifetime = new(StartListening);
 
     internal static int ExpectedPrecodePageStride { get; } =
@@ -133,7 +139,7 @@ internal static unsafe class PrecodeStubResolver
 
     internal static long ObservedTransactions => _lifetime.ObservedTransactions;
 
-    internal static bool IsListenerActive => _lifetime.IsActive;
+    internal static bool IsListenerStopped => _lifetime.IsStopped;
 
     internal static void EnsureInitialized()
     {
@@ -145,27 +151,50 @@ internal static unsafe class PrecodeStubResolver
     internal static void OnTransactionPrepared(long stopAfterTransactions) => _lifetime.OnTransactionPrepared(stopAfterTransactions);
 
     internal static bool TryObserveTransaction(int listenerState, ref long observedTransactions, long stopAfterTransactions) =>
-        listenerState == ListenerActive && Interlocked.Increment(ref observedTransactions) > stopAfterTransactions;
+        listenerState is ListenerActive or ListenerPaused && Interlocked.Increment(ref observedTransactions) > stopAfterTransactions;
 
+    // Runs under the lifetime lock, so the one-time subscription needs no further synchronization.
     private static JitMethodListener StartListening()
     {
-        // Subscribe before scanning so an assembly loaded between the two steps is not missed.
-        AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
-        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            ObserveLoadedAssembly(assembly);
+        if (!_observingAssemblyLoads)
+        {
+            // Subscribe before scanning so an assembly loaded between the two steps is not missed. The subscription stays
+            // for the process lifetime, so a collectible copy that loads while the listener is paused still blocks it.
+            AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                ObserveLoadedAssembly(assembly);
+            _observingAssemblyLoads = true;
+        }
 
         return new JitMethodListener();
     }
 
-    /// <summary>Starts a listener at most once and disposes it for good after a transaction budget.</summary>
+    /// <summary>
+    /// Runs a listener while any live table still holds a stub whose target is unverified, and disposes it for good
+    /// after a transaction budget.
+    /// </summary>
+    /// <remarks>
+    /// Every decision re-checks all tracked tables under one lock, and a new table is tracked before its first scan, so
+    /// concurrent scans cannot pause the listener early; tables are held weakly and drop out once collected. Decisions
+    /// run only when a table is scanned, so a target verified after the last scan keeps the listener running to the
+    /// budget. A table that later shows pending stubs (a new fork, the first tracing table) resumes the listener, at
+    /// most <see cref="MaxListenerResumes"/> times; after that it no longer pauses and runs to the budget. A restart that
+    /// throws stops the listener for good rather than failing the scan.
+    /// </remarks>
     internal sealed class ListenerLifetime(Func<IDisposable> startListener)
     {
         private readonly Lock _lock = new();
+        private readonly ConditionalWeakTable<object, Func<object, bool>> _tables = [];
         private int _state;
+        private int _resumes;
         private long _observedTransactions;
         private IDisposable? _listener;
 
         public bool IsActive => Volatile.Read(ref _state) == ListenerActive;
+
+        public bool IsPaused => Volatile.Read(ref _state) == ListenerPaused;
+
+        public bool IsStopped => Volatile.Read(ref _state) == ListenerStopped;
 
         public long ObservedTransactions => Volatile.Read(ref _observedTransactions);
 
@@ -191,27 +220,97 @@ internal static unsafe class PrecodeStubResolver
                 Stop();
         }
 
+        /// <summary>Tracks <paramref name="table"/> without changing the listener state.</summary>
+        public void Track(object table, Func<object, bool> hasPendingStubs)
+        {
+            lock (_lock)
+            {
+                if (CanChangeState)
+                    _tables.AddOrUpdate(table, hasPendingStubs);
+            }
+        }
+
+        /// <summary>Tracks <paramref name="table"/>, then pauses or resumes the listener from the state of every live table.</summary>
+        public void OnTableScanned(object table, Func<object, bool> hasPendingStubs)
+        {
+            lock (_lock)
+            {
+                if (!CanChangeState)
+                    return;
+
+                _tables.AddOrUpdate(table, hasPendingStubs);
+                int state = Volatile.Read(ref _state);
+                if (state == ListenerUninitialized)
+                    return;
+
+                bool pending = AnyTablePending();
+                if (pending && state == ListenerPaused)
+                    Resume();
+                else if (!pending && state == ListenerActive)
+                    Release(ListenerPaused);
+            }
+        }
+
+        // False once stopped or past the resume cap, when no table can pause or resume the listener again.
+        private bool CanChangeState => Volatile.Read(ref _state) switch
+        {
+            ListenerUninitialized or ListenerPaused => true,
+            ListenerActive => _resumes < MaxListenerResumes,
+            _ => false,
+        };
+
+        private bool AnyTablePending()
+        {
+            foreach (KeyValuePair<object, Func<object, bool>> table in _tables)
+            {
+                if (table.Value(table.Key))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private void Resume()
+        {
+            _resumes++;
+            try
+            {
+                _listener = startListener();
+                Volatile.Write(ref _state, ListenerActive);
+            }
+            catch (Exception)
+            {
+                // Resolution is an optimization; a transaction must not fail because a restart did.
+                Volatile.Write(ref _state, ListenerStopped);
+            }
+        }
+
+        // Disposing under the lock orders it before any restart, so a late dispose cannot reset the new session.
+        private void Release(int state)
+        {
+            Volatile.Write(ref _state, state);
+            _listener?.Dispose();
+            _listener = null;
+        }
+
         private void Stop()
         {
             if (Volatile.Read(ref _state) == ListenerStopped)
                 return;
 
-            IDisposable? toDispose;
             lock (_lock)
             {
-                if (Volatile.Read(ref _state) == ListenerStopped)
-                    return;
-
-                Volatile.Write(ref _state, ListenerStopped);
-                toDispose = _listener;
-                _listener = null;
+                if (Volatile.Read(ref _state) != ListenerStopped)
+                    Release(ListenerStopped);
             }
-
-            toDispose?.Dispose();
         }
     }
 
-    private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args) => ObserveLoadedAssembly(args.LoadedAssembly);
+    private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args)
+    {
+        if (!_lifetime.IsStopped)
+            ObserveLoadedAssembly(args.LoadedAssembly);
+    }
 
     private static void ObserveLoadedAssembly(Assembly assembly)
     {
@@ -242,19 +341,35 @@ internal static unsafe class PrecodeStubResolver
         ref ResolvedSlot? slot,
         delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy> =>
-        ResolveIfNeeded(ref slot, handlers, VerifiedVersion, static table => ResolveTable(table));
+        ResolveIfNeeded(ref slot, handlers, VerifiedVersion, static table => ResolveTable(table), HasPendingStubs<TGasPolicy>, IsSupported ? _lifetime : null);
 
     internal static void ResolveIfNeeded<THandlers>(
         ref ResolvedSlot? slot,
         THandlers handlers,
         int currentVersion,
-        Func<THandlers, bool> resolveTable)
+        Func<THandlers, bool> resolveTable,
+        Func<object, bool>? hasPendingStubs = null,
+        ListenerLifetime? lifetime = null)
         where THandlers : class
     {
-        if (currentVersion == 0)
-            return;
-
         ResolvedSlot? resolved = Volatile.Read(ref slot);
+        bool isNewTable = resolved is null || !ReferenceEquals(resolved.Handlers, handlers);
+        if (currentVersion == 0)
+        {
+            // Track a table built before any handler is verified, so the listener cannot pause while it is pending.
+            if (lifetime is not null && hasPendingStubs is not null && isNewTable)
+            {
+                Volatile.Write(ref slot, new ResolvedSlot(handlers, 0, BackpatchRetryBudget));
+                lifetime.OnTableScanned(handlers, hasPendingStubs);
+            }
+
+            return;
+        }
+
+        // Track a new table before scanning it, so a concurrent scan cannot pause the listener in between.
+        if (lifetime is not null && hasPendingStubs is not null && isNewTable)
+            lifetime.Track(handlers, hasPendingStubs);
+
         if (resolved is not null && ReferenceEquals(resolved.Handlers, handlers) && resolved.Version == currentVersion)
         {
             // CoreCLR can emit MethodLoadVerbose_V2 before updating the precode slot; retry a bounded number of times
@@ -264,18 +379,20 @@ internal static unsafe class PrecodeStubResolver
 
             if (resolveTable(handlers))
                 Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
-            return;
         }
-
         // Update slots atomically in place so cached table identity stays stable between refresh intervals.
-        if (!resolveTable(handlers) && resolved is not null && ReferenceEquals(resolved.Handlers, handlers))
+        else if (!resolveTable(handlers) && resolved is not null && ReferenceEquals(resolved.Handlers, handlers))
         {
             // No entry changed, so keep the token: filtered tables built from these entries stay valid.
             resolved.MarkScanned(currentVersion, BackpatchRetryBudget);
-            return;
+        }
+        else
+        {
+            Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
         }
 
-        Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
+        if (lifetime is not null && hasPendingStubs is not null)
+            lifetime.OnTableScanned(handlers, hasPendingStubs);
     }
 
     internal static bool ResolveTable<TGasPolicy>(
@@ -307,6 +424,26 @@ internal static unsafe class PrecodeStubResolver
         return updated;
     }
 
+    /// <summary>Whether any entry is a precode stub whose target is not yet verified, so resolving it still needs JIT events.</summary>
+    internal static bool HasPendingStubs<TGasPolicy>(object table)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    {
+        delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers =
+            (delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])table;
+        Architecture architecture = RuntimeInformation.ProcessArchitecture;
+        for (int i = 0; i < handlers.Length; i++)
+        {
+            if (IsPendingStub((nint)handlers[i], architecture, ExpectedPrecodePageStride, static addr => _verifiedFinalTierAddresses.ContainsKey(addr)))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static bool IsPendingStub(nint entry, Architecture architecture, int expectedStride, Func<nint, bool> isVerifiedFinalTier) =>
+        entry != 0 && !isVerifiedFinalTier(entry) && TryDecodePrecodeStub(entry, architecture, expectedStride, out nint target)
+        && !isVerifiedFinalTier(target);
+
     internal static bool IsVerifiedFinalTier(nint address) =>
         address != 0 && _verifiedFinalTierAddresses.ContainsKey(address);
 
@@ -325,15 +462,18 @@ internal static unsafe class PrecodeStubResolver
         if (entry == 0 || isVerifiedFinalTier(entry))
             return entry;
 
-        nint target = 0;
-        bool decoded = architecture switch
+        return TryDecodePrecodeStub(entry, architecture, expectedStride, out nint target) && isVerifiedFinalTier(target) ? target : entry;
+    }
+
+    private static bool TryDecodePrecodeStub(nint entry, Architecture architecture, int expectedStride, out nint target)
+    {
+        target = 0;
+        return architecture switch
         {
             Architecture.X64 => TryDecodeX64PrecodeStub(entry, expectedStride, out target),
             Architecture.Arm64 => TryDecodeArm64PrecodeStub(entry, expectedStride, out target),
             _ => false
         };
-
-        return decoded && isVerifiedFinalTier(target) ? target : entry;
     }
 
     internal static bool TryDecodeX64PrecodeStub(nint stubAddress, int expectedStride, out nint targetAddress)
@@ -601,12 +741,6 @@ internal static unsafe class PrecodeStubResolver
             // MethodLoadVerbose_V2 (which carries MethodNamespace) requires EventLevel.Verbose.
             if (eventSource.Name == DotNetRuntimeEventSourceName)
                 EnableEvents(eventSource, EventLevel.Verbose, JitKeyword);
-        }
-
-        public override void Dispose()
-        {
-            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
-            base.Dispose();
         }
 
         protected override void OnEventWritten(EventWrittenEventArgs eventData) =>

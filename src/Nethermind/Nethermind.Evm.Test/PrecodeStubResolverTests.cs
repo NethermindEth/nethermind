@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
@@ -277,7 +278,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public unsafe void ResolveEntry_replaces_only_verified_final_tier_targets([Values(Architecture.X64, Architecture.Arm64)] Architecture arch)
+    public unsafe void ResolveEntry_replaces_only_verified_final_tier_targets_and_reports_pending_stubs([Values(Architecture.X64, Architecture.Arm64)] Architecture arch)
     {
         const int pageStride = 16384;
         byte[] buffer = GC.AllocateArray<byte>(pageStride + 64, pinned: true);
@@ -294,6 +295,10 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             nint unverifiedTarget = PrecodeStubResolver.ResolveEntry(stubAddr, arch, pageStride, static _ => false);
             nint alreadyVerified = PrecodeStubResolver.ResolveEntry(stubAddr, arch, pageStride, addr => addr == stubAddr);
             nint unsupportedArch = PrecodeStubResolver.ResolveEntry(stubAddr, Architecture.Wasm, pageStride, addr => addr == targetAddr);
+            bool stubPending = PrecodeStubResolver.IsPendingStub(stubAddr, arch, pageStride, static _ => false);
+            bool resolvableStubPending = PrecodeStubResolver.IsPendingStub(stubAddr, arch, pageStride, addr => addr == targetAddr);
+            bool resolvedEntryPending = PrecodeStubResolver.IsPendingStub(targetAddr, arch, pageStride, addr => addr == targetAddr);
+            bool nonStubPending = PrecodeStubResolver.IsPendingStub(stubAddr + 32, arch, pageStride, static _ => false);
 
             using (Assert.EnterMultipleScope())
             {
@@ -301,6 +306,35 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
                 Assert.That(unverifiedTarget, Is.EqualTo(stubAddr), "unverified or Tier-0 targets must remain on the stub");
                 Assert.That(alreadyVerified, Is.EqualTo(stubAddr), "already-verified direct entries must not be decoded again");
                 Assert.That(unsupportedArch, Is.EqualTo(stubAddr));
+                Assert.That(stubPending, Is.True, "a stub whose target is not verified keeps the listener needed");
+                Assert.That(resolvableStubPending, Is.False, "a stub whose target is verified needs no JIT event, since a scan resolves it from the cache");
+                Assert.That(resolvedEntryPending, Is.False, "a resolved entry no longer needs the listener");
+                Assert.That(nonStubPending, Is.False, "code that is not a precode stub can never resolve, so it must not hold the listener");
+            }
+        }
+    }
+
+    [Test]
+    public unsafe void HasPendingStubs_reports_a_table_holding_a_stub_with_an_unverified_target()
+    {
+        Architecture arch = RuntimeInformation.ProcessArchitecture;
+        if (arch is not (Architecture.X64 or Architecture.Arm64))
+            Assert.Ignore("Precode stubs are decoded on x64 and ARM64 only.");
+
+        int pageStride = PrecodeStubResolver.ExpectedPrecodePageStride;
+        byte[] buffer = GC.AllocateArray<byte>(pageStride + 64, pinned: true);
+        fixed (byte* basePtr = buffer)
+        {
+            nint stubAddr = ((nint)basePtr + 16) & ~(nint)(nint.Size - 1);
+            *(nint*)(stubAddr + pageStride) = 0x7777_8888;
+            WriteSyntheticPrecodeStub(stubAddr, pageStride, arch);
+            delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] withStub = [null, (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>)stubAddr];
+            delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] withoutStub = [null, (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>)(stubAddr + 32)];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(PrecodeStubResolver.HasPendingStubs<EthereumGasPolicy>(withStub), Is.True, "an unverified stub target keeps the listener needed");
+                Assert.That(PrecodeStubResolver.HasPendingStubs<EthereumGasPolicy>(withoutStub), Is.False, "empty and direct entries need no JIT event");
             }
         }
     }
@@ -441,7 +475,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void TryObserveTransaction_bounds_listener_lifetime_only_while_active()
+    public void TryObserveTransaction_bounds_listener_lifetime_while_active_or_paused()
     {
         const long limit = 3;
         long observed = 0;
@@ -454,6 +488,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         bool tx2 = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerActive, ref observed, limit);
         bool tx3 = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerActive, ref observed, limit);
         bool tx4 = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerActive, ref observed, limit);
+        bool pausedTx = PrecodeStubResolver.TryObserveTransaction(PrecodeStubResolver.ListenerPaused, ref observed, limit);
 
         using (Assert.EnterMultipleScope())
         {
@@ -464,7 +499,8 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Assert.That(tx2, Is.False);
             Assert.That(tx3, Is.False);
             Assert.That(tx4, Is.True);
-            Assert.That(observed, Is.EqualTo(limit + 1));
+            Assert.That(pausedTx, Is.True, "a paused listener still spends its budget");
+            Assert.That(observed, Is.EqualTo(limit + 2));
         }
     }
 
@@ -502,9 +538,209 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Assert.That(disposedPastLimit, Is.True, "the listener must be disposed when it stops");
             Assert.That(lifetime.IsActive, Is.False, "a stopped listener must not restart");
             Assert.That(starts, Is.EqualTo(1));
-            Assert.That(lifetime.ObservedTransactions, Is.EqualTo(limit + 1), "only transactions seen while active count");
+            Assert.That(lifetime.ObservedTransactions, Is.EqualTo(limit + 1), "transactions before the start or after the stop do not count");
         }
     }
+
+    [Test]
+    public void Listener_pauses_once_no_live_table_has_pending_stubs_and_resumes_for_a_new_one()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object noTrace = new(), cancelable = new(), forkTable = new();
+        PrecodeStubResolver.ResolvedSlot? noTraceSlot = null, cancelableSlot = null, forkSlot = null;
+        lifetime.EnsureStarted();
+        pending.UnionWith([noTrace, cancelable]);
+        Scan(lifetime, pending, ref noTraceSlot, noTrace, 1);
+        Scan(lifetime, pending, ref cancelableSlot, cancelable, 1);
+
+        pending.Remove(noTrace);
+        Scan(lifetime, pending, ref noTraceSlot, noTrace, 2);
+        bool activeWhileOneTablePending = lifetime.IsActive;
+
+        // The cancelable table resolves without another scan of its own, as on a node with no RPC traffic.
+        pending.Remove(cancelable);
+        Scan(lifetime, pending, ref noTraceSlot, noTrace, 3);
+        bool pausedOnceNoTablePending = lifetime.IsPaused;
+        bool firstListenerDisposed = listeners[0].IsDisposed;
+
+        pending.Add(forkTable);
+        Scan(lifetime, pending, ref forkSlot, forkTable, 3);
+        bool resumedForNewPendingTable = lifetime.IsActive;
+
+        pending.Remove(forkTable);
+        Scan(lifetime, pending, ref forkSlot, forkTable, 4);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(activeWhileOneTablePending, Is.True, "one pending table keeps the listener running");
+            Assert.That(pausedOnceNoTablePending, Is.True, "the listener pauses once no live table has a pending stub");
+            Assert.That(firstListenerDisposed, Is.True, "pausing disposes the listener");
+            Assert.That(resumedForNewPendingTable, Is.True, "a later table with pending stubs, such as a new fork, resumes the listener");
+            Assert.That(listeners, Has.Count.EqualTo(2));
+            Assert.That(lifetime.IsPaused, Is.True);
+            Assert.That(listeners[1].IsDisposed, Is.True);
+        }
+    }
+
+    [Test]
+    public void Listener_stays_running_for_a_table_built_before_any_handler_was_verified()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object early = new(), later = new();
+        PrecodeStubResolver.ResolvedSlot? earlySlot = null, laterSlot = null;
+        lifetime.EnsureStarted();
+        pending.Add(early);
+        Scan(lifetime, pending, ref earlySlot, early, 0);
+        Scan(lifetime, pending, ref laterSlot, later, 1);
+        bool activeWhileEarlyTablePending = lifetime.IsActive;
+
+        pending.Remove(early);
+        Scan(lifetime, pending, ref laterSlot, later, 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(activeWhileEarlyTablePending, Is.True, "a table built at version 0 must still hold the listener");
+            Assert.That(lifetime.IsPaused, Is.True);
+        }
+    }
+
+    [Test]
+    public void Listener_stays_running_while_a_new_table_with_pending_stubs_is_being_scanned()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object resolvedTable = new(), newTable = new();
+        PrecodeStubResolver.ResolvedSlot? resolvedSlot = null, newSlot = null;
+        lifetime.EnsureStarted();
+        pending.Add(resolvedTable);
+        Scan(lifetime, pending, ref resolvedSlot, resolvedTable, 1);
+        pending.Remove(resolvedTable);
+        pending.Add(newTable);
+        bool activeDuringScan = false;
+
+        // Another thread rescans a resolved table while this one is still scanning a new table that holds pending stubs.
+        PrecodeStubResolver.ResolveIfNeeded(ref newSlot, newTable, 1, _ =>
+        {
+            PrecodeStubResolver.ResolvedSlot? concurrentSlot = resolvedSlot;
+            Scan(lifetime, pending, ref concurrentSlot, resolvedTable, 2);
+            activeDuringScan = lifetime.IsActive;
+            return false;
+        }, pending.Contains, lifetime);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(activeDuringScan, Is.True, "a JIT event that arrives during the scan of a pending table must not be lost");
+            Assert.That(listeners, Has.Count.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Lookups_at_an_unchanged_version_stop_evaluating_tables_after_the_retry_budget()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        object table = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        int evaluations = 0;
+        lifetime.EnsureStarted();
+        for (int i = 0; i < 1 + PrecodeStubResolver.BackpatchRetryBudget + 10; i++)
+            PrecodeStubResolver.ResolveIfNeeded(ref slot, table, 1, static _ => false, _ => ++evaluations > 0, lifetime);
+
+        Assert.That(evaluations, Is.EqualTo(1 + PrecodeStubResolver.BackpatchRetryBudget), "transaction preparation must not re-check live tables once the retries are spent");
+    }
+
+    [Test]
+    public void Listener_budget_counts_while_paused_and_stops_for_good()
+    {
+        const long limit = 2;
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object table = new(), forkTable = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null, forkSlot = null;
+        lifetime.EnsureStarted();
+        Scan(lifetime, pending, ref slot, table, 1);
+        for (int i = 0; i < limit; i++)
+            lifetime.OnTransactionPrepared(limit);
+        bool pausedAtLimit = lifetime.IsPaused;
+
+        lifetime.OnTransactionPrepared(limit);
+        bool stoppedPastLimit = lifetime.IsStopped;
+        pending.Add(forkTable);
+        Scan(lifetime, pending, ref forkSlot, forkTable, 1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pausedAtLimit, Is.True);
+            Assert.That(stoppedPastLimit, Is.True, "a paused listener still stops at the budget");
+            Assert.That(lifetime.IsStopped, Is.True, "a pending table must not resume a stopped listener");
+            Assert.That(listeners, Has.Count.EqualTo(1));
+            Assert.That(lifetime.ObservedTransactions, Is.EqualTo(limit + 1));
+        }
+    }
+
+    [Test]
+    public void Listener_stops_pausing_after_the_resume_cap()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object table = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        lifetime.EnsureStarted();
+        for (int version = 1; version <= 2 * (PrecodeStubResolver.MaxListenerResumes + 1); version++)
+        {
+            if (!pending.Add(table))
+                pending.Remove(table);
+            Scan(lifetime, pending, ref slot, table, version);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(listeners, Has.Count.EqualTo(1 + PrecodeStubResolver.MaxListenerResumes));
+            Assert.That(lifetime.IsActive, Is.True, "after the cap the listener runs to the budget instead of restarting EventPipe again");
+        }
+    }
+
+    [Test]
+    public void Listener_that_fails_to_resume_stops_without_failing_the_scan()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, maxStarts: 1);
+        HashSet<object> pending = [];
+        object table = new(), forkTable = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        lifetime.EnsureStarted();
+        Scan(lifetime, pending, ref slot, table, 1);
+        pending.Add(forkTable);
+
+        Assert.DoesNotThrow(() =>
+        {
+            PrecodeStubResolver.ResolvedSlot? forkSlot = null;
+            Scan(lifetime, pending, ref forkSlot, forkTable, 1);
+        });
+        Assert.That(lifetime.IsStopped, Is.True);
+    }
+
+    private static PrecodeStubResolver.ListenerLifetime CreateLifetime(List<Reactive.AnonymousDisposable> listeners, int maxStarts = int.MaxValue) =>
+        new(() =>
+        {
+            if (listeners.Count >= maxStarts)
+                throw new InvalidOperationException("EventPipe session unavailable");
+
+            Reactive.AnonymousDisposable listener = new(static () => { });
+            listeners.Add(listener);
+            return listener;
+        });
+
+    private static void Scan(
+        PrecodeStubResolver.ListenerLifetime lifetime, HashSet<object> pending, ref PrecodeStubResolver.ResolvedSlot? slot, object table, int version) =>
+        PrecodeStubResolver.ResolveIfNeeded(ref slot, table, version, static _ => false, pending.Contains, lifetime);
 
     [Test]
     public void ProcessMethodEvent_filters_namespace_tiers_rejit_collectible_copies_and_reordered_payloads()
@@ -717,7 +953,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         }
     }
 
-    /// <summary>Skips a test unless the live listener is active and handlers can reach a final optimized tier.</summary>
+    /// <summary>Skips a test once the live listener has stopped for good, or when handlers cannot reach a final optimized tier.</summary>
     /// <remarks>
     /// Without JIT optimizations handlers compile at MinOpts, which the resolver never accepts; the deterministic
     /// <see cref="PrecodeStubResolver.IsFinalOptimizedJitMethod"/> cases cover that rejection.
@@ -731,7 +967,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Assert.Ignore("JIT optimizations are disabled, so no handler reaches a final optimized tier.");
 
         PrecodeStubResolver.EnsureInitialized();
-        if (!PrecodeStubResolver.IsListenerActive)
+        if (PrecodeStubResolver.IsListenerStopped)
             Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
     }
 
@@ -781,7 +1017,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Assert.Ignore("Precode stub resolution is off: the opt-in switch is unset or the architecture/runtime is unsupported.");
 
         PrecodeStubResolver.EnsureInitialized();
-        if (!PrecodeStubResolver.IsListenerActive)
+        if (PrecodeStubResolver.IsListenerStopped)
             Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
 
         long before = PrecodeStubResolver.ObservedTransactions;
