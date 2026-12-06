@@ -67,6 +67,7 @@ public sealed class EezFollower(
     private ulong _nextL1;
     private bool _restoreFinalized;
     private (Hash256 Head, Hash256 Finalized)? _syncTarget;
+    private bool _waitsForCommitments;
 
     internal FollowerHeads Heads => _heads;
 
@@ -108,8 +109,9 @@ public sealed class EezFollower(
 
     /// <summary>
     /// Points the node at the last commitment of a finalized L1 block, so it syncs the chain and state up to it from its
-    /// peers; every block it takes is an ancestor of that commitment. With fewer than two finalized commitments the
-    /// follower derives the short chain from genesis instead.
+    /// peers; every block it takes is an ancestor of that commitment. With fewer than two finalized commitments there is
+    /// no finalized block to sync from, and the follower waits: a node set to snap sync can start a sync of its own from
+    /// peers, which would move its head past the blocks the follower derives.
     /// </summary>
     /// <remarks>
     /// The target is found again on every attempt: the node syncs its state from peers that keep only recent state, so a
@@ -117,7 +119,12 @@ public sealed class EezFollower(
     /// </remarks>
     private async Task<bool> SyncToFinalizedCommitment(CancellationToken token)
     {
-        if (await resumePoints.FindSyncTarget(token) is not { } target) return true;
+        if (await resumePoints.FindSyncTarget(token) is not { } target)
+        {
+            if (!_waitsForCommitments && _logger.IsInfo) _logger.Info("EEZ follower waits for two rollup commitments in finalized L1 blocks before the node syncs.");
+            _waitsForCommitments = true;
+            return false;
+        }
 
         if (target != _syncTarget && _logger.IsInfo) _logger.Info($"EEZ follower syncs the node to L2 block {target.Head}, the last rollup commitment of a finalized L1 block.");
         _syncTarget = target;

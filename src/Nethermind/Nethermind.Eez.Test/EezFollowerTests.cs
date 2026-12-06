@@ -180,15 +180,17 @@ public class EezFollowerTests
         Assert.That(_engine.Syncs, Has.Count.EqualTo(unprocessed ? 1 : 0));
     }
 
-    [Test]
-    public async Task Boot_SnapSyncWithOneFinalizedCommitment_DerivesFromGenesis()
+    [TestCase(0)]
+    [TestCase(1)]
+    public async Task Boot_SnapSyncWithFewerThanTwoFinalizedCommitments_WaitsWithoutDriving(int commitments)
     {
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
-        SettledRootLogs().Returns([SettledRoot(2, 2)]);
+        SettledRootLogs().Returns(commitments == 0 ? [] : [SettledRoot(2, 2)]);
         _follower = Follower(_engine, snapSync: true);
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(await _follower.TryBoot(CancellationToken.None), Is.True);
-        Assert.That(_engine.Syncs, Is.Empty, "a chain with one finalized commitment is short enough to derive");
+        Assert.That(await _follower.TryBoot(CancellationToken.None), Is.False);
+        Assert.That(_engine.Syncs, Is.Empty, "there is no finalized commitment before the last one to sync from");
+        Assert.That(_engine.Forkchoices, Is.Empty, "the follower does not derive while the node may sync from its peers");
     }
 
     [TestCase(false, TestName = "Boot_SnapSyncSettlementOnAnotherL1Block_RetriesWithoutSyncing")]
