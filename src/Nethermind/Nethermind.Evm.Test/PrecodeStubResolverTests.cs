@@ -304,6 +304,34 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void ResolveIfNeeded_keeps_token_when_a_newer_version_changes_no_entries()
+    {
+        object handlers = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        bool changeEntries = false;
+        bool ScanTable(object _) => changeEntries;
+
+        PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 1, ScanTable);
+        PrecodeStubResolver.ResolvedSlot? first = slot;
+
+        // A promotion in another table advances the version without changing these entries.
+        PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 2, ScanTable);
+        PrecodeStubResolver.ResolvedSlot? afterNoChange = slot;
+        int versionAfterNoChange = afterNoChange!.Version;
+
+        changeEntries = true;
+        PrecodeStubResolver.ResolveIfNeeded(ref slot, handlers, 3, ScanTable);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterNoChange, Is.SameAs(first), "filtered tables built from unchanged entries must stay valid");
+            Assert.That(versionAfterNoChange, Is.EqualTo(2), "the rescan must be recorded so later calls at that version stop rescanning");
+            Assert.That(slot, Is.Not.SameAs(first), "changed entries must publish a fresh token");
+            Assert.That(slot!.Version, Is.EqualTo(3));
+        }
+    }
+
+    [Test]
     public unsafe void ResolveIfNeeded_retries_bounded_times_when_stub_target_is_backpatched_after_first_scan(
         [Values(Architecture.X64, Architecture.Arm64)] Architecture arch)
     {

@@ -78,8 +78,17 @@ internal static unsafe class PrecodeStubResolver
     internal sealed class ResolvedSlot(object handlers, int version, int remainingRetries)
     {
         public readonly object Handlers = handlers;
-        public readonly int Version = version;
+        private int _version = version;
         private int _remainingRetries = remainingRetries;
+
+        public int Version => Volatile.Read(ref _version);
+
+        /// <summary>Records a rescan at <paramref name="version"/> that changed no entries, keeping this token's identity.</summary>
+        internal void MarkScanned(int version, int remainingRetries)
+        {
+            Volatile.Write(ref _remainingRetries, remainingRetries);
+            Volatile.Write(ref _version, version);
+        }
 
         internal bool TryConsumeRetry()
         {
@@ -220,7 +229,13 @@ internal static unsafe class PrecodeStubResolver
         }
 
         // Update slots atomically in place so cached table identity stays stable between refresh intervals.
-        resolveTable(handlers);
+        if (!resolveTable(handlers) && resolved is not null && ReferenceEquals(resolved.Handlers, handlers))
+        {
+            // A promotion elsewhere advanced the version; keep the token so filtered tables built from these entries stay valid.
+            resolved.MarkScanned(currentVersion, BackpatchRetryBudget);
+            return;
+        }
+
         Volatile.Write(ref slot, new ResolvedSlot(handlers, currentVersion, BackpatchRetryBudget));
     }
 
