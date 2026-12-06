@@ -33,12 +33,13 @@ namespace Nethermind.Evm;
 /// The process-wide EventPipe listener stays active until <see cref="OnTransactionPrepared"/> has observed the
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko) and is
 /// then permanently disposed via <see cref="ListenerLifetime.Stop"/>. Resolution is opt-in through the
-/// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes do not
-/// run the listener or perturb JIT tiering unless they enable it. Once a collectible assembly that is a copy of this one,
-/// or whose metadata references it when it loads, the listener stops verifying addresses: handlers it compiles (a copy,
-/// or instantiations over its own gas policy types) report under the same names, and their code can be freed and the
-/// addresses reused. A collectible dynamic assembly that adds the reference after loading is not detected. Already-verified addresses remain cached for future
-/// tables; handlers compiled for the first time after the listener stops remain on their stubs.
+/// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes
+/// do not run the listener or perturb JIT tiering unless they enable it. Once a collectible assembly loads that is a
+/// copy of this one or references it, the listener stops verifying addresses: handlers that assembly compiles (a
+/// copy, or instantiations over its own gas policy types) report under the same names, and their code can be freed
+/// and the addresses reused. A collectible dynamic assembly that adds the reference after loading is not detected.
+/// Already-verified addresses remain cached for future tables; handlers compiled for the first time after the
+/// listener stops remain on their stubs.
 /// </remarks>
 internal static unsafe class PrecodeStubResolver
 {
