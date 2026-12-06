@@ -45,6 +45,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private const long OpcodeRefreshLimit = 500_000;
 
     private static long _txCount;
+    private static long _actionTxCount;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -58,6 +59,74 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
         if (_logger.IsDebug) _logger.Debug("Refreshing EVM instruction cache");
         return true;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Separate counter from <see cref="_txCount"/> so action-only RPC traffic that starts after the main
+    /// refresh window still re-captures promoted tier-1 entry points on its own schedule.
+    /// </remarks>
+    private partial bool ShouldRefreshActionOpcodes()
+    {
+        if (_actionTxCount >= OpcodeRefreshLimit || Interlocked.Increment(ref _actionTxCount) % OpcodeRefreshInterval != 0)
+            return false;
+
+        if (_logger.IsDebug) _logger.Debug("Refreshing action-tracing EVM instruction cache");
+        return true;
+    }
+
+    static partial void EnsureOpcodeStubResolverInitialized() => PrecodeStubResolver.EnsureInitialized();
+
+    static partial void OnOpcodeTransactionPrepared() => PrecodeStubResolver.OnTransactionPrepared(OpcodeRefreshLimit);
+
+    private object? _filteredSilentResolved;
+
+    partial void CheckFilteredOpcodesStale<TTracingInst, TCancelable>(OpcodeTable table, ref bool rebuild)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
+        if (!rebuild && !ReferenceEquals(_filteredSilentResolved, table.GetResolvedSlotToken<SilentInstructionFlag, TCancelable>()))
+        {
+            rebuild = true;
+        }
+    }
+
+    partial void CaptureFilteredOpcodesResolved<TTracingInst, TCancelable>(OpcodeTable table)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag =>
+        _filteredSilentResolved = table.GetResolvedSlotToken<SilentInstructionFlag, TCancelable>();
+
+    private sealed unsafe partial class OpcodeTable
+    {
+        private PrecodeStubResolver.ResolvedSlot? _noTraceResolved;
+        private PrecodeStubResolver.ResolvedSlot? _noTraceCancelableResolved;
+        private PrecodeStubResolver.ResolvedSlot? _actionsResolved;
+        private PrecodeStubResolver.ResolvedSlot? _actionsCancelableResolved;
+        private PrecodeStubResolver.ResolvedSlot? _silentResolved;
+        private PrecodeStubResolver.ResolvedSlot? _silentCancelableResolved;
+
+        public object? GetResolvedSlotToken<TTracingInst, TCancelable>()
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag =>
+            Volatile.Read(ref GetResolvedSlot<TTracingInst, TCancelable>());
+
+        private ref PrecodeStubResolver.ResolvedSlot? GetResolvedSlot<TTracingInst, TCancelable>()
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag =>
+            ref typeof(TTracingInst) == typeof(SilentInstructionFlag)
+                ? ref (TCancelable.IsActive ? ref _silentCancelableResolved : ref _silentResolved)
+                : ref typeof(TTracingInst) == typeof(ActionTracingFlag)
+                ? ref (TCancelable.IsActive ? ref _actionsCancelableResolved : ref _actionsResolved)
+                : ref (TCancelable.IsActive ? ref _noTraceCancelableResolved : ref _noTraceResolved);
+
+        partial void ResolveHandlersIfNeeded<TTracingInst, TCancelable>(
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers)
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag
+        {
+            if (ResolvesPrecodeStubs<TTracingInst>())
+                PrecodeStubResolver.ResolveIfNeeded(ref GetResolvedSlot<TTracingInst, TCancelable>(), handlers);
+        }
     }
 
     /// <summary>The largest nested RETURN/REVERT output the VM keeps a scratch buffer for between transactions.</summary>
