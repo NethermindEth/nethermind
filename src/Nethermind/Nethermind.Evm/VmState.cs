@@ -24,8 +24,10 @@ public partial class VmState<TGasPolicy> : IDisposable
     /// <remarks>
     /// Untraced stock-VM frames execute directly on the thread's native <c>StackSlab</c> without renting a pooled array,
     /// leaving this field <see langword="null"/> during dispatch; callers inspecting stack words should use
-    /// <see cref="MemoryStacks"/> or <see cref="InitializeStacks(ReadOnlySpan{byte}, out EvmStack)"/>. Non-ephemeral top-level frames materialize live
-    /// operands into this field before <c>ExecuteTransaction</c> returns.
+    /// <see cref="MemoryStacks"/> or <see cref="InitializeStacks(ReadOnlySpan{byte}, out EvmStack)"/> outside active
+    /// dispatch. Directly assigning <see cref="DataStack"/> or widening <see cref="DataStackHead"/> on a slab-backed
+    /// frame is unsupported. Non-ephemeral top-level frames materialize live operands into this field before
+    /// <c>ExecuteTransaction</c> returns.
     /// </remarks>
     public byte[]? DataStack;
     public TGasPolicy Gas;
@@ -230,7 +232,17 @@ public partial class VmState<TGasPolicy> : IDisposable
     /// Hands the data stacks of the released frames in <paramref name="frameCache"/> to the shared tier of the stack
     /// pool. A frame that is not released keeps its stack and goes to the GC with it.
     /// </summary>
-    internal static partial void ReturnCachedStacks(VmState<TGasPolicy>?[] frameCache);
+    internal static void ReturnCachedStacks(VmState<TGasPolicy>?[] frameCache)
+    {
+        foreach (VmState<TGasPolicy>? frame in frameCache)
+        {
+            if (frame is { IsReleased: true, DataStack: { } dataStack })
+            {
+                frame.DataStack = null;
+                StackPool.ReturnStacksShared(dataStack);
+            }
+        }
+    }
 
     private static VmState<TGasPolicy> Rent()
     {
@@ -331,7 +343,13 @@ public partial class VmState<TGasPolicy> : IDisposable
         _isDisposed = true;
         DetachStackSlab();
         PooledObjectLeakDetector.OnReturn(this);
-        DisposeDataStack();
+
+        if (DataStack is not null && !_isCached)
+        {
+            // Only return if initialized
+            StackPool.ReturnStacks(DataStack);
+            DataStack = null;
+        }
 
         if (_canRestore)
         {
@@ -419,8 +437,6 @@ public partial class VmState<TGasPolicy> : IDisposable
 
     partial void DetachStackSlab();
 
-    partial void DisposeDataStack();
-
     partial void AssertNotSlabBacked();
 
     internal partial void MarkTopLevelStackEphemeral(IVirtualMachine<TGasPolicy> virtualMachine);
@@ -433,7 +449,8 @@ public partial class VmState<TGasPolicy> : IDisposable
 
     private partial ref byte GetRestoredStackRef();
 
-    private partial byte[] GetManagedDataStack(int requiredBytes = StackPool.StackLength);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private byte[] GetManagedDataStack() => DataStack ??= AllocateStacks();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static byte[] AllocateStacks() => StackPool.RentStacks();
@@ -467,7 +484,7 @@ public partial class VmState<TGasPolicy> : IDisposable
         }
 
         int byteLength = count * EvmStack.WordSize;
-        byte[] dataStack = GetManagedDataStack(byteLength);
+        byte[] dataStack = GetManagedDataStack();
         return AsAligned32Memory(dataStack, size: byteLength);
     }
 
@@ -487,7 +504,7 @@ public partial class VmState<TGasPolicy> : IDisposable
 
         AssertNotSlabBacked();
         int byteLength = count * EvmStack.WordSize;
-        byte[] dataStack = GetManagedDataStack(byteLength);
+        byte[] dataStack = GetManagedDataStack();
         return AsAligned32Memory(dataStack, size: byteLength);
     }
 

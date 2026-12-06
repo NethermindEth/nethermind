@@ -28,14 +28,19 @@ public class StackSlabTests : VirtualMachineTestsBase
     private static readonly Address RecursiveContract = TestItem.AddressC;
     private static readonly Address DeepWideContract = TestItem.AddressD;
 
-    [Test]
-    public void Slab_commits_lazily_tracks_memory_pressure_and_trims_on_release()
+    [SetUp]
+    public override void Setup()
     {
+        base.Setup();
         if (!StackSlab.IsSupported)
         {
             Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
         }
+    }
 
+    [Test]
+    public void Slab_commits_lazily_tracks_memory_pressure_and_trims_on_release()
+    {
         int granularity = StackSlab.DefaultCommitGranularity;
         int retain = granularity * 2;
         int reserved = granularity * 6;
@@ -114,11 +119,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Deep_nested_calls_preserve_parent_stack_words_and_retain_no_pinned_data_stacks([Values] bool traced)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 12));
 
         const int depth = 64;
@@ -134,11 +134,10 @@ public class StackSlabTests : VirtualMachineTestsBase
             {
                 if (cached is not null)
                 {
-                    Assert.That(cached.DataStack, Is.Null, "disposed cached frames must not expose DataStack publicly");
                     Assert.That(cached.IsSlabBacked, Is.False, "cached frames must detach from slab on dispose");
                     if (!traced)
                     {
-                        Assert.That(cached.CachedDataStack, Is.Null, "slab-backed cached frames must not retain 32 KiB pinned DataStack arrays");
+                        Assert.That(cached.DataStack, Is.Null, "slab-backed cached frames must not retain 32 KiB pinned DataStack arrays");
                     }
                 }
             }
@@ -172,7 +171,7 @@ public class StackSlabTests : VirtualMachineTestsBase
                 {
                     if (cached is not null)
                     {
-                        Assert.That(cached.CachedDataStack, Is.Null, "follow-up untraced tx must reclaim cached fallback arrays onto the slab");
+                        Assert.That(cached.DataStack, Is.Null, "follow-up untraced tx must reclaim cached fallback arrays onto the slab");
                     }
                 }
             }
@@ -182,11 +181,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Deep_wide_stack_commits_above_retain_limit_and_trims_after_transaction()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // 48 frames * 200 live words * 32 B = 307,200 B + 32,832 B child headroom > 256 KiB DefaultRetainCommittedBytes,
         // so hysteresis keeps it warm across active deep txs then trims after DefaultTrimHysteresis shallow txs.
         const int liveWordsPerFrame = 200;
@@ -260,11 +254,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Reentrant_transaction_on_same_thread_falls_back_cleanly_without_corrupting_outer_stack()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 8));
 
         // Inner VM triggered re-entrantly on the same thread while outer untraced tx owns the slab.
@@ -301,19 +290,14 @@ public class StackSlabTests : VirtualMachineTestsBase
 
             // Inner VM's cached child frames used the fallback StackPool; verify a later normal tx on innerVm
             // releases the cached fallback array back to StackPool and puts cached child frames back on the slab.
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(innerVm.FrameCache[1]?.DataStack, Is.Null, "disposed cached child keeps fallback rental private");
-                Assert.That(innerVm.FrameCache[1]?.CachedDataStack, Is.Not.Null, "re-entrant inner VM populated cached fallback DataStack");
-            }
+            Assert.That(innerVm.FrameCache[1]?.DataStack, Is.Not.Null, "re-entrant inner VM populated cached fallback DataStack");
             TransactionSubstate followUp = ExecuteOnMachine(innerVm, RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(followUp.IsError, Is.False);
                 Assert.That(followUp.ShouldRevert, Is.False);
                 Assert.That(new UInt256(followUp.Output.Span, isBigEndian: true), Is.EqualTo(ExpectedRecursiveSum(4, 8)));
-                Assert.That(innerVm.FrameCache[1]?.DataStack, Is.Null);
-                Assert.That(innerVm.FrameCache[1]?.CachedDataStack, Is.Null,
+                Assert.That(innerVm.FrameCache[1]?.DataStack, Is.Null,
                     "ordinary follow-up transaction must release cached child's fallback array and return it to the slab");
                 Assert.That(StackSlab.CurrentThreadSlab!.IsInUse, Is.False);
             }
@@ -327,11 +311,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Cancelled_transaction_releases_slab_for_subsequent_transactions()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 8));
 
         using CancellationTokenSource cts = new();
@@ -364,11 +343,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Preinitialized_top_level_data_stack_coexists_with_slab_backed_children()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 6));
 
         CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(RecursiveContract, false, Spec, out _);
@@ -430,7 +404,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             Assert.That(new UInt256(stockSubstate.Output.Span, isBigEndian: true), Is.EqualTo(ExpectedRecursiveSum(4, 6)));
             Assert.That(topStock.DataStack, Is.SameAs(stockInitialDataStack));
             Assert.That(Machine.FrameCache[1], Is.Not.Null);
-            Assert.That(Machine.FrameCache[1]!.CachedDataStack, Is.Null, "slab-backed child frames must not retain pooled DataStacks on stock VMs");
+            Assert.That(Machine.FrameCache[1]!.DataStack, Is.Null, "slab-backed child frames must not retain pooled DataStacks on stock VMs");
             Assert.That(substate.IsError, Is.False);
             Assert.That(substate.ShouldRevert, Is.False);
             Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo(ExpectedRecursiveSum(4, 6)));
@@ -444,11 +418,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void TrimCommitted_failure_preserves_committed_bound_and_usable_pages()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         int granularity = StackSlab.DefaultCommitGranularity;
         int retain = granularity * 2;
         int deepTarget = granularity * 4;
@@ -472,11 +441,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Top_level_stack_words_remain_readable_after_execute_transaction_and_across_subsequent_tx()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address pushThreeA = TestItem.AddressE;
         Address pushThreeB = TestItem.AddressF;
         DeployContract(pushThreeA, Prepare.EvmCode
@@ -529,11 +493,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void MemoryStacks_invalid_count_throws_without_detaching_active_slab()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         using StackSlab slab = StackSlab.TryCreate(StackSlab.DefaultCommitGranularity * 2, StackSlab.DefaultCommitGranularity, StackSlab.DefaultCommitGranularity)!;
         using ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default);
         using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
@@ -560,11 +519,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void TryDecommitUnixRange_aborts_before_mprotect_when_madvise_fails()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         int granularity = StackSlab.DefaultCommitGranularity;
         using StackSlab slab = StackSlab.TryCreate(granularity * 4, granularity, granularity)!;
         Assert.That(slab.TryEnsureCommitted(granularity * 3), Is.True);
@@ -614,11 +568,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void TrimCommitted_partial_unix_mprotect_failure_requires_recommit_when_recovery_fails()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         int granularity = StackSlab.DefaultCommitGranularity;
         int retain = granularity;
         int deepTarget = granularity * 4;
@@ -709,11 +658,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Retire_oversized_thread_slab_unmaps_and_preserves_state_on_failure()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         bool retiredOnInjectedFailure = true;
         bool currentSlabPreservedAfterFail = false;
         bool needsRetirementAfterFail = false;
@@ -804,11 +748,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Sequential_two_thread_handoff_preserves_retained_top_level_words_and_detaches_prior_slab([Values] bool holdSecondThreadSlabBusy)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address pushTwo = TestItem.AddressE;
         Address overwrite = TestItem.AddressF;
         DeployContract(pushTwo, Prepare.EvmCode
@@ -950,11 +889,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Empty_top_level_continuation_handoff_resumes_cleanly_on_fresh_and_busy_slabs([Values] bool holdSecondThreadSlabBusy)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Child contract simply stops; parent checks storage slot 0:
         // - Run 1 (slot 0 == 0): SSTORE(0, 1); CALL(child); POP; STOP -> sets IsContinuation = true and ends with DataStackHead == 0.
         // - Run 2 (slot 0 == 1): PUSH2 0xCAFE; STOP -> resumes via RestoreStack and pushes onto the fresh/busy thread's backing.
@@ -1087,88 +1021,17 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void MemoryStacks_short_backing_array_throws_before_copying()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Dispose a frame carrying a short caller-supplied DataStack without clearing the field:
-        // InitializeStacks, RestoreStack, and MemoryStacks must reject it before dispatch/copying, and
-        // Dispose must not return caller-supplied arrays into StackPool.
-        using (ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default))
-        using (VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot()))
-        {
-            frame.DataStack = new byte[EvmStack.WordSize];
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.Throws<ArgumentOutOfRangeException>(() => frame.MemoryStacks(2));
-                Assert.Throws<ArgumentOutOfRangeException>(() => frame.InitializeStacks(default, out _));
-                frame.IsContinuation = true;
-                Assert.Throws<ArgumentOutOfRangeException>(() => frame.RestoreStack<OffFlag>(null, default, out _));
-            }
-        }
-
-        // Subsequent retained-frame materialization on the same thread must rent a valid full-size StackPool array
-        // and preserve live words without throwing or writing out of bounds.
-        Address pushTwo = TestItem.AddressE;
-        Address overwrite = TestItem.AddressF;
-        DeployContract(pushTwo, Prepare.EvmCode
-            .PushData((UInt256)0x1234)
-            .PushData((UInt256)0x5678)
-            .Op(Instruction.STOP)
-            .Done);
-        DeployContract(overwrite, Prepare.EvmCode
-            .PushData((UInt256)0xABCD)
-            .Op(Instruction.STOP)
-            .Done);
-
-        PrepareMachineContexts(Machine);
-        CodeInfo codePush = CodeInfoRepository.GetCachedCodeInfo(pushTwo, false, Spec, out _);
-        CodeInfo codeOverwrite = CodeInfoRepository.GetCachedCodeInfo(overwrite, false, Spec, out _);
-
-        using ExecutionEnvironment env1 = ExecutionEnvironment.Rent(codePush, pushTwo, TestItem.AddressA, pushTwo, 0, 0, default);
-        using VmState<EthereumGasPolicy> top1 = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env1, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate sub1 = Machine.ExecuteTransaction<OffFlag>(top1, TestState, NullTxTracer.Instance);
-
-        using ExecutionEnvironment env2 = ExecutionEnvironment.Rent(codeOverwrite, overwrite, TestItem.AddressA, overwrite, 0, 0, default);
-        using VmState<EthereumGasPolicy> top2 = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env2, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate sub2 = Machine.ExecuteTransaction<OffFlag>(top2, TestState, NullTxTracer.Instance);
-
-        Memory<byte> materialized = top1.MemoryStacks(2);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(sub1.IsError || sub1.ShouldRevert, Is.False);
-            Assert.That(sub2.IsError || sub2.ShouldRevert, Is.False);
-            Assert.That(top1.DataStack, Is.Not.Null);
-            Assert.That(top1.DataStack!.Length, Is.GreaterThanOrEqualTo(StackPool.StackLength));
-            Assert.That(ReadSlabWord(materialized.Span, 0), Is.EqualTo((UInt256)0x1234));
-            Assert.That(ReadSlabWord(materialized.Span, 1), Is.EqualTo((UInt256)0x5678));
-        }
-    }
-
-    [Test]
     public void MemoryStacks_on_suspended_parent_does_not_leak_child_stack_words()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Parent leaves 1 live word (0x1111) on the slab at offset 0 when calling child; child pushes 0x9999 at
-        // offset 32 (parent's NextChildSlabOffset), calls an empty grandchild so an action callback runs while
-        // parent (depth 0) and child (depth 1) are both slab-backed and live, then returns its live word 0x9999.
+        // offset 32 (parent's next child offset) and calls an empty grandchild so hooks run while both frames are live.
         Address grandchildAddr = new("0x0000000000000000000000000000000000000066");
         Address childAddr = TestItem.AddressE;
         Address parentAddr = TestItem.AddressF;
         DeployContract(grandchildAddr, Prepare.EvmCode.Op(Instruction.STOP).Done);
 
         List<byte> childCode = [];
-        PushUint(childCode, 0x9999); // stays live at child's stack[0] (offset 32) across grandchild CALL
+        PushUint(childCode, 0x9999);
         PushUint(childCode, 0);
         PushUint(childCode, 0);
         PushUint(childCode, 0);
@@ -1178,7 +1041,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         childCode.AddRange(grandchildAddr.Bytes);
         PushUint(childCode, 20_000);
         childCode.Add((byte)Instruction.CALL);
-        childCode.Add((byte)Instruction.POP); // pop call success, leaving 0x9999 on top
+        childCode.Add((byte)Instruction.POP);
         PushUint(childCode, 0);
         childCode.Add((byte)Instruction.MSTORE);
         PushUint(childCode, 32);
@@ -1187,18 +1050,17 @@ public class StackSlabTests : VirtualMachineTestsBase
         DeployContract(childAddr, childCode.ToArray());
 
         List<byte> parentCode = [];
-        PushUint(parentCode, 0x1111); // stays on parent stack (DataStackHead == 1 during child execution)
-        PushUint(parentCode, 32); // retSize
-        PushUint(parentCode, 0);  // retOffset
-        PushUint(parentCode, 0);  // argsSize
-        PushUint(parentCode, 0);  // argsOffset
-        PushUint(parentCode, 0);  // value
+        PushUint(parentCode, 0x1111);
+        PushUint(parentCode, 32);
+        PushUint(parentCode, 0);
+        PushUint(parentCode, 0);
+        PushUint(parentCode, 0);
+        PushUint(parentCode, 0);
         parentCode.Add((byte)Instruction.PUSH20);
         parentCode.AddRange(childAddr.Bytes);
         PushUint(parentCode, 50_000);
         parentCode.Add((byte)Instruction.CALL);
         parentCode.Add((byte)Instruction.POP);
-        // Return child's returned 32 bytes from parent memory[0..32]
         PushUint(parentCode, 32);
         PushUint(parentCode, 0);
         parentCode.Add((byte)Instruction.RETURN);
@@ -1206,21 +1068,13 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         PrepareMachineContexts(Machine);
         CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
 
-        // Poison a pooled stack so any unzeroed widened slot during public materialization would stand out.
+        // Poison a pooled stack so any unzeroed tail slot during suspended materialization would stand out.
         byte[] dirtyPool = StackPool.RentStacks();
         dirtyPool.AsSpan().Fill(0xCC);
         StackPool.ReturnStacks(dirtyPool);
 
-        // Capture parent.MemoryStacks(2) AND exercise public parent.InitializeStacks(...) while child has 0x9999 live
-        // at offset 32 on the slab, even if caller mutates parent.DataStackHead after suspension.
-        Memory<byte> parentSnapshotAfterInit = default;
-        UInt256 poppedWidenedWordFromPublicStack = UInt256.MaxValue;
-        UInt256 poppedSavedWordFromPublicStack = default;
-        // Separately exercise MemoryStacks(2) directly on a still-slab-backed suspended parent with widened DataStackHead.
+        // 1. Direct MemoryStacks(2) on a suspended slab-backed parent must materialize only live slot 0 and zero slot 1.
         using ExecutionEnvironment envMem = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
         using VmState<EthereumGasPolicy> parentMem = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envMem, new StackAccessTracker(), TestState.TakeSnapshot());
@@ -1233,21 +1087,23 @@ public class StackSlabTests : VirtualMachineTestsBase
             {
                 memCaptured = true;
                 memParentWasSlabBacked = parentMem.IsSlabBacked;
-                int savedHead = parentMem.DataStackHead;
-                parentMem.DataStackHead = 2;
                 parentMemoryStacksWhileSlab = parentMem.MemoryStacks(2).ToArray();
-                parentMem.DataStackHead = savedHead;
             }
         });
         PrepareMachineContexts(vmMem);
         TransactionSubstate subMem = vmMem.ExecuteTransaction<OffFlag>(parentMem, TestState, NullTxTracer.Instance);
 
-        // Separately exercise InitializeStacks directly on a still-slab-backed suspended parent with widened DataStackHead.
+        // 2. Public InitializeStacks on a suspended slab-backed parent must detach parent off-slab without corrupting child's live 0x9999.
+        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
+        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
         bool parentWasSlabBacked = false;
         bool childWasSlabBacked = false;
         bool childStillSlabBackedAfterParentWrite = false;
         bool parentDetachedAfterInit = false;
         bool captured = false;
+        UInt256 poppedSavedWordFromPublicStack = default;
+        Memory<byte> parentSnapshotAfterInit = default;
         using HookedVirtualMachine vm1 = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (vm, state) =>
         {
             if (!captured && state.Env.CallDepth == 2)
@@ -1257,20 +1113,11 @@ public class StackSlabTests : VirtualMachineTestsBase
                 parentWasSlabBacked = parent.IsSlabBacked;
                 childWasSlabBacked = child.IsSlabBacked;
 
-                // Mutating the public DataStackHead field while suspended must not widen the frozen physical boundary.
-                int savedHead = parent.DataStackHead;
-                parent.DataStackHead = 2;
-
-                // Public parent.InitializeStacks while suspended (outside dispatch) materializes parent
-                // off-slab clamped to the frozen boundary with unused tail zeroed, without corrupting child's live slab slot.
                 parent.InitializeStacks(default, out EvmStack parentWritable);
-                parentWritable.PopUInt256(out poppedWidenedWordFromPublicStack);
                 parentWritable.PopUInt256(out poppedSavedWordFromPublicStack);
                 parentSnapshotAfterInit = parent.MemoryStacks(2).ToArray();
-                // Push into both slot 0 AND slot 1 (where child's live word 0x9999 sits on the slab) while child remains slab-backed.
                 parentWritable.PushUInt32<OffFlag, OnFlag>(0x7777);
                 parentWritable.PushUInt32<OffFlag, OnFlag>(0x8888);
-                parent.DataStackHead = savedHead;
                 parentDetachedAfterInit = !parent.IsSlabBacked && parent.DataStack is not null;
                 childStillSlabBackedAfterParentWrite = child.IsSlabBacked;
             }
@@ -1278,117 +1125,31 @@ public class StackSlabTests : VirtualMachineTestsBase
         PrepareMachineContexts(vm1);
         TransactionSubstate sub = vm1.ExecuteTransaction<OffFlag>(parent, TestState, NullTxTracer.Instance);
 
-        // Also test a slab-backed suspended parent whose DataStackHead stays widened through RestoreStack:
-        // resuming must zero slot 1 rather than adopting the former child's live word (0x9999).
-        Address parentWidenedResumeAddr = new("0x0000000000000000000000000000000000000077");
-        List<byte> widenedResumeCode = [];
-        PushUint(widenedResumeCode, 0x1111); // saved slot 0
-        PushUint(widenedResumeCode, 0);
-        PushUint(widenedResumeCode, 0);
-        PushUint(widenedResumeCode, 0);
-        PushUint(widenedResumeCode, 0);
-        PushUint(widenedResumeCode, 0);
-        widenedResumeCode.Add((byte)Instruction.PUSH20);
-        widenedResumeCode.AddRange(childAddr.Bytes);
-        PushUint(widenedResumeCode, 50_000);
-        widenedResumeCode.Add((byte)Instruction.CALL);
-        widenedResumeCode.Add((byte)Instruction.POP); // pop call success, leaving widened slot 1 on top!
-        PushUint(widenedResumeCode, 0);
-        widenedResumeCode.Add((byte)Instruction.MSTORE);
-        PushUint(widenedResumeCode, 32);
-        PushUint(widenedResumeCode, 0);
-        widenedResumeCode.Add((byte)Instruction.RETURN);
-        DeployContract(parentWidenedResumeAddr, widenedResumeCode.ToArray());
-
-        CodeInfo codeWidenedResume = CodeInfoRepository.GetCachedCodeInfo(parentWidenedResumeAddr, false, Spec, out _);
-        using ExecutionEnvironment env2 = ExecutionEnvironment.Rent(codeWidenedResume, parentWidenedResumeAddr, TestItem.AddressA, parentWidenedResumeAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent2 = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env2, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        bool widenedDuringChild = false;
-        bool parent2WasSlabBacked = false;
-        using HookedVirtualMachine vm2 = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
-        {
-            if (!widenedDuringChild && state.Env.CallDepth == 2)
-            {
-                widenedDuringChild = true;
-                parent2WasSlabBacked = parent2.IsSlabBacked;
-                // Keep parent2 slab-backed and leave DataStackHead widened to 2 when child returns to RestoreStack.
-                parent2.DataStackHead = 2;
-            }
-        });
-        PrepareMachineContexts(vm2);
-        TransactionSubstate sub2 = vm2.ExecuteTransaction<OffFlag>(parent2, TestState, NullTxTracer.Instance);
-
-        // Also test exceptional unwind while parent3 is suspended with widened DataStackHead == 2:
-        // MarkRetainedOnSlab must freeze _suspendedLiveWords (1), not widened DataStackHead (2), so child's 0x9999
-        // never leaks either before or after forced materialization.
-        using ExecutionEnvironment env3 = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent3 = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env3, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        using HookedVirtualMachine vm3 = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
-        {
-            if (state.Env.CallDepth == 2)
-            {
-                parent3.DataStackHead = 2;
-                throw new OperationCanceledException();
-            }
-        });
-        PrepareMachineContexts(vm3);
-        Assert.Throws<OperationCanceledException>(() => vm3.ExecuteTransaction<OffFlag>(parent3, TestState, NullTxTracer.Instance));
-
-        Memory<byte> parent3BeforeForce = parent3.MemoryStacks(2);
-        // Force parent3 to materialize by running another transaction on the same thread.
-        TransactionSubstate forceMat = ExecuteContract(grandchildAddr, [], NullTxTracer.Instance);
-        Memory<byte> parent3AfterForce = parent3.MemoryStacks(2);
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(subMem.IsError || subMem.ShouldRevert, Is.False);
             Assert.That(sub.IsError || sub.ShouldRevert, Is.False);
-            Assert.That(sub2.IsError || sub2.ShouldRevert, Is.False);
-            Assert.That(forceMat.IsError || forceMat.ShouldRevert, Is.False);
             Assert.That(memCaptured, Is.True);
-            Assert.That(memParentWasSlabBacked, Is.True, "parentMem must be slab-backed when MemoryStacks is called");
+            Assert.That(memParentWasSlabBacked, Is.True);
             Assert.That(captured, Is.True);
-            Assert.That(parentWasSlabBacked, Is.True, "parent must be slab-backed during suspended inspection");
-            Assert.That(childWasSlabBacked, Is.True, "child must be slab-backed at parent's NextChildSlabOffset");
-            Assert.That(childStillSlabBackedAfterParentWrite, Is.True,
-                "child must stay slab-backed while parent writes into slot 1 so any slab overlap would corrupt child's return value");
-            Assert.That(widenedDuringChild, Is.True);
-            Assert.That(parent2WasSlabBacked, Is.True);
+            Assert.That(parentWasSlabBacked, Is.True);
+            Assert.That(childWasSlabBacked, Is.True);
+            Assert.That(childStillSlabBackedAfterParentWrite, Is.True);
             Assert.That(ReadSlabWord(parentMemoryStacksWhileSlab.Span, 0), Is.EqualTo((UInt256)0x1111));
             Assert.That(ReadSlabWord(parentMemoryStacksWhileSlab.Span, 1), Is.EqualTo(UInt256.Zero),
-                "MemoryStacks on a still-slab-backed suspended parent with widened DataStackHead must not leak child words");
-            Assert.That(poppedWidenedWordFromPublicStack, Is.EqualTo(UInt256.Zero),
-                "public writable stack on widened suspended parent must zero newly admitted slots instead of exposing dirty pool bytes");
+                "MemoryStacks on a suspended slab-backed parent must not leak child words");
             Assert.That(poppedSavedWordFromPublicStack, Is.EqualTo((UInt256)0x1111));
             Assert.That(ReadSlabWord(parentSnapshotAfterInit.Span, 0), Is.EqualTo((UInt256)0x1111));
             Assert.That(ReadSlabWord(parentSnapshotAfterInit.Span, 1), Is.EqualTo(UInt256.Zero));
-            Assert.That(parentDetachedAfterInit, Is.True,
-                "owning-thread InitializeStacks on a suspended parent outside dispatch must materialize off-slab for write-through");
+            Assert.That(parentDetachedAfterInit, Is.True);
             Assert.That(new UInt256(sub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x9999),
                 "pushing onto suspended parent's InitializeStacks must not corrupt child's live stack word");
-            Assert.That(new UInt256(sub2.Output.Span, isBigEndian: true), Is.EqualTo(UInt256.Zero),
-                "resuming a slab-backed parent with widened DataStackHead must zero the newly admitted slot instead of reading the child's word");
-            Assert.That(ReadSlabWord(parent3BeforeForce.Span, 0), Is.EqualTo((UInt256)0x1111));
-            Assert.That(ReadSlabWord(parent3BeforeForce.Span, 1), Is.EqualTo(UInt256.Zero),
-                "exceptional unwind while suspended must freeze _suspendedLiveWords instead of widened DataStackHead");
-            Assert.That(ReadSlabWord(parent3AfterForce.Span, 0), Is.EqualTo((UInt256)0x1111));
-            Assert.That(ReadSlabWord(parent3AfterForce.Span, 1), Is.EqualTo(UInt256.Zero),
-                "subsequent transaction after suspended unwind must keep widened slot zeroed");
         }
     }
 
     [Test]
     public void MemoryStacks_matches_live_trace_stack_during_instruction_tracing([Values] bool useSlab)
     {
-        if (useSlab && !StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address contractAddr = TestItem.AddressE;
         DeployContract(contractAddr, Prepare.EvmCode
             .PushData((UInt256)0x1234)
@@ -1444,11 +1205,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void InitializeStacks_mid_instruction_during_tracing_preserves_parent_arithmetic_across_child_call([Values] bool holdSlabBusy)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Child returns 0x2222; parent pushes 0x1111, calls child, loads child's 0x2222, adds them, and returns sum.
         // Mid-instruction tracer mutates 0x1111 -> 0x5000 through public InitializeStacks: both normal and busy-slab
         // instruction-traced runs must observe the write-through mutation identically (0x5000 + 0x2222 == 0x7222).
@@ -1530,71 +1286,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Staged_cached_child_initialized_before_attachment_preserves_backing_identity()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        VmState<EthereumGasPolicy>?[] frameCache = new VmState<EthereumGasPolicy>?[4];
-        using StackSlab slab = StackSlab.TryCreate(StackSlab.DefaultCommitGranularity * 2, StackSlab.DefaultCommitGranularity, StackSlab.DefaultCommitGranularity)!;
-        ExecutionEnvironment env1 = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 1, 0, default);
-
-        byte[]? firstActivationArray;
-        // First activation populates cached child's pool-owned DataStack and disposes it (keeping rental private in CachedDataStack).
-        using (VmState<EthereumGasPolicy> first = VmState<EthereumGasPolicy>.RentFrame(
-            frameCache, EthereumGasPolicy.FromULong(1_000_000), 0, 0, ExecutionType.CALL, false, false, env1, new StackAccessTracker(), TestState.TakeSnapshot()))
-        {
-            first.InitializeStacks(default, out _);
-            firstActivationArray = first.DataStack;
-            Assert.That(firstActivationArray, Is.Not.Null);
-        }
-
-        // Second activation reuses the same cached frame slot (depth 1): prior rental stays hidden from public DataStack until InitializeStacks publishes it.
-        ExecutionEnvironment env2 = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 1, 0, default);
-        using VmState<EthereumGasPolicy> staged = VmState<EthereumGasPolicy>.RentFrame(
-            frameCache, EthereumGasPolicy.FromULong(1_000_000), 0, 0, ExecutionType.CALL, false, false, env2, new StackAccessTracker(), TestState.TakeSnapshot());
-        byte[]? publicBeforeInit = staged.DataStack;
-        byte[]? cachedBeforeInit = staged.CachedDataStack;
-        staged.InitializeStacks(default, out _);
-        byte[]? exposedBeforeAttach = staged.DataStack;
-
-        staged.AttachStackSlab(slab, 0);
-
-        byte[] otherRental = StackPool.RentStacks();
-        try
-        {
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(publicBeforeInit, Is.Null,
-                    "disposed cached child must keep prior activation's rental private so callbacks cannot capture it before attachment");
-                Assert.That(cachedBeforeInit, Is.SameAs(firstActivationArray));
-                Assert.That(exposedBeforeAttach, Is.SameAs(firstActivationArray),
-                    "InitializeStacks on fallback cached child should reuse its private cached rental without pool churn");
-                Assert.That(staged.DataStack, Is.SameAs(exposedBeforeAttach),
-                    "AttachStackSlab must not return a pool-owned array that was already published during the current activation");
-                Assert.That(staged.IsSlabBacked, Is.False);
-                Assert.That(otherRental, Is.Not.SameAs(exposedBeforeAttach),
-                    "AttachStackSlab must not have returned the published array to StackPool");
-            }
-        }
-        finally
-        {
-            StackPool.ReturnStacks(otherRental);
-            staged.Dispose();
-            VmState<EthereumGasPolicy>.ReturnCachedStacks(frameCache);
-        }
-    }
-
-    [Test]
     public void Concurrent_TryCommitUpTo_serializes_growth_and_pressure_accounting()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         int granularity = StackSlab.DefaultCommitGranularity;
         int smallTarget = granularity * 2;
         int largeTarget = granularity * 4;
@@ -1662,11 +1355,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Public_InitializeStacks_does_not_alias_subsequent_transaction_on_slab()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address helperAddr = new("0x00000000000000000000000000000000000000A3");
         Address contractA = TestItem.AddressE;
         Address contractB = TestItem.AddressF;
@@ -1752,11 +1440,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Frame_initialization_staging_empty_child_on_fresh_slab_commits_before_parent_restore()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Parent expects the child call's result (1) on top of its stack when resumed after FrameInitialization,
         // stores it at memory[0..32], and returns it.
         Address parentAddr = TestItem.AddressE;
@@ -1815,11 +1498,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Materialized_frame_rerun_on_busy_slab_reports_live_trace_operands()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address contractAddr = TestItem.AddressE;
         Address overwriteAddr = TestItem.AddressF;
         DeployContract(contractAddr, Prepare.EvmCode
@@ -1940,11 +1618,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void MemoryStacks_writes_through_on_managed_and_idle_slab([Values] bool useSlab)
     {
-        if (useSlab && !StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         using StackSlab? slab = useSlab
             ? StackSlab.TryCreate(StackSlab.DefaultCommitGranularity * 2, StackSlab.DefaultCommitGranularity, StackSlab.DefaultCommitGranularity)
             : null;
@@ -1980,11 +1653,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Public_memory_view_captured_during_execution_survives_subsequent_transaction()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address helperAddr = new("0x00000000000000000000000000000000000000A4");
         Address pushA = TestItem.AddressE;
         Address pushB = TestItem.AddressF;
@@ -2050,11 +1718,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Clean_exceptional_unwind_preserves_top_level_saved_stack_words()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 4));
         CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(RecursiveContract, false, Spec, out _);
         byte[] input = ((UInt256)2).ToBigEndian();
@@ -2090,11 +1753,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Throwing_dispose_during_unwind_detaches_surviving_ancestors_and_releases_slab()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 4));
 
         CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(RecursiveContract, false, Spec, out _);
@@ -2172,11 +1830,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Exiting_thread_releases_its_stack_slab_for_gc_finalization()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         (bool acquired, bool committed, WeakReference? slabWeakRef, Exception? workerError) = RunOnShortLivedThreadAndCaptureSlabRef();
 
         using (Assert.EnterMultipleScope())
@@ -2200,11 +1853,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Action_only_tracer_InitializeStacks_edits_write_through_on_resumed_parent([Values] bool holdSlabBusy)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Parent calls child; on resume, child result (1) is pushed onto parent's stack, then ReportActionRemainingGas
         // runs BEFORE parent stores top-of-stack to memory and returns it. Editing top-of-stack (1 -> 0x4242) via
         // parent.InitializeStacks inside ReportActionRemainingGas must write through identically on normal and busy slabs.
@@ -2269,11 +1917,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Resuming_managed_suspended_parent_preserves_writes_above_suspension_head()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Parent pre-initializes its own managed DataStack (never slab-backed), pushes 0x1111, and calls child.
         // While child runs, a hook pushes 0x7777 onto parent via InitializeStacks and raises parent.DataStackHead to 2.
         // When parent resumes, RestoreStack must NOT zero slot 1 on this private managed array: parent pops call result
@@ -2336,11 +1979,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Frame_initialization_hook_InitializeStacks_edits_write_through_on_owning_thread()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Parent pushes 0x1111, calls child (which returns 0x2222), then adds stack[0] + child's 0x2222 and returns.
         // Inside TryExecuteFrameInitialization on the owning thread when parent resumes (IsContinuation),
         // the hook replaces 0x1111 with 0x5000 via InitializeStacks: parent must return 0x5000 + 0x2222 == 0x7222.
@@ -2498,6 +2136,66 @@ public class StackSlabTests : VirtualMachineTestsBase
         return tracer.IsTracingInstructions
             ? vm.ExecuteTransaction<OnFlag>(vmState, TestState, tracer)
             : vm.ExecuteTransaction<OffFlag>(vmState, TestState, tracer);
+    }
+
+    private VmState<EthereumGasPolicy> RentTopLevel(Address target, out ExecutionEnvironment env, ulong gas = 1_000_000, IReleaseSpec? spec = null)
+    {
+        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(target, false, spec ?? Spec, out _);
+        env = ExecutionEnvironment.Rent(codeInfo, target, TestItem.AddressA, target, 0, 0, default);
+        return VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(gas), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+    }
+
+    private static void AppendReturnTopWord(List<byte> code)
+    {
+        PushUint(code, 0);
+        code.Add((byte)Instruction.MSTORE);
+        PushUint(code, 32);
+        PushUint(code, 0);
+        code.Add((byte)Instruction.RETURN);
+    }
+
+    private static byte[] BuildCancelSpinCode(uint word)
+    {
+        List<byte> code = [];
+        PushUint(code, word);
+        PushUint(code, 0);
+        code.Add((byte)Instruction.BLOCKHASH);
+        code.Add((byte)Instruction.POP);
+        int loopStart = code.Count;
+        code.Add((byte)Instruction.JUMPDEST);
+        code.Add((byte)Instruction.PUSH1);
+        code.Add((byte)loopStart);
+        code.Add((byte)Instruction.JUMP);
+        return code.ToArray();
+    }
+
+    private static byte[] BuildCallChildCode(Address childAddr, uint? parentWord = null, uint callGas = 50_000, bool returnParentWord = false)
+    {
+        List<byte> code = [];
+        if (parentWord.HasValue)
+        {
+            PushUint(code, parentWord.Value);
+        }
+        PushUint(code, 0);
+        PushUint(code, 0);
+        PushUint(code, 0);
+        PushUint(code, 0);
+        PushUint(code, 0);
+        code.Add((byte)Instruction.PUSH20);
+        code.AddRange(childAddr.Bytes);
+        PushUint(code, callGas);
+        code.Add((byte)Instruction.CALL);
+        if (returnParentWord)
+        {
+            code.Add((byte)Instruction.POP);
+            AppendReturnTopWord(code);
+        }
+        else
+        {
+            code.Add((byte)Instruction.STOP);
+        }
+        return code.ToArray();
     }
 
     private static void PushUint(List<byte> buf, uint value)
@@ -2675,11 +2373,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Hysteresis_keeps_oversized_slab_warm_and_trims_after_shallow_burst()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         int granularity = StackSlab.DefaultCommitGranularity;
         int retain = StackSlab.DefaultRetainCommittedBytes;
         int moderatePeak = retain + granularity;
@@ -2739,11 +2432,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Slab_Dispose_rejects_active_lease_and_unmaps_when_idle()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Exception? workerError = null;
         bool activeDisposeThrew = false;
         bool unmappedWhenIdle = false;
@@ -2788,98 +2476,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Clearing_DataStack_after_InitializeStacks_reclaims_backing_without_hanging()
-    {
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default);
-        using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        frame.InitializeStacks(default, out _);
-        byte[]? firstArray = frame.DataStack;
-        frame.DataStack = null;
-
-        frame.InitializeStacks(default, out EvmStack stackAfterPublic);
-        byte[]? reclaimedByPublic = frame.DataStack;
-        frame.DataStack = null;
-
-        frame.InitializeExecutionStacks<OffFlag>(null, default, out EvmStack stackAfterExec);
-        byte[]? reclaimedByExec = frame.DataStack;
-        stackAfterExec.PushUInt32<OffFlag, OnFlag>(0x778899);
-        frame.DataStackHead = (int)stackAfterExec.Head;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(firstArray, Is.Not.Null);
-            Assert.That(reclaimedByPublic, Is.SameAs(firstArray), "clearing DataStack must reclaim the frame's owned rental");
-            Assert.That(reclaimedByExec, Is.SameAs(firstArray));
-            Assert.That((int)stackAfterPublic.Head, Is.Zero);
-            Assert.That(ReadSlabWord(frame.MemoryStacks(1).Span, 0), Is.EqualTo((UInt256)0x778899));
-        }
-    }
-
-    [Test]
-    public void Frame_initialization_hook_assigning_DataStack_overrides_slab_backing()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Contract expects a pre-populated operand on the stack, adds 1, and returns it.
-        Address contractAddr = TestItem.AddressB;
-        DeployContract(contractAddr, Prepare.EvmCode
-            .PushData((UInt256)1)
-            .Op(Instruction.ADD)
-            .PushData((UInt256)0)
-            .Op(Instruction.MSTORE)
-            .PushData((UInt256)32)
-            .PushData((UInt256)0)
-            .Op(Instruction.RETURN)
-            .Done);
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        byte[] hookArray = GC.AllocateUninitializedArray<byte>(StackPool.StackLength + 32, pinned: true);
-        unsafe
-        {
-            fixed (byte* p = hookArray)
-            {
-                int alignOffset = (int)((-(nint)p) & 31);
-                WriteSlabWord(hookArray.AsSpan(alignOffset, EvmStack.WordSize), 0, (UInt256)0x123400);
-            }
-        }
-
-        using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
-        {
-            if (state.IsTopLevel && !state.IsContinuation)
-            {
-                // Assign DataStack directly while the slab is still attached (without calling MemoryStacks/InitializeStacks).
-                state.DataStack = hookArray;
-                state.DataStackHead = 1;
-            }
-        });
-        PrepareMachineContexts(vm);
-        TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-            Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x123401),
-                "execution must observe operands supplied by a frame-initialization hook assigning DataStack");
-        }
-    }
-
-    [Test]
     public void Completed_frame_edits_via_InitializeStacks_are_visible_to_MemoryStacks()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address contractAddr = TestItem.AddressC;
         DeployContract(contractAddr, Prepare.EvmCode
             .PushData((UInt256)0x1111)
@@ -2909,22 +2507,186 @@ public class StackSlabTests : VirtualMachineTestsBase
         }
     }
 
-    [Test]
-    public void Logs_only_tracer_MemoryStacks_edits_write_through_regardless_of_slab_availability([Values] bool holdSlabBusy)
+    public enum ManagedFallbackHook
     {
-        if (!StackSlab.IsSupported)
+        LogsOnlyTracer,
+        PrecompileDirectCheckOverride,
+        FrameCodeRunner,
+        CustomCancelableTracer,
+        OneShotOpLevelStorageTracer,
+    }
+
+    [Test]
+    public void Managed_fallback_hooks_write_through_MemoryStacks_edits([Values] ManagedFallbackHook hook, [Values] bool holdSlabBusy)
+    {
+        // Every hook pushes 0x1111, triggers a managed-fallback callback that rewrites stack[0] via MemoryStacks(1)
+        // to 0x5555 (or 0x7777 for FrameCodeRunner), and returns stack[0] — verifying identical write-through
+        // whether or not a thread slab is free.
+        Address contractAddr = TestItem.AddressD;
+        UInt256 expectedOutput = (UInt256)0x5555;
+        bool hookInvoked = false;
+        bool observedSlabBacked = false;
+        VirtualMachine<EthereumGasPolicy> vm = Machine;
+        VirtualMachine<EthereumGasPolicy>? ownedVm = null;
+        ITxTracer tracer = NullTxTracer.Instance;
+        ulong gas = 1_000_000;
+        VmState<EthereumGasPolicy>? topRef = null;
+
+        switch (hook)
         {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
+            case ManagedFallbackHook.LogsOnlyTracer:
+                DeployContract(contractAddr, Prepare.EvmCode
+                    .PushData((UInt256)0x1111)
+                    .PushData((UInt256)0)
+                    .PushData((UInt256)0)
+                    .Op(Instruction.LOG0)
+                    .PushData((UInt256)0)
+                    .Op(Instruction.MSTORE)
+                    .PushData((UInt256)32)
+                    .PushData((UInt256)0)
+                    .Op(Instruction.RETURN)
+                    .Done);
+                tracer = new LogEditTracer(() =>
+                {
+                    hookInvoked = true;
+                    observedSlabBacked = topRef!.IsSlabBacked;
+                    WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
+                });
+                break;
+
+            case ManagedFallbackHook.PrecompileDirectCheckOverride:
+                {
+                    List<byte> code = [];
+                    PushUint(code, 0x1111);
+                    PushUint(code, 0);
+                    PushUint(code, 0);
+                    PushUint(code, 0);
+                    PushUint(code, 0);
+                    code.Add((byte)Instruction.PUSH20);
+                    code.AddRange(IdentityPrecompile.Address.Bytes);
+                    PushUint(code, 10_000);
+                    code.Add((byte)Instruction.STATICCALL);
+                    code.Add((byte)Instruction.POP);
+                    AppendReturnTopWord(code);
+                    DeployContract(contractAddr, code.ToArray());
+                    ownedVm = new PrecompileCheckVirtualMachine(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, self =>
+                    {
+                        hookInvoked = true;
+                        observedSlabBacked = self.VmState.IsSlabBacked;
+                        WriteSlabWord(self.VmState.MemoryStacks(1).Span, 0, expectedOutput);
+                    });
+                    vm = ownedVm;
+                    break;
+                }
+
+            case ManagedFallbackHook.FrameCodeRunner:
+                expectedOutput = (UInt256)0x7777;
+                DeployContract(contractAddr, Prepare.EvmCode
+                    .PushData((UInt256)0x1111)
+                    .PushData((UInt256)0)
+                    .Op(Instruction.MSTORE)
+                    .PushData((UInt256)32)
+                    .PushData((UInt256)0)
+                    .Op(Instruction.RETURN)
+                    .Done);
+#pragma warning disable NMEVM0001
+                ownedVm = new VirtualMachine<EthereumGasPolicy>(
+                    Machine.BlockHashProvider,
+                    SpecProvider,
+                    LimboLogs.Instance,
+                    new MemoryEditingFrameRunner(self =>
+                    {
+                        hookInvoked = true;
+                        observedSlabBacked = self.VmState.IsSlabBacked;
+                    }));
+#pragma warning restore NMEVM0001
+                vm = ownedVm;
+                break;
+
+            case ManagedFallbackHook.CustomCancelableTracer:
+                {
+                    // Loop > CancellationPollInterval (1024 opcodes) so IsCancelled is polled mid-dispatch.
+                    gas = 5_000_000;
+                    List<byte> code = [];
+                    PushUint(code, 0x1111);
+                    PushUint(code, 300);
+                    int loopStart = code.Count;
+                    code.Add((byte)Instruction.JUMPDEST);
+                    PushUint(code, 1);
+                    code.Add((byte)Instruction.SWAP1);
+                    code.Add((byte)Instruction.SUB);
+                    code.Add((byte)Instruction.DUP1);
+                    code.Add((byte)Instruction.PUSH1);
+                    code.Add((byte)loopStart);
+                    code.Add((byte)Instruction.JUMPI);
+                    code.Add((byte)Instruction.POP);
+                    AppendReturnTopWord(code);
+                    DeployContract(contractAddr, code.ToArray());
+                    int pollCount = 0;
+                    tracer = new CustomCancelableEditTracer(() =>
+                    {
+                        if (++pollCount == 2)
+                        {
+                            hookInvoked = true;
+                            observedSlabBacked = topRef!.IsSlabBacked;
+                            WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
+                        }
+                    });
+                    break;
+                }
+
+            case ManagedFallbackHook.OneShotOpLevelStorageTracer:
+                DeployContract(contractAddr, Prepare.EvmCode
+                    .PushData((UInt256)0x1111)
+                    .PushData((UInt256)1)
+                    .Op(Instruction.SLOAD)
+                    .Op(Instruction.POP)
+                    .PushData((UInt256)0)
+                    .Op(Instruction.MSTORE)
+                    .PushData((UInt256)32)
+                    .PushData((UInt256)0)
+                    .Op(Instruction.RETURN)
+                    .Done);
+                tracer = new OneShotStorageTracer(() =>
+                {
+                    hookInvoked = true;
+                    observedSlabBacked = vm.VmState.IsSlabBacked;
+                    WriteSlabWord(vm.VmState.MemoryStacks(1).Span, 0, expectedOutput);
+                });
+                break;
         }
 
-        // Contract pushes 0x1111, emits LOG0 (where tracer edits stack[0] via MemoryStacks(1) to 0x5555),
-        // then stores stack[0] to memory[0..32] and returns it.
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env, gas);
+        using ExecutionEnvironment envScope = env;
+        topRef = top;
+
+        StackSlab? heldSlab = holdSlabBusy ? StackSlab.TryAcquire() : null;
+        try
+        {
+            PrepareMachineContexts(vm);
+            TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, tracer);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
+                Assert.That(hookInvoked, Is.True);
+                Assert.That(observedSlabBacked, Is.False, $"{hook} must bypass StackSlab onto managed backing");
+                Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo(expectedOutput),
+                    $"{hook} edits via MemoryStacks must write through regardless of slab availability");
+            }
+        }
+        finally
+        {
+            heldSlab?.ReleaseTransaction();
+            ownedVm?.Dispose();
+        }
+    }
+
+    [Test]
+    public void CancellationTxTracer_remains_eligible_for_StackSlab()
+    {
         Address contractAddr = TestItem.AddressD;
         DeployContract(contractAddr, Prepare.EvmCode
             .PushData((UInt256)0x1111)
-            .PushData((UInt256)0)
-            .PushData((UInt256)0)
-            .Op(Instruction.LOG0)
             .PushData((UInt256)0)
             .Op(Instruction.MSTORE)
             .PushData((UInt256)32)
@@ -2932,46 +2694,27 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.RETURN)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        bool logReported = false;
-        LogEditTracer tracer = new(() =>
+        bool cancelWrapperUsedSlab = false;
+        using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
         {
-            logReported = true;
-            Memory<byte> view = top.MemoryStacks(1);
-            WriteSlabWord(view.Span, 0, (UInt256)0x5555);
+            cancelWrapperUsedSlab = state.IsSlabBacked;
         });
+        PrepareMachineContexts(vm);
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
+        using ExecutionEnvironment envScope = env;
+        TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, new CancellationTxTracer(NullTxTracer.Instance, CancellationToken.None));
 
-        StackSlab? heldSlab = holdSlabBusy ? StackSlab.TryAcquire() : null;
-        try
+        using (Assert.EnterMultipleScope())
         {
-            PrepareMachineContexts(Machine);
-            TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(top, TestState, tracer);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-                Assert.That(logReported, Is.True);
-                Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x5555),
-                    "logs-only tracer edits via MemoryStacks must write through consistently whether or not a slab is free");
-            }
-        }
-        finally
-        {
-            heldSlab?.ReleaseTransaction();
+            Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
+            Assert.That(cancelWrapperUsedSlab, Is.True, "standard CancellationTxTracer must remain eligible for StackSlab");
+            Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
         }
     }
 
     [Test]
     public void Untraced_depth_zero_stack_underflows_never_fault_below_slab_offset_zero()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Exercise a broad set of stack-consuming opcodes (including DUP1..16, SWAP1..16, LOG0..4, CALL*, CREATE*)
         // at depth 0 on the thread slab (offset 0), which sits directly above the slab's leading uncommitted
         // PAGE_NOACCESS / PROT_NONE guard chunk so any read below slot 0 deterministically faults.
@@ -3021,10 +2764,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         {
             Address addr = new($"0x0000000000000000000000000000000000000D{(i + 1):X2}");
             DeployContract(addr, [(byte)underflowOpcodes[i]]);
-            CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(addr, false, modernSpec, out _);
-            using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, addr, TestItem.AddressA, addr, 0, 0, default);
-            using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-                EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+            using VmState<EthereumGasPolicy> top = RentTopLevel(addr, out ExecutionEnvironment env, spec: modernSpec);
+            using ExecutionEnvironment envScope = env;
             frameWasSlabBacked = false;
             TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, receiptTracer);
             using (Assert.EnterMultipleScope())
@@ -3044,172 +2785,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void CanExecutePrecompileCallDirectly_override_MemoryStacks_edits_write_through([Values] bool holdSlabBusy)
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Push 0x1111, STATICCALL Identity precompile (0x04) where CanExecutePrecompileCallDirectly edits stack[0]
-        // via VmState.MemoryStacks(1) to 0x5555, pop call result, store stack[0] to memory, and RETURN it.
-        Address contractAddr = TestItem.AddressD;
-        Address identityAddr = IdentityPrecompile.Address;
-        List<byte> code = [];
-        PushUint(code, 0x1111); // stack[0]
-        PushUint(code, 0);      // retLen
-        PushUint(code, 0);      // retOffset
-        PushUint(code, 0);      // argsLen
-        PushUint(code, 0);      // argsOffset
-        code.Add((byte)Instruction.PUSH20);
-        code.AddRange(identityAddr.Bytes);
-        PushUint(code, 10_000);
-        code.Add((byte)Instruction.STATICCALL);
-        code.Add((byte)Instruction.POP);
-        PushUint(code, 0);
-        code.Add((byte)Instruction.MSTORE);
-        PushUint(code, 32);
-        PushUint(code, 0);
-        code.Add((byte)Instruction.RETURN);
-        DeployContract(contractAddr, code.ToArray());
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        bool hookInvoked = false;
-        using PrecompileCheckVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onPrecompileCheck: self =>
-        {
-            hookInvoked = true;
-            Memory<byte> view = self.VmState.MemoryStacks(1);
-            WriteSlabWord(view.Span, 0, (UInt256)0x5555);
-        });
-        PrepareMachineContexts(vm);
-
-        StackSlab? heldSlab = holdSlabBusy ? StackSlab.TryAcquire() : null;
-        try
-        {
-            TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-                Assert.That(hookInvoked, Is.True);
-                Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x5555),
-                    "CanExecutePrecompileCallDirectly overrides editing MemoryStacks must write through identically regardless of slab availability");
-            }
-        }
-        finally
-        {
-            heldSlab?.ReleaseTransaction();
-        }
-    }
-
-    [Test]
-    public void Valid_caller_supplied_DataStack_receives_writes_in_place_and_is_not_pooled()
-    {
-        byte[] callerArray = GC.AllocateUninitializedArray<byte>(StackPool.StackLength + 32, pinned: true);
-        int alignOffset;
-        unsafe
-        {
-            fixed (byte* p = callerArray)
-            {
-                alignOffset = (int)((-(nint)p) & 31);
-            }
-        }
-
-        // Hold one rental across disposal so the thread-local StackPool slot is guaranteed to have room if Dispose
-        // erroneously tries to return callerArray.
-        byte[] reservedLocalSlot = StackPool.RentStacks();
-        try
-        {
-            using ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default);
-            using (VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-                EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot()))
-            {
-                frame.DataStack = callerArray;
-                frame.InitializeStacks(default, out EvmStack stack);
-                stack.PushUInt32<OffFlag, OnFlag>(0xABCDEF);
-                frame.DataStackHead = (int)stack.Head;
-
-                Memory<byte> view = frame.MemoryStacks(1);
-                WriteSlabWord(view.Span, 0, (UInt256)0x13579B);
-
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(frame.DataStack, Is.SameAs(callerArray),
-                        "valid caller-supplied DataStack must remain the frame's live backing");
-                    Assert.That(ReadSlabWord(callerArray.AsSpan(alignOffset, EvmStack.WordSize), 0), Is.EqualTo((UInt256)0x13579B),
-                        "writes through InitializeStacks and MemoryStacks must land directly in caller-supplied DataStack");
-                }
-            }
-
-            byte[] rented = StackPool.RentStacks();
-            try
-            {
-                Assert.That(rented, Is.Not.SameAs(callerArray),
-                    "disposing a frame must never return a caller-supplied DataStack to StackPool");
-            }
-            finally
-            {
-                StackPool.ReturnStacks(rented);
-            }
-        }
-        finally
-        {
-            StackPool.ReturnStacks(reservedLocalSlot);
-        }
-    }
-
-    [Test]
-    public void AttachStackSlab_preserves_initialized_owned_operands_after_clearing_DataStack()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        Address contractAddr = TestItem.AddressB;
-        DeployContract(contractAddr, Prepare.EvmCode
-            .PushData((UInt256)1)
-            .Op(Instruction.ADD)
-            .PushData((UInt256)0)
-            .Op(Instruction.MSTORE)
-            .PushData((UInt256)32)
-            .PushData((UInt256)0)
-            .Op(Instruction.RETURN)
-            .Done);
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        // Initialize frame, push an operand, then clear the public DataStack field before ExecuteTransaction.
-        top.InitializeStacks(codeInfo.ExecutionCodeSpan, out EvmStack stack);
-        stack.PushUInt32<OffFlag, OnFlag>(0x4400);
-        top.DataStackHead = (int)stack.Head;
-        top.DataStack = null;
-
-        PrepareMachineContexts(Machine);
-        TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-            Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x4401),
-                "AttachStackSlab must recover live owned operands instead of overwriting them with an empty slab slot");
-        }
-    }
-
-    [Test]
     public void Completed_top_level_frame_populates_DataStack_immediately_after_ExecuteTransaction()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address contractAddr = TestItem.AddressC;
         DeployContract(contractAddr, Prepare.EvmCode
             .PushData((UInt256)0xCAFE)
@@ -3217,10 +2794,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
+        using ExecutionEnvironment envScope = env;
 
         PrepareMachineContexts(Machine);
         TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
@@ -3238,256 +2813,18 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void FrameCodeRunner_MemoryStacks_edits_write_through([Values] bool holdSlabBusy)
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Contract starts with PUSH2 0x1111 (3 bytes). The runner interprets that instruction with matching gas, PC,
-        // and opcode accounting, edits stack[0] via VmState.MemoryStacks(1) to 0x7777, and hands back at PC=3.
-        Address contractAddr = TestItem.AddressD;
-        DeployContract(contractAddr, Prepare.EvmCode
-            .PushData((UInt256)0x1111)
-            .PushData((UInt256)0)
-            .Op(Instruction.MSTORE)
-            .PushData((UInt256)32)
-            .PushData((UInt256)0)
-            .Op(Instruction.RETURN)
-            .Done);
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        bool runnerInvoked = false;
-#pragma warning disable NMEVM0001
-        MemoryEditingFrameRunner runner = new(() => runnerInvoked = true);
-        using VirtualMachine<EthereumGasPolicy> vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, runner);
-#pragma warning restore NMEVM0001
-        PrepareMachineContexts(vm);
-
-        StackSlab? heldSlab = holdSlabBusy ? StackSlab.TryAcquire() : null;
-        try
-        {
-            TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-                Assert.That(runnerInvoked, Is.True);
-                Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x7777),
-                    "FrameCodeRunner edits via VmState.MemoryStacks must write through regardless of slab availability");
-            }
-        }
-        finally
-        {
-            heldSlab?.ReleaseTransaction();
-        }
-    }
-
-    [Test]
-    public void Retained_MemoryStacks_view_after_clearing_DataStack_keeps_array_owned_until_disposal()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        Address contractAddr = TestItem.AddressC;
-        DeployContract(contractAddr, Prepare.EvmCode
-            .PushData((UInt256)0xCAFE)
-            .Op(Instruction.STOP)
-            .Done);
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        // Hold one rental so the thread-local pool slot is free if AttachStackSlab erroneously returns priorRental early.
-        byte[] reservedLocalSlot = StackPool.RentStacks();
-        try
-        {
-            byte[] priorRental;
-            byte[]? rentedDuringInit = null;
-            bool wasSlabBackedDuringInit = true;
-            using (ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default))
-            using (VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-                EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot()))
-            {
-                Memory<byte> retainedView = top.MemoryStacks(1);
-                priorRental = top.DataStack!;
-                top.DataStack = null;
-
-                using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
-                {
-                    wasSlabBackedDuringInit = state.IsSlabBacked;
-                    byte[] rented = StackPool.RentStacks();
-                    rentedDuringInit = rented;
-                    StackPool.ReturnStacks(rented);
-                });
-                PrepareMachineContexts(vm);
-                TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
-
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-                    Assert.That(wasSlabBackedDuringInit, Is.False,
-                        "a non-cached frame whose array was exposed in the current activation must stay owned on that array");
-                    Assert.That(rentedDuringInit, Is.Not.SameAs(priorRental),
-                        "AttachStackSlab must never return an active frame's exposed array to StackPool before disposal");
-                    Assert.That(top.DataStack, Is.SameAs(priorRental));
-                    Assert.That(ReadSlabWord(retainedView.Span, 0), Is.EqualTo((UInt256)0xCAFE));
-                }
-            }
-
-            // Once disposed, the owned rental is cleanly returned to StackPool without being leaked.
-            byte[] rentedAfterDispose = StackPool.RentStacks();
-            try
-            {
-                Assert.That(rentedAfterDispose, Is.SameAs(priorRental),
-                    "disposing the frame must return its owned array to StackPool");
-            }
-            finally
-            {
-                StackPool.ReturnStacks(rentedAfterDispose);
-            }
-        }
-        finally
-        {
-            StackPool.ReturnStacks(reservedLocalSlot);
-        }
-    }
-
-    [Test]
-    public void Exceptional_unwind_with_zero_live_suspended_words_and_widened_DataStackHead_zeroes_admitted_slot()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        Address childAddr = TestItem.AddressE;
-        Address parentAddr = TestItem.AddressF;
-        DeployContract(childAddr, [(byte)Instruction.STOP]);
-
-        // Parent calls child with zero live stack words remaining after CALL consumes its 7 arguments.
-        List<byte> parentCode = [];
-        PushUint(parentCode, 0); // retSize
-        PushUint(parentCode, 0); // retOffset
-        PushUint(parentCode, 0); // argsSize
-        PushUint(parentCode, 0); // argsOffset
-        PushUint(parentCode, 0); // value
-        parentCode.Add((byte)Instruction.PUSH20);
-        parentCode.AddRange(childAddr.Bytes);
-        PushUint(parentCode, 50_000);
-        parentCode.Add((byte)Instruction.CALL);
-        parentCode.Add((byte)Instruction.STOP);
-        DeployContract(parentAddr, parentCode.ToArray());
-
-        // Poison the top pooled stack array so any unzeroed slot after unwind would expose 0xCC bytes.
-        byte[] dirtyPool = StackPool.RentStacks();
-        dirtyPool.AsSpan().Fill(0xCC);
-        StackPool.ReturnStacks(dirtyPool);
-
-        CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        bool parentWasSlabBacked = false;
-        using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
-        {
-            if (state.Env.CallDepth == 1)
-            {
-                parentWasSlabBacked = parent.IsSlabBacked;
-                parent.DataStackHead = 1;
-                throw new OperationCanceledException();
-            }
-        });
-        PrepareMachineContexts(vm);
-        Assert.Throws<OperationCanceledException>(() => vm.ExecuteTransaction<OffFlag>(parent, TestState, NullTxTracer.Instance));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(parentWasSlabBacked, Is.True);
-            Assert.That(parent.IsSlabBacked, Is.False);
-            Assert.That(parent.DataStack, Is.Not.Null);
-            Assert.That(ReadSlabWord(parent.MemoryStacks(1).Span, 0), Is.EqualTo(UInt256.Zero),
-                "exceptional unwind with 0 frozen words and widened DataStackHead must zero the newly admitted slot");
-        }
-    }
-
-    [Test]
-    public void FallbackRestoredSlabToManaged_zeroes_widened_slot_when_zero_live_words_suspended()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        int granularity = StackSlab.DefaultCommitGranularity;
-        using StackSlab slab = StackSlab.TryCreate(granularity, granularity, granularity)!;
-        Assert.That(slab, Is.Not.Null);
-
-        // Poison the top pooled stack array so any unzeroed widened slot during restore fallback exposes 0xCC bytes.
-        byte[] dirtyPool = StackPool.RentStacks();
-        dirtyPool.AsSpan().Fill(0xCC);
-        StackPool.ReturnStacks(dirtyPool);
-
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default);
-        using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        // Attach at offset == ReservedBytes so TryEnsureCommitted(offset + StackLength) fails deterministically during RestoreStack.
-        frame.AttachStackSlab(slab, granularity);
-        _ = frame.BeginChildSuspension(); // freezes _suspendedLiveWords == 0
-        frame.IsContinuation = true;
-        frame.DataStackHead = 1;          // widens head above the frozen 0-word boundary
-
-        frame.RestoreStack<OffFlag>(null, ReadOnlySpan<byte>.Empty, out EvmStack restored);
-        bool popped = restored.PopUInt256(out UInt256 word);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(frame.IsSlabBacked, Is.False);
-            Assert.That(frame.DataStack, Is.Not.Null);
-            Assert.That(popped, Is.True);
-            Assert.That(word, Is.EqualTo(UInt256.Zero),
-                "restore-time commit failure with 0 frozen suspended words and widened DataStackHead must zero the admitted slot");
-        }
-    }
-
-    [Test]
     public void OnChildFrameCompleted_override_receives_populated_DataStack_for_live_child_operands([Values] bool holdSlabBusy)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address childAddr = TestItem.AddressE;
         Address parentAddr = TestItem.AddressF;
         DeployContract(childAddr, Prepare.EvmCode
             .PushData((UInt256)0xABCD)
             .Op(Instruction.STOP)
             .Done);
+        DeployContract(parentAddr, BuildCallChildCode(childAddr));
 
-        List<byte> parentCode = [];
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        parentCode.Add((byte)Instruction.PUSH20);
-        parentCode.AddRange(childAddr.Bytes);
-        PushUint(parentCode, 50_000);
-        parentCode.Add((byte)Instruction.CALL);
-        parentCode.Add((byte)Instruction.STOP);
-        DeployContract(parentAddr, parentCode.ToArray());
-
-        CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using VmState<EthereumGasPolicy> top = RentTopLevel(parentAddr, out ExecutionEnvironment env);
+        using ExecutionEnvironment envScope = env;
 
         bool callbackInvoked = false;
         int observedHead = -1;
@@ -3526,100 +2863,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Custom_cancelable_tracer_MemoryStacks_edits_write_through_while_CancellationTxTracer_uses_slab([Values] bool holdSlabBusy)
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Push 0x1111, run a short JUMPDEST loop that crosses CancellationPollInterval (1024 opcodes) so IsCancelled
-        // is polled mid-dispatch (poll 2, after the entry poll 1) while 0x1111 sits at stack[0], then return stack[0].
-        Address contractAddr = TestItem.AddressD;
-        List<byte> code = [];
-        PushUint(code, 0x1111); // stack[0]
-        PushUint(code, 300);    // loop counter at stack[1] (300 * 7 opcodes > 1024 poll interval)
-        int loopStart = code.Count;
-        code.Add((byte)Instruction.JUMPDEST);
-        PushUint(code, 1);
-        code.Add((byte)Instruction.SWAP1);
-        code.Add((byte)Instruction.SUB);
-        code.Add((byte)Instruction.DUP1);
-        code.Add((byte)Instruction.PUSH1);
-        code.Add((byte)loopStart);
-        code.Add((byte)Instruction.JUMPI);
-        code.Add((byte)Instruction.POP); // pop 0 counter, leaving stack[0]
-        PushUint(code, 0);
-        code.Add((byte)Instruction.MSTORE);
-        PushUint(code, 32);
-        PushUint(code, 0);
-        code.Add((byte)Instruction.RETURN);
-        DeployContract(contractAddr, code.ToArray());
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment envCustom = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topCustom = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(5_000_000), ExecutionType.TRANSACTION, envCustom, new StackAccessTracker(), TestState.TakeSnapshot());
-
-        int pollCount = 0;
-        bool editedDuringPoll = false;
-        CustomCancelableEditTracer customTracer = new(() =>
-        {
-            if (++pollCount == 2)
-            {
-                editedDuringPoll = true;
-                Memory<byte> view = topCustom.MemoryStacks(1);
-                WriteSlabWord(view.Span, 0, (UInt256)0x5555);
-            }
-        });
-
-        StackSlab? heldSlab = holdSlabBusy ? StackSlab.TryAcquire() : null;
-        try
-        {
-            PrepareMachineContexts(Machine);
-            TransactionSubstate customSubstate = Machine.ExecuteTransaction<OffFlag>(topCustom, TestState, customTracer);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(customSubstate.IsError || customSubstate.ShouldRevert, Is.False);
-                Assert.That(editedDuringPoll, Is.True);
-                Assert.That(new UInt256(customSubstate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x5555),
-                    "custom cancelable tracer edits during IsCancelled poll must write through identically regardless of slab availability");
-            }
-        }
-        finally
-        {
-            heldSlab?.ReleaseTransaction();
-        }
-
-        // Standard CancellationTxTracer (used by BlockCachePreWarmer / GasEstimator) must still use StackSlab.
-        bool cancelWrapperUsedSlab = false;
-        using HookedVirtualMachine vmStd = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
-        {
-            cancelWrapperUsedSlab = state.IsSlabBacked;
-        });
-        PrepareMachineContexts(vmStd);
-        using ExecutionEnvironment envStd = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topStd = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(5_000_000), ExecutionType.TRANSACTION, envStd, new StackAccessTracker(), TestState.TakeSnapshot());
-        CancellationTxTracer stdCancelTracer = new(NullTxTracer.Instance, CancellationToken.None);
-        TransactionSubstate stdSubstate = vmStd.ExecuteTransaction<OffFlag>(topStd, TestState, stdCancelTracer);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(stdSubstate.IsError || stdSubstate.ShouldRevert, Is.False);
-            Assert.That(cancelWrapperUsedSlab, Is.True,
-                "standard CancellationTxTracer must remain eligible for StackSlab");
-            Assert.That(new UInt256(stdSubstate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
-        }
-    }
-
-    [Test]
     public void Ephemeral_top_level_frame_with_live_operands_skips_StackPool_materialization()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Solidity-style contract that leaves live words on the top-level stack when executing RETURN.
         Address contractAddr = TestItem.AddressC;
         DeployContract(contractAddr, Prepare.EvmCode
@@ -3672,11 +2917,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Non_generic_ExecuteTransaction_with_instruction_tracer_populates_DataStack_on_operation_error()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Push 0x4242 then fault with INVALID; non-generic ExecuteTransaction selects OffFlag, so skipSlab must still
         // inspect _tracerFlags.IsTracingInstructions so ReportOperationError sees populated DataStack.
         Address contractAddr = TestItem.AddressE;
@@ -3717,72 +2957,15 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void MemoryStacks_accepts_bounded_pinned_external_DataStack_smaller_than_full_StackLength()
-    {
-        // A 64-byte pinned array always has room for one 32-byte aligned word at every possible alignment offset.
-        byte[] boundedArray = GC.AllocateUninitializedArray<byte>(64, pinned: true);
-        int alignOffset;
-        unsafe
-        {
-            fixed (byte* p = boundedArray)
-            {
-                alignOffset = (int)((-(nint)p) & 31);
-            }
-        }
-
-        WriteSlabWord(boundedArray.AsSpan(alignOffset, EvmStack.WordSize), 0, (UInt256)0x987654);
-
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default);
-        using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-        frame.DataStack = boundedArray;
-
-        Memory<byte> view = frame.MemoryStacks(1);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(view.Length, Is.EqualTo(EvmStack.WordSize));
-            Assert.That(ReadSlabWord(view.Span, 0), Is.EqualTo((UInt256)0x987654));
-            Assert.Throws<ArgumentOutOfRangeException>(() => frame.InitializeStacks(default, out _),
-                "full interpreter stack construction must still reject undersized external DataStack");
-        }
-    }
-
-    [Test]
     public void TryExecuteFrameInitialization_override_sees_populated_parent_DataStack_during_child_init_and_resume()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address childAddr = TestItem.AddressE;
         Address parentAddr = TestItem.AddressF;
         DeployContract(childAddr, [(byte)Instruction.STOP]);
+        DeployContract(parentAddr, BuildCallChildCode(childAddr, parentWord: 0x1111, returnParentWord: true));
 
-        // Parent keeps 0x1111 on its stack across CALL, then pops CALL status, stores stack[0] to memory, and returns it.
-        List<byte> parentCode = [];
-        PushUint(parentCode, 0x1111); // stack[0]
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        parentCode.Add((byte)Instruction.PUSH20);
-        parentCode.AddRange(childAddr.Bytes);
-        PushUint(parentCode, 50_000);
-        parentCode.Add((byte)Instruction.CALL);
-        parentCode.Add((byte)Instruction.POP);
-        PushUint(parentCode, 0);
-        parentCode.Add((byte)Instruction.MSTORE);
-        PushUint(parentCode, 32);
-        PushUint(parentCode, 0);
-        parentCode.Add((byte)Instruction.RETURN);
-        DeployContract(parentAddr, parentCode.ToArray());
-
-        CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using VmState<EthereumGasPolicy> parent = RentTopLevel(parentAddr, out ExecutionEnvironment env);
+        using ExecutionEnvironment envScope = env;
 
         bool childHookRan = false;
         bool parentDataStackPopulatedDuringChild = false;
@@ -3826,123 +3009,60 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Non_ephemeral_top_level_exceptional_halt_preserves_fault_time_operands_in_DataStack()
+    public void Top_level_halt_or_cancellation_materializes_DataStack_only_when_non_ephemeral([Values] bool cancel, [Values] bool ephemeral)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // PUSH2 0x4242 then INVALID: RunByteCode exits via failure branch without updating DataStackHead (stays 0).
+        // Both paths exit mid-dispatch with 0x4242 live on the slab while DataStackHead stays 0:
+        // non-ephemeral callers must see DataStack materialized; ephemeral stock VMs must skip StackPool allocation.
         Address contractAddr = TestItem.AddressE;
-        DeployContract(contractAddr, Prepare.EvmCode
-            .PushData((UInt256)0x4242)
-            .Op(Instruction.INVALID)
-            .Done);
+        DeployContract(contractAddr, cancel
+            ? BuildCancelSpinCode(0x4242)
+            : Prepare.EvmCode.PushData((UInt256)0x4242).Op(Instruction.INVALID).Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        PrepareMachineContexts(Machine);
+        using CancellationTokenSource cts = new();
+        using EthereumVirtualMachine vm = cancel
+            ? new(new CallbackBlockhashProvider(() => cts.Cancel()), SpecProvider, LimboLogs.Instance)
+            : new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
+        PrepareMachineContexts(vm);
 
-        // Non-ephemeral (direct caller / VM decorator): must materialize fault-time operand 0x4242 into DataStack.
-        using ExecutionEnvironment envNonEphemeral = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topNonEphemeral = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envNonEphemeral, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate subNonEphemeral = Machine.ExecuteTransaction<OffFlag>(topNonEphemeral, TestState, NullTxTracer.Instance);
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env, gas: cancel ? 50_000_000UL : 1_000_000UL);
+        using ExecutionEnvironment envScope = env;
+        if (ephemeral)
+        {
+            top.MarkTopLevelStackEphemeral(vm);
+        }
 
-        // Ephemeral stock VM (TransactionProcessor): still skips StackPool materialization on fault.
-        using ExecutionEnvironment envEphemeral = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topEphemeral = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envEphemeral, new StackAccessTracker(), TestState.TakeSnapshot());
-        topEphemeral.MarkTopLevelStackEphemeral(Machine);
-        TransactionSubstate subEphemeral = Machine.ExecuteTransaction<OffFlag>(topEphemeral, TestState, NullTxTracer.Instance);
+        if (cancel)
+        {
+            CancellationTxTracer tracer = new(NullTxTracer.Instance, cts.Token);
+            Assert.Throws<OperationCanceledException>(() => vm.ExecuteTransaction<OffFlag>(top, TestState, tracer));
+        }
+        else
+        {
+            TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
+            Assert.That(sub.IsError, Is.True);
+        }
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(subNonEphemeral.IsError, Is.True);
-            Assert.That(topNonEphemeral.IsSlabBacked, Is.False);
-            Assert.That(topNonEphemeral.DataStackHead, Is.Zero);
-            Assert.That(topNonEphemeral.DataStack, Is.Not.Null,
-                "non-ephemeral top-level frame faulting with live operands must materialize them into DataStack");
-            Assert.That(ReadSlabWord(topNonEphemeral.MemoryStacks(1).Span, 0), Is.EqualTo((UInt256)0x4242));
-            Assert.That(subEphemeral.IsError, Is.True);
-            Assert.That(topEphemeral.IsSlabBacked, Is.False);
-            Assert.That(topEphemeral.DataStack, Is.Null,
-                "ephemeral stock VM frame must skip StackPool materialization even on fault with live operands");
-        }
-    }
-
-    [Test]
-    public void Non_ephemeral_top_level_cancellation_preserves_live_operands_in_DataStack()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Push 0x4242, invoke BLOCKHASH (which deterministically cancels the CancellationTokenSource without
-        // suspending the frame, so DataStackHead stays 0), then spin in a tight JUMPDEST loop until RunFrameCode
-        // throws OperationCanceledException at the cancellation poll interval.
-        Address contractAddr = TestItem.AddressD;
-        List<byte> code = [];
-        PushUint(code, 0x4242); // stack[0]
-        PushUint(code, 0);
-        code.Add((byte)Instruction.BLOCKHASH);
-        code.Add((byte)Instruction.POP); // pop blockhash result, leaving 0x4242 at stack[0]
-        int loopStart = code.Count;
-        code.Add((byte)Instruction.JUMPDEST);
-        code.Add((byte)Instruction.PUSH1);
-        code.Add((byte)loopStart);
-        code.Add((byte)Instruction.JUMP);
-        DeployContract(contractAddr, code.ToArray());
-
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-
-        // Non-ephemeral frame cancelled mid-dispatch: must materialize live word 0x4242 before releasing slab.
-        using CancellationTokenSource ctsNonEphemeral = new();
-        using EthereumVirtualMachine vmNonEphemeral = new(new CallbackBlockhashProvider(() => ctsNonEphemeral.Cancel()), SpecProvider, LimboLogs.Instance);
-        PrepareMachineContexts(vmNonEphemeral);
-        using ExecutionEnvironment envNonEphemeral = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topNonEphemeral = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(50_000_000), ExecutionType.TRANSACTION, envNonEphemeral, new StackAccessTracker(), TestState.TakeSnapshot());
-        CancellationTxTracer tracerNonEphemeral = new(NullTxTracer.Instance, ctsNonEphemeral.Token);
-
-        Assert.Throws<OperationCanceledException>(() =>
-            vmNonEphemeral.ExecuteTransaction<OffFlag>(topNonEphemeral, TestState, tracerNonEphemeral));
-
-        // Ephemeral stock VM frame cancelled mid-dispatch: still skips StackPool materialization.
-        using CancellationTokenSource ctsEphemeral = new();
-        using EthereumVirtualMachine vmEphemeral = new(new CallbackBlockhashProvider(() => ctsEphemeral.Cancel()), SpecProvider, LimboLogs.Instance);
-        PrepareMachineContexts(vmEphemeral);
-        using ExecutionEnvironment envEphemeral = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topEphemeral = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(50_000_000), ExecutionType.TRANSACTION, envEphemeral, new StackAccessTracker(), TestState.TakeSnapshot());
-        topEphemeral.MarkTopLevelStackEphemeral(vmEphemeral);
-        CancellationTxTracer tracerEphemeral = new(NullTxTracer.Instance, ctsEphemeral.Token);
-
-        Assert.Throws<OperationCanceledException>(() =>
-            vmEphemeral.ExecuteTransaction<OffFlag>(topEphemeral, TestState, tracerEphemeral));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(topNonEphemeral.IsSlabBacked, Is.False);
-            Assert.That(topNonEphemeral.DataStackHead, Is.Zero);
-            Assert.That(topNonEphemeral.DataStack, Is.Not.Null,
-                "non-ephemeral top-level frame cancelled mid-dispatch must materialize live operands into DataStack");
-            Assert.That(ReadSlabWord(topNonEphemeral.MemoryStacks(1).Span, 0), Is.EqualTo((UInt256)0x4242));
-            Assert.That(topEphemeral.IsSlabBacked, Is.False);
-            Assert.That(topEphemeral.DataStack, Is.Null,
-                "ephemeral stock VM frame cancelled mid-dispatch must skip StackPool materialization");
+            Assert.That(top.IsSlabBacked, Is.False);
+            Assert.That(top.DataStackHead, Is.Zero);
+            if (ephemeral)
+            {
+                Assert.That(top.DataStack, Is.Null,
+                    "ephemeral stock VM frame must skip StackPool materialization even with live fault-time operands");
+            }
+            else
+            {
+                Assert.That(top.DataStack, Is.Not.Null,
+                    "non-ephemeral top-level frame must materialize fault-time live operands into DataStack");
+                Assert.That(ReadSlabWord(top.MemoryStacks(1).Span, 0), Is.EqualTo((UInt256)0x4242));
+            }
         }
     }
 
     [Test]
     public void IsFatalExecutionException_override_observes_populated_DataStack_on_thrown_opcode_exception()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Push 0x5151 then invoke BLOCKHASH whose provider throws OverflowException so RunFrames invokes
         // IsFatalExecutionException while VmState still points at the faulting frame.
         Address contractAddr = TestItem.AddressC;
@@ -3953,10 +3073,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
+        using ExecutionEnvironment envScope = env;
 
         bool filterInvoked = false;
         byte[]? observedDataStack = null;
@@ -3989,38 +3107,18 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Exception_filter_inspecting_cancelled_frame_preserves_live_operands([Values] bool ephemeral)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Push 0x4242, cancel synchronously in BLOCKHASH, then spin until RunFrameCode throws OperationCanceledException.
         Address contractAddr = TestItem.AddressD;
-        List<byte> code = [];
-        PushUint(code, 0x4242); // stack[0]
-        PushUint(code, 0);
-        code.Add((byte)Instruction.BLOCKHASH);
-        code.Add((byte)Instruction.POP);
-        int loopStart = code.Count;
-        code.Add((byte)Instruction.JUMPDEST);
-        code.Add((byte)Instruction.PUSH1);
-        code.Add((byte)loopStart);
-        code.Add((byte)Instruction.JUMP);
-        DeployContract(contractAddr, code.ToArray());
+        DeployContract(contractAddr, BuildCancelSpinCode(0x4242));
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
         using CancellationTokenSource cts = new();
         using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() => cts.Cancel()), SpecProvider, LimboLogs.Instance);
         PrepareMachineContexts(vm);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(50_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env, gas: 50_000_000);
+        using ExecutionEnvironment envScope = env;
         if (ephemeral)
         {
             top.MarkTopLevelStackEphemeral(vm);
         }
-
-        CancellationTxTracer tracer = new(NullTxTracer.Instance, cts.Token);
 
         UInt256 wordInFilter = default;
         UInt256 wordInCatch = default;
@@ -4036,7 +3134,7 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         try
         {
-            vm.ExecuteTransaction<OffFlag>(top, TestState, tracer);
+            vm.ExecuteTransaction<OffFlag>(top, TestState, new CancellationTxTracer(NullTxTracer.Instance, cts.Token));
         }
         catch (OperationCanceledException) when (InspectInFilter())
         {
@@ -4060,49 +3158,16 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Exception_filter_inspecting_cancelled_child_frame_preserves_live_operands()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // Child pushes 0x9191, cancels synchronously in BLOCKHASH (without suspending, so child DataStackHead stays 0),
-        // then spins until RunFrameCode throws OperationCanceledException.
         Address childAddr = TestItem.AddressE;
         Address parentAddr = TestItem.AddressF;
-        List<byte> childCode = [];
-        PushUint(childCode, 0x9191); // child stack[0]
-        PushUint(childCode, 0);
-        childCode.Add((byte)Instruction.BLOCKHASH);
-        childCode.Add((byte)Instruction.POP);
-        int loopStart = childCode.Count;
-        childCode.Add((byte)Instruction.JUMPDEST);
-        childCode.Add((byte)Instruction.PUSH1);
-        childCode.Add((byte)loopStart);
-        childCode.Add((byte)Instruction.JUMP);
-        DeployContract(childAddr, childCode.ToArray());
+        DeployContract(childAddr, BuildCancelSpinCode(0x9191));
+        DeployContract(parentAddr, BuildCallChildCode(childAddr, parentWord: 0x1212, callGas: 25_000_000));
 
-        List<byte> parentCode = [];
-        PushUint(parentCode, 0x1212); // parent stack[0]
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        PushUint(parentCode, 0);
-        parentCode.Add((byte)Instruction.PUSH20);
-        parentCode.AddRange(childAddr.Bytes);
-        PushUint(parentCode, 25_000_000);
-        parentCode.Add((byte)Instruction.CALL);
-        parentCode.Add((byte)Instruction.STOP);
-        DeployContract(parentAddr, parentCode.ToArray());
-
-        CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
         using CancellationTokenSource cts = new();
         using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() => cts.Cancel()), SpecProvider, LimboLogs.Instance);
         PrepareMachineContexts(vm);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(50_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
-        CancellationTxTracer tracer = new(NullTxTracer.Instance, cts.Token);
+        using VmState<EthereumGasPolicy> top = RentTopLevel(parentAddr, out ExecutionEnvironment env, gas: 50_000_000);
+        using ExecutionEnvironment envScope = env;
 
         UInt256 childWordInFilter = default;
         UInt256 parentWordInFilter = default;
@@ -4121,7 +3186,7 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         try
         {
-            vm.ExecuteTransaction<OffFlag>(top, TestState, tracer);
+            vm.ExecuteTransaction<OffFlag>(top, TestState, new CancellationTxTracer(NullTxTracer.Instance, cts.Token));
         }
         catch (OperationCanceledException) when (InspectInFilter())
         {
@@ -4141,13 +3206,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Active_slab_public_access_throws_without_detaching([Values] bool fromForeignThread, [Values] bool assignExternalDataStack)
+    public void Active_slab_public_access_throws_without_detaching([Values] bool fromForeignThread)
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Calling public MemoryStacks/InitializeStacks on a slab-backed frame during active untraced dispatch (on either
         // the owning thread or a foreign thread) must fail fast with InvalidOperationException without detaching the frame.
         Address contractAddr = TestItem.AddressD;
@@ -4163,7 +3223,6 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.RETURN)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
         bool providerInvoked = false;
         bool wasSlabBacked = false;
         bool stayedSlabBacked = false;
@@ -4175,10 +3234,6 @@ public class StackSlabTests : VirtualMachineTestsBase
             providerInvoked = true;
             VmState<EthereumGasPolicy> liveState = vmRef!.VmState;
             wasSlabBacked = liveState.IsSlabBacked;
-            if (assignExternalDataStack)
-            {
-                liveState.DataStack = GC.AllocateUninitializedArray<byte>(StackPool.StackLength + 32, pinned: true);
-            }
 
             void Probe()
             {
@@ -4217,9 +3272,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         vmRef = vm;
         PrepareMachineContexts(vm);
 
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
+        using ExecutionEnvironment envScope = env;
         TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
 
         using (Assert.EnterMultipleScope())
@@ -4237,11 +3291,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Non_stock_VM_subclass_without_overrides_bypasses_slab()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         Address contractAddr = TestItem.AddressD;
         DeployContract(contractAddr, Prepare.EvmCode
             .PushData((UInt256)0x1111)
@@ -4255,7 +3304,6 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.RETURN)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
         bool callbackRan = false;
         bool wasSlabBacked = true;
         bool hadDataStack = false;
@@ -4269,9 +3317,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         vmRef = vm;
         PrepareMachineContexts(vm);
 
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
+        using ExecutionEnvironment envScope = env;
         TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
 
         using (Assert.EnterMultipleScope())
@@ -4289,56 +3336,6 @@ public class StackSlabTests : VirtualMachineTestsBase
         ISpecProvider? specProvider,
         ILogManager? logManager)
         : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager);
-
-    [Test]
-    public void Toggling_op_level_storage_tracer_uses_transaction_entry_snapshot()
-    {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
-        // SLOAD contract: push 0x1111, SLOAD slot 1 (triggers LoadOperationStorage), return stack[0].
-        Address sloadAddr = TestItem.AddressD;
-        DeployContract(sloadAddr, Prepare.EvmCode
-            .PushData((UInt256)0x1111)
-            .PushData((UInt256)1)
-            .Op(Instruction.SLOAD)
-            .Op(Instruction.POP)
-            .PushData((UInt256)0)
-            .Op(Instruction.MSTORE)
-            .PushData((UInt256)32)
-            .PushData((UInt256)0)
-            .Op(Instruction.RETURN)
-            .Done);
-
-        CodeInfo sloadCode = CodeInfoRepository.GetCachedCodeInfo(sloadAddr, false, Spec, out _);
-
-        bool sloadCallbackRan = false;
-        bool sloadWasSlabBacked = true;
-        using EthereumVirtualMachine sloadVm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
-        PrepareMachineContexts(sloadVm);
-        OneShotStorageTracer sloadTracer = new(() =>
-        {
-            sloadCallbackRan = true;
-            sloadWasSlabBacked = sloadVm.VmState.IsSlabBacked;
-            WriteSlabWord(sloadVm.VmState.MemoryStacks(1).Span, 0, (UInt256)0x7777);
-        });
-        using ExecutionEnvironment sloadEnv = ExecutionEnvironment.Rent(sloadCode, sloadAddr, TestItem.AddressA, sloadAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> sloadTop = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, sloadEnv, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate sloadSub = sloadVm.ExecuteTransaction<OffFlag>(sloadTop, TestState, sloadTracer);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(sloadSub.IsError || sloadSub.ShouldRevert, Is.False);
-            Assert.That(sloadCallbackRan, Is.True);
-            Assert.That(sloadWasSlabBacked, Is.False,
-                "slab eligibility must use the transaction-entry VmTracerFlags.IsTracingOpLevelStorage snapshot");
-            Assert.That(new UInt256(sloadSub.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x7777),
-                "SLOAD LoadOperationStorage edits must write through when entry snapshot enabled op-level storage tracing");
-        }
-    }
 
     private sealed class OneShotStorageTracer(Action onLoad) : TxTracer
     {
@@ -4360,11 +3357,6 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Custom_IGasPolicy_ApplyStorageTransitionAccounting_edits_write_through_on_managed_backing()
     {
-        if (!StackSlab.IsSupported)
-        {
-            Assert.Ignore("StackSlab requires 64-bit Windows, Linux, or macOS on x64/ARM64.");
-        }
-
         // Push 0x1111, execute SSTORE (invoking CustomAccountingGasPolicy.ApplyStorageTransitionAccounting with live VM),
         // then return stack[0]. Because custom IGasPolicy bypasses StackSlab, live edits write through to the active stack.
         Address contractAddr = TestItem.AddressD;
@@ -4602,7 +3594,7 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
 #pragma warning disable NMEVM0001
-    private sealed class MemoryEditingFrameRunner(Action onRun) : FrameCodeRunner<EthereumGasPolicy>
+    private sealed class MemoryEditingFrameRunner(Action<VirtualMachine<EthereumGasPolicy>> onRun) : FrameCodeRunner<EthereumGasPolicy>
     {
         protected internal override EvmExceptionType Run(
             VirtualMachine<EthereumGasPolicy> vm,
@@ -4614,7 +3606,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             ref int opCodesSincePoll,
             FrameRunFlags flags)
         {
-            onRun();
+            onRun(vm);
             // Execute the leading PUSH2 0x1111 at PC=0 with matching gas, PC, and opcode accounting.
             if (!EthereumGasPolicy.UpdateGas(ref gas, GasCostOf.VeryLow))
             {

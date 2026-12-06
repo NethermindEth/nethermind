@@ -20,28 +20,6 @@ public partial class VmState<TGasPolicy>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     partial void ResetMemoryFromPriorTransaction() => _memory = new(_inlineMemory);
 
-    internal static partial void ReturnCachedStacks(VmState<TGasPolicy>?[] frameCache)
-    {
-        foreach (VmState<TGasPolicy>? frame in frameCache)
-        {
-            if (frame is { IsReleased: true, DataStack: { } dataStack })
-            {
-                frame.DataStack = null;
-                StackPool.ReturnStacksShared(dataStack);
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    partial void DisposeDataStack()
-    {
-        if (DataStack is not null && !_isCached)
-        {
-            StackPool.ReturnStacks(DataStack);
-            DataStack = null;
-        }
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal partial void MarkTopLevelStackEphemeral(IVirtualMachine<TGasPolicy> virtualMachine) { }
 
@@ -64,7 +42,4 @@ public partial class VmState<TGasPolicy>
         Debug.Assert(DataStack is not null, "A resumed frame retains its initialized stack until disposal.");
         return ref As32AlignedRef(DataStack);
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private partial byte[] GetManagedDataStack(int requiredBytes) => DataStack ??= AllocateStacks();
 }

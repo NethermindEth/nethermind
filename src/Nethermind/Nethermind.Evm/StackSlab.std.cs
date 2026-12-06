@@ -535,19 +535,6 @@ internal sealed unsafe partial class StackSlab : IDisposable
         }
     }
 
-    /// <summary>Zeroes <paramref name="byteLength"/> bytes starting at <paramref name="byteOffset"/>.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void ClearSlotRange(int byteOffset, int byteLength)
-    {
-        Debug.Assert(_baseAddress != 0, "Slab has been released.");
-        Debug.Assert(byteOffset >= 0 && byteLength >= 0 && (uint)(byteOffset + byteLength) <= (uint)_committedBytes,
-            "Requested clear range exceeds committed slab range.");
-        if (byteLength > 0)
-        {
-            new Span<byte>((byte*)_baseAddress + byteOffset, byteLength).Clear();
-        }
-    }
-
     /// <summary>Returns a 32-byte-aligned reference to the slot at <paramref name="byteOffset"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetSlotRef(int byteOffset)

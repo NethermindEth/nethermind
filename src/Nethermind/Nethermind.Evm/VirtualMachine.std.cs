@@ -83,13 +83,16 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         return cached != 0 ? cached == 2 : CheckIsNonStockVirtualMachine();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsStockVirtualMachine(Type type) =>
+        type == typeof(VirtualMachine<TGasPolicy>)
+        || type == typeof(EthereumVirtualMachine)
+        || type == typeof(VirtualMachine);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool CheckIsNonStockVirtualMachine()
     {
-        Type type = GetType();
-        bool nonStock = type != typeof(VirtualMachine<TGasPolicy>)
-            && type != typeof(EthereumVirtualMachine)
-            && type != typeof(VirtualMachine);
+        bool nonStock = !IsStockVirtualMachine(GetType());
         _isNonStockVirtualMachine = nonStock ? (byte)2 : (byte)1;
         return nonStock;
     }
