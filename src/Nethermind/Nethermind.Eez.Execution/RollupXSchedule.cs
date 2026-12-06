@@ -19,6 +19,9 @@ public sealed record RollupXSchedule(ulong BlockIntervalSeconds, uint SyncInterv
 
     public ulong L1SlotSeconds => BlockIntervalSeconds * SyncIntervalBlocks;
 
+    /// <summary>Whether the genesis rules pin <see cref="L1SlotSeconds"/> to the real slot of the L1 chain.</summary>
+    public bool HasPinnedL1Slot => L1Reference.ChainId is EthereumChainId or ChiadoChainId;
+
     /// <summary>The only timestamp block <paramref name="number"/> may carry; <c>null</c> if it overflows.</summary>
     public ulong? Timestamp(ulong number) =>
         number > (ulong.MaxValue - GenesisTimestamp) / BlockIntervalSeconds ? null : GenesisTimestamp + number * BlockIntervalSeconds;

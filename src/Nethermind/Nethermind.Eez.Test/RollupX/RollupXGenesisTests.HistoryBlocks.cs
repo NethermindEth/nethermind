@@ -96,6 +96,22 @@ public partial class RollupXGenesisTests
         Assert.That(() => NativeProxyHistory.ResolveState(number, hash, ProxyHistorySchedule(chain)), Throws.TypeOf<EezSettlementException>());
     }
 
+    [Test]
+    public void HistoryBlocks_ImportPastTheSlotCap_RejectsOnlyOnAPinnedL1([Values(RollupXSchedule.EthereumChainId, RollupXSchedule.ChiadoChainId, 560048UL)] ulong l1ChainId)
+    {
+        RollupXSchedule rollup = new(2, 6, new RollupXL1Reference(l1ChainId, 99, TestItem.KeccakA, 108, TestItem.KeccakB), 120);
+        NativeHistoryState state = new(99, TestItem.KeccakA);
+        NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(105, TestItem.KeccakC)]);
+        NativeHistorySchedule schedule = new(120, 2, 6, 2);
+
+        if (rollup.HasPinnedL1Slot)
+            Assert.That(() => schedule.LastBlockRead(126, in state, envelope, rollup),
+                Throws.TypeOf<EezSettlementException>().With.Message.Contains("newer than delayed cutoff"), "one 12-second slot fits block 100 at most");
+        else
+            Assert.That(schedule.LastBlockRead(126, in state, envelope, rollup), Is.EqualTo(105UL),
+                "the genesis does not pin the slot of this L1, so the timestamp check after the L1 read decides");
+    }
+
     private static RollupXSchedule ProxyHistorySchedule(NativeL1HeaderChain chain) => new(2, 6,
         new RollupXL1Reference(1, 99, new Hash256(chain.At(99).Hash), 108, new Hash256(chain.At(99).PrevRandao)), 120);
 

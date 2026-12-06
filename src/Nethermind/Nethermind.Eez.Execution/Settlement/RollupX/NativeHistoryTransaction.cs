@@ -271,7 +271,7 @@ internal sealed class NativeHistorySchedule
             previous = block.Number;
         }
         RollupXL1Reference reference = rollup.L1Reference;
-        if (cutoff < reference.Timestamp || previous - reference.Number > (cutoff - reference.Timestamp) / rollup.L1SlotSeconds)
+        if (cutoff < reference.Timestamp || (rollup.HasPinnedL1Slot && previous - reference.Number > (cutoff - reference.Timestamp) / rollup.L1SlotSeconds))
             throw NativeL1Header.Invalid("origin is newer than delayed cutoff");
         return previous;
     }

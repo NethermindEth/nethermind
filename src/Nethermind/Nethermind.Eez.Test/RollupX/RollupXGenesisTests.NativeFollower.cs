@@ -227,9 +227,9 @@ public partial class RollupXGenesisTests
 
     [Test]
     [NonParallelizable]
-    public void NativeNode_ImportPastTheCutoffSlot_RejectsBeforeL1Reads()
+    public void NativeNode_ImportPastTheCutoffSlot_RejectsBeforeL1ReadsOnAPinnedL1([Values(RollupXSchedule.EthereumChainId, 1337UL)] ulong l1ChainId)
     {
-        using NativeFollowerFixture follower = new();
+        using NativeFollowerFixture follower = new(l1ChainId: l1ChainId);
         BlockHeader parent = follower.Parent();
         using IDisposable decoder = HistoryDecoder();
         NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(5, follower.Source.Headers[5].Hash!.ValueHash256)]);
@@ -241,8 +241,9 @@ public partial class RollupXGenesisTests
 
         Assert.That(() => main.BlockProcessor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Osaka.Instance),
             Throws.TypeOf<EezSettlementException>().With.Message.Contains("newer than delayed cutoff"),
-            "L1 adds at most one block per slot, so block 5 cannot be older than the cutoff of L2 block 1");
-        Assert.That(follower.Source.Methods, Is.Empty, "the import is rejected before any L1 read");
+            "block 5 is newer than the cutoff of L2 block 1");
+        Assert.That(follower.Source.Methods, follower.Rules.Schedule!.HasPinnedL1Slot ? Is.Empty : Is.Not.Empty,
+            "only a genesis that pins the L1 slot bounds the import before the L1 read");
     }
 
     private static UInt256 PersistFollowerBlock(IContainer container, BlockHeader parent, Block block)
@@ -481,9 +482,9 @@ public partial class RollupXGenesisTests
 
     private sealed class NativeFollowerFixture : IDisposable
     {
-        public NativeFollowerFixture(Action<ContainerBuilder>? configure = null)
+        public NativeFollowerFixture(Action<ContainerBuilder>? configure = null, ulong l1ChainId = 1337)
         {
-            Rules = FollowerRules(Source);
+            Rules = FollowerRules(Source, l1ChainId);
             Container = NativeFollowerContainer(Source, Rules, configure: configure);
         }
 
@@ -539,10 +540,10 @@ public partial class RollupXGenesisTests
         ForkedAtTheParentEndpoint,
     }
 
-    private static EezChainRules FollowerRules(NativeHistoryTestSource source)
+    private static EezChainRules FollowerRules(NativeHistoryTestSource source, ulong l1ChainId = 1337)
     {
         BlockHeaderForRpc genesis = source.Headers[0];
-        RollupXSchedule schedule = new(2, 6, new RollupXL1Reference(1337, 0, genesis.Hash!, (ulong)genesis.Timestamp, genesis.MixHash!),
+        RollupXSchedule schedule = new(2, 6, new RollupXL1Reference(l1ChainId, 0, genesis.Hash!, (ulong)genesis.Timestamp, genesis.MixHash!),
             (ulong)genesis.Timestamp + 12);
         return EezChainRules.NativeRollupX(schedule, Address.FromNumber(123));
     }
