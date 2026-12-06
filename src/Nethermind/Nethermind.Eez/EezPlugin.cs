@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac;
 using Autofac.Core;
 using Nethermind.Api.Extensions;
 using Nethermind.Api;
+using Nethermind.Api.Steps;
 using Nethermind.Config;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core;
@@ -39,9 +41,16 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     public string Name => "Eez " + ExecutionProfile.Id;
     public string Description => "EEZ rollup L2 execution rules";
     public string Author => "Nethermind";
-    public bool Enabled => eezConfig.Enabled && SelectRules() is not null;
+    /// <remarks>
+    /// Every installed EEZ plugin is enabled with Eez.Enabled, so each registers <see cref="InitializeEezPlugin{TPlugin}"/>
+    /// and the node refuses to start unless exactly one of them matches the genesis; only that one loads the profile.
+    /// </remarks>
+    public bool Enabled => eezConfig.Enabled;
 
-    public void InitTxTypesAndRlpDecoders(INethermindApi api) => ProfileModule.RegisterTransactionTypes(api);
+    public void InitTxTypesAndRlpDecoders(INethermindApi api)
+    {
+        if (SelectRules() is not null) ProfileModule.RegisterTransactionTypes(api);
+    }
 
     /// <summary>Rejects a configuration the selected profile cannot run.</summary>
     internal void EnsureConfig(IKeyStoreConfig keyStoreConfig)
@@ -54,10 +63,24 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         EnsureComposerConfig(eezConfig, Rules, keyStoreConfig);
     }
 
-    public IModule Module => new EezModule(eezConfig, Rules, ProfileModule);
+    public IModule Module => new EezPluginModule(typeof(InitializeEezPlugin<>).MakeGenericType(GetType()),
+        MatchesGenesis() ? new EezModule(eezConfig, Rules, ProfileModule) : null);
 
     private EezChainRules Rules => SelectRules() ?? throw new InvalidOperationException("The selected genesis belongs to another EEZ profile.");
     private EezRollupModule ProfileModule => _profileModule ??= CreateProfileModule(eezConfig, Rules);
+
+    /// <summary>Whether the genesis belongs to this profile; an unreadable genesis is reported by the startup step.</summary>
+    private bool MatchesGenesis()
+    {
+        try
+        {
+            return SelectRules() is not null;
+        }
+        catch (InvalidConfigurationException)
+        {
+            return false;
+        }
+    }
 
     private EezChainRules? SelectRules()
     {
@@ -83,9 +106,10 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
 
     /// <summary>Rejects EEZ startup unless exactly one enabled plugin matches the genesis.</summary>
     /// <returns>The plugin of the genesis profile.</returns>
+    /// <exception cref="InvalidConfigurationException">No plugin or more than one matches, or the genesis cannot be read.</exception>
     internal static EezPlugin EnsureSingleProfile(IEnumerable<INethermindPlugin> enabledPlugins)
     {
-        EezPlugin[] profiles = [.. enabledPlugins.OfType<EezPlugin>()];
+        EezPlugin[] profiles = [.. enabledPlugins.OfType<EezPlugin>().Where(static plugin => plugin.SelectRules() is not null)];
         return profiles.Length == 1
             ? profiles[0]
             : throw new InvalidConfigurationException("Eez.Enabled requires exactly one installed plugin matching the genesis EEZ profile.",
@@ -245,6 +269,15 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
             throw new InvalidConfigurationException(
                 $"{nameof(IEezConfig)}.{nameof(IEezConfig.Enabled)} requires an EEZ genesis with the EEZL2 predeploy at {rules.Eezl2Address}.",
                 ExitCodes.ConflictingConfigurations);
+        }
+    }
+
+    private sealed class EezPluginModule(Type startupStep, EezModule? profile) : Autofac.Module
+    {
+        protected override void Load(ContainerBuilder builder)
+        {
+            builder.AddStep(startupStep);
+            if (profile is not null) builder.RegisterModule(profile);
         }
     }
 }

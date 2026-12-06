@@ -49,7 +49,7 @@ public class EezPluginTests
         try
         {
             EezRollupXPlugin plugin = new(new ChainSpec(), new EezConfig { Enabled = true }, new InitConfig { ChainSpecPath = path });
-            Assert.That(() => plugin.Enabled, Throws.TypeOf<InvalidConfigurationException>(),
+            Assert.That(() => EezPlugin.EnsureSingleProfile([plugin]), Throws.TypeOf<InvalidConfigurationException>(),
                 "the rules decide consensus, so a genesis they cannot be read from must stop the node");
         }
         finally

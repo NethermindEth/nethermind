@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Api.Steps;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -16,6 +19,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Profiles;
+using Nethermind.Init.Steps;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
@@ -23,7 +27,9 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Proofs;
 using Nethermind.TxPool;
+using NSubstitute;
 using NUnit.Framework;
+using NUnit.Framework.Constraints;
 
 namespace Nethermind.Eez.Test;
 
@@ -33,23 +39,13 @@ public class EezProfileIsolationTests
     [TestCase("""{"eezProfile":"custom"}""", typeof(CustomPlugin))]
     public void Genesis_selects_one_plugin_without_changing_shared_registration(string configJson, Type expected)
     {
-        string path = Path.GetTempFileName();
+        string path = Genesis($"{{\"config\":{configJson}}}");
         try
         {
-            File.WriteAllText(path, $"{{\"config\":{configJson}}}");
             IInitConfig init = new InitConfig { ChainSpecPath = path };
             IEezConfig config = new EezConfig { Enabled = true };
-            ChainSpec chain = new();
-            INethermindPlugin[] plugins = [new EezRollup0Plugin(chain, config, init), new EezRollupXPlugin(chain, config, init), new CustomPlugin(chain, config, init)];
-            INethermindPlugin? enabled = null;
-            foreach (INethermindPlugin plugin in plugins)
-            {
-                if (!plugin.Enabled) continue;
-                Assert.That(enabled, Is.Null);
-                enabled = plugin;
-            }
-            Assert.That(enabled, Is.TypeOf(expected));
-            using IContainer container = new ContainerBuilder().AddModule(enabled!.Module!).Build();
+            using IContainer container = Load(Plugins(Eezl2Genesis(), config, init));
+            Run(container);
             EezChainRules rules = container.Resolve<EezChainRules>();
             using IDisposable scope = Assert.EnterMultipleScope();
             Assert.That(rules.Profile.Id == "custom", Is.EqualTo(expected == typeof(CustomPlugin)));
@@ -58,31 +54,106 @@ public class EezProfileIsolationTests
         finally { File.Delete(path); }
     }
 
-    [TestCase(0)]
-    [TestCase(2)]
-    public void Eez_startup_requires_exactly_one_matching_profile(int count)
+    [Test]
+    public void Every_installed_plugin_registers_the_startup_check_before_transaction_types()
     {
         IEezConfig config = new EezConfig { Enabled = true };
-        INethermindPlugin[] plugins = new INethermindPlugin[count];
-        Array.Fill(plugins, new CustomPlugin(new ChainSpec(), config, new InitConfig()));
-        Assert.That(() => EezPlugin.EnsureSingleProfile(plugins), Throws.TypeOf<InvalidConfigurationException>());
+        using IContainer container = Load(Plugins(new ChainSpec(), config, new InitConfig { ChainSpecPath = "missing-genesis.json" }));
+        StepInfo[] steps = [.. Steps(container)];
+        Assert.That(steps.Select(static step => step.StepType), Is.EquivalentTo(new[]
+        {
+            typeof(InitializeEezPlugin<EezRollup0Plugin>), typeof(InitializeEezPlugin<EezRollupXPlugin>), typeof(InitializeEezPlugin<CustomPlugin>),
+        }), "each plugin brings its own step, so the steps loader takes every one");
+        foreach (StepInfo step in steps)
+            Assert.That(step.Dependents, Does.Contain(typeof(InitTxTypesAndRlp)), "the check runs before the node registers transaction types");
     }
 
-    [TestCase(false, TestName = "InitializeEezPlugin_WithoutEezPlugin_RefusesToStart")]
-    [TestCase(true, TestName = "InitializeEezPlugin_GenesisWithoutEezl2Predeploy_RefusesToStart")]
-    public void InitializeEezPlugin_InvalidSetup_RefusesToStart(bool withPlugin)
+    [TestCase("""{"config":{"eezProfile":"unknown"}}""", "exactly one installed plugin", TestName = "Startup_GenesisOfNoInstalledProfile_RefusesToStart")]
+    [TestCase("not json", "needs a valid EEZ genesis", TestName = "Startup_UnreadableGenesis_RefusesToStart")]
+    [TestCase(null, "needs a valid EEZ genesis", TestName = "Startup_MissingGenesis_RefusesToStart")]
+    public void Startup_WithoutAMatchingProfile_RefusesToStart(string? content, string message)
     {
-        string path = Path.GetTempFileName();
+        string path = content is null ? Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()) : Genesis(content);
         try
         {
-            File.WriteAllText(path, """{"config":{"eezProfile":"custom"}}""");
             IEezConfig config = new EezConfig { Enabled = true };
-            INethermindPlugin[] plugins = withPlugin ? [new CustomPlugin(new ChainSpec(), config, new InitConfig { ChainSpecPath = path })] : [];
-            InitializeEezPlugin step = new(plugins, new KeyStoreConfig());
-            Assert.That(() => step.Execute(CancellationToken.None), Throws.TypeOf<InvalidConfigurationException>()
-                .With.Message.Contains(withPlugin ? "EEZL2 predeploy" : "exactly one installed plugin"));
+            INethermindPlugin[] plugins = [new EezRollup0Plugin(Eezl2Genesis(), config, new InitConfig { ChainSpecPath = path }),
+                new EezRollupXPlugin(Eezl2Genesis(), config, new InitConfig { ChainSpecPath = path })];
+            using IContainer container = Load(plugins);
+            Assert.That(() => Run(container), Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(message));
         }
         finally { File.Delete(path); }
+    }
+
+    [TestCase(2, "exactly one installed plugin", TestName = "Startup_TwoPluginsOfTheGenesisProfile_RefusesToStart")]
+    [TestCase(1, "EEZL2 predeploy", TestName = "Startup_GenesisWithoutEezl2Predeploy_RefusesToStart")]
+    public void Startup_MatchingProfileItCannotRun_RefusesToStart(int matching, string message)
+    {
+        string path = Genesis("""{"config":{"eezProfile":"custom"}}""");
+        try
+        {
+            IEezConfig config = new EezConfig { Enabled = true };
+            INethermindPlugin[] plugins = new INethermindPlugin[matching];
+            for (int i = 0; i < matching; i++) plugins[i] = new CustomPlugin(new ChainSpec(), config, new InitConfig { ChainSpecPath = path });
+            Assert.That(() => EezPlugin.EnsureSingleProfile(plugins).EnsureConfig(new KeyStoreConfig()),
+                Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(message));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [TestCase(false, TestName = "Startup_ValidGenesisAndConfiguration_Starts")]
+    [TestCase(true, TestName = "Startup_ValidGenesisWithAnInvalidFollowerRule_RefusesToStart")]
+    public void Startup_ValidGenesis_ChecksTheConfiguration(bool invalidRule)
+    {
+        string path = Genesis("""{"config":{"eezProfile":"custom"}}""");
+        try
+        {
+            IEezConfig config = new EezConfig { Enabled = true, FollowerEnabled = invalidRule };
+            using IContainer container = Load(Plugins(Eezl2Genesis(), config, new InitConfig { ChainSpecPath = path }));
+            IResolveConstraint expected = invalidRule
+                ? Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(nameof(IEezConfig.L1RpcUrl))
+                : Throws.Nothing;
+            Assert.That(() => Run(container), expected);
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static INethermindPlugin[] Plugins(ChainSpec chain, IEezConfig config, IInitConfig init) =>
+        [new EezRollup0Plugin(chain, config, init), new EezRollupXPlugin(chain, config, init), new CustomPlugin(chain, config, init)];
+
+    /// <summary>Loads the enabled plugins as the runner does: each module, then each plugin.</summary>
+    private static IContainer Load(INethermindPlugin[] installed)
+    {
+        ContainerBuilder builder = new ContainerBuilder().AddSingleton<IKeyStoreConfig>(new KeyStoreConfig());
+        foreach (INethermindPlugin plugin in installed.Where(static plugin => plugin.Enabled))
+        {
+            if (plugin.Module is { } module) builder.AddModule(module);
+            builder.AddSingleton<INethermindPlugin>(plugin);
+        }
+        return builder.Build();
+    }
+
+    private static IEnumerable<StepInfo> Steps(IContainer container)
+    {
+        IConsensusPlugin consensus = Substitute.For<IConsensusPlugin>();
+        consensus.ApiType.Returns(typeof(NethermindApi));
+        return new EthereumStepsLoader(consensus, container.Resolve<IEnumerable<StepInfo>>()).ResolveStepsImplementations();
+    }
+
+    private static void Run(IContainer container)
+    {
+        foreach (StepInfo step in Steps(container))
+            ((IStep)container.Resolve(step.StepType)).Execute(CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    private static ChainSpec Eezl2Genesis() =>
+        new() { Allocations = new Dictionary<Address, ChainSpecAllocation> { [EezConstants.Eezl2Address] = new() { Code = [0x00] } } };
+
+    private static string Genesis(string content)
+    {
+        string path = Path.GetTempFileName();
+        File.WriteAllText(path, content);
+        return path;
     }
 
     [Test]

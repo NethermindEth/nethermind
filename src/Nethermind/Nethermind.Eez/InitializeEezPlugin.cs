@@ -12,12 +12,14 @@ using Nethermind.KeyStore.Config;
 namespace Nethermind.Eez;
 
 /// <summary>Rejects an EEZ configuration the node cannot run, before it registers transaction types or starts the network.</summary>
+/// <typeparam name="TPlugin">The EEZ plugin that registered the step; each installed one runs the same check.</typeparam>
 [RunnerStepDependencies(dependencies: [], dependents: [typeof(InitTxTypesAndRlp)])]
-public sealed class InitializeEezPlugin(IEnumerable<INethermindPlugin> plugins, IKeyStoreConfig keyStoreConfig) : IStep
+public sealed class InitializeEezPlugin<TPlugin>(IEnumerable<INethermindPlugin> plugins, IKeyStoreConfig keyStoreConfig) : IStep
+    where TPlugin : EezPlugin
 {
     public Task Execute(CancellationToken cancellationToken)
     {
-        EezPlugin.EnsureSingleProfile(plugins).EnsureConfig(keyStoreConfig);
+        if (EezPlugin.EnsureSingleProfile(plugins) is TPlugin profile) profile.EnsureConfig(keyStoreConfig);
         return Task.CompletedTask;
     }
 }
