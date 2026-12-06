@@ -32,7 +32,7 @@ namespace Nethermind.Evm;
 /// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
 /// The process-wide EventPipe listener stays active until <see cref="OnTransactionPrepared"/> has observed the
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko) and is
-/// then permanently disposed via <see cref="StopListening"/>. Resolution is opt-in through the
+/// then permanently disposed via <see cref="ListenerLifetime.Stop"/>. Resolution is opt-in through the
 /// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes do not
 /// run the listener or perturb JIT tiering unless they enable it. Once a collectible assembly that is a copy of this one,
 /// or whose metadata references it when it loads, the listener stops verifying addresses: handlers it compiles (a copy,
@@ -111,12 +111,9 @@ internal static unsafe class PrecodeStubResolver
 
     // Initialized before JitMethodListener can be constructed, avoiding EventListener's base-ctor callback race.
     private static readonly ConcurrentDictionary<nint, byte> _verifiedFinalTierAddresses = new();
-    private static readonly Lock _listenerLock = new();
     private static int _verifiedVersion;
-    private static long _observedTransactions;
-    private static int _listenerState;
     private static bool _collectibleCopyLoaded;
-    private static JitMethodListener? _listener;
+    private static readonly ListenerLifetime _lifetime = new(StartListening);
 
     internal static int ExpectedPrecodePageStride { get; } =
         OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture == Architecture.X64
@@ -133,63 +130,84 @@ internal static unsafe class PrecodeStubResolver
 
     internal static int VerifiedVersion => Volatile.Read(ref _verifiedVersion);
 
-    internal static long ObservedTransactions => Volatile.Read(ref _observedTransactions);
+    internal static long ObservedTransactions => _lifetime.ObservedTransactions;
 
-    internal static bool IsListenerActive => Volatile.Read(ref _listenerState) == ListenerActive;
+    internal static bool IsListenerActive => _lifetime.IsActive;
 
     internal static void EnsureInitialized()
     {
-        if (!IsSupported || Volatile.Read(ref _listenerState) != ListenerUninitialized)
-            return;
-
-        // Serialize first-time attachment so concurrent builders wait until the listener is subscribed before JITting.
-        lock (_listenerLock)
-        {
-            if (Volatile.Read(ref _listenerState) != ListenerUninitialized)
-                return;
-
-            // Subscribe before scanning so an assembly loaded between the two steps is not missed.
-            AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-                ObserveLoadedAssembly(assembly);
-
-            _listener = new JitMethodListener();
-            Volatile.Write(ref _listenerState, ListenerActive);
-        }
+        if (IsSupported)
+            _lifetime.EnsureStarted();
     }
 
     /// <summary>Counts prepared transactions across all tracing modes and disposes the JIT listener past <paramref name="stopAfterTransactions"/>.</summary>
-    internal static void OnTransactionPrepared(long stopAfterTransactions)
-    {
-        if (TryObserveTransaction(Volatile.Read(ref _listenerState), ref _observedTransactions, stopAfterTransactions))
-            StopListening();
-    }
+    internal static void OnTransactionPrepared(long stopAfterTransactions) => _lifetime.OnTransactionPrepared(stopAfterTransactions);
 
     internal static bool TryObserveTransaction(int listenerState, ref long observedTransactions, long stopAfterTransactions) =>
         listenerState == ListenerActive && Interlocked.Increment(ref observedTransactions) > stopAfterTransactions;
 
-    /// <summary>
-    /// Permanently stops and disposes the runtime JIT <see cref="EventListener"/> once the transaction budget ends.
-    /// Already-verified handler addresses remain cached for future tables.
-    /// </summary>
-    internal static void StopListening()
+    private static JitMethodListener StartListening()
     {
-        if (Volatile.Read(ref _listenerState) == ListenerStopped)
-            return;
+        // Subscribe before scanning so an assembly loaded between the two steps is not missed.
+        AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            ObserveLoadedAssembly(assembly);
 
-        JitMethodListener? toDispose;
-        lock (_listenerLock)
+        return new JitMethodListener();
+    }
+
+    /// <summary>Starts a listener at most once and disposes it for good after a transaction budget.</summary>
+    internal sealed class ListenerLifetime(Func<IDisposable> startListener)
+    {
+        private readonly Lock _lock = new();
+        private int _state;
+        private long _observedTransactions;
+        private IDisposable? _listener;
+
+        public bool IsActive => Volatile.Read(ref _state) == ListenerActive;
+
+        public long ObservedTransactions => Volatile.Read(ref _observedTransactions);
+
+        public void EnsureStarted()
         {
-            if (Volatile.Read(ref _listenerState) == ListenerStopped)
+            if (Volatile.Read(ref _state) != ListenerUninitialized)
                 return;
 
-            Volatile.Write(ref _listenerState, ListenerStopped);
-            toDispose = _listener;
-            _listener = null;
+            // Serialize first-time attachment so concurrent builders wait until the listener is subscribed before JITting.
+            lock (_lock)
+            {
+                if (Volatile.Read(ref _state) != ListenerUninitialized)
+                    return;
+
+                _listener = startListener();
+                Volatile.Write(ref _state, ListenerActive);
+            }
         }
 
-        AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
-        toDispose?.Dispose();
+        public void OnTransactionPrepared(long stopAfterTransactions)
+        {
+            if (TryObserveTransaction(Volatile.Read(ref _state), ref _observedTransactions, stopAfterTransactions))
+                Stop();
+        }
+
+        private void Stop()
+        {
+            if (Volatile.Read(ref _state) == ListenerStopped)
+                return;
+
+            IDisposable? toDispose;
+            lock (_lock)
+            {
+                if (Volatile.Read(ref _state) == ListenerStopped)
+                    return;
+
+                Volatile.Write(ref _state, ListenerStopped);
+                toDispose = _listener;
+                _listener = null;
+            }
+
+            toDispose?.Dispose();
+        }
     }
 
     private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args) => ObserveLoadedAssembly(args.LoadedAssembly);
@@ -582,6 +600,12 @@ internal static unsafe class PrecodeStubResolver
             // MethodLoadVerbose_V2 (which carries MethodNamespace) requires EventLevel.Verbose.
             if (eventSource.Name == DotNetRuntimeEventSourceName)
                 EnableEvents(eventSource, EventLevel.Verbose, JitKeyword);
+        }
+
+        public override void Dispose()
+        {
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
+            base.Dispose();
         }
 
         protected override void OnEventWritten(EventWrittenEventArgs eventData) =>

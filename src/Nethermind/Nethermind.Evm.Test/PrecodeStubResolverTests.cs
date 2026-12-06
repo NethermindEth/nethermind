@@ -469,6 +469,44 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Listener_lifetime_disposes_past_the_transaction_limit_and_stays_stopped()
+    {
+        const long limit = 2;
+        int starts = 0;
+        Reactive.AnonymousDisposable? listener = null;
+        PrecodeStubResolver.ListenerLifetime lifetime = new(() =>
+        {
+            starts++;
+            return listener = new Reactive.AnonymousDisposable(static () => { });
+        });
+
+        lifetime.OnTransactionPrepared(limit);
+        lifetime.EnsureStarted();
+        for (int i = 0; i < limit; i++)
+            lifetime.OnTransactionPrepared(limit);
+        bool activeAtLimit = lifetime.IsActive;
+        bool disposedAtLimit = listener!.IsDisposed;
+
+        lifetime.OnTransactionPrepared(limit);
+        bool activePastLimit = lifetime.IsActive;
+        bool disposedPastLimit = listener.IsDisposed;
+
+        lifetime.OnTransactionPrepared(limit);
+        lifetime.EnsureStarted();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(activeAtLimit, Is.True, "the listener must survive up to the limit");
+            Assert.That(disposedAtLimit, Is.False);
+            Assert.That(activePastLimit, Is.False, "the listener must stop on the first transaction past the limit");
+            Assert.That(disposedPastLimit, Is.True, "the listener must be disposed when it stops");
+            Assert.That(lifetime.IsActive, Is.False, "a stopped listener must not restart");
+            Assert.That(starts, Is.EqualTo(1));
+            Assert.That(lifetime.ObservedTransactions, Is.EqualTo(limit + 1), "only transactions seen while active count");
+        }
+    }
+
+    [Test]
     public void ProcessMethodEvent_filters_namespace_tiers_rejit_collectible_copies_and_reordered_payloads()
     {
         ConcurrentDictionary<nint, byte> verified = new();
