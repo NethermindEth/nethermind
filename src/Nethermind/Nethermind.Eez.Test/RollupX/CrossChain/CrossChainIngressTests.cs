@@ -375,6 +375,33 @@ public class CrossChainIngressTests
     }
 
     [Test]
+    public async Task Rpc_StatusFollowsTheTransactionThroughItsSyncBlock()
+    {
+        Fixture fixture = new();
+        fixture.L1Classifier.IsCrossChain(Arg.Any<Transaction>(), Arg.Any<Address>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<bool?>(true));
+        IRollupXCrossChain crossChain = Substitute.For<IRollupXCrossChain>();
+        EezCrossChainRpcModule rpc = new(fixture.Ingress, crossChain);
+        Transaction transaction = Inbound().TestObject;
+        await rpc.eez_sendRawCrossChainTransaction(Raw(transaction));
+        HeldTransaction[] sources = fixture.Pool.Take(1);
+        BlockHeader sync = Build.A.BlockHeader.WithNumber(7).TestObject;
+        crossChain.Current.Returns(new CrossChainAttempt(new ComposedSync([], [], sources, []), sync, sync, Keccak.Zero));
+        fixture.Pool.Requeue(sources, HeldCharge.Settlement);
+        _ = fixture.Pool.Take(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rpc.eez_getCrossChainQueueStatus().Data, Is.EqualTo(new CrossChainQueueStatus(true, 0, 1, 7)));
+            Assert.That(rpc.eez_getCrossChainTransaction(transaction.Hash!).Data, Is.EqualTo(new CrossChainTransactionStatus(transaction.Hash!, "composing", 1, 0, 7)));
+        }
+
+        fixture.Pool.Release(sources, 7);
+        crossChain.Current.Returns((CrossChainAttempt?)null);
+
+        Assert.That(rpc.eez_getCrossChainTransaction(transaction.Hash!).Data, Is.EqualTo(new CrossChainTransactionStatus(transaction.Hash!, "settled", 1, 0, 7)));
+    }
+
+    [Test]
     public async Task Rpc_OrdinaryOrMalformedTransaction_IsRefused()
     {
         Fixture fixture = new();

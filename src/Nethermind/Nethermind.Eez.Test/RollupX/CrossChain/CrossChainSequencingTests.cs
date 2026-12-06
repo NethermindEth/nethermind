@@ -12,6 +12,7 @@ using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
+using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
@@ -71,7 +72,7 @@ public class CrossChainSequencingTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(pool.Candidates(), Is.EqualTo(content.Sources));
+            Assert.That(pool.Candidates(), Is.EqualTo(new[] { content.Sources[0] with { Attempts = 1 } }), "a refused batch costs its sources an attempt");
             Assert.That(sequencing.Current, Is.Null);
         }
     }
@@ -103,6 +104,56 @@ public class CrossChainSequencingTests
             Assert.That((pool.ClaimedCount, pool.Count), Is.EqualTo((0, queued)));
             Assert.That(sequencing.Current, Is.Null);
         }
+    }
+
+    [TestCase(PostFailure.Landed, 1, 0, TestName = "LandedWithoutSettling_CostsAnAttempt")]
+    [TestCase(PostFailure.Refused, 1, 0, TestName = "RefusedByTheRelay_CostsAnAttempt")]
+    [TestCase(PostFailure.Missed, 0, 1, TestName = "TargetBuiltWithoutTheBundle_CostsAnExcludedSlot")]
+    [TestCase(PostFailure.SlotSkipped, 0, 0, TestName = "SkippedSlot_CostsNothing")]
+    public void Replaced_ChargesWhatTheBatchFailedFor(PostFailure failure, int attempts, int excludedSlots)
+    {
+        (CrossChainSequencing sequencing, HeldPool pool, _, _) = Create();
+        ComposedSync content = Content(pool);
+        sequencing.Begin(content, Sync, Parent, L1Parent);
+
+        sequencing.NotSettled(Sync.Number, failure);
+        sequencing.Failed(Sync.Number);
+        sequencing.Replaced(sequencing.TakeFailed(Heads(Parent))!);
+
+        Assert.That(pool.Status(content.Sources[0].Hash), Is.EqualTo(new HeldStatus(HeldLocation.Queued, null, attempts, excludedSlots)));
+    }
+
+    [Test]
+    public void NotPosted_CostsAnAttempt_AndTheThirdEvicts()
+    {
+        (CrossChainSequencing sequencing, HeldPool pool, _, _) = Create();
+        ComposedSync content = Content(pool);
+        for (int i = 0; i < HeldPool.MaxRefusedAttempts; i++)
+        {
+            ComposedSync attempt = i == 0 ? content : new ComposedSync([], [], pool.Take(1), []);
+            sequencing.Begin(attempt, Sync, Parent, L1Parent);
+            sequencing.NotPosted(0, Sync.Number);
+            sequencing.Replaced(sequencing.TakeFailed(Heads(Parent))!);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.Status(content.Sources[0].Hash)?.Terminal?.Reason, Is.EqualTo(HeldTerminalReason.AttemptsExhausted));
+            Assert.That(pool.Count + pool.ClaimedCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void CursorConfirmsTheSyncBlock_RecordsWhichBlockSettledTheSources()
+    {
+        (CrossChainSequencing sequencing, HeldPool pool, _, IBlockTree blockTree) = Create();
+        ComposedSync content = Content(pool);
+        sequencing.Begin(content, Sync, Parent, L1Parent);
+        blockTree.IsMainChain(Sync).Returns(true);
+
+        sequencing.TakeFailed(Heads(Sync));
+
+        Assert.That(pool.Status(content.Sources[0].Hash)?.Terminal, Is.EqualTo(new HeldTerminal(HeldTerminalReason.Settled, 0, 0, Sync.Number)));
     }
 
     private static (CrossChainSequencing, HeldPool, ICrossChainSimulations, IBlockTree) Create()

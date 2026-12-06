@@ -30,6 +30,41 @@ internal enum HeldLocation
     Composing,
 }
 
+/// <summary>What a failed settlement episode charges to the transactions it returns to the queue.</summary>
+/// <remarks>rX:crates/eez-composer/src/optimistic.rs:56.</remarks>
+internal enum HeldCharge
+{
+    /// <summary>Nothing the transactions caused: a skipped slot, a reorganization or a block that was not built.</summary>
+    None,
+
+    /// <summary>The target L1 block was built without the bundle.</summary>
+    ExcludedSlot,
+
+    /// <summary>The batch was refused before it reached L1, by an attester or by the relay.</summary>
+    Refused,
+
+    /// <summary>The batch landed on L1 without settling its Sync block.</summary>
+    Settlement,
+}
+
+/// <summary>Why a transaction left the pool for good.</summary>
+internal enum HeldTerminalReason
+{
+    Settled,
+    Rejected,
+    AttemptsExhausted,
+    NonceGap,
+}
+
+/// <summary>A transaction that left the pool, kept in the bounded history for status queries.</summary>
+/// <param name="SyncBlock">The Sync block that settled it, when it settled.</param>
+internal sealed record HeldTerminal(HeldTerminalReason Reason, int Attempts, int ExcludedSlots, ulong? SyncBlock);
+
+/// <summary>Where a transaction is and what its settlement episodes cost so far.</summary>
+/// <param name="Location">Where a held transaction is; <see langword="null"/> after it left the pool.</param>
+/// <param name="Terminal">Why it left the pool; <see langword="null"/> while it is held.</param>
+internal readonly record struct HeldStatus(HeldLocation? Location, HeldTerminal? Terminal, int Attempts, int ExcludedSlots);
+
 /// <summary>The outcome of <see cref="HeldPool.Admit"/>, with the values a rejection names.</summary>
 internal readonly record struct HeldAdmissionResult(HeldAdmission Kind, ulong ExpectedNonce = 0, ulong OnChainNonce = 0, UInt256 RequiredMaxFee = default,
     UInt256 RequiredPriorityFee = default)
@@ -58,10 +93,27 @@ internal sealed class HeldPool(HeldPoolLimits limits)
     /// <remarks>rX:crates/eez-composer/src/held_pool.rs:83.</remarks>
     public const int ReplacementPercent = 10;
 
+    /// <summary>Refused episodes before a transaction is evicted as probable poison.</summary>
+    /// <remarks>rX:crates/eez-composer/src/composer.rs:439.</remarks>
+    public const int MaxRefusedAttempts = 3;
+
+    /// <summary>Episodes before a transaction is evicted once its batches land without settling; refusals count too.</summary>
+    /// <remarks>rX:crates/eez-composer/src/composer/admission.rs:24.</remarks>
+    public const int MaxSettlementAttempts = 6;
+
+    /// <summary>Target slots built without the bundle before a transaction is evicted, apart from the attempts.</summary>
+    /// <remarks>rX:crates/eez-composer/src/optimistic.rs:53.</remarks>
+    public const int MaxExcludedSlots = 12;
+
+    /// <summary>The transactions that left the pool whose outcome status queries still report.</summary>
+    public const int TerminalHistory = 1024;
+
     private readonly Lock _lock = new();
     private readonly List<HeldTransaction> _queue = [];
     private readonly HashSet<Hash256> _queued = [];
     private readonly Dictionary<Hash256, HeldTransaction> _claimed = [];
+    private readonly Dictionary<Hash256, HeldTerminal> _terminal = [];
+    private readonly Queue<Hash256> _terminalOrder = new();
     private long _bytes;
 
     public int Count
@@ -155,85 +207,82 @@ internal sealed class HeldPool(HeldPoolLimits limits)
     /// <remarks>rX:crates/eez-composer/src/held_pool.rs:282,641,650.</remarks>
     public void Requeue(IReadOnlyList<HeldTransaction> transactions)
     {
+        lock (_lock) RequeueClaimed(transactions);
+    }
+
+    /// <summary>
+    /// Charges a failed settlement episode to the claimed <paramref name="transactions"/> and returns them to the queue.
+    /// A transaction whose attempts or excluded slots reach their bound is evicted with every higher nonce of its chain,
+    /// which could never land without it.
+    /// </summary>
+    /// <returns>The transactions evicted, the exhausted ones first.</returns>
+    /// <remarks>rX:crates/eez-composer/src/optimistic.rs:520-640.</remarks>
+    public HeldTransaction[] Requeue(IReadOnlyList<HeldTransaction> transactions, HeldCharge charge)
+    {
         lock (_lock)
         {
-            Dictionary<(Address, CrossChainDirection), ulong>? conflicts = null;
-            foreach (HeldTransaction transaction in transactions)
+            List<HeldTransaction> evicted = [];
+            if (charge != HeldCharge.None)
             {
-                if (!_queue.Exists(q => q.SameChain(transaction.Sender, transaction.Direction) && q.Nonce == transaction.Nonce && q.Hash != transaction.Hash)) continue;
-                (Address, CrossChainDirection) chain = (transaction.Sender, transaction.Direction);
-                conflicts ??= [];
-                if (!conflicts.TryGetValue(chain, out ulong lowest) || transaction.Nonce < lowest) conflicts[chain] = transaction.Nonce;
-            }
-
-            for (int i = transactions.Count - 1; i >= 0; i--)
-            {
-                HeldTransaction transaction = transactions[i];
-                if (!_claimed.Remove(transaction.Hash)) continue;
-                if (conflicts is not null && conflicts.TryGetValue((transaction.Sender, transaction.Direction), out ulong conflict) && transaction.Nonce >= conflict)
+                List<HeldTransaction>? exhausted = null;
+                foreach (HeldTransaction transaction in transactions)
                 {
-                    _bytes -= transaction.Raw.Length;
-                    continue;
+                    if (!_claimed.TryGetValue(transaction.Hash, out HeldTransaction? claimed)) continue;
+                    HeldTransaction next = charge == HeldCharge.ExcludedSlot
+                        ? claimed with { ExcludedSlots = claimed.ExcludedSlots + 1 }
+                        : claimed with { Attempts = claimed.Attempts + 1 };
+                    _claimed[transaction.Hash] = next;
+                    int limit = charge == HeldCharge.Refused ? MaxRefusedAttempts : MaxSettlementAttempts;
+                    if (next.Attempts >= limit || next.ExcludedSlots >= MaxExcludedSlots) (exhausted ??= []).Add(next);
                 }
 
-                Insert(transaction, true);
+                if (exhausted is not null)
+                {
+                    foreach (HeldTransaction transaction in exhausted)
+                    {
+                        if (!_claimed.Remove(transaction.Hash)) continue;
+                        _bytes -= transaction.Raw.Length;
+                        Record(transaction, HeldTerminalReason.AttemptsExhausted);
+                        evicted.Add(transaction);
+                        EvictChain(transaction.Sender, transaction.Direction, transaction.Nonce + 1, evicted);
+                    }
+                }
             }
+
+            RequeueClaimed(transactions);
+            return [.. evicted];
         }
     }
 
     /// <summary>Forgets claimed transactions whose nonces no longer need reserving.</summary>
     /// <remarks>rX:crates/eez-composer/src/held_pool.rs:670.</remarks>
-    public void Release(IReadOnlyList<HeldTransaction> transactions)
+    /// <param name="syncBlock">The Sync block that settled them, which status queries report.</param>
+    public void Release(IReadOnlyList<HeldTransaction> transactions, ulong? syncBlock = null)
     {
         lock (_lock)
         {
             foreach (HeldTransaction transaction in transactions)
             {
-                if (_claimed.Remove(transaction.Hash, out HeldTransaction? claimed)) _bytes -= claimed.Raw.Length;
+                if (!_claimed.Remove(transaction.Hash, out HeldTransaction? claimed)) continue;
+                _bytes -= claimed.Raw.Length;
+                Record(claimed, HeldTerminalReason.Settled, syncBlock);
             }
         }
     }
 
-    /// <summary>Evicts every queued and claimed transaction of the chain at or above <paramref name="nonce"/>, at once.</summary>
+    /// <summary>
+    /// Evicts every queued and claimed transaction of the chain at or above <paramref name="nonce"/>, at once: the one at
+    /// <paramref name="nonce"/> for <paramref name="reason"/>, the higher ones for the gap it leaves.
+    /// </summary>
     /// <returns>The queued transactions evicted; the caller already holds the claimed ones.</returns>
     /// <remarks>rX:crates/eez-composer/src/held_pool.rs:682.</remarks>
-    public HeldTransaction[] Evict(Address sender, CrossChainDirection direction, ulong nonce)
+    public HeldTransaction[] Evict(Address sender, CrossChainDirection direction, ulong nonce, HeldTerminalReason reason = HeldTerminalReason.Rejected)
     {
         lock (_lock)
         {
             List<HeldTransaction> evicted = [];
-            for (int i = 0; i < _queue.Count;)
-            {
-                HeldTransaction queued = _queue[i];
-                if (queued.SameChain(sender, direction) && queued.Nonce >= nonce)
-                {
-                    _queue.RemoveAt(i);
-                    _queued.Remove(queued.Hash);
-                    _bytes -= queued.Raw.Length;
-                    evicted.Add(queued);
-                }
-                else
-                {
-                    i++;
-                }
-            }
-
-            List<Hash256>? claimed = null;
-            foreach ((Hash256 hash, HeldTransaction transaction) in _claimed)
-            {
-                if (transaction.SameChain(sender, direction) && transaction.Nonce >= nonce) (claimed ??= []).Add(hash);
-            }
-
-            if (claimed is not null)
-            {
-                foreach (Hash256 hash in claimed)
-                {
-                    _bytes -= _claimed[hash].Raw.Length;
-                    _claimed.Remove(hash);
-                }
-            }
-
-            return [.. evicted];
+            int queued = EvictChain(sender, direction, nonce, evicted, reason);
+            return [.. evicted[..queued]];
         }
     }
 
@@ -242,6 +291,22 @@ internal sealed class HeldPool(HeldPoolLimits limits)
         lock (_lock)
         {
             return _queued.Contains(hash) ? HeldLocation.Queued : _claimed.ContainsKey(hash) ? HeldLocation.Composing : null;
+        }
+    }
+
+    /// <returns>Where <paramref name="hash"/> is and what it was charged, or <see langword="null"/> when the pool never held it or forgot it.</returns>
+    public HeldStatus? Status(Hash256 hash)
+    {
+        lock (_lock)
+        {
+            if (_claimed.TryGetValue(hash, out HeldTransaction? claimed)) return new HeldStatus(HeldLocation.Composing, null, claimed.Attempts, claimed.ExcludedSlots);
+            if (_queued.Contains(hash))
+            {
+                HeldTransaction queued = _queue.Find(q => q.Hash == hash)!;
+                return new HeldStatus(HeldLocation.Queued, null, queued.Attempts, queued.ExcludedSlots);
+            }
+
+            return _terminal.TryGetValue(hash, out HeldTerminal? terminal) ? new HeldStatus(null, terminal, terminal.Attempts, terminal.ExcludedSlots) : null;
         }
     }
 
@@ -274,6 +339,87 @@ internal sealed class HeldPool(HeldPoolLimits limits)
         UInt256 increase = replaced / (UInt256)(100 / ReplacementPercent);
         if (increase.IsZero) increase = UInt256.One;
         return replaced > UInt256.MaxValue - increase ? UInt256.MaxValue : replaced + increase;
+    }
+
+    private void RequeueClaimed(IReadOnlyList<HeldTransaction> transactions)
+    {
+        Dictionary<(Address, CrossChainDirection), ulong>? conflicts = null;
+        foreach (HeldTransaction transaction in transactions)
+        {
+            if (!_queue.Exists(q => q.SameChain(transaction.Sender, transaction.Direction) && q.Nonce == transaction.Nonce && q.Hash != transaction.Hash)) continue;
+            (Address, CrossChainDirection) chain = (transaction.Sender, transaction.Direction);
+            conflicts ??= [];
+            if (!conflicts.TryGetValue(chain, out ulong lowest) || transaction.Nonce < lowest) conflicts[chain] = transaction.Nonce;
+        }
+
+        for (int i = transactions.Count - 1; i >= 0; i--)
+        {
+            HeldTransaction transaction = transactions[i];
+            if (!_claimed.Remove(transaction.Hash, out HeldTransaction? claimed)) continue;
+            if (conflicts is not null && conflicts.TryGetValue((transaction.Sender, transaction.Direction), out ulong conflict) && transaction.Nonce >= conflict)
+            {
+                _bytes -= claimed.Raw.Length;
+                continue;
+            }
+
+            Insert(claimed, true);
+        }
+    }
+
+    /// <returns>How many of the transactions added to <paramref name="evicted"/> were queued; they come first.</returns>
+    private int EvictChain(Address sender, CrossChainDirection direction, ulong nonce, List<HeldTransaction> evicted,
+        HeldTerminalReason reason = HeldTerminalReason.NonceGap)
+    {
+        int start = evicted.Count;
+        for (int i = 0; i < _queue.Count;)
+        {
+            HeldTransaction queued = _queue[i];
+            if (queued.SameChain(sender, direction) && queued.Nonce >= nonce)
+            {
+                _queue.RemoveAt(i);
+                _queued.Remove(queued.Hash);
+                _bytes -= queued.Raw.Length;
+                Record(queued, queued.Nonce == nonce ? reason : HeldTerminalReason.NonceGap);
+                evicted.Add(queued);
+            }
+            else
+            {
+                i++;
+            }
+        }
+
+        int queuedCount = evicted.Count - start;
+        List<HeldTransaction>? claimed = null;
+        foreach (HeldTransaction transaction in _claimed.Values)
+        {
+            if (transaction.SameChain(sender, direction) && transaction.Nonce >= nonce) (claimed ??= []).Add(transaction);
+        }
+
+        if (claimed is not null)
+        {
+            foreach (HeldTransaction transaction in claimed)
+            {
+                _claimed.Remove(transaction.Hash);
+                _bytes -= transaction.Raw.Length;
+                Record(transaction, transaction.Nonce == nonce ? reason : HeldTerminalReason.NonceGap);
+                evicted.Add(transaction);
+            }
+        }
+
+        return start + queuedCount;
+    }
+
+    private void Record(HeldTransaction transaction, HeldTerminalReason reason, ulong? syncBlock = null)
+    {
+        if (_terminal.TryAdd(transaction.Hash, new HeldTerminal(reason, transaction.Attempts, transaction.ExcludedSlots, syncBlock)))
+        {
+            _terminalOrder.Enqueue(transaction.Hash);
+            if (_terminalOrder.Count > TerminalHistory) _terminal.Remove(_terminalOrder.Dequeue());
+        }
+        else
+        {
+            _terminal[transaction.Hash] = new HeldTerminal(reason, transaction.Attempts, transaction.ExcludedSlots, syncBlock);
+        }
     }
 
     private HeldAdmissionResult Replace(int index, HeldTransaction transaction)

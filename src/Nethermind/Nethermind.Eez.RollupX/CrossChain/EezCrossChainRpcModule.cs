@@ -27,22 +27,30 @@ public interface IEezCrossChainRpcModule : IRpcModule
         "Returns its hash.", IsImplemented = true, IsSharable = true)]
     Task<ResultWrapper<Hash256>> eez_sendRawCrossChainTransaction(byte[] transaction);
 
-    [JsonRpcMethod(Description = "How many cross-chain transactions wait for a Sync slot and how many are in one.", IsImplemented = true, IsSharable = true)]
+    [JsonRpcMethod(Description = "How many cross-chain transactions wait for a Sync slot, how many are in one, and the Sync block not settled yet.", IsImplemented = true, IsSharable = true)]
     ResultWrapper<CrossChainQueueStatus> eez_getCrossChainQueueStatus();
 
-    [JsonRpcMethod(Description = "Where a held cross-chain transaction is, or null when the sequencer does not hold it.", IsImplemented = true, IsSharable = true)]
+    [JsonRpcMethod(Description = "Where a cross-chain transaction is, what its failed attempts cost, and why it left the pool, " +
+        "or null when the sequencer never held it or forgot it.", IsImplemented = true, IsSharable = true)]
     ResultWrapper<CrossChainTransactionStatus?> eez_getCrossChainTransaction(Hash256 hash);
 }
 
 /// <param name="Ready">Whether the sequencer accepts submissions, which it does once something drains the queue.</param>
 /// <param name="Queued">Held transactions waiting for a Sync slot.</param>
 /// <param name="Composing">Held transactions in a Sync slot that is not settled yet.</param>
-public sealed record CrossChainQueueStatus(bool Ready, int Queued, int Composing);
+/// <param name="OpenSyncBlock">The Sync block with cross-chain groups that is not settled yet, if any.</param>
+public sealed record CrossChainQueueStatus(bool Ready, int Queued, int Composing, ulong? OpenSyncBlock = null);
 
-/// <param name="Location"><c>queued</c> or <c>composing</c>.</param>
-public sealed record CrossChainTransactionStatus(Hash256 Hash, string Location);
+/// <param name="Location">
+/// <c>queued</c> or <c>composing</c> while held; <c>settled</c>, <c>rejected</c>, <c>attemptsExhausted</c> or
+/// <c>nonceGap</c> after it left the pool. Only the latest <see cref="HeldPool.TerminalHistory"/> departures are kept.
+/// </param>
+/// <param name="Attempts">Failed settlement episodes charged to it.</param>
+/// <param name="ExcludedSlots">Target slots built without its bundle.</param>
+/// <param name="SyncBlock">The Sync block that carries it while composing, or that settled it.</param>
+public sealed record CrossChainTransactionStatus(Hash256 Hash, string Location, int Attempts = 0, int ExcludedSlots = 0, ulong? SyncBlock = null);
 
-internal sealed class EezCrossChainRpcModule(CrossChainIngress ingress) : IEezCrossChainRpcModule
+internal sealed class EezCrossChainRpcModule(CrossChainIngress ingress, IRollupXCrossChain? crossChain = null) : IEezCrossChainRpcModule
 {
     public async Task<ResultWrapper<Hash256>> eez_sendRawCrossChainTransaction(byte[] transaction)
     {
@@ -68,13 +76,35 @@ internal sealed class EezCrossChainRpcModule(CrossChainIngress ingress) : IEezCr
     }
 
     public ResultWrapper<CrossChainQueueStatus> eez_getCrossChainQueueStatus() =>
-        ResultWrapper<CrossChainQueueStatus>.Success(new CrossChainQueueStatus(ingress.IsReady, ingress.Pool.Count, ingress.Pool.ClaimedCount));
+        ResultWrapper<CrossChainQueueStatus>.Success(new CrossChainQueueStatus(ingress.IsReady, ingress.Pool.Count, ingress.Pool.ClaimedCount, crossChain?.Current?.Height));
 
-    public ResultWrapper<CrossChainTransactionStatus?> eez_getCrossChainTransaction(Hash256 hash) =>
-        ResultWrapper<CrossChainTransactionStatus?>.Success(ingress.Pool.Locate(hash) switch
+    public ResultWrapper<CrossChainTransactionStatus?> eez_getCrossChainTransaction(Hash256 hash)
+    {
+        if (ingress.Pool.Status(hash) is not { } status) return ResultWrapper<CrossChainTransactionStatus?>.Success(null);
+
+        string location = status.Location switch
         {
-            HeldLocation.Queued => new CrossChainTransactionStatus(hash, "queued"),
-            HeldLocation.Composing => new CrossChainTransactionStatus(hash, "composing"),
-            _ => null,
-        });
+            HeldLocation.Queued => "queued",
+            HeldLocation.Composing => "composing",
+            _ => status.Terminal!.Reason switch
+            {
+                HeldTerminalReason.Settled => "settled",
+                HeldTerminalReason.Rejected => "rejected",
+                HeldTerminalReason.AttemptsExhausted => "attemptsExhausted",
+                _ => "nonceGap",
+            },
+        };
+        ulong? syncBlock = status.Location == HeldLocation.Composing && crossChain?.Current is { } open && Carries(open, hash) ? open.Height : status.Terminal?.SyncBlock;
+        return ResultWrapper<CrossChainTransactionStatus?>.Success(new CrossChainTransactionStatus(hash, location, status.Attempts, status.ExcludedSlots, syncBlock));
+    }
+
+    private static bool Carries(CrossChainAttempt attempt, Hash256 hash)
+    {
+        foreach (HeldTransaction source in attempt.Content.Sources)
+        {
+            if (source.Hash == hash) return true;
+        }
+
+        return false;
+    }
 }

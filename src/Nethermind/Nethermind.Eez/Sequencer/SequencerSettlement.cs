@@ -98,6 +98,12 @@ public sealed class SequencerSettlement(
             else
             {
                 ledger.MarkFailed(height, result.Outcome == PostOutcome.SlotSkipped);
+                observer?.NotSettled(height, result.Outcome switch
+                {
+                    PostOutcome.SlotSkipped => PostFailure.SlotSkipped,
+                    PostOutcome.Missed => PostFailure.Missed,
+                    _ => PostFailure.Landed,
+                });
                 if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} settling L2 block {height} missed L1 block {block}: {result.Outcome}.");
             }
         }
@@ -107,6 +113,7 @@ public sealed class SequencerSettlement(
         catch (Exception e)
         {
             ledger.MarkFailed(height, false);
+            observer?.NotSettled(height, PostFailure.Refused);
             if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} settling L2 block {height} was not posted: {e.Message}");
         }
     }
@@ -118,6 +125,25 @@ public interface IPostedBatchObserver
     /// <summary>The observer saw the batch settling <paramref name="syncHeight"/> land in <paramref name="l1Block"/>.</summary>
     void Settled(ulong syncHeight, ulong l1Block);
 
+    /// <summary>The observer saw the batch settling <paramref name="syncHeight"/> fail for <paramref name="failure"/>.</summary>
+    void NotSettled(ulong syncHeight, PostFailure failure);
+
     /// <summary>The batch settling <paramref name="syncHeight"/> did not settle, and the blocks it carried are posted again.</summary>
     void Failed(ulong syncHeight);
+}
+
+/// <summary>Why a posted batch did not settle.</summary>
+public enum PostFailure
+{
+    /// <summary>L1 or the relay refused the batch before it could land.</summary>
+    Refused,
+
+    /// <summary>The target L1 block was built without the batch.</summary>
+    Missed,
+
+    /// <summary>The batch landed without settling its Sync block.</summary>
+    Landed,
+
+    /// <summary>The batch's pinned L1 block was built at another timestamp.</summary>
+    SlotSkipped,
 }

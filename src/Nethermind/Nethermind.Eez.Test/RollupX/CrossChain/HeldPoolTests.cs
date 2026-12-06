@@ -350,6 +350,102 @@ public class HeldPoolTests
         }
     }
 
+    [TestCase((int)HeldCharge.Refused, HeldPool.MaxRefusedAttempts, TestName = "RefusedEvictsAtThree")]
+    [TestCase((int)HeldCharge.Settlement, HeldPool.MaxSettlementAttempts, TestName = "LandedWithoutSettlingEvictsAtSix")]
+    [TestCase((int)HeldCharge.ExcludedSlot, HeldPool.MaxExcludedSlots, TestName = "ExcludedSlotsEvictAtTwelve")]
+    public void Requeue_ChargedToItsBound_EvictsTheTransactionAndItsHigherNonces(int chargeValue, int bound)
+    {
+        HeldCharge charge = (HeldCharge)chargeValue;
+        HeldPool pool = new(Unbounded);
+        Hold(pool, Chain(SenderA, 0, CrossChainDirection.Inbound, 1), 0);
+        Hold(pool, Chain(SenderA, 1, CrossChainDirection.Inbound, 2), 0);
+        Hold(pool, Chain(SenderB, 0, CrossChainDirection.Inbound, 3), 0);
+
+        for (int i = 1; i < bound; i++) Assert.That(pool.Requeue(pool.Take(1), charge), Is.Empty, $"episode {i} stays under the bound");
+        HeldStatus? charged = pool.Status(Hash(1));
+        HeldTransaction[] evicted = pool.Requeue(pool.Take(1), charge);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(charged?.Location, Is.EqualTo(HeldLocation.Queued), "a charged transaction keeps its place at the front of the FIFO");
+            Assert.That(charge == HeldCharge.ExcludedSlot ? charged?.ExcludedSlots : charged?.Attempts, Is.EqualTo(bound - 1));
+            Assert.That(evicted.Select(static t => t.Hash), Is.EqualTo(new[] { Hash(1), Hash(2) }), "rX:crates/eez-composer/src/optimistic.rs:596-628");
+            Assert.That(pool.Status(Hash(1))?.Terminal?.Reason, Is.EqualTo(HeldTerminalReason.AttemptsExhausted));
+            Assert.That(pool.Status(Hash(2))?.Terminal?.Reason, Is.EqualTo(HeldTerminalReason.NonceGap));
+            Assert.That(pool.Candidates().Select(static t => t.Hash), Is.EqualTo(new[] { Hash(3) }), "another chain is not touched");
+            Assert.That(pool.Admit(Chain(SenderA, 0, CrossChainDirection.Inbound, 4), 0).Kind, Is.EqualTo(HeldAdmission.Held), "the evicted nonce is free again");
+        }
+    }
+
+    [Test]
+    public void Requeue_RefusalsAndLandedFailures_ShareOneCounter()
+    {
+        HeldPool pool = new(Unbounded);
+        Hold(pool, Tx(1), 1);
+        pool.Requeue(pool.Take(1), HeldCharge.Refused);
+        pool.Requeue(pool.Take(1), HeldCharge.Refused);
+        pool.Requeue(pool.Take(1), HeldCharge.ExcludedSlot);
+
+        for (int i = 2; i < HeldPool.MaxSettlementAttempts - 1; i++) pool.Requeue(pool.Take(1), HeldCharge.Settlement);
+        HeldStatus? beforeLast = pool.Status(Hash(1));
+        HeldTransaction[] evicted = pool.Requeue(pool.Take(1), HeldCharge.Settlement);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((beforeLast?.Attempts, beforeLast?.ExcludedSlots), Is.EqualTo((HeldPool.MaxSettlementAttempts - 1, 1)), "rX:crates/eez-composer/src/composer.rs:425-429");
+            Assert.That(evicted, Has.Length.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Requeue_Uncharged_KeepsTheCounters()
+    {
+        HeldPool pool = new(Unbounded);
+        Hold(pool, Tx(1), 1);
+        pool.Requeue(pool.Take(1), HeldCharge.Refused);
+
+        HeldTransaction[] evicted = pool.Requeue(pool.Take(1), HeldCharge.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(evicted, Is.Empty);
+            Assert.That(pool.Status(Hash(1)), Is.EqualTo(new HeldStatus(HeldLocation.Queued, null, 1, 0)), "a skipped slot or a reorganization costs the sources nothing");
+        }
+    }
+
+    [Test]
+    public void Release_KeepsABoundedHistoryOfSettledTransactions()
+    {
+        HeldPool pool = new(Unbounded);
+        for (int i = 0; i <= HeldPool.TerminalHistory; i++)
+        {
+            HeldTransaction transaction = Chain(SenderA, (ulong)i, CrossChainDirection.Inbound, 1) with { Hash = Keccak.Compute(i.ToString()) };
+            Hold(pool, transaction, (ulong)i);
+            pool.Release(pool.Take(1), (ulong)i + 10);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.Status(Keccak.Compute("0")), Is.Null, "the oldest departure is forgotten first");
+            Assert.That(pool.Status(Keccak.Compute("1"))?.Terminal, Is.EqualTo(new HeldTerminal(HeldTerminalReason.Settled, 0, 0, 11)));
+            Assert.That(pool.Status(Keccak.Compute(HeldPool.TerminalHistory.ToString()))?.Terminal?.SyncBlock, Is.EqualTo((ulong)HeldPool.TerminalHistory + 10));
+        }
+    }
+
+    [Test]
+    public void Evict_RecordsTheRejectionAndTheGapItLeaves()
+    {
+        HeldPool pool = new(Unbounded);
+        Hold(pool, Chain(SenderA, 0, CrossChainDirection.Inbound, 1), 0);
+        Hold(pool, Chain(SenderA, 1, CrossChainDirection.Inbound, 2), 0);
+        pool.Take(1);
+
+        pool.Evict(SenderA, CrossChainDirection.Inbound, 0);
+
+        Assert.That((pool.Status(Hash(1))?.Terminal?.Reason, pool.Status(Hash(2))?.Terminal?.Reason),
+            Is.EqualTo((HeldTerminalReason.Rejected, HeldTerminalReason.NonceGap)));
+    }
+
     private static void Hold(HeldPool pool, HeldTransaction transaction, ulong onChain) =>
         Assert.That(pool.Admit(transaction, onChain).Accepted, Is.True, $"precondition: {transaction.Hash} is held");
 

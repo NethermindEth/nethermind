@@ -31,6 +31,9 @@ internal interface IRollupXCrossChain
     /// <summary>The sequencer runs: cross-chain submissions are accepted from now on.</summary>
     void Start();
 
+    /// <summary>The attempt whose Sync block is not settled yet, if any.</summary>
+    CrossChainAttempt? Current { get; }
+
     /// <summary>The cross-chain content of the Sync block about to be built on the head, for a batch posted after <paramref name="l1Parent"/>.</summary>
     /// <returns>The content, or <see langword="null"/> when there is none or an attempt is still open.</returns>
     Task<ComposedSync?> Compose(FollowerHeads heads, EezL1Block l1Parent, BundleTarget target, CancellationToken token);
@@ -44,13 +47,16 @@ internal interface IRollupXCrossChain
     /// <returns>The open attempt whose Sync block lies above <paramref name="cursor"/> and at or below <paramref name="through"/>.</returns>
     CrossChainAttempt? Open(ulong cursor, ulong through);
 
-    /// <summary>The batch settling the blocks above <paramref name="cursor"/> through <paramref name="through"/> was not posted.</summary>
+    /// <summary>The batch settling the blocks above <paramref name="cursor"/> through <paramref name="through"/> was not posted: its proof or its submission was refused.</summary>
     void NotPosted(ulong cursor, ulong through);
 
     /// <summary>Settles what the cursor confirmed and hands over a failed attempt whose Sync block is still above it, to be replaced.</summary>
     CrossChainAttempt? TakeFailed(FollowerHeads heads);
 
-    /// <summary>The failed attempt's Sync block was replaced by an empty one: its sources go back to the pool.</summary>
+    /// <summary>
+    /// The failed attempt's Sync block was replaced by an empty one: its sources go back to the pool, charged for what
+    /// failed, and a source over its bound leaves with the rest of its nonce chain.
+    /// </summary>
     void Replaced(CrossChainAttempt attempt);
 }
 
@@ -77,7 +83,11 @@ internal sealed class CrossChainSimulation(CrossChainSimulator simulator, params
 /// handed back to the sequencer, which replaces its Sync block with an empty one before its sources return to the pool:
 /// a later batch from the same cursor must not carry 0x45 transactions bound to the old L1 parent.
 /// </summary>
-/// <remarks>At most one attempt is open: the ledger posts nothing above the cursor while a batch is unsettled.</remarks>
+/// <remarks>
+/// At most one attempt is open: the ledger posts nothing above the cursor while a batch is unsettled. Only what the
+/// sources may have caused is charged: a refused batch and one that landed without settling count as attempts, a target
+/// block built without the bundle counts as an excluded slot, and a skipped slot or a reorganization costs nothing.
+/// </remarks>
 internal sealed class CrossChainSequencing(
     CrossChainIngress ingress,
     CrossChainComposer composer,
@@ -92,8 +102,9 @@ internal sealed class CrossChainSequencing(
     private readonly Lock _lock = new();
     private CrossChainAttempt? _open;
     private bool _failed;
+    private HeldCharge _charge;
 
-    internal CrossChainAttempt? Current
+    public CrossChainAttempt? Current
     {
         get { lock (_lock) return _open; }
     }
@@ -127,6 +138,7 @@ internal sealed class CrossChainSequencing(
         {
             _open = new CrossChainAttempt(content, sync, parent, l1Parent);
             _failed = false;
+            _charge = HeldCharge.None;
         }
         if (_logger.IsInfo) _logger.Info($"Sync block {sync.Number} carries {content.Sources.Length} cross-chain groups for L1 block {l1Parent}.");
     }
@@ -142,12 +154,31 @@ internal sealed class CrossChainSequencing(
     {
         lock (_lock)
         {
-            if (_open is { } open && open.Height > cursor && open.Height <= through) _failed = true;
+            if (_open is { } open && open.Height > cursor && open.Height <= through)
+            {
+                _failed = true;
+                Charge(HeldCharge.Refused);
+            }
         }
     }
 
     public void Settled(ulong syncHeight, ulong l1Block)
     {
+    }
+
+    public void NotSettled(ulong syncHeight, PostFailure failure)
+    {
+        lock (_lock)
+        {
+            if (_open?.Height != syncHeight) return;
+            Charge(failure switch
+            {
+                PostFailure.Refused => HeldCharge.Refused,
+                PostFailure.Landed => HeldCharge.Settlement,
+                PostFailure.Missed => HeldCharge.ExcludedSlot,
+                _ => HeldCharge.None,
+            });
+        }
     }
 
     public void Failed(ulong syncHeight)
@@ -168,7 +199,7 @@ internal sealed class CrossChainSequencing(
                 _open = null;
                 if (blockTree.IsMainChain(open.Sync))
                 {
-                    ingress.Pool.Release(open.Content.Sources);
+                    ingress.Pool.Release(open.Content.Sources, open.Height);
                     if (_logger.IsInfo) _logger.Info($"The cross-chain groups of Sync block {open.Height} settled.");
                 }
                 else
@@ -185,11 +216,24 @@ internal sealed class CrossChainSequencing(
 
     public void Replaced(CrossChainAttempt attempt)
     {
+        HeldCharge charge = HeldCharge.None;
         lock (_lock)
         {
-            if (ReferenceEquals(_open, attempt)) _open = null;
+            if (ReferenceEquals(_open, attempt))
+            {
+                _open = null;
+                charge = _charge;
+            }
         }
-        ingress.Pool.Requeue(attempt.Content.Sources);
-        if (_logger.IsInfo) _logger.Info($"Sync block {attempt.Height} was replaced by an empty one; its {attempt.Content.Sources.Length} cross-chain transactions wait again.");
+
+        HeldTransaction[] evicted = ingress.Pool.Requeue(attempt.Content.Sources, charge);
+        if (_logger.IsInfo) _logger.Info($"Sync block {attempt.Height} was replaced by an empty one; its cross-chain transactions wait again, charged {charge}.");
+        if (evicted.Length != 0 && _logger.IsWarn)
+            _logger.Warn($"{evicted.Length} cross-chain transactions left the pool after too many failed attempts, starting with {evicted[0].Hash}; resubmit them.");
+    }
+
+    private void Charge(HeldCharge charge)
+    {
+        if (_charge == HeldCharge.None) _charge = charge;
     }
 }
