@@ -192,6 +192,32 @@ public class ArkivStartupTests
         Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
     }
 
+    /// <summary>
+    /// A store copy download a stopped node left beside its store is removed as the node is composed, whether the node
+    /// syncs state from peers or executes every block: otherwise only the next download would remove it, which a node with
+    /// state, or with state sync off, never starts. Composing opens the node's store, so the native library is needed.
+    /// </summary>
+    [TestCase(false, TestName = "A_download_a_stopped_node_left_is_removed_as_the_node_is_composed(state sync off)")]
+    [TestCase(true, TestName = "A_download_a_stopped_node_left_is_removed_as_the_node_is_composed(state sync on)")]
+    public async Task A_download_a_stopped_node_left_is_removed_as_the_node_is_composed(bool stateSync)
+    {
+        RequireNativeLibrary();
+        string sync = stateSync.ToString();
+        IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", sync), ("Sync.FastSync", sync), ("Sync.SnapSync", sync));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+        string incoming = Path.GetFullPath(Path.Combine(_directory, "store")) + ".incoming";
+        Directory.CreateDirectory(Path.Combine(incoming, "db"));
+        File.WriteAllBytes(Path.Combine(incoming, "db", "mdbx.dat"), new byte[4096]);
+
+        using IContainer node = Compose(config, plugin);
+        ArkivChain chain = node.Resolve<ArkivChain>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.IncomingStoreDirectory, Is.EqualTo(incoming), "where a download goes");
+            Assert.That(Directory.Exists(incoming), Is.False, "removed");
+        }
+    }
+
     /// <summary>Without Arkiv, the default pruning (Hybrid) keeps its full pruner, which <c>admin_prune</c> and an automatic trigger reach.</summary>
     [Test]
     public async Task Full_pruning_without_Arkiv_is_unchanged()

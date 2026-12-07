@@ -185,13 +185,16 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 IInitConfig init = ctx.Resolve<IInitConfig>();
                 // From the files alone, before the arkiv database is resolved: resolving it creates it on disk.
                 ArkivChain.RefuseFormerStoreLocations(arkiv, init);
-                return new ArkivChain(
+                ILogManager logManager = ctx.Resolve<ILogManager>();
+                ArkivChain chain = new(
                     arkiv,
                     init,
                     ctx.ResolveKeyed<IDb>(DbName),
                     new Lazy<IBlockTree>(ctx.Resolve<IComponentContext>().Resolve<IBlockTree>),
                     ctx.Resolve<IEthereumEcdsa>(),
-                    ctx.Resolve<ILogManager>());
+                    logManager);
+                ArkivStateSyncRunner.RemoveLeftoverDownload(chain, logManager.GetClassLogger<ArkivStateSyncRunner>());
+                return chain;
             })
             .AddSingleton<ArkivRoots>()
 

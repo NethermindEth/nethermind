@@ -391,11 +391,27 @@ public sealed class ArkivStateSyncRunner(
             finally
             {
                 // Never thrown from here, where it would replace the outcome; a download left behind is removed by the
-                // next one.
+                // next one, or at the next start.
                 RemoveDownload(incoming, _logger);
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// Removes a store copy download that a stopped node left beside the store (<see cref="ArkivChain.IncomingStoreDirectory"/>),
+    /// as the node composes its chain, whether or not it syncs state from peers: a download removes the directory only
+    /// when the next one starts, which a node with state, or with state sync off, never does. No download of this
+    /// process has started then (the runner is given the chain once it is composed), and an install does not need the
+    /// directory after a stop: it recovers from a staging directory of its own. A failure is logged.
+    /// </summary>
+    internal static void RemoveLeftoverDownload(ArkivChain chain, ILogger logger)
+    {
+        string incoming = chain.IncomingStoreDirectory;
+        if (Directory.Exists(incoming) && RemoveDownload(incoming, logger) && logger.IsInfo)
+        {
+            logger.Info($"Arkiv state sync: removed the store copy download a stopped node left at {incoming}");
+        }
     }
 
     /// <summary>Removes the download directory <paramref name="incoming"/>, if there is one; a failure is logged.</summary>
