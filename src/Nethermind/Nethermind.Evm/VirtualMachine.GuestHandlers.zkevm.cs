@@ -3889,7 +3889,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, emptyInside);
                         }
 
-                        // A pair of words has its own memo entry. Consult the shared cache for other input sizes.
+                        // On ZisK, a pair of words that has a memo entry skips the shared cache.
                         if (ZiskFlag.IsActive && length == 64 && entry is not null)
                             Accelerators.ZiskKeccak256((byte*)Unsafe.AsPointer(ref data), (nuint)length, (byte*)Unsafe.AsPointer(ref lengthLimbs));
                         else if (!EvmPooledMemory.IsSwizzled)
@@ -4046,6 +4046,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static ulong* WordKeccakMemoEntry(ulong* memo, ref ulong key, ulong length)
         {
             // A mapping key and its slot are big-endian words. Small integers differ in their low limbs.
+            // Small integer and address keys spread; left-aligned bytesN keys share entries. A hit compares the full key.
             ulong mix = length == 64
                 ? Unsafe.Add(ref key, 2) ^ Unsafe.Add(ref key, 3) ^ Unsafe.Add(ref key, 6) ^ Unsafe.Add(ref key, 7)
                 : key ^ Unsafe.Add(ref key, 1) ^ Unsafe.Add(ref key, 2) ^ Unsafe.Add(ref key, 3);
