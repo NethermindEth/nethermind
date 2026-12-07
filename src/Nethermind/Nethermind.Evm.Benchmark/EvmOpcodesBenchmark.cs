@@ -54,6 +54,8 @@ public unsafe class EvmOpcodesBenchmark
     private const int ExtendedStackDepth = 20;
     /// <summary>The entries of a table that dispatch; an untraced table may carry plain handlers past them.</summary>
     private const int DispatchEntries = byte.MaxValue + 1;
+    // VirtualMachine.IsDefined uses this never-assigned slot as the undefined-opcode sentinel.
+    private const byte NeverDefinedOpcode = 0x0c;
     private const byte ExtendedStackImmediate = 0x80;
     private const string OpcodeFilterEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_OPCODES";
     private const string InvocationCountEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_INVOCATION_COUNT";
@@ -79,6 +81,9 @@ public unsafe class EvmOpcodesBenchmark
     private UInt256[] _dynamicKeccakOffsets = null!;
     private UInt256[] _dynamicCallTargets = null!;
     private EthereumCodeInfoRepository _codeInfoRepository = null!;
+    private EvmExceptionType _expectedResult;
+    private EvmExceptionType _alternateExpectedResult;
+    private bool _hasAlternateExpectedResult;
 
     // Full-width 256-bit test values for 2-param ops (a is popped first from slot[1], b from slot[0]).
     private static readonly UInt256 ValueA = UInt256.Parse("0x6F1D2C3B4A59687766554433221100FFEEDDCCBBAA99887766554433221100FF");
@@ -187,6 +192,7 @@ public unsafe class EvmOpcodesBenchmark
     {
         (_stackBuffer, _stackOffset, _stackLength) = CreateStackBuffer();
         _gas = EthereumGasPolicy.FromULong((ulong)long.MaxValue);
+        ConfigureExpectedOpcodeResults();
 
         // Pre-fill stack slots with unique values for DUP/SWAP tests
         for (int i = 0; i < ExtendedStackDepth; i++)
@@ -431,20 +437,19 @@ public unsafe class EvmOpcodesBenchmark
                     _stateProvider.ResetTransient();
                 }
             }
+
+            return;
         }
-        else if (RequiresIndependentBinaryInputs(Opcode))
+
+        if (RequiresIndependentBinaryInputs(Opcode))
         {
             _runsPerBatch = Math.Min(InnerCount, EvmStack.MaxStackSize / 2);
             _stackDepth = _runsPerBatch * 2;
-        }
-        else
-        {
-            _stackDepth = SetupStackForOpcode(Opcode, InnerCount);
-            _runsPerBatch = CalculateRunsPerBatch(Opcode, _stackDepth, InnerCount);
+            return;
         }
 
-        // Validate the handler and continuation once during setup, so a failed execution cannot become a timing sample.
-        ValidateOpcodeResult();
+        _stackDepth = SetupStackForOpcode(Opcode, InnerCount);
+        _runsPerBatch = CalculateRunsPerBatch(Opcode, _stackDepth, InnerCount);
     }
 
     internal static bool TryEstimateOpcodeGas(Instruction opcode, out long gas)
@@ -767,13 +772,8 @@ public unsafe class EvmOpcodesBenchmark
 
         EthereumGasPolicy gas = _gas;
         DispatchState state = CreateDispatchState(ref gas);
-        EvmExceptionType result = ExecuteOpcodeHandler(ref stack, ref gas, ref state);
+        _ = ExecuteOpcodeHandler(ref stack, ref gas, ref state);
         DisposeNestedReturnFrame();
-
-        if (!IsExpectedOpcodeResult(Opcode, result))
-        {
-            throw new InvalidOperationException($"Opcode {Opcode} returned unexpected result {result}; expected the configured continuation or terminal result.");
-        }
 
         return (long)(_gas.Value - gas.Value);
     }
@@ -795,21 +795,30 @@ public unsafe class EvmOpcodesBenchmark
     {
         EvmExceptionType result = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)_opcodeHandlers[(int)Opcode])(
             ref stack, gas.Value, ref state, 0, 0);
-        return result;
+        if (result == _expectedResult || _hasAlternateExpectedResult && result == _alternateExpectedResult)
+        {
+            return result;
+        }
+
+        DisposeNestedReturnFrame();
+        return ThrowUnexpectedOpcodeResult(Opcode, result);
     }
 
-    private void ValidateOpcodeResult()
+    private void ConfigureExpectedOpcodeResults()
     {
-        _ = ExecuteOpcodeOnceForGas();
+        _expectedResult = Opcode switch
+        {
+            Instruction.STOP or Instruction.RETURN or Instruction.SELFDESTRUCT => EvmExceptionType.Stop,
+            Instruction.REVERT => EvmExceptionType.Revert,
+            _ => EvmExceptionType.None,
+        };
+        _hasAlternateExpectedResult = IsChildFrameOpcode(Opcode);
+        _alternateExpectedResult = EvmExceptionType.Suspend;
     }
 
-    private static bool IsExpectedOpcodeResult(Instruction opcode, EvmExceptionType result) => opcode switch
-    {
-        Instruction.STOP or Instruction.RETURN or Instruction.SELFDESTRUCT => result == EvmExceptionType.Stop,
-        Instruction.REVERT => result == EvmExceptionType.Revert,
-        _ when IsChildFrameOpcode(opcode) => result is EvmExceptionType.None or EvmExceptionType.Suspend,
-        _ => result == EvmExceptionType.None,
-    };
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static EvmExceptionType ThrowUnexpectedOpcodeResult(Instruction opcode, EvmExceptionType result) =>
+        throw new InvalidOperationException($"Opcode {opcode} returned unexpected result {result}.");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static EvmExceptionType CompleteOpcode(
@@ -906,7 +915,7 @@ public unsafe class EvmOpcodesBenchmark
             VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
         bool[] supported = new bool[DispatchEntries];
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> undefinedHandler =
-            handlers[0x0c];
+            handlers[NeverDefinedOpcode];
         for (int i = 0; i < supported.Length; i++)
         {
             supported[i] = (nint)handlers[i] != (nint)undefinedHandler;
