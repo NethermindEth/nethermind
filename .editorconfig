@@ -200,7 +200,7 @@ dotnet_diagnostic.CA2012.severity = warning
 [src/Nethermind/{*Test*,*Benchmark*}/**.cs]
 dotnet_diagnostic.CA2012.severity = none
 
-[tools/*/{*Test*,*Benchmark*}/**.cs]
+[tools/*/{*.Test,*Benchmark*}/**.cs]
 dotnet_diagnostic.CA2012.severity = none
 
 [{scripts,.github}/**.cs]
