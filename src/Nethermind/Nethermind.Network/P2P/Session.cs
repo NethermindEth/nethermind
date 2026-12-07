@@ -227,6 +227,27 @@ namespace Nethermind.Network.P2P
                         $"{string.Join(", ", _protocols.Select(static x => $"{x.Value.Name} {x.Value.MessageIdSpaceSize}"))}");
         }
 
+        public bool TryRejectMessage(int packetType, int size)
+        {
+            if (IsClosing)
+            {
+                return true;
+            }
+
+            MessageRoute? route = GetIncomingRoute(_routes, packetType);
+            if (route is null)
+            {
+                if (_logger.IsTrace) TraceUnroutedMessage(packetType, size);
+                return true;
+            }
+
+            return route.Handler is IP2PProtocolHandler p2PProtocolHandler && p2PProtocolHandler.TryRejectMessage(route.MessageId, size);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void TraceUnroutedMessage(int dynamicCode, int length)
+                => _logger.Trace($"{this:hide} dropped a message of length {length} with unknown ID {dynamicCode}");
+        }
+
         public int DeliverMessage<T>(T message) where T : P2PMessage
         {
             try
