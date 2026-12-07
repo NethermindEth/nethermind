@@ -810,7 +810,7 @@ namespace Nethermind.Facade
         // One env per invocation — independent _worldScopeCloser and decorator chain so concurrent renters share no mutable state.
         internal IOverridableEnv<BlockchainBridge.BlockProcessingComponents> BuildSingleEnv()
         {
-            IOverridableEnv env = envFactory.Create();
+            IOverridableEnv env = envFactory.CreateForCalls();
             IReadOnlyQueryModule[] readOnlyQueryModules = _readOnlyQueryModules ??= rootLifetimeScope.Resolve<IReadOnlyQueryModule[]>();
             // Only SETCODEFROM writes code past the code repository, so the extra world-state layer is skipped otherwise.
             bool adoptsCode = rootLifetimeScope.Resolve<ISpecProvider>().GetFinalSpec().IsEip8298Enabled;
@@ -846,7 +846,8 @@ namespace Nethermind.Facade
                 overridableScopeLifetime,
                 overridableScopeLifetime.Resolve<IOverridableCodeInfoRepository>(),
                 overridableScopeLifetime.Resolve<ResolvedCodeMemo>(),
-                overridableScopeLifetime.Resolve<ISpecProvider>());
+                overridableScopeLifetime.Resolve<ISpecProvider>(),
+                overridableScopeLifetime.ResolveOptional<StateReadOverlaySlot>());
         }
 
         private sealed class DisposableOverridableEnv(
@@ -854,7 +855,8 @@ namespace Nethermind.Facade
             IDisposable scope,
             IOverridableCodeInfoRepository codeInfoRepository,
             ResolvedCodeMemo resolvedCode,
-            ISpecProvider specProvider) : IOverridableEnv<BlockchainBridge.BlockProcessingComponents>, IDisposable
+            ISpecProvider specProvider,
+            StateReadOverlaySlot? storageOverlay) : IOverridableEnv<BlockchainBridge.BlockProcessingComponents>, IDisposable
         {
             /// <inheritdoc/>
             /// <remarks>
@@ -899,7 +901,12 @@ namespace Nethermind.Facade
             {
                 try
                 {
-                    scope.Component.WorldState.ApplyStateOverrides(codeInfoRepository, stateOverride, specProvider.GetSpec(header), header.Number, merkleize: false);
+                    IWorldState worldState = scope.Component.WorldState;
+                    IReleaseSpec spec = specProvider.GetSpec(header);
+                    if (storageOverlay is not null)
+                        worldState.ApplyCallStateOverrides(codeInfoRepository, stateOverride, spec, new CallStorageDiffOverlay(storageOverlay).Add);
+                    else
+                        worldState.ApplyStateOverrides(codeInfoRepository, stateOverride, spec, header.Number, merkleize: false);
                 }
                 catch
                 {
