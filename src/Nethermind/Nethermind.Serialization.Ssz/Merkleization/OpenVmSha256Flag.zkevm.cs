@@ -5,11 +5,8 @@ namespace Nethermind.Serialization.Ssz.Merkleization;
 
 /// <summary>Whether the guest's zkVM hashes merkle pairs with OpenVM's SHA-256 compression instruction.</summary>
 /// <remarks>
-/// Only OpenVM's runtime implements <c>zkvm_sha256_compress</c> with this three-operand signature, so the choice cannot be
-/// a compile-time symbol here. <see cref="IsActive"/> is <see langword="false"/> as written; the OpenVM guest's
-/// <c>substitutions.xml</c> stubs it to <see langword="true"/> at link time. ILC then folds the check, so the OpenVM
-/// guest calls the instruction directly and the other guests never reference its symbol. SP1 exports the same symbol
-/// with two operands behind <see cref="Sp1Sha256Flag"/>; each guest switches on only its own flag.
+/// The guests share a managed build. OpenVM's <c>substitutions.xml</c> enables its compression and digest conversion
+/// at link time.
 /// </remarks>
 internal readonly struct OpenVmSha256Flag
 {

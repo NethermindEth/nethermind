@@ -138,8 +138,7 @@ public static partial class Merkle
                 }
 
                 state = initialState;
-                Sha256F((ulong*)&state, (ulong*)pair);
-                Sha256F((ulong*)&state, padding);
+                CompressMerklePair((ulong*)&state, (ulong*)pair, padding);
                 *parent = new UInt256(ToDigestWord(state.Word0), ToDigestWord(state.Word1), ToDigestWord(state.Word2), ToDigestWord(state.Word3));
             }
 
@@ -183,23 +182,15 @@ public static partial class Merkle
                 input = (ulong*)&block;
             }
 
-            Compress((ulong*)&state, input);
+            CompressMerklePair((ulong*)&state, input, (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sha256PaddingOf64ByteMessage)));
         }
-
-        Compress((ulong*)&state, (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sha256PaddingOf64ByteMessage)));
 
         parent = new UInt256(ToDigestWord(state.Word0), ToDigestWord(state.Word1), ToDigestWord(state.Word2), ToDigestWord(state.Word3));
     }
 
-    /// <summary>Compresses the block at <paramref name="input"/> into <paramref name="state"/>.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void Compress(ulong* state, ulong* input)
-    {
-        if (OpenVmSha256Flag.IsActive)
-            Accelerators.OpenVMSha256Compress(state, input, state);
-        else
-            Sha256F(state, input);
-    }
+    /// <summary>Compresses the SSZ node pair followed by the padding for its 64-byte message.</summary>
+    [DllImport("__Internal", EntryPoint = "nethermind_sha256_merkle_pair", ExactSpelling = true), SuppressGCTransition]
+    private static extern unsafe void CompressMerklePair(ulong* state, ulong* input, ulong* padding);
 
     /// <summary>Two state words of the precompile, native 32-bit words packed low first, as the digest's next eight bytes.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -229,17 +220,6 @@ public static partial class Merkle
     [
         0x80UL, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, 0x0002_0000_0000_0000UL
     ];
-
-    /// <summary>ZisK's SHA-256 compression precompile, called directly rather than through <see cref="Accelerators.Sha256F"/>.</summary>
-    /// <remarks>
-    /// Since ZisK v1.4.0-alpha the precompile takes the state and input addresses directly, with no parameter
-    /// block; the new state overwrites <paramref name="state"/>. This mirrors the ZiskOS <c>syscall_sha256_f</c>
-    /// ABI and nothing checks the two agree at compile time, so recheck it when Nethermind.ZiskOS.Runtime is bumped.
-    /// <see cref="Accelerators.Sha256F"/> binds the same import, but calling through it costs up to about 1,400
-    /// more ZisK steps per guest run.
-    /// </remarks>
-    [DllImport("__Internal", EntryPoint = "syscall_sha256_f", ExactSpelling = true), SuppressGCTransition]
-    private static extern unsafe void Sha256F(ulong* state, ulong* input);
 
     private struct Sha256State
     {
