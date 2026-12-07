@@ -6,7 +6,6 @@ using System.Globalization;
 using System.Reflection;
 using Nethermind.Api.Monitoring;
 using Nethermind.Config;
-using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Metric;
