@@ -12,6 +12,7 @@ using Nethermind.Config;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -1259,6 +1260,22 @@ public class GethGenesisLoaderTests
         Assert.That(mismatches, Is.Empty, "GethGenesisLoader.LoadParameters must map every EIP from Fork classes.\n" +
             "If a new EIP was added to a Fork class, update LoadParameters to set its transition timestamp.\n" +
             string.Join("\n", mismatches));
+    }
+
+    // Neither label carries Prague, yet each turns on a request EIP: EIP-8483 itself, and EIP-8282 with Amsterdam.
+    [Test]
+    public void Genesis_requests_hash_follows_request_activation_without_prague(
+        [Values("eip8483PrototypeTime", "amsterdamTime")] string label,
+        [Values(0UL, 1UL)] ulong transitionTimestamp)
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"{label}\": {transitionTimestamp}", timestamp: 0);
+        bool activeAtGenesis = transitionTimestamp == 0;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GenesisSpec.RequestsEnabled, Is.EqualTo(activeAtGenesis));
+            Assert.That(chainSpec.Genesis!.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
+        }
     }
 
     [Test]
