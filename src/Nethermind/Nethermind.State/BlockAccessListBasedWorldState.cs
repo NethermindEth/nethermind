@@ -40,6 +40,8 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     private StorageCell _lastPureRead;
     private UInt256 _lastPureReadValue;
     private bool _hasPureRead;
+    // A nonconsecutive hit enables the dictionary probe until the next miss.
+    private bool _reusePureReads;
     private Address? _lastPureAccountAddress;
     private Account? _lastPureAccount;
     private BalReadCoverage? _readCoverage;
@@ -64,6 +66,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         _suggestedBlockHeader = suggestedBlock.Header;
         _pureReadValues.ClearAndTrim();
         _hasPureRead = false;
+        _reusePureReads = false;
         _lastPureReadValue = default;
         _lastPureAccountAddress = null;
         _lastPureAccount = null;
@@ -95,6 +98,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         _contextChanges = null;
         _pureReadValues.ClearAndTrim();
         _hasPureRead = false;
+        _reusePureReads = false;
         _lastPureReadValue = default;
         _lastPureAccountAddress = null;
         _lastPureAccount = null;
@@ -151,6 +155,11 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GetStorageSlow(in StorageCell storageCell, out UInt256 value)
     {
+        if (_reusePureReads && TryReadRevisitedCell(in storageCell, out value))
+        {
+            _readCoverage?.TryMark(in storageCell);
+            return;
+        }
         ReadOnlyAccountChanges accountChanges = ResolveContext(storageCell.Address);
 
         if (accountChanges.TryGetDeclaredSlotChanges(storageCell.Index, out ReadOnlySlotChanges? slotChanges))
@@ -184,6 +193,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GetOriginalStorageSlow(in StorageCell storageCell, out UInt256 value)
     {
+        if (_reusePureReads && TryReadRevisitedCell(in storageCell, out value)) return;
         ReadOnlyAccountChanges accountChanges = ResolveContext(storageCell.Address);
 
         if (accountChanges.TryGetDeclaredSlotChanges(storageCell.Index, out ReadOnlySlotChanges? slotChanges))
@@ -228,6 +238,19 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         return false;
     }
 
+    private bool TryReadRevisitedCell(in StorageCell cell, out UInt256 value)
+    {
+        if (_pureReadValues.TryGetValue(cell, out value))
+        {
+            _lastPureRead = cell;
+            _lastPureReadValue = value;
+            return true;
+        }
+
+        _reusePureReads = false;
+        return false;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool ReadDeclaredStorageSlow(in StorageCell cell, out UInt256 value)
     {
@@ -235,7 +258,8 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         if (_parentWorldState is not { } worldState) return false;
         ref UInt256 cached = ref CollectionsMarshal.GetValueRefOrAddDefault(_pureReadValues, cell, out bool exists);
         // The concrete parent reads its own caches and cannot resize this worker's dictionary.
-        if (!exists) worldState.GetPureReadStorage(in cell, out cached);
+        if (exists) _reusePureReads = true;
+        else worldState.GetPureReadStorage(in cell, out cached);
         value = cached;
         _lastPureRead = cell;
         _lastPureReadValue = value;

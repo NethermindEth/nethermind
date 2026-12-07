@@ -50,6 +50,8 @@ public class OpcodeChainBenchmarks
     [GlobalSetup]
     public void Setup()
     {
+        // Measure dispatch as the Runner runs it; the switch must be set before the first table is built.
+        AppContext.SetSwitch("Nethermind.Evm.ResolvePrecodeStubs", true);
         _container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(Osaka.Instance))
             .Build();

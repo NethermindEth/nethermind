@@ -2180,7 +2180,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
             }
 
-            nint shared = Entry(&ExecuteOpcode<MCopyOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<MCopyOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
 
         Dispatch:
@@ -3780,7 +3780,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas += (nuint)VeryLowGasCost.GasCost;
             }
 
-            nint shared = Entry(&ExecuteOpcode<CallDataLoadOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<CallDataLoadOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
@@ -3934,7 +3934,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>The bits of the index of an entry of <see cref="s_wordKeccakMemo"/>.</summary>
-        private const int WordKeccakMemoBits = 12;
+        /// <remarks>
+        /// A loop that hashes more distinct words than the memo holds runs a permutation for each, which in a zkVM guest
+        /// costs far more than the memory a memo entry touches, so there the memo has 2^19 entries (64 MiB, touched only
+        /// as entries are written); where touched memory is charged, a real block pays a little for it. A build for no
+        /// zkVM, as the tests on the host are, keeps 2^12.
+        /// </remarks>
+        private static int WordKeccakMemoBits
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => ZiskFlag.IsActive || Sp1Flag.IsActive || AirbenderFlag.IsActive || OpenVmFlag.IsActive ? 19 : 12;
+        }
 
         /// <summary>The longs of an entry of <see cref="s_wordKeccakMemo"/>: the input, at most 64 bytes, its digest in limb layout, and its length.</summary>
         private const int WordKeccakMemoEntryLongs = 16;
