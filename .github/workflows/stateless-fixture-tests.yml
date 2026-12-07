@@ -12,6 +12,7 @@ name: Stateless fixture tests
 # count sets the wall-clock time.
 
 on:
+  pull_request:
   schedule:
     - cron: '0 4 * * *'
   workflow_call:
