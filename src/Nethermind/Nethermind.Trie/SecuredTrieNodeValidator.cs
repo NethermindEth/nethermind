@@ -52,8 +52,8 @@ internal static class SecuredTrieNodeValidator
         ref byte node = ref MemoryMarshal.GetReference(rlp);
         if (rlp.Length == FullBranchLength)
         {
-            // Unrolling keeps each prefix at a constant offset. The list header and the first
-            // child's prefix are read as one word: an array's data is word aligned.
+            // Unrolling keeps each prefix at a constant offset. The list header and the first child's prefix are read
+            // as one word: an array's data is word aligned.
             if (Unsafe.ReadUnaligned<uint>(ref node) == FullBranchStart && Unsafe.Add(ref node, FullBranchLength - 1) == EmptyString
                 && IsHash(ref node, 1) && IsHash(ref node, 2) && IsHash(ref node, 3)
                 && IsHash(ref node, 4) && IsHash(ref node, 5) && IsHash(ref node, 6) && IsHash(ref node, 7)
