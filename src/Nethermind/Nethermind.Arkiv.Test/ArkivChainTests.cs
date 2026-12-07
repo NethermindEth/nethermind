@@ -2389,6 +2389,11 @@ public class ArkivChainTests
         Directory.CreateDirectory(notes);
         File.WriteAllText(Path.Combine(notes, "readme.txt"), "kept");
         File.WriteAllText(Path.Combine(root, "operator.label"), "kept");
+        // Names a copy's would have but for one character: a hash digit that is not hex, and a staging name's label.
+        string nearCopy = $"{4:D12}-{B(4).Hash!.ToString()[..^1]}g";
+        string stagingLabel = $"{4:D12}-{B(4).Hash}.partial.label";
+        Directory.CreateDirectory(Path.Combine(root, nearCopy));
+        File.WriteAllText(Path.Combine(root, stagingLabel), "kept");
         using ArkivChain chain = OpenServing(new SpaceProbe(), servedCopyAge: 0);
         for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
 
@@ -2406,7 +2411,7 @@ public class ArkivChainTests
             Assert.That(keptByTheFirstRequest, Is.True);
             Assert.That(ServedEntries(), Is.EquivalentTo(new[]
             {
-                "operator-notes", "operator.label",
+                "operator-notes", "operator.label", nearCopy, stagingLabel,
                 $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", $"{7:D12}-{B(7).Hash}", $"{7:D12}-{B(7).Hash}.label",
             }), "the rotation removed the copy at 5 and nothing else");
             Assert.That(File.ReadAllText(Path.Combine(notes, "readme.txt")), Is.EqualTo("kept"));
@@ -2772,12 +2777,16 @@ public class ArkivChainTests
                 InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(config, init); return 0; }))!;
             bool defaultBaseCreated = Directory.Exists(Path.GetDirectoryName(at.Preferred));
             config.StoreDirectory = at.Former;
+            // The default location set explicitly is a choice too, though a former store is still there.
+            ArkivConfig preferred = RabdiFixture.Config(at.Relative);
+            preferred.StoreDirectory = at.Preferred;
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(refused.Message, Does.Contain($"left a store at {at.Former}").And.Contain($"the default store directory is now {at.Preferred}, which holds no store"));
                 Assert.That(defaultBaseCreated, Is.False, "nothing is created at the default location");
                 Assert.That(() => InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(config, init); return 0; }), Throws.Nothing, "a store directory the operator sets is theirs");
+                Assert.That(() => InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(preferred, init); return 0; }), Throws.Nothing, "the default one set explicitly too");
             }
         }
         finally
