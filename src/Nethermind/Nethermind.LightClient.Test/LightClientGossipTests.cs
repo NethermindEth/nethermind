@@ -149,8 +149,8 @@ public class LightClientGossipTests
         Action<PubsubRouter, PubsubSettings>? configure = null) => new(new BeaconChainConfig { P2PPort = 0 },
         ConsensusTests.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec),
         new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
-        new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, new BeaconChainConfig()),
-        new ExecutionPayloadEnvelopePool(new BeaconChainConfig(), store: null, status: null, logManager: null), LimboLogs.Instance,
+        new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+        new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
         quicListenPort, messageValidator: null, new SlotClock(ConsensusTests.Spec, Timestamper.Default), peerPool: null,
         new DelegateGossipConfigurer((router, settings) =>
         {

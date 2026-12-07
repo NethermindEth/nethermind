@@ -260,12 +260,12 @@ public class DataColumnSidecarsByRangeLoopbackTests
     }
 
     private static BeaconP2P CreateHost(BeaconChainStore store, DataColumnSidecarPool pool, SlotClock? clock = null) =>
-        new(new BeaconChainConfig { P2PPort = 0 }, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(), pool, BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+        new(new BeaconChainConfig { P2PPort = 0 }, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(), pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
             messageValidator: null, clock ?? BeaconTestServices.FarFutureClock(Spec), peerPool: null, NoGossipRouterConfigurer.Instance);
 
     private static BeaconP2P CreateShortTimeoutClient() =>
         new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, Timestamper.Default),
-            BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+            BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
             messageValidator: null, BeaconTestServices.FarFutureClock(Spec), peerPool: null, NoGossipRouterConfigurer.Instance)
         { RequestTimeout = ShortRequestTimeout };
 

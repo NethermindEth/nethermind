@@ -23,7 +23,9 @@ public class ExecutionPayloadEnvelopePoolPersistenceTests
     [Test]
     public void Added_and_read_envelopes_are_retained_only_without_a_store([Values] bool withStore)
     {
-        ExecutionPayloadEnvelopePool pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: withStore ? new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia) : null);
+        IExecutionPayloadEnvelopePool pool = withStore
+            ? BeaconTestServices.CreateExecutionPayloadEnvelopePool(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia))
+            : BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool();
         (WeakReference<SignedExecutionPayloadEnvelope> added, WeakReference<SignedExecutionPayloadEnvelope> read) = AddAndRead(pool);
 
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
@@ -35,7 +37,7 @@ public class ExecutionPayloadEnvelopePoolPersistenceTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (WeakReference<SignedExecutionPayloadEnvelope>, WeakReference<SignedExecutionPayloadEnvelope>) AddAndRead(ExecutionPayloadEnvelopePool pool)
+    private static (WeakReference<SignedExecutionPayloadEnvelope>, WeakReference<SignedExecutionPayloadEnvelope>) AddAndRead(IExecutionPayloadEnvelopePool pool)
     {
         SignedExecutionPayloadEnvelope envelope = BeaconChainStoreEnvelopeTests.Envelope(Base);
         Hash256 root = envelope.Message!.BeaconBlockRoot!;
@@ -69,7 +71,7 @@ public class ExecutionPayloadEnvelopePoolPersistenceTests
         }
         else
         {
-            pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(capacity: 1, store: chain.Store, status: chain.Status);
+            pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: chain.Store, status: chain.Status);
             foreach (Hash256 root in added)
             {
                 pool.Add(root, chain.Envelope(root));
@@ -106,7 +108,7 @@ public class ExecutionPayloadEnvelopePoolPersistenceTests
         before.Add(intactRoot, intact);
         db.GetColumnDb(BeaconChainDbColumns.ExecutionPayloadEnvelopes)[corruptRoot.Bytes] = BeaconChainStoreEnvelopeTests.CorruptRecord(corruption, SignedExecutionPayloadEnvelope.Encode(corrupt));
 
-        ExecutionPayloadEnvelopePool after = BeaconTestServices.CreateExecutionPayloadEnvelopePool(capacity: 1, store: store);
+        ExecutionPayloadEnvelopePool after = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: store);
         byte[] request = ExecutionPayloadEnvelopeRoots.Encode(new ExecutionPayloadEnvelopeRoots { Roots = [corruptRoot, intactRoot] });
         ExecutionPayloadEnvelopesByRootProtocol protocol = new(Sepolia, after);
         List<ResponseChunk> unreadable = await ReqRespTestChannel.ReadResponseAsync(protocol.ListenAsync, request, token);
@@ -129,7 +131,9 @@ public class ExecutionPayloadEnvelopePoolPersistenceTests
     [Test]
     public void Envelope_without_a_payload_or_under_a_root_it_does_not_name_is_refused_with_or_without_a_store([Values] bool withStore, [Values] bool namesAnotherBlock)
     {
-        ExecutionPayloadEnvelopePool pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: withStore ? new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia) : null);
+        IExecutionPayloadEnvelopePool pool = withStore
+            ? BeaconTestServices.CreateExecutionPayloadEnvelopePool(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia))
+            : BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool();
         SignedExecutionPayloadEnvelope envelope = BeaconChainStoreEnvelopeTests.Envelope(FirstGloasSlot + 1);
         Hash256 root = namesAnotherBlock ? Keccak.Compute("another block") : envelope.Message!.BeaconBlockRoot!;
         if (!namesAnotherBlock)

@@ -14,6 +14,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Logging;
@@ -38,21 +39,28 @@ internal static class BeaconTestServices
     /// <summary>A clock far past every stored slot: column ranges are neither cut short nor inside the column serve window.</summary>
     public static SlotClock FarFutureClock(BeaconChainSpec spec) => new(spec, new ManualTimestamper(DateTime.MaxValue));
 
+    /// <summary>A pool held in memory only, or, given a <paramref name="store"/>, one persisting there whose writes run on the caller by default.</summary>
     public static DataColumnSidecarPool CreateDataColumnSidecarPool(int? capacity = null, BeaconChainStore? store = null, SlotClock? clock = null,
-        IBeaconChainStatusSource? status = null, ILogManager? logManager = null, ColumnStoreWriter? storeWriter = null, IBeaconChainConfig? config = null)
+        IBeaconChainStatusSource? status = null, ILogManager? logManager = null, IColumnWriteQueue? storeWriter = null, IBeaconChainConfig? config = null)
     {
         config ??= new BeaconChainConfig();
         if (capacity is not null) config.DataColumnSidecarPoolCapacity = capacity.Value;
-        return new(store, clock, status, logManager, storeWriter, config);
+        IDataColumnSidecarPersistence persistence = store is null
+            ? new MemoryOnlyDataColumnSidecars(config)
+            : new StoredDataColumnSidecars(store, clock ?? GenesisClock(FuluSpec), status ?? new BeaconChainStatusHolder(FuluSpec, Timestamper.Default),
+                logManager ?? LimboLogs.Instance, storeWriter ?? InlineColumnWriteQueue.Instance, config);
+        return new(persistence, config);
     }
 
-    public static ExecutionPayloadEnvelopePool CreateExecutionPayloadEnvelopePool(int? capacity = null, BeaconChainStore? store = null,
-        IBeaconChainStatusSource? status = null, ILogManager? logManager = null)
+    public static IExecutionPayloadEnvelopePool CreateMemoryExecutionPayloadEnvelopePool(int? capacity = null)
     {
         BeaconChainConfig config = new();
         if (capacity is not null) config.ExecutionPayloadEnvelopePoolCapacity = capacity.Value;
-        return new(config, store, status, logManager);
+        return new MemoryExecutionPayloadEnvelopePool(config);
     }
+
+    public static ExecutionPayloadEnvelopePool CreateExecutionPayloadEnvelopePool(BeaconChainStore? store = null, IBeaconChainStatusSource? status = null, ILogManager? logManager = null) =>
+        new(store ?? CreateBeaconChainStore(), status ?? new BeaconChainStatusHolder(FuluSpec, Timestamper.Default), logManager ?? LimboLogs.Instance);
 
     public static LocalMetadataSource CreateLocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainStore? store = null) =>
         new(config ?? new BeaconChainConfig(), store ?? CreateBeaconChainStore());
@@ -81,9 +89,9 @@ internal static class BeaconTestServices
 
     /// <summary>An unstarted host: it has no peer id and serves nothing until a test starts it.</summary>
     public static BeaconP2P CreateBeaconP2P(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store, IBeaconChainStatusSource statusSource,
-        ILogManager logManager, SlotClock clock, DataColumnSidecarPool? pool = null, ExecutionPayloadEnvelopePool? envelopePool = null) =>
+        ILogManager logManager, SlotClock clock, DataColumnSidecarPool? pool = null, IExecutionPayloadEnvelopePool? envelopePool = null) =>
         new(config, spec, store, statusSource, CreateLocalMetadataSource(config, store), pool ?? CreateDataColumnSidecarPool(config: config),
-            envelopePool ?? CreateExecutionPayloadEnvelopePool(), logManager, messageValidator: null, clock, peerPool: null, NoGossipRouterConfigurer.Instance);
+            envelopePool ?? CreateMemoryExecutionPayloadEnvelopePool(), logManager, messageValidator: null, clock, peerPool: null, NoGossipRouterConfigurer.Instance);
 
     public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore? store = null,
         IBeaconChainStatusSource? status = null, FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null) =>
@@ -132,7 +140,7 @@ internal static class BeaconTestServices
         ForkChoiceSnapshotHolder? forkChoiceSnapshots = null)
     {
         columnPool ??= CreateDataColumnSidecarPool(config: config);
-        envelopePool ??= CreateExecutionPayloadEnvelopePool();
+        envelopePool ??= CreateExecutionPayloadEnvelopePool(store);
         p2p ??= CreateBeaconP2P(config, spec, store, statusHolder, logManager, slotClock, columnPool, envelopePool);
         discovery ??= CreateBeaconDiscovery(config, spec, store, Timestamper.Default, logManager);
         return new(config, spec, store, importerFactory, engine, peerPool, rangeSync, slotClock, gossipRouter, statusHolder, logManager, p2p,

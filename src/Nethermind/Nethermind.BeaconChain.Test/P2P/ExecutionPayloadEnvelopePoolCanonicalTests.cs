@@ -126,17 +126,6 @@ public class ExecutionPayloadEnvelopePoolCanonicalTests
     }
 
     [Test]
-    public void Serves_nothing_without_a_store_or_a_status([Values] bool withStore)
-    {
-        EnvelopeChain chain = new(withStore, withStatus: !withStore);
-        (Hash256 head, _) = chain.Put(Base, Hash256.Zero, Hash256.Zero);
-        chain.AddEnvelopes(head);
-        chain.SetHead(head, Base);
-
-        Assert.That(chain.ServedRoots(Base, 1), Is.Empty);
-    }
-
-    [Test]
     public void Skips_pre_Gloas_blocks([Values] bool preGloasHead)
     {
         EnvelopeChain chain = new();
@@ -326,7 +315,7 @@ internal sealed class EnvelopeChain
     private readonly IColumnsDb<BeaconChainDbColumns> _db;
     private readonly Dictionary<Hash256, (ulong Slot, Hash256 BlockHash, ulong GasLimit)> _blocks = [];
 
-    public EnvelopeChain(bool withStore = true, bool withStatus = true, IColumnsDb<BeaconChainDbColumns>? db = null)
+    public EnvelopeChain(IColumnsDb<BeaconChainDbColumns>? db = null)
     {
         _db = db ?? new MemColumnsDb<BeaconChainDbColumns>();
         Store = new BeaconChainStore(_db, Spec);
@@ -342,7 +331,7 @@ internal sealed class EnvelopeChain
                 EarliestAvailableSlot = FirstGloasSlot,
             },
         };
-        Pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: withStore ? Store : null, status: withStatus ? Status : null);
+        Pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(Store, Status);
     }
 
     public BeaconChainStore Store { get; }

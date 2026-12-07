@@ -57,8 +57,8 @@ public class BeaconPeerTransportTests
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
         await using BeaconP2P host = new(new BeaconChainConfig { LightClientRequests = lightClient }, ConsensusTests.Spec, new BeaconChainStore(db, ConsensusTests.Spec), status,
             new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
-            new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, new BeaconChainConfig()),
-            new ExecutionPayloadEnvelopePool(new BeaconChainConfig(), store: null, status: null, logManager: null), LimboLogs.Instance,
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+            new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
             messageValidator: null, new SlotClock(ConsensusTests.Spec, Timestamper.Default), peerPool: null, NoGossipRouterConfigurer.Instance);
         IServiceProvider services = (IServiceProvider)typeof(BeaconP2P).GetField("_serviceProvider", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
         services.GetRequiredService<IPeerFactory>();
@@ -82,8 +82,8 @@ public class BeaconPeerTransportTests
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
         BeaconP2P Create() => new(new BeaconChainConfig { QuicPort = quicPort }, ConsensusTests.Spec, new BeaconChainStore(db, ConsensusTests.Spec), status,
             new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
-            new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, new BeaconChainConfig()),
-            new ExecutionPayloadEnvelopePool(new BeaconChainConfig(), store: null, status: null, logManager: null), LimboLogs.Instance,
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+            new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
             messageValidator: null, new SlotClock(ConsensusTests.Spec, Timestamper.Default), peerPool: null, NoGossipRouterConfigurer.Instance);
         if (valid)
         {

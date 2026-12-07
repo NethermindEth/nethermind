@@ -159,7 +159,9 @@ public class DataColumnSidecarNetworkingTests
         };
         SlotClock clock = new(spec, timestamper);
         GossipValidationTests.SeededBlocks seeded = GossipValidationTests.SeedBlocks(testCase.CasePath, meta, spec);
-        DataColumnSidecarPool pool = new(seeded.Store, clock, status, LimboLogs.Instance, storeWriter: null, new BeaconChainConfig());
+        BeaconChainConfig config = new();
+        using ColumnStoreWriter storeWriter = new(LimboLogs.Instance);
+        DataColumnSidecarPool pool = new(new StoredDataColumnSidecars(seeded.Store, clock, status, LimboLogs.Instance, storeWriter, config), config);
         ColumnGossipRouter router;
         if (anchor is null)
         {

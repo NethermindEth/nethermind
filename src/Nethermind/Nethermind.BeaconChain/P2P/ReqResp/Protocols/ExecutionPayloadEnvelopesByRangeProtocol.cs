@@ -10,11 +10,11 @@ namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 
 /// <summary>The Gloas <c>execution_payload_envelopes_by_range</c> v1 protocol.</summary>
 /// <remarks>
-/// The listen side serves the envelopes of the current head's chain the local <see cref="ExecutionPayloadEnvelopePool"/>
+/// The listen side serves the envelopes of the current head's chain the local <see cref="IExecutionPayloadEnvelopePool"/>
 /// holds (see <see cref="ExecutionPayloadEnvelopePool.GetCanonical"/>), skipping slots it does not hold. The dial side
 /// validates per-chunk fork-digest context bytes (in the shared base) and strictly increasing slots within the requested range.
 /// </remarks>
-public sealed class ExecutionPayloadEnvelopesByRangeProtocol(BeaconChainSpec spec, ExecutionPayloadEnvelopePool pool) : ExecutionPayloadEnvelopesProtocolBase(spec),
+public sealed class ExecutionPayloadEnvelopesByRangeProtocol(BeaconChainSpec spec, IExecutionPayloadEnvelopePool pool) : ExecutionPayloadEnvelopesProtocolBase(spec),
     ISessionProtocol<ExecutionPayloadEnvelopesByRangeRequest, IReadOnlyList<SignedExecutionPayloadEnvelope>>
 {
     private const int RequestLength = 2 * sizeof(ulong);

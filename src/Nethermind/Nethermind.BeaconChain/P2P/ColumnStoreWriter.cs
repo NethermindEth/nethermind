@@ -6,11 +6,11 @@ using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.P2P;
 
-/// <summary>Runs the store writes of <see cref="DataColumnSidecarPool"/> in arrival order on one dedicated thread.</summary>
+/// <summary>Runs the store writes of <see cref="StoredDataColumnSidecars"/> in arrival order on one dedicated thread.</summary>
 /// <remarks>
 /// Store writes and pruning run independently of gossip validation so disk latency does not stall the delivering peer's read loop.
 /// </remarks>
-public sealed class ColumnStoreWriter : IDisposable
+public sealed class ColumnStoreWriter : IColumnWriteQueue, IDisposable
 {
     /// <summary>The most writes queued; a write past it waits on the caller for room, so a backlog slows its producer instead of growing.</summary>
     internal const int MaxQueued = 4096;

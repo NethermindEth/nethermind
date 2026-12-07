@@ -214,8 +214,8 @@ public class BeaconPeerPersistenceTests
         await using BeaconP2P host = new(config, BeaconChainSpec.Mainnet, store,
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default),
             new LocalMetadataSource(new BeaconChainConfig { ValidateStoreSchema = false }, store),
-            new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, new BeaconChainConfig()),
-            new ExecutionPayloadEnvelopePool(new BeaconChainConfig(), store: null, status: null, logManager: null), LimboLogs.Instance,
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+            new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
             messageValidator: null, new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), peerPool: null, NoGossipRouterConfigurer.Instance);
         await host.StartAsync(token);
         await using BeaconDiscovery discovery = new(config, BeaconChainSpec.Mainnet, store, new FixedIpResolver(), Timestamper.Default, LimboLogs.Instance, new NetworkStorage(new MemDb(), LimboLogs.Instance));

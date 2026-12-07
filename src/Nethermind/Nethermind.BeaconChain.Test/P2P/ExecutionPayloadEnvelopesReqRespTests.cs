@@ -63,7 +63,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
     [Test]
     public async Task DialAsync_rejects_more_roots_than_MaxRequestPayloads_before_writing_to_the_wire()
     {
-        ExecutionPayloadEnvelopesByRootProtocol protocol = new(Spec, BeaconTestServices.CreateExecutionPayloadEnvelopePool());
+        ExecutionPayloadEnvelopesByRootProtocol protocol = new(Spec, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool());
         Hash256[] roots = Enumerable.Repeat(Hash256.Zero, (int)ExecutionPayloadEnvelopesProtocolBase.MaxRequestPayloads + 1).ToArray();
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => protocol.DialAsync(null!, null!, roots));
     }
@@ -83,7 +83,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
         {
             ByRootProtocol.Blocks => new BeaconBlocksByRootProtocolV2(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())).ListenAsync,
             ByRootProtocol.DataColumnSidecars => new DataColumnSidecarsByRootProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool()).ListenAsync,
-            ByRootProtocol.ExecutionPayloadEnvelopes => new ExecutionPayloadEnvelopesByRootProtocol(Spec, BeaconTestServices.CreateExecutionPayloadEnvelopePool()).ListenAsync,
+            ByRootProtocol.ExecutionPayloadEnvelopes => new ExecutionPayloadEnvelopesByRootProtocol(Spec, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool()).ListenAsync,
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         byte[] emptyRoots = ExecutionPayloadEnvelopeRoots.Encode(new ExecutionPayloadEnvelopeRoots { Roots = [] });
