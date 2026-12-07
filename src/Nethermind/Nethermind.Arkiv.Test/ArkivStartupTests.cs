@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
-using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Autofac;
@@ -154,10 +153,14 @@ public class ArkivStartupTests
         }
     }
 
-    /// <summary>A node that takes a trusted peer's state keeps fast sync on, and gets the bodies feed it chooses.</summary>
+    /// <summary>
+    /// A node that takes a trusted peer's state keeps fast sync on, and gets the bodies feed it chooses. Making that feed
+    /// opens the node's store, so the native library is needed.
+    /// </summary>
     [Test]
     public async Task A_node_that_syncs_state_from_peers_composes_with_fast_bodies()
     {
+        RequireNativeLibrary();
         IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", "true"), ("Sync.FastSync", "true"), ("Sync.SnapSync", "true"));
         INethermindPlugin plugin = await ArkivPluginOf(config);
 
@@ -227,6 +230,15 @@ public class ArkivStartupTests
             Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(next.Hash), "the forkchoice state applies");
             Assert.That(await host.Container.Resolve<IPayloadPreparationService>().GetPayload(attributes.GetPayloadId(next.Header)), Is.Null, "no payload started");
         }
+    }
+
+    /// <summary>Skips the test when the native library was not built, and fails it instead when <c>ARKIV_REQUIRE_NATIVE</c> is set.</summary>
+    private static void RequireNativeLibrary()
+    {
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so"))) return;
+        const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
+        if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
+        Assert.Ignore(Missing);
     }
 
     /// <summary>The configuration as the runner reads it for <c>--config <paramref name="preset"/></c>: the command line first, then the built-in preset.</summary>
