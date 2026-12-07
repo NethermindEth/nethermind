@@ -466,13 +466,16 @@ public class ArkivStateSyncTests
     /// The node stops after the install was published, before it finished syncing from it (the stop point: the sync
     /// store's finalization). At the next start the runner finishes it without asking any peer: it finalizes the sync
     /// store at the installed block and drops the install record, also when the node already reports full state at the
-    /// installed block. When the block's header is not known yet at that start, nothing is fetched until it is.
+    /// installed block. When the block's header is not known yet at that start, nothing is fetched until it is, and the
+    /// install is still finished then: when the node reports full state at an earlier block, and outside state sync mode.
     /// </summary>
-    [TestCase(true, false, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known)")]
-    [TestCase(false, false, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known later)")]
-    [TestCase(true, true, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(full state reported)")]
+    [TestCase(true, 0UL, SyncMode.StateNodes, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known)")]
+    [TestCase(false, 0UL, SyncMode.StateNodes, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known later)")]
+    [TestCase(true, 20UL, SyncMode.StateNodes, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(full state reported)")]
+    [TestCase(false, 1UL, SyncMode.StateNodes, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known later, earlier full state reported)")]
+    [TestCase(false, 0UL, SyncMode.Full, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known later, outside state sync mode)")]
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
-    public async Task An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(bool headerKnownAtStart, bool fullStateReported)
+    public async Task An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(bool headerKnownAtStart, ulong fullState, SyncMode mode)
     {
         using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
         IArkivSyncPeer peer = Serving(server, copy);
@@ -485,9 +488,10 @@ public class ArkivStateSyncTests
         tree.FindHeader(Arg.Is<Hash256>(static h => h == B(20).Hash), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(_ => headerKnown ? B(20).Header : null);
         ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
         ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
-        // The local trie's root is mapped at the installed block, so the node can report full state there.
-        progress.FindBestFullState().Returns(fullStateReported ? 20UL : 0UL);
-        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, tree, store, progress);
+        // The local trie's root is mapped at the installed block, so the node can report full state there, or at an
+        // earlier block it holds the trie of.
+        progress.FindBestFullState().Returns(fullState);
+        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, tree, store, progress, mode);
 
         using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
         Task run = runner.Run(timeout.Token);
@@ -517,11 +521,13 @@ public class ArkivStateSyncTests
 
     /// <summary>
     /// The node stops after the install was published, and the block is not on the chain the node follows when it starts
-    /// again: it does not finish syncing from that store, and asks its peers for a copy of a block on that chain.
+    /// again: it does not finish syncing from that store, and asks its peers for a copy of a block on that chain, also
+    /// when it reports full state at an earlier block (that state is not the store's).
     /// </summary>
-    [Test]
+    [TestCase(false, TestName = "An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished(no earlier state)")]
+    [TestCase(true, TestName = "An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished(earlier full state reported)")]
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
-    public async Task An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished()
+    public async Task An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished(bool earlierState)
     {
         using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
         IArkivSyncPeer peer = Serving(server, copy);
@@ -532,7 +538,9 @@ public class ArkivStateSyncTests
 
         using ArkivChain restarted = Joiner("node", db, () => sibling.Hash);
         ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
-        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store);
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(earlierState ? 1UL : 0UL);
+        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, progress);
         await RunUntil(runner, () => Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) >= 3);
 
         using (Assert.EnterMultipleScope())
@@ -614,10 +622,10 @@ public class ArkivStateSyncTests
         Runner(node, config, peers, trustedNodes, RabdiFixture.BlockTreeOver(_tree), Substitute.For<ITreeSyncStore>());
 
     private static ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes,
-        IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncProgressResolver? progress = null) => new(
+        IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncProgressResolver? progress = null, SyncMode mode = SyncMode.StateNodes) => new(
         node,
         config,
-        new StaticSelector(SyncMode.StateNodes),
+        new StaticSelector(mode),
         progress ?? Substitute.For<ISyncProgressResolver>(),
         peers,
         trustedNodes,
