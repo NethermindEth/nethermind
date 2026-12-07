@@ -124,9 +124,23 @@ public static partial class EvmInstructions
         where TTracingInst : struct, IFlag
         where TUseVmCounter : struct, IFlag
         where TCallSub : struct, IFlag
+        where TCarriedGas : struct, IFlag =>
+        InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref stack, ref gas, ref vm, ref programCounter, ref fusedOpCodeCount, out _);
+
+    /// <typeparam name="TCallSub">Whether an untraced EIP-7979 <c>CALLSUB</c> after the push runs fused with it.</typeparam>
+    /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only dispatch's carried gas; see <see cref="ChargeFixedGas"/>.</typeparam>
+    /// <param name="tookJump">When the call returns <see cref="EvmExceptionType.None"/>, <see langword="true"/> if a fused jump or <c>CALLSUB</c> transferred control; <see langword="false"/> for an unfused push or untaken <c>JUMPI</c>.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
+    internal static EvmExceptionType InstructionPush2Core<TGasPolicy, TTracingInst, TUseVmCounter, TCallSub, TCarriedGas>(ref EvmStack stack, ref TGasPolicy gas, ref VirtualMachine<TGasPolicy> vm, ref nint programCounter, ref nint fusedOpCodeCount, out bool tookJump)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+        where TUseVmCounter : struct, IFlag
+        where TCallSub : struct, IFlag
         where TCarriedGas : struct, IFlag
     {
         const int Size = sizeof(ushort);
+        tookJump = false;
         // Deduct a very low gas cost for the push operation.
         if (!ChargeFixedGas<TGasPolicy, VeryLowGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
         // Retrieve the code segment containing immediate data. Untraced code is padded, so the immediate and
@@ -170,6 +184,7 @@ public static partial class EvmInstructions
                 if (!ChargeFixedGas<TGasPolicy, CallSubGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
                 // The return address is the instruction after CALLSUB.
                 programCounter += Size + 1;
+                tookJump = true;
                 return CallSubTo<TGasPolicy, OnFlag, TUseVmCounter, TCarriedGas>(
                     ref stack, ref gas, vm, JumpDestination((int)destination, ref stack), ref programCounter, ref fusedOpCodeCount);
             }
@@ -196,6 +211,7 @@ public static partial class EvmInstructions
             IncrementFusedOpCodeCount<TGasPolicy, TUseVmCounter>(ref vm, ref fusedOpCodeCount);
             if (!ChargeFixedGas<TGasPolicy, JumpDestGasCost, TCarriedGas>(ref gas)) return EvmExceptionType.OutOfGas;
 
+            tookJump = true;
             goto Success;
         }
 
