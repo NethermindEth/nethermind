@@ -581,7 +581,8 @@ public class ArkivChainHoldTests
 
     /// <summary>
     /// Two sibling blocks, one GolemDB root under two hashes, each keep their own local trie root, read from disk after
-    /// an import, a restore and a reopen.
+    /// an import, a restore and a reopen: the arkiv database is RocksDB on disk, closed and opened again, as is the
+    /// native store.
     /// </summary>
     [Test]
     public void Sibling_trie_roots_are_read_from_disk_after_import_restore_and_reopen()
@@ -590,7 +591,11 @@ public class ArkivChainHoldTests
         _tree[sibling55.Hash!] = sibling55;
         _tree[fork52.Hash!] = fork52;
         Hash256 root55 = Keccak.Compute("block 55's trie root"), rootSibling = Keccak.Compute("block 55' trie root");
-        using (ArkivChain chain = Open(checkpointInterval: 50))
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 50);
+        InitConfig init = new() { BaseDbPath = _directory };
+        using Nethermind.Db.Rocks.HyperClockCacheWrapper cache = new();
+        using (IDb written = OpenDiskDatabase(cache))
+        using (ArkivChain chain = RabdiFixture.OpenChain(config, init, written, RabdiFixture.BlockTreeOver(_tree)))
         {
             for (int n = 1; n <= 60; n++)
             {
@@ -603,7 +608,8 @@ public class ArkivChainHoldTests
             Assert.That(chain.Head, Is.EqualTo((52UL, fork52.Hash!)), "restored onto 52'");
         }
 
-        using ArkivChain reopened = Open(checkpointInterval: 50);
+        using IDb readBack = OpenDiskDatabase(cache);
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, readBack, RabdiFixture.BlockTreeOver(_tree));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(B(55).StateRoot, Is.EqualTo(sibling55.StateRoot), "one GolemDB root");
@@ -907,6 +913,19 @@ public class ArkivChainHoldTests
         tree.Head.Returns(B(1));
         _tree.Remove(B(3).Hash!);
         return tree;
+    }
+
+    /// <summary>
+    /// The arkiv database in RocksDB under the test directory, as a node opens it: disposing it closes its files, and
+    /// opening it again reads them back.
+    /// </summary>
+    private IDb OpenDiskDatabase(Nethermind.Db.Rocks.HyperClockCacheWrapper cache)
+    {
+        Nethermind.Db.Rocks.Config.DbConfig dbConfig = new();
+        Nethermind.Db.Rocks.Config.RocksDbConfigFactory configs = new(dbConfig, new PruningConfig(),
+            new Nethermind.Core.Test.TestHardwareInfo(1_073_741_824L), LimboLogs.Instance, validateConfig: false);
+        Nethermind.Db.Rocks.RocksDbFactory factory = new(configs, dbConfig, cache, new Testably.Abstractions.RealFileSystem(), LimboLogs.Instance, _directory);
+        return factory.CreateDb(new DbSettings("arkiv", "arkiv-managed"));
     }
 
     private static byte[] HeightBytes(ulong height)
