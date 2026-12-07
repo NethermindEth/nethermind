@@ -468,8 +468,8 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"pragueTime\": 10, \"osakaTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 100, \"londonBlock\": 100, \"shanghaiTime\": 5", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip8141PrototypeTime\": 10", null)]
-    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip8483PrototypeTime\": 10", "cancunTime not enabled, but eip8483PrototypeTime enabled at timestamp 10")]
-    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "cancunTime enabled at timestamp 20, but eip8483PrototypeTime enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"eip8483PrototypeTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
     public void Fork_schedule_must_follow_geth_order(string config, string? expectedError)
@@ -1276,17 +1276,23 @@ public class GethGenesisLoaderTests
         [Values(0UL, 1UL)] ulong transitionTimestamp)
     {
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"{label}\": {transitionTimestamp}", timestamp: 0);
-        ChainSpecBasedSpecProvider specProvider = new(chainSpec);
         bool activeAtGenesis = transitionTimestamp == 0;
-        BlockHeader decoded = Rlp.Decode<BlockHeader>(Rlp.Encode(chainSpec.Genesis!.Header))!;
-        HeaderValidator validator = new(Substitute.For<IBlockTree>(), Substitute.For<ISealValidator>(), specProvider, LimboLogs.Instance);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(specProvider.GenesisSpec.RequestsEnabled, Is.EqualTo(activeAtGenesis));
-            Assert.That(chainSpec.Genesis.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
-            Assert.That(validator.ValidateOrphaned(decoded, out string? error), Is.True, error);
+            Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GenesisSpec.RequestsEnabled, Is.EqualTo(activeAtGenesis));
+            Assert.That(chainSpec.Genesis?.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
+            Assert.That(DecodedGenesisHeaderIsValid(chainSpec, out string? error), Is.True, error);
         }
+    }
+
+    /// <summary>Validates the genesis header of <paramref name="chainSpec"/> as a peer gets it: RLP-encoded, decoded, then checked against the chain's spec.</summary>
+    internal static bool DecodedGenesisHeaderIsValid(ChainSpec chainSpec, out string? error)
+    {
+        BlockHeader genesis = chainSpec.Genesis?.Header ?? throw new AssertionException("The chain spec has no genesis.");
+        BlockHeader decoded = Rlp.Decode<BlockHeader>(Rlp.Encode(genesis)) ?? throw new AssertionException("The genesis header did not decode.");
+        HeaderValidator validator = new(Substitute.For<IBlockTree>(), Substitute.For<ISealValidator>(), new ChainSpecBasedSpecProvider(chainSpec), LimboLogs.Instance);
+        return validator.ValidateOrphaned(decoded, out error);
     }
 
     [Test]
