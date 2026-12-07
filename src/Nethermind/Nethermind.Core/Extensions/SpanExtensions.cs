@@ -34,8 +34,9 @@ namespace Nethermind.Core.Extensions
         /// reseeding invalidates stored hashes, including those an <see cref="Address"/> keeps for itself
         /// once hashed without AES. Not synchronised against concurrent hashing.
         /// In release guests, unseeded scalar hashing of 32-byte and other inputs longer than 16 bytes
-        /// (except 20-byte addresses) silently uses a zero seed; address and short-input hashing access
-        /// uninitialised seed arrays. Missing seeding is not guaranteed to fail immediately.
+        /// (except 20-byte addresses) silently uses a zero seed; address, storage-cell and slot-index hashes
+        /// silently come out as 0; short-input hashing accesses an uninitialised seed array. Missing seeding
+        /// is not guaranteed to fail immediately.
         /// </para>
         /// <para>
         /// A no-op on the host, which seeds its hashes per process. The guest installs its seed at run
