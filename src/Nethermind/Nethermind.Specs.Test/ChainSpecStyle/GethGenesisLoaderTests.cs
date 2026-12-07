@@ -575,6 +575,22 @@ public class GethGenesisLoaderTests
     }
 
     [Test]
+    public void Eip8483_contract_addresses_come_from_the_config_or_default_to_the_predeploys([Values] bool configured)
+    {
+        Address validatorContract = new("0x1000000000000000000000000000000000008483");
+        Address builderContract = new("0x2000000000000000000000000000000000008483");
+        string addresses = configured ? $", \"eip8483ValidatorContractAddress\": \"{validatorContract}\", \"eip8483BuilderContractAddress\": \"{builderContract}\"" : string.Empty;
+
+        IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"eip8483PrototypeTime\": 0{addresses}", timestamp: 0)).GenesisSpec;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.Eip8483ValidatorContractAddress, Is.EqualTo(configured ? validatorContract : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress));
+            Assert.That(spec.Eip8483BuilderContractAddress, Is.EqualTo(configured ? builderContract : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress));
+        }
+    }
+
+    [Test]
     public void Rejects_invalid_extension_types([Values(
         "\"bootnodes\": \"enr:invalid\",", "\"bootnodes\": [1],",
         "\"name\": 1,", "\"name\": true,", "\"name\": [],", "\"name\": {},")] string genesisExtra) =>

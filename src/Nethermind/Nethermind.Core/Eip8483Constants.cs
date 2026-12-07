@@ -12,8 +12,8 @@ namespace Nethermind.Core;
 /// </summary>
 /// <remarks>
 /// The EIP leaves both addresses TBD. These are the execution-specs ones: the EIP-7997 factory deployments with a
-/// zero salt of the sys-asm 894003a init code, so they change whenever that code does. Chainspecs can override them
-/// with <c>eip8483ValidatorContractAddress</c> and <c>eip8483BuilderContractAddress</c>.
+/// zero salt of the sys-asm 894003a init code, so they change whenever that code does. A chainspec or a geth-style
+/// genesis can override them with <c>eip8483ValidatorContractAddress</c> and <c>eip8483BuilderContractAddress</c>.
 /// </remarks>
 public static class Eip8483Constants
 {
