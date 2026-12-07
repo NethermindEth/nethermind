@@ -446,6 +446,7 @@ public class ProtocolsManagerTests
                 Assert.That(stats.EthNodeDetails.GenesisHash, Is.EqualTo(_blockTree.Genesis.Hash));
                 Assert.That(stats.EthNodeDetails.ProtocolVersion, Is.EqualTo(68));
                 Assert.That(stats.EthNodeDetails.TotalDifficulty, Is.EqualTo(BigInteger.One));
+                Assert.That(_currentSession.Node.EthDetails, Is.EqualTo("eth68"));
             }
             return this;
         }

@@ -115,7 +115,7 @@ namespace Nethermind.Network
             if (_syncPeers.TryRemove(session.SessionId, out SyncPeerProtocolHandlerBase? removed) && removed is not null)
             {
                 _syncPool.RemovePeer(removed);
-                if (removed.IncludeInTxPool) _txPool.RemovePeer(removed);
+                _txPool.RemovePeer(removed);
             }
         }
 
@@ -290,7 +290,7 @@ namespace Nethermind.Network
                     }
 
                     _syncPool.AddPeer(handler);
-                    if (handler.IncludeInTxPool) _txPool.AddPeer(handler);
+                    _txPool.AddPeer(handler);
                     if (_logger.IsTrace) _logger.Trace($"{handler.ClientId:hide} sync peer {session:hide} created.");
                 }
                 else
