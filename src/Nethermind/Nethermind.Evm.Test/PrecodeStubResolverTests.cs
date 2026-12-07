@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -13,6 +14,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
@@ -1193,7 +1195,10 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public unsafe void Live_dispatch_table_resolves_executed_opcodes_to_verified_native_handlers()
+    public Task Live_dispatch_table_resolves_executed_opcodes_to_verified_native_handlers() =>
+        RunInFreshProcess<PrecodeStubResolverTests>(nameof(ResolveLiveDispatchTable));
+
+    internal unsafe void ResolveLiveDispatchTable()
     {
         AssumeOptimizedLiveResolution();
 
@@ -1246,7 +1251,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Thread.Sleep(5);
         }
 
-        IgnoreIfListenerSpentItsBudget();
+        AssertListenerNotStopped();
 
         // Execute again AFTER resolution so the test exercises the resolved direct native handlers end to end.
         TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
@@ -1269,7 +1274,63 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         }
     }
 
-    /// <summary>Skips a test when handlers cannot reach a final optimized tier or the live listener has spent its budget, and fails it on any other permanent stop.</summary>
+    internal const string LiveResolutionChildArgument = "--nethermind-precode-live-resolution";
+    private const int IgnoredExitCode = 77;
+    // A crash can end the child with any exit code, so an ignore also needs this line from the child's own handler.
+    private const string IgnoredMarker = "Live resolution test ignored: ";
+
+    /// <summary>Runs a live-resolution test body of <typeparamref name="TFixture"/> in a fresh child process.</summary>
+    /// <remarks>
+    /// Resolution is process-wide, and a collectible assembly loaded by any other test disables it for good. In a fresh
+    /// process a stopped listener can only mean a listener failure, so the body can still fail on one.
+    /// </remarks>
+    internal static async Task RunInFreshProcess<TFixture>(string body, params string[] arguments)
+        where TFixture : VirtualMachineTestsBase
+    {
+        (int exitCode, string output) = await PrecompileFaultTests.RunInChildProcess(
+            typeof(TFixture).Assembly, [LiveResolutionChildArgument, typeof(TFixture).FullName!, body, .. arguments]);
+
+        if (exitCode == IgnoredExitCode && output.Contains(IgnoredMarker, StringComparison.Ordinal))
+            Assert.Ignore(output);
+
+        Assert.That(exitCode, Is.Zero, output);
+    }
+
+    /// <summary>Runs one live-resolution test body in this process; started by the test assembly's entry point.</summary>
+    /// <returns>0 when the body passes, <see cref="IgnoredExitCode"/> when it is ignored or inconclusive, and 1 otherwise.</returns>
+    internal static int RunLiveResolutionChild(string fixtureName, string body, string[] arguments)
+    {
+        Type fixtureType = typeof(PrecodeStubResolverTests).Assembly.GetType(fixtureName, throwOnError: true)!;
+        MethodInfo method = fixtureType.GetMethod(body, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
+        ParameterInfo[] parameters = method.GetParameters();
+        object[] values = new object[parameters.Length];
+        for (int i = 0; i < parameters.Length; i++)
+            values[i] = Convert.ChangeType(arguments[i], parameters[i].ParameterType, CultureInfo.InvariantCulture);
+
+        VirtualMachineTestsBase fixture = (VirtualMachineTestsBase)Activator.CreateInstance(fixtureType)!;
+        try
+        {
+            fixture.Setup();
+            method.Invoke(fixture, values);
+            return 0;
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is IgnoreException or InconclusiveException)
+        {
+            Console.Error.WriteLine(IgnoredMarker + exception.InnerException.Message);
+            return IgnoredExitCode;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine(exception);
+            return 1;
+        }
+        finally
+        {
+            fixture.TearDown();
+        }
+    }
+
+    /// <summary>Skips a test when handlers cannot reach a final optimized tier, and fails it when the live listener has stopped.</summary>
     /// <remarks>
     /// Without JIT optimizations handlers compile at MinOpts, which the resolver never accepts; the deterministic
     /// <see cref="PrecodeStubResolver.IsFinalOptimizedJitMethod"/> cases cover that rejection.
@@ -1282,23 +1343,18 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         if (typeof(VirtualMachine<EthereumGasPolicy>).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
             Assert.Ignore("JIT optimizations are disabled, so no handler reaches a final optimized tier.");
 
-        IgnoreIfListenerSpentItsBudget();
+        AssertListenerNotStopped();
     }
 
-    /// <summary>Skips a test once the live listener has spent its process-wide transaction budget, and fails it on any other permanent stop.</summary>
-    internal static void IgnoreIfListenerSpentItsBudget()
+    /// <summary>Fails a test when the live listener has stopped for good.</summary>
+    /// <remarks>A live body runs in a fresh process, far below the listener's transaction budget, so any stop is a failure.</remarks>
+    internal static void AssertListenerNotStopped()
     {
         PrecodeStubResolver.EnsureInitialized();
         // A collectible load disables verification at once and stops the listener later, on the thread pool.
         bool verificationDisabled = (bool)typeof(PrecodeStubResolver).GetField("_verificationDisabled", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-        if (!PrecodeStubResolver.IsListenerStopped && !verificationDisabled)
-            return;
-
-        long limit = (long)typeof(VirtualMachine<EthereumGasPolicy>).GetField("OpcodeRefreshLimit", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-        if (PrecodeStubResolver.ObservedTransactions <= limit)
-            Assert.Fail("Precode stub resolver listener stopped before its transaction budget: a collectible assembly loaded, a start threw, or a dispose failed.");
-
-        Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+        if (PrecodeStubResolver.IsListenerStopped || verificationDisabled)
+            Assert.Fail("Precode stub resolver listener stopped: a collectible assembly loaded, a start threw, or a dispose failed.");
     }
 
     private static unsafe void WriteSyntheticPrecodeStub(nint stubAddr, int pageStride, Architecture arch)
@@ -1345,12 +1401,16 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Traced_and_action_only_transactions_advance_listener_transaction_budget([Values] bool instructionTraced)
+    public Task Traced_and_action_only_transactions_advance_listener_transaction_budget([Values] bool instructionTraced) =>
+        PrecodeStubResolverTests.RunInFreshProcess<PrecodeStubResolverIsolationTests>(
+            nameof(AdvanceBudgetWithTracedTransaction), instructionTraced.ToString(CultureInfo.InvariantCulture));
+
+    internal void AdvanceBudgetWithTracedTransaction(bool instructionTraced)
     {
         if (!PrecodeStubResolver.IsSupported)
             Assert.Ignore("Precode stub resolution is off: the opt-in switch is unset or the architecture/runtime is unsupported.");
 
-        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
+        PrecodeStubResolverTests.AssertListenerNotStopped();
 
         long before = PrecodeStubResolver.ObservedTransactions;
         byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done;
@@ -1362,7 +1422,10 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public unsafe void Filtered_tracing_keeps_the_stubs_of_its_silent_and_traced_tables()
+    public Task Filtered_tracing_keeps_the_stubs_of_its_silent_and_traced_tables() =>
+        PrecodeStubResolverTests.RunInFreshProcess<PrecodeStubResolverIsolationTests>(nameof(KeepFilteredTablesOnStubs));
+
+    internal unsafe void KeepFilteredTablesOnStubs()
     {
         PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
 
@@ -1398,8 +1461,8 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Thread.Sleep(5);
         } while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !SourcesVerified());
 
-        // A listener that was paused before this test never sees those events.
-        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
+        // A paused listener misses those events, so a handler left unverified is inconclusive rather than a failure.
+        PrecodeStubResolverTests.AssertListenerNotStopped();
         Assume.That(SourcesVerified(), Is.True, "silent PUSH1 or traced ADDMOD did not reach a verified final tier");
 
         TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
@@ -1448,7 +1511,10 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public unsafe void Action_tracing_table_resolves_shared_handlers_without_keeping_the_listener_running()
+    public Task Action_tracing_table_resolves_shared_handlers_without_keeping_the_listener_running() =>
+        PrecodeStubResolverTests.RunInFreshProcess<PrecodeStubResolverIsolationTests>(nameof(ResolveSharedActionHandlers));
+
+    internal unsafe void ResolveSharedActionHandlers()
     {
         PrecodeStubResolverTests.AssumeOptimizedLiveResolution();
 
@@ -1465,7 +1531,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Thread.Sleep(5);
         } while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !Push1Resolvable());
 
-        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
+        PrecodeStubResolverTests.AssertListenerNotStopped();
         Assume.That(Push1Resolvable(), Is.True, "untraced PUSH1 did not reach a verified final tier");
 
         Execute(new ActionOnlyTracer(), code);
@@ -1478,12 +1544,12 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
         ConditionalWeakTable<object, Func<object, bool>> tracked =
             (ConditionalWeakTable<object, Func<object, bool>>)lifetime.GetType().GetField("_tables", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(lifetime)!;
 
-        // Past the resume cap no table is tracked; the action table holds a pending stub, so it would block a pause if it were tracked.
-        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
-        Assume.That((bool)lifetime.GetType().GetProperty("CanChangeState", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(lifetime)!, Is.True, "the listener reached its resume cap or budget");
-        Assume.That(PrecodeStubResolver.HasPendingStubs<EthereumGasPolicy>(actions), Is.True, "every dedicated action handler is already resolved");
+        // Tables are tracked only below the resume cap; the action table holds a pending stub, so it would block a pause if it were tracked.
+        PrecodeStubResolverTests.AssertListenerNotStopped();
         using (Assert.EnterMultipleScope())
         {
+            Assert.That((bool)lifetime.GetType().GetProperty("CanChangeState", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(lifetime)!, Is.True, "a fresh process must stay below the resume cap and budget");
+            Assert.That(PrecodeStubResolver.HasPendingStubs<EthereumGasPolicy>(actions), Is.True, "dedicated action handlers that never ran must still be stubs");
             Assert.That((nint)actions[(int)Instruction.PUSH1], Is.EqualTo(PrecodeStubResolver.ResolveEntry(rawPush1)), "entries shared with the warmed untraced table resolve");
             Assert.That(tracked.TryGetValue(noTrace, out Func<object, bool>? noTracePending) && noTracePending(actions), Is.True, "untraced tables keep the listener running while they hold a pending stub");
             Assert.That(tracked.TryGetValue(actions, out _), Is.False, "dedicated action handlers may never run, so the table must not keep the listener running");
