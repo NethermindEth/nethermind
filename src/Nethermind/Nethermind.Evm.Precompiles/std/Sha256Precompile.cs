@@ -20,10 +20,10 @@ public partial class Sha256Precompile : IPrecompile<Sha256Precompile>
     private const int NoTransitionMaxLength = 1024;
 
     /// <summary>Whether blst hashes with the CPU's SHA instructions, which bounds the time of a call without a GC transition.</summary>
-    /// <remarks>On x64 this reads the CPUID bit (leaf 7, EBX bit 29) that blst reads to pick its SHA-NI code.</remarks>
+    /// <remarks>On x64 this reads the CPUID bit (leaf 7, EBX bit 29) that blst reads to pick its SHA-NI code, and only when the CPU has leaf 7, as blst checks.</remarks>
     private static readonly bool HasShaInstructions =
-        System.Runtime.Intrinsics.Arm.Sha256.IsSupported || (X86Base.IsSupported && (X86Base.CpuId(7, 0).Ebx & (1 << 29)) != 0);
-
+        System.Runtime.Intrinsics.Arm.Sha256.IsSupported
+        || (X86Base.IsSupported && X86Base.CpuId(0, 0).Eax >= 7 && (X86Base.CpuId(7, 0).Ebx & (1 << 29)) != 0);
 
     public partial Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec _)
     {
