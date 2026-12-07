@@ -222,6 +222,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 FuseBeforeJump<PopStep>(handlers, paired, Instruction.POP);
             }
 
+            FuseDupIsZeroJumpI<EvmInstructions.Op1>(handlers, paired, Instruction.DUP1);
+            FuseDupIsZeroJumpI<EvmInstructions.Op2>(handlers, paired, Instruction.DUP2);
+            FuseDupIsZeroJumpI<EvmInstructions.Op3>(handlers, paired, Instruction.DUP3);
+
             if (handlers[(int)Instruction.MSTORE] == Entry(&ExecuteMStoreInsideBacking))
             {
                 FuseBeforeMemory<BinaryStep<AddOperation>>(handlers, paired, Instruction.ADD, Instruction.MSTORE, Entry(&ExecuteMStoreAfter<BinaryStep<AddOperation>>));
@@ -587,6 +591,80 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
 
             nint alone = TFirst.Handler;
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, alone);
+        }
+
+        /// <summary>Installs <see cref="ExecuteDupIsZeroJumpI{TOpCount}"/> for <paramref name="dup"/> followed by ISZERO.</summary>
+        private static void FuseDupIsZeroJumpI<TOpCount>(ReadOnlySpan<nint> handlers, nint[] paired, Instruction dup)
+            where TOpCount : struct, EvmInstructions.IOpCount
+        {
+            if (handlers[(int)dup] == DupStep<TOpCount>.Handler &&
+                handlers[(int)Instruction.ISZERO] == Entry(&ExecuteCondition<IsZeroCondition, TestedShape>) &&
+                handlers[(int)Instruction.JUMPI] == Entry(&ExecuteJumpIfToAnalyzedDestination))
+                SetEntry(paired, FollowerHandlersLength + ((int)dup | (int)Instruction.ISZERO << 8), Entry(&ExecuteDupIsZeroJumpI<TOpCount>));
+        }
+
+        /// <summary>DUPn, fused with <c>ISZERO</c> <c>PUSH2</c> <c>JUMPI</c> after it: the word n deep is tested in place.</summary>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteDupIsZeroJumpI<TOpCount>(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+            where TOpCount : struct, EvmInstructions.IOpCount
+        {
+            // DUPn and PUSH2 push two words before JUMPI pops them.
+            if ((nuint)(head - TOpCount.Count) < (nuint)(EvmStack.MaxStackSize - 2 - TOpCount.Count))
+            {
+                ref byte opcode = ref ip;
+                uint branch = CodeWord(ref opcode, 2);
+                if (CodeByte(ref opcode, branch, 2, 2) == (byte)Instruction.PUSH2 && CodeByte(ref opcode, branch, 2, 5) == (byte)Instruction.JUMPI)
+                {
+                    ref ulong word = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, TOpCount.Count));
+                    ulong fallThroughGas = 3 * VeryLowGasCost.GasCost + JumpIGasCost.GasCost;
+                    if ((word | Unsafe.Add(ref word, 1) | Unsafe.Add(ref word, 2) | Unsafe.Add(ref word, 3)) != 0)
+                    {
+                        if (TryCharge(ref gas, fallThroughGas))
+                        {
+                            ip = ref Unsafe.Add(ref ip, 6);
+                            nint next = NextHandler(handlers, ref ip);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                        }
+                    }
+                    else
+                    {
+                        ulong jumpGas = JumpIGasCost.GasCost + JumpDestGasCost.GasCost;
+                        nuint destination = CodeUInt16(ref opcode, branch, 2, 3);
+                        if (destination < (nuint)AlignedStack(ref stack).CodeLength && TryCharge(ref gas, 3 * VeryLowGasCost.GasCost + jumpGas))
+                        {
+                            if (!AlignedStack(ref stack).IsAnalyzedJumpDestination(destination))
+                            {
+                                // Straight to the analysis: the opcodes before the JUMPI leave it a condition of 1 and its destination.
+                                ref ulong taken = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0));
+                                SetWord(ref taken, 1);
+                                SetWord(ref Unsafe.Add(ref taken, LimbsPerWord), destination);
+                                head += 2;
+                                sp = ref Moved(ref sp, 2);
+                                gas += (nuint)jumpGas;
+                                ip = ref Unsafe.Add(ref ip, 5);
+                                nint analyze = Entry(&ExecuteJumpToUnanalyzedDestination<OnFlag>);
+                                return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, analyze);
+                            }
+
+                            ip = ref Unsafe.Add(ref code, (nint)destination + 1);
+                            nint next = NextHandler(handlers, ref ip);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                        }
+                    }
+                }
+            }
+
+            nint alone = DupStep<TOpCount>.Handler;
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, alone);
         }
 
