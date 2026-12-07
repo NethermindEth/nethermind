@@ -17,6 +17,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
@@ -409,6 +410,44 @@ public class ArkivChainHoldTests
             Assert.That(NativeTag(chain), Is.EqualTo(B(60).Hash!));
             Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 60 }));
             Assert.That(logger.Containing("from the block tree"), Is.Empty, "nothing was executed again");
+        }
+    }
+
+    /// <summary>
+    /// A held tip is lost with a restart, so the next block runs it again from the block tree. In hold mode, for the
+    /// single canonical child of the recorded head, that is expected: logged at Info, with no warning. A longer
+    /// recovery still warns.
+    /// </summary>
+    [Test]
+    public void Executing_the_held_tip_again_after_a_restart_is_not_a_warning()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.IsMainChain(Arg.Any<BlockHeader>()).Returns(true);
+        using (ArkivChain chain = Open(holdHeadBlock: true, blockTree: tree))
+        {
+            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        }
+
+        LevelLogger healthy = new();
+        using (ArkivChain reopened = Open(holdHeadBlock: true, blockTree: tree, logs: healthy.Manager))
+        {
+            reopened.Execute(B(21), commit: true);
+            Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash!)));
+        }
+
+        // Restarted again, 21 is lost too; 24 then needs 21-23 executed from the tree: not the expected single block.
+        LevelLogger longer = new();
+        using (ArkivChain reopened = Open(holdHeadBlock: true, blockTree: tree, logs: longer.Manager))
+        {
+            reopened.Execute(B(24), commit: true);
+            Assert.That(reopened.Head, Is.EqualTo((23UL, B(23).Hash!)));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(healthy.Containing("from the block tree").Select(e => e.Level), Is.EqualTo(new[] { "Info" }));
+            Assert.That(healthy.Containing("Arkiv").Where(e => e.Level == "Warn"), Is.Empty, "no warning at all");
+            Assert.That(longer.Containing("from the block tree").Select(e => e.Level), Is.EqualTo(new[] { "Warn" }));
         }
     }
 

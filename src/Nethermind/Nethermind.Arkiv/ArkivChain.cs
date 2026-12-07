@@ -776,17 +776,19 @@ public sealed class ArkivChain : IDisposable
     /// The block the store's head commit holds, from the store itself: after a restart it can be behind the recorded
     /// head, which counts blocks that changed nothing and are known to the store only in memory.
     /// </summary>
-    private void ReadHeadFromStore()
+    /// <returns>Whether the store's head differed from the recorded one.</returns>
+    private bool ReadHeadFromStore()
     {
         Hash256 tag = NativeHeadHash(ArkivNative.Head(_handle));
-        if (tag == Head.Hash) return;
+        if (tag == Head.Hash) return false;
         if (_blockTree.Value.FindHeader(tag, BlockTreeLookupOptions.None) is { } header) WriteHead(header.Number, tag);
+        return true;
     }
 
     /// <summary>Makes the store's head <paramref name="target"/>'s parent: forward along its ancestry, or back through a copy.</summary>
     private void BringHeadTo(BlockHeader target)
     {
-        ReadHeadFromStore();
+        bool headCorrected = ReadHeadFromStore();
         IBlockTree tree = _blockTree.Value;
         (ulong headNumber, Hash256 headHash) = Head;
         List<BlockHeader> ancestry = [];
@@ -799,7 +801,8 @@ public sealed class ArkivChain : IDisposable
                 ?? throw new InvalidOperationException($"Arkiv: missing ancestor {cursor.ParentHash}");
         }
 
-        if (cursor.Hash != headHash)
+        bool restored = cursor.Hash != headHash;
+        if (restored)
         {
             // A fork below the store's head: GolemDB cannot rewind, so restart from a copy taken on this ancestry.
             if (_logger.IsWarn) _logger.Warn($"Arkiv: block {target.ToString(BlockHeader.Format.Short)} forks below the store's head {headNumber} ({headHash}); restoring a store copy");
@@ -824,7 +827,15 @@ public sealed class ArkivChain : IDisposable
             ExecuteAndAdopt(block);
             executed++;
         }
-        if (executed > 0 && _logger.IsWarn)
+        if (executed == 0) return;
+        // A held block lives in the store's memory only, so after a restart the canonical child held over the recorded
+        // head runs again: expected in hold mode. Anything more (a longer replay, a restore, a head the store did not
+        // record, a block off the canonical chain, or any replay with holding off) still warns.
+        if (_config.HoldHeadBlock && executed == 1 && ancestry.Count == 1 && !restored && !headCorrected && tree.IsMainChain(ancestry[0]))
+        {
+            if (_logger.IsInfo) _logger.Info($"Arkiv: block {ancestry[0].ToString(BlockHeader.Format.Short)}, held over the store's head before it was opened again, executed again from the block tree");
+        }
+        else if (_logger.IsWarn)
         {
             _logger.Warn($"Arkiv: the store's head {headNumber} was {ancestry.Count} blocks behind block {target.ToString(BlockHeader.Format.Short)}'s parent; executed {executed} of them from the block tree");
         }
