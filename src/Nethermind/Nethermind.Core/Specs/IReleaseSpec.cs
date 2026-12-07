@@ -325,9 +325,9 @@ namespace Nethermind.Core.Specs
         /// <summary>
         /// EIP-8483: post-quantum material registration requests (validator + builder registration predeploys).
         /// </summary>
-        bool IsEip8483Enabled { get; }
-        Address? Eip8483ValidatorContractAddress { get; }
-        Address? Eip8483BuilderContractAddress { get; }
+        bool IsEip8483Enabled => false;
+        Address? Eip8483ValidatorContractAddress => null;
+        Address? Eip8483BuilderContractAddress => null;
 
         /// <summary>
         /// EIP-8141: frame transactions (abstract transaction validation, execution, and gas payment).
