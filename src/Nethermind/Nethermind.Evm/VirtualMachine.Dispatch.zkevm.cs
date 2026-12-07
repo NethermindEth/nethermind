@@ -108,7 +108,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>The table <see cref="GetCheckedPairedHandlers"/> paired last.</summary>
     private static PairedHandlers? _checkedPairedHandlers;
 
-    private static CodeInfo.HandlerCaches HandlerCaches => field ??= new(RawCalliHelper.InitialSlot(false), RawCalliHelper.InitialSlot(true));
+    private static CodeInfo.HandlerCaches HandlerCaches => field ??= new(writableSlot: RawCalliHelper.InitialSlot(false), readOnlySlot: RawCalliHelper.InitialSlot(true));
 
     /// <summary>Whether the chain <see cref="RunDispatchLoop{TTracingInst, TCancelable}"/> entered last runs on <see cref="GetCheckedPairedHandlers"/>.</summary>
     private bool _chainTestsEveryCharge;
@@ -206,7 +206,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             bool readOnly = true;
             if (RawCalliHelper.CachesHandlers)
             {
-                // The code's own cache serves one table; a frame on the shared handlers reads the empty shared cache instead.
+                // The code's own cache serves one table; a frame on the shared handlers reads the shared read-only cache instead.
                 CodeInfo.HandlerCaches caches = HandlerCaches;
                 nint[] cache = testsEveryCharge
                     ? caches.ReadOnly((int)stack.CodeLength)

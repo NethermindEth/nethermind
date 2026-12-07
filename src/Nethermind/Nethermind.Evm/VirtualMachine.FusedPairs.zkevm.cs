@@ -873,7 +873,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
-        /// <summary><see cref="ExecuteUncached"/> for the shared cache past the caches' memory bound, which stays empty.</summary>
+        /// <summary><see cref="ExecuteUncached"/> for the shared cache that dispatch does not write: it serves checked frames and frames past the caches' memory bound.</summary>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ExecuteUncachedReadOnly(

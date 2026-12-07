@@ -42,16 +42,29 @@ public class GuestCodeCacheTests
         nint[] table = new nint[1];
         nint[] otherTable = new nint[1];
 
-        CodeInfo.HandlerCaches caches = new(12345, 23456);
+        CodeInfo.HandlerCaches caches = new(0, 0);
         nint[]? cache = codeInfo.GetHandlerCache(table, caches);
         Assert.That(cache, Is.Not.Null);
-        Assert.That(cache![^1], Is.EqualTo((nint)12345));
-        cache[0] = 6789;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(codeInfo.GetHandlerCache(otherTable, caches), Is.Null);
             Assert.That(codeInfo.GetHandlerCache(table, caches), Is.SameAs(cache));
-            Assert.That(caches.ReadOnly(codeInfo.CodeLength)[0], Is.EqualTo((nint)23456));
+        }
+    }
+
+    /// <summary>Each cache starts filled with its resolver, and a write to one cache reaches no other.</summary>
+    [Test]
+    public void Handler_caches_start_filled_with_their_resolver()
+    {
+        const int codeLength = 100;
+        CodeInfo.HandlerCaches caches = new(12345, 23456);
+        nint[] cache = caches.TryCreate(codeLength)!;
+        cache[0] = 6789;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache[^1], Is.EqualTo((nint)12345));
+            Assert.That(caches.TryCreate(codeLength), Is.All.EqualTo((nint)12345));
+            Assert.That(caches.ReadOnly(codeLength), Is.All.EqualTo((nint)23456));
         }
     }
 

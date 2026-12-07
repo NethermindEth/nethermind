@@ -160,6 +160,7 @@ public sealed partial class CodeInfo
     }
 
     /// <summary>Allocates dispatch caches with the resolver of one guest gas policy.</summary>
+    /// <remarks><see cref="HandlerCacheBudget"/> does not count the two templates. Each is less than twice the largest cache it served.</remarks>
     internal sealed class HandlerCaches(nint writableSlot, nint readOnlySlot)
     {
         private nint[]? _writableTemplate;
