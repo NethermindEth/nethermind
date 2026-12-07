@@ -1,0 +1,250 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Abstractions;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Api;
+using Nethermind.Api.Extensions;
+using Nethermind.Arkiv.Sync;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.FullPruning;
+using Nethermind.Config;
+using Nethermind.Core;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
+using Nethermind.Core.Timers;
+using Nethermind.Db;
+using Nethermind.Db.FullPruning;
+using Nethermind.Logging;
+using Nethermind.Serialization.Json;
+using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.State;
+using Nethermind.Stats.Model;
+using Nethermind.Synchronization.FastBlocks;
+using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Trie;
+using Nethermind.Trie.Pruning;
+using Nethermind.Trie.PruningTrieStore;
+using NSubstitute;
+using NUnit.Framework;
+using Testably.Abstractions;
+
+namespace Nethermind.Arkiv.Test;
+
+/// <summary>
+/// What an Arkiv node is composed with, as Nethermind starts one: the configuration read as the runner reads it (the
+/// command line over a preset), the plugin made by the plugin loader, and Nethermind's modules with the plugin's. The
+/// settings an Arkiv node cannot run with are refused before any component exists.
+/// </summary>
+[TestFixture]
+[NonParallelizable]
+public class ArkivStartupTests
+{
+    private string _directory = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _directory = Path.Combine(Path.GetTempPath(), "arkiv-startup-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_directory);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
+    }
+
+    /// <summary>An Arkiv node that executes every block, as the presets set it up, with a pruning mode of its own or none.</summary>
+    private static string Executing(string? pruningMode) =>
+        """{ "Arkiv": { "Enabled": true }, "FlatDb": { "Enabled": false }, "Sync": { "FastSync": false, "SnapSync": false }"""
+        + (pruningMode is null ? "" : $$""", "Pruning": { "Mode": "{{pruningMode}}" }""")
+        + " }";
+
+    [TestCase(null, TestName = "Full_pruning_is_refused_as_the_node_is_composed(inherited Hybrid)")]
+    [TestCase("Hybrid", TestName = "Full_pruning_is_refused_as_the_node_is_composed(Hybrid)")]
+    [TestCase("Full", TestName = "Full_pruning_is_refused_as_the_node_is_composed(Full)")]
+    public async Task Full_pruning_is_refused_as_the_node_is_composed(string? mode)
+    {
+        IConfigProvider config = Json(Executing(mode));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() => Compose(config, plugin).Dispose())!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
+            Assert.That(refused.Message, Does.Contain($"Pruning.Mode={mode ?? "Hybrid"}")
+                .And.Contain("Set Pruning.Mode=Memory, as --config rabdi does, or Pruning.Mode=None"));
+        }
+    }
+
+    /// <summary>
+    /// Fast or snap sync without <see cref="IArkivConfig.AllowUnverifiedStateSync"/> is refused before the synchronizer
+    /// chooses its feeds from those settings: the fast bodies feed it would choose cannot run once the plugin turns fast
+    /// sync off.
+    /// </summary>
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    public async Task Fast_or_snap_sync_without_peer_state_sync_is_refused_before_the_bodies_feed_is_made(bool fastSync, bool snapSync)
+    {
+        IConfigProvider config = Preset("rabdi", ("Sync.FastSync", fastSync.ToString()), ("Sync.SnapSync", snapSync.ToString()));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() =>
+        {
+            using IContainer node = Compose(config, plugin);
+            _ = node.Resolve<ISyncFeed<BodiesSyncBatch>>();
+        })!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
+            // Snap sync turns fast sync on (SyncConfig.FastSync).
+            Assert.That(refused.Message, Does.StartWith($"Arkiv: Sync.FastSync=true and Sync.SnapSync={(snapSync ? "true" : "false")} conflict with Arkiv.AllowUnverifiedStateSync=false."));
+        }
+    }
+
+    /// <summary>
+    /// Both shipped presets compose, with fast bodies off, and with no full pruner: <c>admin_prune</c> finds none to
+    /// start and no automatic trigger is made, even with one configured.
+    /// </summary>
+    [TestCase("rabdi", PruningMode.Memory)]
+    [TestCase("rabdi_archive", PruningMode.None)]
+    public async Task A_shipped_preset_composes_without_full_pruning(string preset, PruningMode mode)
+    {
+        IConfigProvider config = Preset(preset, ("Pruning.FullPruningTrigger", nameof(FullPruningTrigger.StateDbSize)));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        using IContainer node = Compose(config, plugin);
+        (FullPruner? pruner, PruningStatus manual, ITimerFactory timers) = FullPruning(config);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(config.GetConfig<IPruningConfig>().Mode, Is.EqualTo(mode));
+            Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<NoopSyncFeed<BodiesSyncBatch>>());
+            Assert.That(pruner, Is.Null, "no full pruner");
+            Assert.That(manual, Is.EqualTo(PruningStatus.Disabled), "admin_prune");
+            Assert.That(timers.ReceivedCalls(), Is.Empty, "no automatic trigger");
+        }
+    }
+
+    /// <summary>A node that takes a trusted peer's state keeps fast sync on, and gets the bodies feed it chooses.</summary>
+    [Test]
+    public async Task A_node_that_syncs_state_from_peers_composes_with_fast_bodies()
+    {
+        IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", "true"), ("Sync.FastSync", "true"), ("Sync.SnapSync", "true"));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        using IContainer node = Compose(config, plugin);
+        Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<BodiesSyncFeed>());
+    }
+
+    /// <summary>Without Arkiv, the default pruning (Hybrid) keeps its full pruner, which <c>admin_prune</c> and an automatic trigger reach.</summary>
+    [Test]
+    public async Task Full_pruning_without_Arkiv_is_unchanged()
+    {
+        IConfigProvider config = Json("""{ "Pruning": { "FullPruningTrigger": "StateDbSize" } }""");
+        PluginLoader loader = new("plugins", Substitute.For<IFileSystem>(), LimboLogs.Instance.GetClassLogger<ArkivStartupTests>(), typeof(ArkivPlugin));
+        loader.Load();
+
+        IList<INethermindPlugin> plugins = await loader.LoadPlugins(config, Rabdi());
+        (FullPruner? pruner, PruningStatus manual, ITimerFactory timers) = FullPruning(config);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(plugins, Is.Empty, "Arkiv is off");
+            Assert.That(config.GetConfig<IPruningConfig>().Mode, Is.EqualTo(PruningMode.Hybrid));
+            Assert.That(pruner, Is.Not.Null, "a full pruner");
+            Assert.That(manual, Is.Not.EqualTo(PruningStatus.Disabled), "admin_prune reaches it");
+            Assert.That(timers.ReceivedCalls(), Is.Not.Empty, "the automatic trigger");
+        }
+        pruner?.Dispose();
+    }
+
+    /// <summary>The configuration as the runner reads it for <c>--config <paramref name="preset"/></c>: the command line first, then the built-in preset.</summary>
+    private IConfigProvider Preset(string preset, params (string Key, string Value)[] args) =>
+        Configure(BuiltInConfigs.Open(preset) ?? throw new ArgumentException($"no built-in configuration {preset}"), args);
+
+    /// <summary>The configuration as the runner reads it from a configuration file holding <paramref name="json"/>.</summary>
+    private IConfigProvider Json(string json) => Configure(new MemoryStream(Encoding.UTF8.GetBytes(json)), []);
+
+    private IConfigProvider Configure(Stream file, (string Key, string Value)[] args)
+    {
+        // The node's files in the test's directory, and Arkiv's genesis from the test binary's.
+        Dictionary<string, string> settings = new()
+        {
+            ["Init.BaseDbPath"] = Path.Combine(_directory, "db"),
+            ["Arkiv.GenesisFile"] = RabdiFixture.GenesisFile,
+            ["Arkiv.StoreDirectory"] = Path.Combine(_directory, "store"),
+        };
+        foreach ((string key, string value) in args) settings[key] = value;
+        ConfigProvider provider = new();
+        provider.AddSource(new ArgsConfigSource(settings));
+        using (file) provider.AddSource(new JsonConfigSource(file));
+        provider.Initialize();
+        return provider;
+    }
+
+    private static ChainSpec Rabdi() =>
+        new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(RabdiFixture.GenesisFile);
+
+    /// <summary>The Arkiv plugin as the plugin loader makes it from <paramref name="config"/>.</summary>
+    private static async Task<INethermindPlugin> ArkivPluginOf(IConfigProvider config)
+    {
+        PluginLoader loader = new("plugins", Substitute.For<IFileSystem>(), LimboLogs.Instance.GetClassLogger<ArkivStartupTests>(), typeof(ArkivPlugin));
+        loader.Load();
+        IList<INethermindPlugin> plugins = await loader.LoadPlugins(config, Rabdi());
+        Assert.That(plugins, Has.Count.EqualTo(1).And.All.InstanceOf<ArkivPlugin>());
+        return plugins[0];
+    }
+
+    /// <summary>Nethermind's modules and the plugin's, as the runner composes a node; the plugin's module is taken first.</summary>
+    private IContainer Compose(IConfigProvider config, INethermindPlugin plugin)
+    {
+        Autofac.Core.IModule arkiv = plugin.Module!;
+        return new ContainerBuilder()
+            .AddModule(new PseudoNethermindModule(Rabdi(), config, LimboLogs.Instance))
+            .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, _directory))
+            .AddModule(arkiv)
+            .Build();
+    }
+
+    /// <summary>
+    /// Full pruning as the node sets it up (<c>PruningTrieStateFactory</c>) over a state database that can be pruned: the
+    /// pruner the factory makes, what <c>admin_prune</c> answers, and the timers an automatic trigger asked for.
+    /// </summary>
+    private (FullPruner? Pruner, PruningStatus Manual, ITimerFactory Timers) FullPruning(IConfigProvider config)
+    {
+        IDb stateDb = Substitute.For<IDb, IFullPruningDb>();
+        ((IFullPruningDb)stateDb).GetPath(Arg.Any<string>()).Returns(_directory);
+        IDbProvider dbs = Substitute.For<IDbProvider>();
+        dbs.StateDb.Returns(stateDb);
+        ITimerFactory timers = Substitute.For<ITimerFactory>();
+        CompositePruningTrigger triggers = new();
+        FullPrunerFactory factory = new(
+            config.GetConfig<IInitConfig>(),
+            config.GetConfig<IPruningConfig>(),
+            dbs,
+            Substitute.For<IBlockTree>(),
+            new StateBoundaryStore(new MemDb(), new MemDb(), null),
+            Substitute.For<INodeStorageFactory>(),
+            Substitute.For<INodeStorage>(),
+            Substitute.For<IProcessExitSource>(),
+            Rabdi(),
+            new RealFileSystem(),
+            timers,
+            triggers,
+            LimboLogs.Instance);
+
+        FullPruner? pruner = factory.Create(Substitute.For<IWorldStateManager>(), Substitute.For<IPruningTrieStore>());
+        ManualPruningTrigger manual = new();
+        triggers.Add(manual);
+        PruningStatus status = new PruningTrieStateAdminRpcModule(manual).admin_prune().Data;
+        return (pruner, status, timers);
+    }
+}
