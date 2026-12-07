@@ -4,12 +4,20 @@
 
 #:include ../version.helpers.cs
 #:include script-process.helpers.cs
+using System.Text;
 
-var script = Path.Combine(ScriptVersion.Root(), "scripts/bump-version.cs");
+var root = ScriptVersion.Root();
 var temporary = Directory.CreateTempSubdirectory("version bump ");
 var count = 0;
+var failed = 0;
 try
 {
+    foreach (var script in new[] { "bump-version", "version" })
+    {
+        var build = await Run("build", Path.Combine(root, "scripts", script + ".cs"), "--output", temporary.FullName);
+        if (build.Code != 0) throw new InvalidOperationException($"{script} build failed: {build.Output}{build.Error}");
+    }
+
     const string commented = "    <!-- <VersionPrefix>2.3.0</VersionPrefix> -->\n";
     const string commentedLines = "    <!--\n    <VersionPrefix>0.0.1</VersionPrefix>\n    -->\n";
     foreach (var (branch, current, expected, success, comment) in new[]
@@ -30,25 +38,102 @@ try
         ("release/2.3.0", "2.3.0", "2.4.0", true, commentedLines)
     })
     {
-        var file = Path.Combine(temporary.FullName, "Directory.Build.props");
         string Props(string? value) => $"<Project>\n  <PropertyGroup>\n{comment}{(value is null ? "" : $"    <VersionPrefix>{value}</VersionPrefix>\n")}    <VersionSuffix>preview</VersionSuffix>\n  </PropertyGroup>\n</Project>\n";
-        var contents = Props(current);
-        File.WriteAllText(file, contents);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        var result = await ScriptProcess.Run("dotnet", ["run", "--file", script, "--", $"refs/heads/{branch}", file], timeout.Token);
-        var passed = current is null
-            ? result.Code == 1 && result.Error == $"error: '{file}' declares no <VersionPrefix>{Environment.NewLine}" &&
-              result.Output.Length == 0 && File.ReadAllText(file) == contents
-            : (result.Code == 0) == success && File.ReadAllText(file) == (success ? Props(expected) : contents);
         var name = $"{branch}/{(current switch { null => "missing VersionPrefix", "" => "empty VersionPrefix", _ => current })}{(comment.Length == 0 ? "" : comment == commented ? " with commented VersionPrefix" : " with multiline commented VersionPrefix")}";
-        if (!passed)
-            throw new InvalidOperationException($"{name}: exit {result.Code}\n{result.Output}{result.Error}");
-        Console.WriteLine($"PASS: {name}");
-        count++;
+        await Bump(name, branch, Props(current), current, success ? Props(expected) : null, expected,
+            error: current is null ? "declares no <VersionPrefix>" : null);
     }
+    const string element = "<VersionPrefix>2.3.0</VersionPrefix>";
+    const string bumped = "<VersionPrefix>2.4.0</VersionPrefix>";
+    const string innerComment = "<!-- was <VersionPrefix>2.2.0</VersionPrefix> -->";
+    const string cdata = "<Notes><![CDATA[<VersionPrefix>1.9.0</VersionPrefix>]]></Notes>";
+    const string trailingComment = " <!-- <VersionPrefix>1.9.0</VersionPrefix> -->";
+    const string equalGroups = "<PropertyGroup Condition=\"'$(Configuration)' == 'Debug'\">" + bumped + "</PropertyGroup>" +
+        "<PropertyGroup Condition=\"'$(Configuration)' != 'Debug'\">" + bumped + "</PropertyGroup>";
+    await Bump("self-closing prefix", "release/2.3.0", Project("<VersionPrefix />"), "", Project(bumped), "2.4.0");
+    await Bump("CDATA is not a prefix", "release/2.3.0", Project(cdata), null, null, "2.4.0", error: "declares no <VersionPrefix>");
+    await Bump("unrelated CDATA survives", "release/2.3.0", Project(cdata + element), "2.3.0", Project(cdata + bumped), "2.4.0");
+    await Bump("closing tag in an inner comment", "release/2.3.0",
+        Project("<VersionPrefix>2.3.0" + innerComment + "</VersionPrefix>"), "2.3.0",
+        Project("<VersionPrefix>2.4.0" + innerComment + "</VersionPrefix>"), "2.4.0");
+    await Bump("conflicting declarations", "release/2.3.0", Project(element + bumped), null, null, "2.4.0", error: "conflicting <VersionPrefix>");
+    await Bump("matching conditional declarations are a no-op", "release/2.3.0",
+        $"<Project>{equalGroups}</Project>\n", "2.4.0", $"<Project>{equalGroups}</Project>\n", "2.4.0");
+    await Bump("prefix cannot introduce extra output lines", "release/2.3.0",
+        Project("<VersionPrefix>2.3.0&#10;new_version=other</VersionPrefix>"), null, null, "2.4.0", error: "unusable");
+    await Bump("single-line prefix need not be a Docker tag", "release/2.3.0",
+        Project("<VersionPrefix>2.3.0+ci</VersionPrefix>"), "2.3.0+ci", Project(bumped), "2.4.0");
+    const string note = "<Notes Value=\"line&#xA;break\">carriage&#xD;return</Notes>";
+    await Bump("unrelated XML keeps meaningful escaped whitespace", "release/2.3.0",
+        Project(note + element), "2.3.0", Project(note + bumped), "2.4.0");
+    foreach (var encoding in new Encoding[] { new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode })
+    {
+        string Encoded(string property) => $"<?xml version=\"1.0\" encoding=\"{encoding.WebName}\"?>\n{Project(property + trailingComment)}";
+        await Bump($"{encoding.WebName} with BOM", "release/2.3.0",
+            Encoded(element).Replace("\n", "\r\n"), "2.3.0", Encoded(bumped), "2.4.0", encoding);
+        var noOp = Encoded(bumped).Replace("\n", "\r\n");
+        await Bump($"{encoding.WebName} no-op preserves bytes", "release/2.3.0", noOp, "2.4.0", noOp, "2.4.0", encoding);
+    }
+
+    var props = Path.Combine(temporary.FullName, "Directory.Build.props");
+    foreach (var (name, project, expected) in new[]
+    {
+        ("only comments", Project(trailingComment), (string?)null),
+        ("only CDATA", Project(cdata), null),
+        ("comment after active prefix", Project(element + trailingComment + "<VersionSuffix>preview</VersionSuffix>"), "2.3.0-preview"),
+        ("comment after active suffix", Project(element + "<VersionSuffix>preview</VersionSuffix><!-- <VersionSuffix>old</VersionSuffix> -->"), "2.3.0-preview"),
+        ("empty suffix", Project(element + "<VersionSuffix />"), "2.3.0"),
+        ("conflicting suffix", Project(element + "<VersionSuffix>preview</VersionSuffix><VersionSuffix>old</VersionSuffix>"), null),
+        ("only item metadata", "<Project><ItemGroup><Example Include=\"test\"><VersionPrefix>2.3.0</VersionPrefix></Example></ItemGroup></Project>", null)
+    })
+    {
+        File.WriteAllText(props, project);
+        var result = await Run(Path.Combine(temporary.FullName, "version.dll"), props);
+        Check(expected is null ? result.Code == 1 && result.Output.Length == 0 :
+            result.Code == 0 && result.Output == expected + Environment.NewLine, $"read {name}", result);
+    }
+
+    if (failed != 0) throw new InvalidOperationException($"Failed {failed} test(s).");
     Console.WriteLine($"Passed {count} tests.");
 }
 finally
 {
     temporary.Delete(recursive: true);
+}
+
+static string Project(string declaration) => $"<Project>\n  <PropertyGroup>\n    {declaration}\n  </PropertyGroup>\n</Project>\n";
+
+async Task Bump(string name, string branch, string contents, string? current, string? expectedContents, string expected,
+    Encoding? encoding = null, string? error = null)
+{
+    var file = Path.Combine(temporary.FullName, "Directory.Build.props");
+    encoding ??= new UTF8Encoding(false);
+    File.WriteAllText(file, contents, encoding);
+    var result = await Run(Path.Combine(temporary.FullName, "bump-version.dll"), $"refs/heads/{branch}", file);
+    var output = $"needs_update={(current != expected ? "true" : "false")}\ncurrent_version={current}\nnew_version={expected}{Environment.NewLine}";
+    var success = expectedContents is not null;
+    var expectedBytes = encoding.GetPreamble().Concat(encoding.GetBytes(expectedContents ?? contents)).ToArray();
+    Check(File.ReadAllBytes(file).AsSpan().SequenceEqual(expectedBytes) && (success
+        ? result.Code == 0 && result.Output.EndsWith(output, StringComparison.Ordinal)
+        : result.Code == 1 && result.Output.Length == 0 && (error is null || result.Error.Contains(error, StringComparison.Ordinal))), name, result);
+}
+
+static async Task<(int Code, string Output, string Error)> Run(params string[] args)
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+    return await ScriptProcess.Run("dotnet", args, timeout.Token);
+}
+
+void Check(bool condition, string name, (int Code, string Output, string Error) result)
+{
+    if (condition)
+    {
+        Console.WriteLine($"PASS: {name}");
+        count++;
+    }
+    else
+    {
+        Console.Error.WriteLine($"FAIL: {name}: exit {result.Code}\n{result.Output}{result.Error}");
+        failed++;
+    }
 }
