@@ -16,7 +16,7 @@ using Nethermind.Serialization.Json;
 namespace Nethermind.Merge.Plugin.Data;
 
 /// <summary>Writes blob-cells-and-proofs V4 results directly into a <see cref="PipeWriter"/>.</summary>
-public sealed class BlobsV4DirectResponse : IBoundedStreamableResult, IReadOnlyList<BlobCellsAndProofs?>, IDisposable
+public sealed class BlobsV4DirectResponse : IStreamableResult, IReadOnlyList<BlobCellsAndProofs?>, IDisposable
 {
     private BlobCellsAndProofs?[]? _response;
     private readonly int _count;

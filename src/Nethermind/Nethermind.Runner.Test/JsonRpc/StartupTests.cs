@@ -816,6 +816,47 @@ public class StartupTests
     }
 
     [Test]
+    public async Task HttpJsonRpcResponseSink_StreamsBlobsV4DirectResponseBeforeCompletion()
+    {
+        BlobCellsAndProofs?[] entries = ArrayPool<BlobCellsAndProofs?>.Shared.Rent(1);
+        byte[] cell = new byte[CkzgLib.Ckzg.BytesPerCell];
+        byte[] proof = new byte[CkzgLib.Ckzg.BytesPerProof];
+        entries[0] = new BlobCellsAndProofs
+        {
+            Available = true,
+            // Four cells put the encoded result above the streaming flush threshold.
+            BlobCells = [cell, cell, cell, cell],
+            Proofs = [proof, proof, proof, proof]
+        };
+
+        BlobsV4DirectResponse result = new(entries, 1);
+        using JsonRpcSuccessResponse response = new()
+        {
+            Id = JsonRpcId.FromObject(1),
+            Result = result
+        };
+        HttpJsonRpcResponseSinkFixture fixture = CreateHttpJsonRpcResponseSink(isAuthenticated: true);
+        fixture.Context.Request.Protocol = "HTTP/1.1";
+
+        await fixture.Sink.WriteSingleAsync(response, new RpcReport("engine_getBlobsV4", 0, true), CancellationToken.None);
+
+        long responseBodyLengthBeforeCompletion = fixture.ResponseBody.Length;
+
+        await fixture.Sink.CompleteAsync(CancellationToken.None);
+
+        Assert.That(responseBodyLengthBeforeCompletion, Is.GreaterThan(0));
+
+        using JsonDocument document = JsonDocument.Parse(fixture.ResponseBody.ToArray());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(document.RootElement.GetProperty("jsonrpc").GetString(), Is.EqualTo("2.0"));
+            Assert.That(document.RootElement.GetProperty("result")[0].GetProperty("blob_cells").GetArrayLength(), Is.EqualTo(4));
+            Assert.That(document.RootElement.GetProperty("result")[0].GetProperty("proofs").GetArrayLength(), Is.EqualTo(4));
+            Assert.That(document.RootElement.GetProperty("id").GetInt64(), Is.EqualTo(1));
+        }
+    }
+
+    [Test]
     [NonParallelizable]
     public async Task HttpJsonRpcResponseSink_LimitsConcurrentForcedBuffering()
     {
@@ -909,6 +950,7 @@ public class StartupTests
                 new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(5), Result = new BoundedFlushingStreamableResult() },
                 new RpcReport(GetBlobsV2Method, 0, true),
                 CancellationToken.None);
+            Assert.That(afterAbort.ResponseBody.Length, Is.Zero);
             long afterAbortBytes = afterAbort.Sink.BytesWritten;
             await afterAbort.Sink.CompleteAsync(CancellationToken.None);
 
