@@ -417,7 +417,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static bool CachesHandlers => AirbenderFlag.IsActive || ZiskFlag.IsActive;
 
         /// <summary>Whether a jump to address 0 reaches <see cref="AirbenderZeroJump"/>'s target, so that a dispatch through an empty slot of the cache needs no test.</summary>
-        /// <remarks>ZisK's ROM has nothing at address 0, so there a dispatch tests the slot and an empty one goes to <see cref="ExecuteUncachedTested"/>.</remarks>
         private static bool JumpsThroughZero => AirbenderFlag.IsActive;
 
         /// <summary>The handler for the opcode at <paramref name="ip"/>, out of <paramref name="handlers"/> as the chain carries it.</summary>
@@ -434,18 +433,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             CachesHandlers ? CachedHandlerAt(handlers, ref ip) : HandlerAt(handlers, index);
 
         /// <summary>The handler cached for <paramref name="ip"/>, or where none is yet, the handler that resolves it.</summary>
-        /// <remarks>
-        /// The cache starts zeroed: the bump allocator hands out memory that was never written. On Airbender a dispatch to
-        /// 0 reaches <see cref="ExecuteUncached"/> through the start code (see <see cref="AirbenderZeroJump"/>), so a cached
-        /// handler takes no test; elsewhere an empty slot is tested for (see <see cref="JumpsThroughZero"/>).
-        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static nint CachedHandlerAt(nint* bias, ref byte ip)
+        private static nint CachedHandlerAt(nint* bias, ref byte ip) => *HandlerSlot(bias, ref ip);
+
+        /// <summary>Where an unresolved slot dispatches. Airbender installs its resolver at address zero.</summary>
+        internal static nint InitialSlot(bool readOnly)
         {
-            nint handler = *HandlerSlot(bias, ref ip);
-            if (!JumpsThroughZero && handler == 0)
-                handler = Entry(&ExecuteUncachedTested);
-            return handler;
+            if (!ZiskFlag.IsActive) return 0;
+            return readOnly ? Entry(&ExecuteUncachedReadOnly) : Entry(&ExecuteUncached);
         }
 
         /// <summary>The handler the chain starts with at <paramref name="ip"/>, where it carries the handler cache.</summary>
@@ -455,7 +450,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static nint FirstHandler(nint* bias, ref byte ip, nint uncached)
         {
             nint handler = CachedHandlerAt(bias, ref ip);
-            return handler != 0 ? handler : uncached;
+            return JumpsThroughZero && handler == 0 ? uncached : handler;
         }
 
         /// <summary>
