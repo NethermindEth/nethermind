@@ -2098,7 +2098,7 @@ public class EthSimulateTestsBlocksAndTransactions
         yield return new TestCaseData(
             (Func<SimulatePayload<TransactionForRpc>>)IntrinsicGasPayload,
             ErrorCodes.IntrinsicGas,
-            SimulateErrorMessages.IntrinsicGas)
+            "err: intrinsic gas too low: have 1, want 21000 (supplied gas 1)")
             .SetName("IntrinsicGas_38013");
 
         yield return new TestCaseData(
@@ -2849,7 +2849,7 @@ public class EthSimulateTestsBlocksAndTransactions
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.IntrinsicGas));
-            Assert.That(result.Result.Error, Is.EqualTo(SimulateErrorMessages.IntrinsicGas));
+            Assert.That(result.Result.Error, Is.EqualTo($"err: intrinsic gas too low: have {GasCostOf.Transaction - 1}, want {GasCostOf.Transaction} (supplied gas {GasCostOf.Transaction - 1})"));
         }
     }
 

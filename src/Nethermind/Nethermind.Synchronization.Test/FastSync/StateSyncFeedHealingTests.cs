@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -14,7 +17,11 @@ using Nethermind.State;
 using Nethermind.State.Proofs;
 using Nethermind.State.Snap;
 using Nethermind.Synchronization.FastSync;
+using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;
+using Nethermind.Trie;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Synchronization.Test.FastSync;
@@ -182,6 +189,201 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
         local.CompareTrees(remote, _logger, "END");
         _logger.Info($"REQUESTED NODES TO HEAL: {data.RequestedNodesCount}");
         Assert.That(data.RequestedNodesCount, Is.LessThan(accounts.Count / 2));
+    }
+
+    [Test]
+    public async Task Protected_recheck_routes_a_node_that_appears_after_the_fast_path_to_already_saved()
+    {
+        RemoteDbContext remote = new(_logManager);
+        remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.WithBalance(1).TestObject);
+        remote.StateTree.Commit();
+
+        await using IContainer container = BuildTestContainerBuilder(remote)
+            .AddDecorator<ITreeSyncStore>((_, inner) => new AppearingNodeTreeSyncStore(inner))
+            .Build();
+        IStateSyncTestOperation local = container.Resolve<IStateSyncTestOperation>();
+        local.SetAccountsAndCommit((TestItem.KeccakB, Build.An.Account.WithBalance(2).TestObject));
+        Assert.That(local.RootHash, Is.Not.EqualTo(remote.StateTree.RootHash));
+
+        SafeContext ctx = container.Resolve<SafeContext>();
+        ctx.TreeFeed.ResetStateRootToBestSuggested();
+
+        using StateSyncBatch? request = await ctx.TreeFeed.PrepareRequest();
+        DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
+        AppearingNodeTreeSyncStore store = container.Resolve<ITreeSyncStore>() as AppearingNodeTreeSyncStore
+            ?? throw new InvalidOperationException("The test store decorator was not applied.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request, Is.Null);
+            Assert.That(store.ProtectedRechecks, Is.EqualTo(1));
+            Assert.That(store.Removals, Is.Zero);
+            Assert.That(data.RequestedNodesCount, Is.Zero);
+            Assert.That(data.CheckWasCached, Is.Zero);
+            Assert.That(data.StateWasThere, Is.EqualTo(1));
+            Assert.That(data.StateWasNotThere, Is.Zero);
+        }
+    }
+
+    /// <summary>
+    /// Response handlers and the request loop used to check node existence under the lock every node write takes
+    /// exclusively, so a single slow write held up all of them and healing ran about one request at a time.
+    /// </summary>
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task Requests_keep_flowing_while_a_node_write_is_in_progress(CancellationToken cancellationToken)
+    {
+        // A root branch over a leaf at nibble 0 and a branch at nibble 1 that holds two more leaves.
+        RemoteDbContext remote = new(_logManager);
+        remote.StateTree.Set(new Hash256("0x0000000000000000000000000000000000000000000000000000000000000001"), Build.An.Account.WithBalance(1).TestObject);
+        remote.StateTree.Set(new Hash256("0x1000000000000000000000000000000000000000000000000000000000000001"), Build.An.Account.WithBalance(2).TestObject);
+        remote.StateTree.Set(new Hash256("0x1100000000000000000000000000000000000000000000000000000000000001"), Build.An.Account.WithBalance(3).TestObject);
+        remote.StateTree.Commit();
+        NodeStorage remoteNodes = new(remote.StateDb);
+
+        WriteGate gate = new();
+        // Snap mode, as healing runs in: plain fast sync caps batches near the root to a single node.
+        await using IContainer container = BuildTestContainerBuilder(remote)
+            .AddDecorator<ISyncConfig>((_, config) =>
+            {
+                config.SnapSync = true;
+                return config;
+            })
+            .AddDecorator<ITreeSyncStore>((_, inner) => new GatedWritesTreeSyncStore(inner, gate))
+            .Build();
+        SafeContext ctx = container.Resolve<SafeContext>();
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        TreePath leafPath = TreePath.FromNibble([0]);
+        ctx.TreeFeed.ResetStateRootToBestSuggested();
+
+        StateSyncBatch root = (await ctx.Feed.PrepareRequest(cancellationToken))!;
+        Answer(root, static _ => true);
+        ctx.Feed.HandleResponse(root, peer);
+
+        // The branch goes back unanswered ahead of the leaf, so it is queued again before the leaf write starts.
+        StateSyncBatch top = (await ctx.Feed.PrepareRequest(cancellationToken))!;
+        IList<StateSyncItem> topNodes = top.RequestedNodes!;
+        Assert.That(topNodes, Has.Count.EqualTo(2));
+        if (topNodes[0].Path.Equals(leafPath)) (topNodes[0], topNodes[1]) = (topNodes[1], topNodes[0]);
+        Answer(top, item => item.Path.Equals(leafPath));
+        Task leafWrite = Task.Run(() => ctx.Feed.HandleResponse(top, peer), cancellationToken);
+        Task? branchHandled = null;
+
+        try
+        {
+            await gate.Entered.Task.WaitAsync(cancellationToken);
+
+            StateSyncBatch branch = await PrepareWhileWriteHeld(ctx.Feed, cancellationToken);
+            Assert.That(branch.RequestedNodes!.Single().Path, Is.EqualTo(TreePath.FromNibble([1])));
+            Answer(branch, static _ => true);
+            branchHandled = Task.Run(() => ctx.Feed.HandleResponse(branch, peer), cancellationToken);
+
+            using StateSyncBatch leaves = await PrepareWhileWriteHeld(ctx.Feed, cancellationToken);
+            Assert.That(leaves.RequestedNodes, Has.Count.EqualTo(2), "the branch children were checked and queued while the write was in progress");
+        }
+        finally
+        {
+            gate.Open();
+            await leafWrite;
+            if (branchHandled is not null) await branchHandled;
+        }
+
+        void Answer(StateSyncBatch batch, Func<StateSyncItem, bool> answered)
+        {
+            IList<StateSyncItem> items = batch.RequestedNodes!;
+            ArrayPoolList<byte[]> responses = new(items.Count, items.Count);
+            for (int i = 0; i < items.Count; i++)
+            {
+                responses[i] = answered(items[i]) ? remoteNodes.Get(items[i].Address, items[i].Path, items[i].Hash)! : [];
+            }
+
+            batch.Responses = new ByteArrayListAdapter(responses);
+        }
+
+        static async Task<StateSyncBatch> PrepareWhileWriteHeld(ISimpleSyncFeed<StateSyncBatch> feed, CancellationToken token)
+        {
+            Task<StateSyncBatch?> prepare = Task.Run(() => feed.PrepareRequest(token), token);
+            Assert.That(await Task.WhenAny(prepare, Task.Delay(TimeSpan.FromSeconds(5), token)), Is.SameAs(prepare),
+                "the next request waited for the node write in progress");
+            return (await prepare)!;
+        }
+    }
+
+    private sealed class WriteGate
+    {
+        private readonly TaskCompletionSource _opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Pass()
+        {
+            Entered.TrySetResult();
+            _opened.Task.GetAwaiter().GetResult();
+        }
+
+        public void Open() => _opened.TrySetResult();
+    }
+
+    private sealed class GatedWritesTreeSyncStore(ITreeSyncStore inner, WriteGate gate) : ITreeSyncStore
+    {
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
+
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode) =>
+            inner.NodeExists(address, in path, in hash, out mayHaveMismatchedNode);
+
+        public bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) =>
+            inner.NodeExistsOrRemoveMismatchedNode(address, in path, in hash);
+
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data)
+        {
+            gate.Pass();
+            inner.SaveNode(address, path, hash, data);
+        }
+
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
+        public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
+        public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
+    }
+
+    private sealed class AppearingNodeTreeSyncStore(ITreeSyncStore inner) : ITreeSyncStore
+    {
+        public int ProtectedRechecks { get; private set; }
+        public int Removals { get; private set; }
+
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) =>
+            inner.NodeExists(address, in path, in hash);
+
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode)
+        {
+            bool exists = inner.NodeExists(address, in path, in hash, out mayHaveMismatchedNode);
+            if (address is null && path == TreePath.Empty && !exists) mayHaveMismatchedNode = true;
+            return exists;
+        }
+
+        public bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
+        {
+            if (address is null && path == TreePath.Empty)
+            {
+                ProtectedRechecks++;
+                return true;
+            }
+
+            return inner.NodeExistsOrRemoveMismatchedNode(address, in path, in hash);
+        }
+
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) =>
+            inner.SaveNode(address, in path, in hash, data);
+
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
+        {
+            Removals++;
+            inner.RemoveMismatchedNode(address, in path, in hash);
+        }
+
+        public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(in address);
+        public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
     }
 
     private static void ProcessAccountRange(StateTree remoteStateTree, ISnapTrieFactory snapTrieFactory, ulong blockNumber, Hash256 rootHash, PathWithAccount[] accounts)
