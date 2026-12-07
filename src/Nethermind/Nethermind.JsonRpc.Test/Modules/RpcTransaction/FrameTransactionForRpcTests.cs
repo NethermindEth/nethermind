@@ -208,7 +208,7 @@ public class FrameTransactionForRpcTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(doc.RootElement.TryGetProperty("signatures", out _), Is.False);
-            Assert.That(frames[0].GetProperty("mode").GetString(), Is.EqualTo("0x4"));
+            Assert.That(frames[0].GetProperty("mode").GetString(), Is.EqualTo("0x3"));
             Assert.That(frames[0].GetProperty("flags").GetString(), Is.EqualTo($"0x{(byte)flags:x}"));
             Assert.That(roundTripped.Frames![0].IsProof, Is.True);
             Assert.That(roundTripped.Frames[0].Flags, Is.EqualTo(flags));
@@ -813,7 +813,7 @@ public class FrameTransactionForRpcTests
     /// <c>Frame</c> schema requires. Pinning the string rather than round-tripping catches a change that moved
     /// both ends together.</remarks>
     private const string PinnedFramesJson =
-        """[{"mode":"0x1","flags":"0x3","executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":"0x2","flags":"0x4","target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":"0x3","flags":"0x0","target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""";
+        """[{"mode":"0x1","flags":"0x3","executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":"0x2","flags":"0x4","target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":"0x4","flags":"0x0","target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""";
 
     /// <summary>The frames <see cref="PinnedFramesJson"/> was captured from: every mode, an approval scope, the
     /// atomic-batch bit, an omitted target and a present one, both gas limits, a value and calldata.</summary>
@@ -831,7 +831,7 @@ public class FrameTransactionForRpcTests
     /// <remarks><c>eth_sendTransaction</c> callers and t8n fixture input may still send <c>mode</c> and
     /// <c>flags</c> as JSON numbers, so that form reads the same frames.</remarks>
     [TestCase(PinnedFramesJson)]
-    [TestCase("""[{"mode":1,"flags":3,"executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":2,"flags":4,"target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":3,"flags":0,"target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""")]
+    [TestCase("""[{"mode":1,"flags":3,"executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":2,"flags":4,"target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":4,"flags":0,"target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""")]
     public void FrameForRpc_DeserializedFromThePinnedForm_YieldsTheSameFrames(string framesJson)
     {
         FrameForRpc[]? parsed = Serializer.Deserialize<FrameForRpc[]>(framesJson);

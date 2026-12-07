@@ -303,7 +303,8 @@ public class ExecutionPayloadV4Tests
     // Two devnet fixture lines both call their Amsterdam successor Bogota while meaning different
     // things by it, so the label a genesis carries has to decide which newPayload version the node
     // accepts: inclusion lists move it to V6, frame transactions leave it on Amsterdam's V5.
-    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V6)]
+    [TestCase("eip7805PrototypeTime", EngineApiVersions.NewPayload.V6)]
+    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V5)]
     [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V5)]
     public void ValidateForkOnNewPayload_accepts_the_version_the_genesis_fork_label_selects(string label, int accepted)
     {
