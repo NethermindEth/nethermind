@@ -15,6 +15,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.Data;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -33,6 +34,41 @@ namespace Nethermind.Merge.Plugin.Test;
 public class TestingRpcModuleBlockchainTests : BaseEngineModuleTests
 {
     private const int CommitCount = 3;
+
+    [Test]
+    public async Task Testing_buildBlockV1_reopens_parent_state_after_a_failed_build()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Osaka.Instance);
+        ITestingRpcModule module = chain.Container.Resolve<ITestingRpcModule>();
+        Block parent = chain.BlockTree.Head!;
+        PayloadAttributes attributes = NextPayloadAttributes(parent.Header);
+        attributes.Withdrawals = [new Withdrawal { Address = TestItem.AddressF, AmountInGwei = 12 }];
+        ResultWrapper<object> first = await module.testing_buildBlockV1(parent.Hash!, attributes, []);
+        Assert.That(first.Result.ResultType, Is.EqualTo(ResultType.Success), first.Result.Error);
+        ExecutionPayloadV3 original = ((GetPayloadV5Result)first.Data!).ExecutionPayload;
+
+        ResultWrapper<Hash256> committed = await module.testing_commitBlockV1(attributes, []);
+        Assert.That(committed.Data, Is.EqualTo(original.BlockHash), committed.Result.Error);
+        Block head = chain.BlockTree.Head!;
+        PayloadAttributes next = NextPayloadAttributes(head.Header);
+        static byte[] Transfer(ulong nonce) => TxDecoder.Instance.Encode(Build.A.Transaction.WithNonce(nonce)
+            .WithType(TxType.EIP1559).WithChainId(1).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(1.GWei)
+            .WithTo(TestItem.AddressF).WithValue(1.Ether).WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject,
+            RlpBehaviors.SkipTypedWrapping);
+        ResultWrapper<object> bad = await module.testing_buildBlockV1(head.Hash!, next, [Transfer(0), Transfer(2)]);
+        Assert.That(bad.Result.Error, Does.Contain("only 1 were included"));
+
+        ResultWrapper<object> current = await module.testing_buildBlockV1(head.Hash!, next, [Transfer(0)]);
+        ResultWrapper<object> repeated = await module.testing_buildBlockV1(parent.Hash!, attributes, []);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(current.Result.ResultType, Is.EqualTo(ResultType.Success), current.Result.Error);
+            Assert.That(repeated.Result.ResultType, Is.EqualTo(ResultType.Success), repeated.Result.Error);
+            Assert.That(((GetPayloadV5Result)current.Data!).ExecutionPayload.ParentHash, Is.EqualTo(original.BlockHash));
+            Assert.That(((GetPayloadV5Result)repeated.Data!).ExecutionPayload.BlockHash, Is.EqualTo(original.BlockHash));
+            Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(head.Hash));
+        }
+    }
 
     [Test]
     public async Task Testing_commitBlockV1_sequential_commits_advance_head()

@@ -8,11 +8,13 @@ using System.Threading.Channels;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Facade.Eth;
 using Nethermind.Int256;
+using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Data;
 using Nethermind.LightClient.Rpc;
 using Nethermind.Logging;
@@ -24,6 +26,7 @@ using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using Nethermind.Synchronization;
 using NSubstitute;
+using RpcTransport = Nethermind.JsonRpc.Modules.RpcEndpoint;
 using static Nethermind.LightClient.Test.ExecutionProofFixtures;
 
 namespace Nethermind.LightClient.Test;
@@ -338,7 +341,7 @@ public class RpcBackendTests
 
     [Test]
     public async Task Exhausted_data_admission_rejects_before_header_work(
-        [Values("eth_getBlockByNumber", "eth_getLogs", "logs-blockHash", "eth_feeHistory", "eth_getProof")] string method)
+        [Values("eth_getBlockByNumber", "eth_feeHistory", "eth_getProof")] string method)
     {
         using Provider provider = new(new Account(7, 123));
         provider.HistoricalHeader = Provider.CreateHeader(9, Keccak.Compute("historical admission block"), provider.Head.StateRoot);
@@ -352,15 +355,13 @@ public class RpcBackendTests
             int before = provider.Requests.Count + provider.HeaderByHashFetches + provider.CanonicalHeaderFetches;
             JsonElement parameters = method switch
             {
-                "eth_getLogs" => Parameters(new { fromBlock = "0xa", toBlock = "0xa" }),
-                "logs-blockHash" => Parameters(new { blockHash = provider.LatestHead!.BlockHash.ToString() }),
                 "eth_feeHistory" => Parameters("0x1", "latest", Array.Empty<int>()),
                 "eth_getProof" => Parameters(AccountAddress.ToString(), Array.Empty<string>(), "0x9"),
                 _ => Parameters("latest", false),
             };
 
-            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await provider.Rpc.InvokeAsync(
-                method == "logs-blockHash" ? "eth_getLogs" : method, parameters, CancellationToken.None));
+            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
+                await provider.Rpc.InvokeAsync(method, parameters, CancellationToken.None));
 
             using (Assert.EnterMultipleScope())
             {
@@ -641,6 +642,26 @@ public class RpcBackendTests
     }
 
     [Test]
+    public async Task Blob_base_fee_is_for_the_next_block()
+    {
+        using Provider provider = new(new Account(7, 123), headNumber: 20_000_000);
+        provider.Header.Timestamp = MainnetSpecProvider.CancunBlockTimestamp;
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(provider.Header);
+        provider.Header.ExcessBlobGas = spec.GasCosts.MaxBlobGasPerBlock * 42;
+        provider.Header.BlobGasUsed = spec.GasCosts.MaxBlobGasPerBlock;
+        BlobGasCalculator.TryCalculateFeePerBlobGas(provider.Header.ExcessBlobGas.Value, spec.BlobBaseFeeUpdateFraction, out UInt256 headFee);
+        BlobGasCalculator.TryCalculateFeePerBlobGas(BlobGasCalculator.CalculateExcessBlobGas(provider.Header, spec)!.Value, spec.BlobBaseFeeUpdateFraction, out UInt256 nextFee);
+
+        object result = await provider.Rpc.InvokeAsync("eth_blobBaseFee", Parameters(), CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(nextFee.ToHexString(true)));
+            Assert.That(nextFee, Is.Not.EqualTo(headFee));
+        }
+    }
+
+    [Test]
     public async Task Fee_history_clamps_requests_to_the_supported_range()
     {
         LogRangeSource source = new(0, 20);
@@ -757,7 +778,7 @@ public class RpcBackendTests
     }
 
     [Test]
-    public async Task Unverified_selectors_are_rejected_before_network([Values("pending", "safe", "earliest", "0x9", "0x0a")] string selector)
+    public async Task Unverified_selectors_are_rejected_before_network([Values("pending", "earliest", "0x9", "0x0a")] string selector)
     {
         using Provider provider = new(new Account(7, 123));
         RpcException? exception = await Assert.ThrowsAsync<RpcException>(async () => await provider.Rpc.InvokeAsync("eth_getBalance", Parameters(AccountAddress.ToString(), selector), CancellationToken.None));
@@ -784,6 +805,83 @@ public class RpcBackendTests
             Assert.That(balance, Is.EqualTo("0x7b"));
             Assert.That(provider.LastQueriedHead!.Number, Is.EqualTo(11));
         }
+    }
+
+    [Test]
+    public async Task Safe_block_selector_uses_finalized([Values] bool hasLatest)
+    {
+        using Provider provider = new(new Account(7, 123));
+        Hash256 optimisticHash = Keccak.Compute("optimistic block");
+        provider.OptimisticHeader = Provider.CreateHeader(11, optimisticHash, provider.Head.StateRoot);
+        provider.LatestHead = hasLatest ? new(101, 11, optimisticHash, provider.Head.StateRoot) : null;
+        using RpcBackend rpc = new(provider, () => provider.Head, 1,
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.LatestHead,
+            waitForLatestHead: _ => throw new AssertionException("Safe must not wait for an optimistic head."));
+
+        JsonElement block = (JsonElement)await rpc.InvokeAsync("eth_getBlockByNumber", Parameters("safe", false), CancellationToken.None);
+        string? blockHash = block.GetProperty("hash").GetString();
+        object balance = await rpc.InvokeAsync("eth_getBalance", Parameters(AccountAddress.ToString(), "safe"), CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockHash, Is.EqualTo(provider.Head.BlockHash.ToString()));
+            Assert.That(balance, Is.EqualTo("0x7b"));
+            Assert.That(provider.LastQueriedHead, Is.EqualTo(provider.Head));
+        }
+    }
+
+    [Test]
+    public async Task Safe_evm_calls_use_finalized([Values("eth_call", "debug_traceCall")] string method)
+    {
+        using Provider provider = OptimisticProvider();
+        using EvmExecutor calls = new(provider, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        using RpcBackend rpc = provider.CreateRpc(calls);
+        object call = new { to = AccountAddress.ToString(), gas = "0x186a0" };
+
+        await rpc.InvokeAsync(method, EvmParameters(method, call, "safe"), CancellationToken.None);
+
+        Assert.That(provider.LastQueriedHead, Is.EqualTo(provider.Head));
+    }
+
+    [Test]
+    public async Task Safe_log_bounds_select_finalized([Values] bool lowerBound)
+    {
+        LogRangeSource source = new(300, 310);
+        using RpcBackend rpc = new(source, () => source.Head(305), 1,
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(310));
+        ulong first = lowerBound ? 305UL : 304UL;
+        ulong last = first + 1;
+
+        JsonElement logs = (JsonElement)await rpc.InvokeAsync("eth_getLogs", Parameters(new
+        {
+            fromBlock = lowerBound ? "safe" : RpcBackend.Quantity(first),
+            toBlock = lowerBound ? RpcBackend.Quantity(last) : "safe",
+            address = AccountAddress.ToString(),
+        }), CancellationToken.None);
+
+        Assert.That(logs.EnumerateArray().Select(log => log.GetProperty("blockHash").GetString()), Is.EqualTo(new[]
+        {
+            source[first].Hash!.ToString(), source[first].Hash!.ToString(),
+            source[last].Hash!.ToString(), source[last].Hash!.ToString(),
+        }));
+    }
+
+    [Test]
+    public async Task Safe_alias_preserves_invalid_selector_shapes_and_polling_bounds(
+        [Values("eth_getBlockByHash", "eth_getBalance", "eth_newFilter")] string method)
+    {
+        using Provider provider = new(new Account(7, 123));
+        using RpcBackend rpc = new(provider, () => provider.Head, 1, specProvider: MainnetSpecProvider.Instance);
+        JsonElement parameters = method switch
+        {
+            "eth_getBlockByHash" => Parameters("safe", false),
+            "eth_getBalance" => Parameters(AccountAddress.ToString(), new { blockNumber = "safe" }),
+            _ => Parameters(new { fromBlock = "safe", toBlock = "latest" }),
+        };
+
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync(method, parameters, CancellationToken.None));
+        Assert.That(error!.Code, Is.EqualTo(-32602));
+        if (method == "eth_newFilter") Assert.That(error.Message, Is.EqualTo("Polling log filters accept latest or numbered block bounds."));
+        AssertNoExecutionRequests(provider);
     }
 
     [Test]
@@ -1084,7 +1182,7 @@ public class RpcBackendTests
         using PrivateKey key = new("0x0000000000000000000000000000000000000000000000000000000000000001");
         Transaction transaction = new() { Nonce = 7, GasLimit = 21_000, GasPrice = 2, To = AccountAddress, Value = 3 };
         new EthereumEcdsa(1).Sign(key, transaction, true);
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         yield return new("eth_sendRawTransaction", Parameters("0x" + Convert.ToHexString(encoded).ToLowerInvariant()));
     }
 
@@ -1178,24 +1276,36 @@ public class RpcBackendTests
 
     [Test]
     public async Task Stale_finality_rejects_explicit_finalized_aliases_before_execution(
-        [Values("eth_getBalance", "eth_getBlockByNumber", "eth_getLogs", "eth_getProof", "eth_feeHistory")] string method)
+        [Values("eth_getBalance", "eth_getBlockByNumber", "eth_getLogs", "eth_getProof", "eth_feeHistory")] string method,
+        [Values("finalized", "safe")] string selector)
     {
         using Provider provider = new(new Account(7, 123));
         using RpcBackend rpc = new(provider, () => provider.Head, 1,
             specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.Head, isFinalizedHeadFresh: _ => false);
         JsonElement parameters = method switch
         {
-            "eth_getBalance" => Parameters(AccountAddress.ToString(), "finalized"),
-            "eth_getBlockByNumber" => Parameters("finalized", false),
-            "eth_getLogs" => Parameters(new { fromBlock = "finalized", toBlock = "latest" }),
-            "eth_getProof" => Parameters(AccountAddress.ToString(), Array.Empty<string>(), "finalized"),
-            _ => Parameters("0x1", "finalized", Array.Empty<int>()),
+            "eth_getBalance" => Parameters(AccountAddress.ToString(), selector),
+            "eth_getBlockByNumber" => Parameters(selector, false),
+            "eth_getLogs" => Parameters(new { fromBlock = selector, toBlock = "latest" }),
+            "eth_getProof" => Parameters(AccountAddress.ToString(), Array.Empty<string>(), selector),
+            _ => Parameters("0x1", selector, Array.Empty<int>()),
         };
 
-        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync(method, parameters, CancellationToken.None));
+        await AssertStaleFinalityAsync(parameters);
+        if (method == "eth_getLogs")
+            await AssertStaleFinalityAsync(Parameters(new { fromBlock = RpcBackend.Quantity(provider.Head.Number), toBlock = selector }));
 
-        Assert.That(error!.Code, Is.EqualTo(-32001));
-        AssertNoExecutionRequests(provider);
+        async Task AssertStaleFinalityAsync(JsonElement request)
+        {
+            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync(method, request, CancellationToken.None));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error!.Code, Is.EqualTo(-32001));
+                Assert.That(error.Message, Does.Contain("Verified finality is more than one hour old"));
+                AssertNoExecutionRequests(provider);
+            }
+        }
     }
 
     [Test]
@@ -1313,26 +1423,30 @@ public class RpcBackendTests
         JsonElement logs = (JsonElement)await rpc.InvokeAsync("eth_getLogs", Parameters(filter), CancellationToken.None);
 
         AssertRangeLogs(logs, source, first, last);
-        Assert.That(source.Anchors[0].BlockHash, Is.EqualTo(source.Head(last > 320 ? 325UL : 320UL).BlockHash));
+        Assert.That(source.Anchors.First().BlockHash, Is.EqualTo(source.Head(last > 320 ? 325UL : 320UL).BlockHash));
     }
 
     [Test]
-    public async Task Log_range_width_is_bounded([Values] bool optimistic, [Values(256, 257, 498, 511, 512)] int depth)
+    public async Task Log_range_width_is_bounded([Values] bool optimistic,
+        [Values(512, 4_000, 4_095, 4_096, 4_097)] int width)
     {
-        LogRangeSource source = new(143, 655);
-        using RpcBackend rpc = new(source, () => source.Head(optimistic ? 645UL : 655UL), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(655));
+        const ulong latest = 4_200;
+        ulong first = latest + 1 - (ulong)width;
+        bool IncludeLogs(ulong block) => block == first || block == latest - 10 || block == latest;
+        LogRangeSource source = new(first, latest, includeLogs: IncludeLogs);
+        using RpcBackend rpc = new(source, () => source.Head(optimistic ? latest - 10 : latest), 1,
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(latest));
         JsonElement parameters = Parameters(new
         {
-            fromBlock = RpcBackend.Quantity(655UL - (ulong)depth),
+            fromBlock = RpcBackend.Quantity(first),
             toBlock = optimistic ? "latest" : "finalized",
             address = AccountAddress.ToString(),
         });
 
-        if (depth <= 511)
+        if (width <= 4_096)
         {
             JsonElement logs = (JsonElement)await rpc.InvokeAsync("eth_getLogs", parameters, CancellationToken.None);
-            AssertRangeLogs(logs, source, 655UL - (ulong)depth, 655);
+            AssertRangeLogs(logs, source, first, latest, IncludeLogs);
         }
         else
         {
@@ -1405,15 +1519,34 @@ public class RpcBackendTests
         Assert.That(source.ReceiptReads, Is.EqualTo(forgery == "receipts" ? 4 : 0));
     }
 
-    [TestCase("0x191", "latest", -32602)]
-    [TestCase("0x190", "0x191", -32602)]
-    [TestCase("0x186", "0x185", -32602)]
+    [TestCase("0xAbCdEf0123456789abcdef0123456789abcdef01", true)]
+    [TestCase("\\u0030\\u0078\\u0041bCdEf0123456789abcdef0123456789abcdef01", true)]
+    [TestCase("0Xabcdef0123456789abcdef0123456789abcdef01", false)]
+    [TestCase("abcdef0123456789abcdef0123456789abcdef01", false)]
+    [TestCase("0xabcdef0123456789abcdef0123456789abcdef010", false)]
+    [TestCase("0xgbcdef0123456789abcdef0123456789abcdef01", false)]
+    [TestCase("0x\\u0067bcdef0123456789abcdef0123456789abcdef01", false)]
+    public void Log_filter_addresses_require_exact_prefixed_hex_after_unescaping(string address, bool valid)
+    {
+        using JsonDocument document = JsonDocument.Parse($$"""{"address":"{{address}}"}""");
+        if (valid)
+            Assert.That(RpcBackend.ParseLogQuery(document.RootElement).Addresses,
+                Is.EquivalentTo(new[] { new Address("0xabcdef0123456789abcdef0123456789abcdef01") }));
+        else
+            Assert.That(() => RpcBackend.ParseLogQuery(document.RootElement),
+                Throws.TypeOf<RpcException>().With.Property(nameof(RpcException.Code)).EqualTo(-32602));
+    }
+
+    [TestCase("0x191", "latest", -32602, "requested block range is in the future")]
+    [TestCase("0x190", "0x191", -32602, "requested block range is in the future")]
+    [TestCase("0x191", "0x191", -32602, "requested block range is in the future")]
+    [TestCase("0x191", "0x190", -32602, "requested block range is in the future")]
+    [TestCase("0x186", "0x185", -32602, "Invalid verified RPC parameters.")]
     [TestCase("0x10000000000000000", "latest", -32602)]
-    [TestCase("safe", "latest", -32001)]
     [TestCase("pending", "latest", -32001)]
     [TestCase("earliest", "latest", -32001)]
     [TestCase("0x0190", "latest", -32602)]
-    public async Task Log_range_rejects_unavailable_or_invalid_bounds_before_network(string from, string to, int code)
+    public async Task Log_range_rejects_unavailable_or_invalid_bounds_before_network(string from, string to, int code, string? message = null)
     {
         LogRangeSource source = new(300, 400);
         using RpcBackend rpc = new(source, () => source.Head(390), 1,
@@ -1424,6 +1557,7 @@ public class RpcBackendTests
 
         using IDisposable assertions = Assert.EnterMultipleScope();
         Assert.That(error!.Code, Is.EqualTo(code));
+        if (message is not null) Assert.That(error.Message, Is.EqualTo(message));
         Assert.That(source.HeaderReads, Is.Zero);
         Assert.That(source.Anchors, Is.Empty);
     }
@@ -2421,6 +2555,138 @@ public class RpcBackendTests
 
     [Test]
     [NonParallelizable]
+    [CancelAfter(10_000)]
+    public async Task Eight_log_queries_overlap_while_other_execution_requests_are_full([Values] bool byHash, CancellationToken token)
+    {
+        const int queryCount = 8;
+        const ulong firstBlock = 300;
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource refilled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseLogs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseBlocks = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int enteredCount = 0;
+        LogRangeSource source = new(includeLogs: number => number % 2 == 0)
+        {
+            BeforeReceiptRead = (_, cancellationToken) =>
+            {
+                int count = Interlocked.Increment(ref enteredCount);
+                if (count == queryCount) entered.TrySetResult();
+                else if (count == queryCount + 1) refilled.TrySetResult();
+                return releaseLogs.Task.WaitAsync(cancellationToken);
+            },
+        };
+        using RpcBackend rpc = new(source, () => source.Head(320), 1, specProvider: MainnetSpecProvider.Instance,
+            getLatestHead: () => source.Head(325));
+        using Provider other = new(new Account(7, 123)) { BlockGate = releaseBlocks };
+        using CancellationTokenSource cancelFirst = CancellationTokenSource.CreateLinkedTokenSource(token);
+        JsonElement blockParameters = Parameters("finalized", false);
+        Task<object>[] blocks = Enumerable.Range(0, 4)
+            .Select(_ => other.Rpc.InvokeAsync("eth_getBlockByNumber", blockParameters, token)).ToArray();
+        Task<object>[] logs = [];
+        Task? overflow = null;
+        try
+        {
+            Assert.That(other.BlockFetches, Is.EqualTo(4));
+            RpcException? rejection = await Assert.ThrowsAsync<RpcException>(async () =>
+                await other.Rpc.InvokeAsync("eth_getBlockByNumber", blockParameters, token));
+            Assert.That(rejection!.Code, Is.EqualTo(-32005));
+
+            logs = Enumerable.Range(0, queryCount)
+                .Select(index => ReadLogsAsync(index, index == 0 ? cancelFirst.Token : token)).ToArray();
+
+            Task firstFinished = Task.WhenAny(logs);
+            Task firstEvent = await Task.WhenAny(entered.Task, firstFinished).WaitAsync(token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(firstEvent, Is.SameAs(entered.Task), "All eight queries must reach receipt work before any request finishes.");
+                Assert.That(source.ReceiptWindows.SelectMany(window => window),
+                    Is.EquivalentTo(Enumerable.Range(0, queryCount).Select(index => firstBlock + 2UL * (ulong)index)));
+            }
+
+            overflow = ReadLogsAsync(queryCount, token);
+            Assert.That(await Task.WhenAny(refilled.Task, overflow).WaitAsync(token), Is.SameAs(overflow),
+                "A ninth query must be rejected before starting receipt work.");
+            RpcException? logLimit = await Assert.ThrowsAsync<RpcException>(async () => await overflow);
+            Assert.That(logLimit!.Code, Is.EqualTo(ErrorCodes.LimitExceeded));
+
+            await cancelFirst.CancelAsync();
+            await Assert.CatchAsync<OperationCanceledException>(async () => await logs[0]);
+            Assert.That(logs.Skip(1), Has.All.Property(nameof(Task.IsCompleted)).False);
+            logs[0] = ReadLogsAsync(0, token);
+            Assert.That(await Task.WhenAny(refilled.Task, logs[0]).WaitAsync(token), Is.SameAs(refilled.Task));
+
+            releaseLogs.TrySetResult();
+            for (int i = 0; i < logs.Length; i++)
+            {
+                ulong first = firstBlock + 2UL * (ulong)i;
+                AssertRangeLogs((JsonElement)await logs[i], source, first, first);
+            }
+        }
+        finally
+        {
+            await cancelFirst.CancelAsync();
+            releaseLogs.TrySetResult();
+            releaseBlocks.TrySetResult();
+            await ((Task)Task.WhenAll(blocks.Concat(logs))).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (overflow is not null) await overflow.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        Task<object> ReadLogsAsync(int index, CancellationToken cancellationToken)
+        {
+            ulong first = firstBlock + 2UL * (ulong)index;
+            string address = AccountAddress.ToString();
+            object filter = byHash
+                ? new { blockHash = source[first].Hash!.ToString(), address }
+                : new { fromBlock = RpcBackend.Quantity(first), toBlock = RpcBackend.Quantity(first + 1), address };
+            return rpc.InvokeAsync("eth_getLogs", Parameters(filter), cancellationToken);
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Log_query_admission_is_shared_until_responses_are_disposed()
+    {
+        using Provider provider = new(new Account(7, 123));
+        using RpcService service = new(provider.Rpc, NullLogManager.Instance);
+        JsonElement filter = Parameters(new { blockHash = provider.Head.BlockHash.ToString() });
+        JsonElement filterId = Parameters(await service.InvokeAsync("eth_newFilter", filter, CancellationToken.None));
+        const int logLimit = 8;
+        List<JsonRpcResponse> responses = [];
+        try
+        {
+            for (int i = 0; i < logLimit; i++)
+            {
+                bool direct = i % 2 == 0;
+                JsonRpcRequest request = new()
+                {
+                    JsonRpc = "2.0",
+                    Method = direct ? "eth_getLogs" : "eth_getFilterLogs",
+                    Params = direct ? filter : filterId,
+                    Id = new JsonRpcId(i + 1L),
+                };
+                JsonRpcResponse response = await service.Service.SendRequestAsync(request,
+                    new JsonRpcContext(direct ? RpcTransport.Http : RpcTransport.Ws), CancellationToken.None);
+                responses.Add(response);
+                Assert.That(((IResultWrapper)response).Result.ResultType, Is.EqualTo(ResultType.Success));
+            }
+
+            RpcException? busy = await Assert.ThrowsAsync<RpcException>(async () =>
+                await service.InvokeAsync("eth_getFilterLogs", filterId, CancellationToken.None));
+            Assert.That(busy!.Code, Is.EqualTo(ErrorCodes.LimitExceeded));
+
+            responses[^1].Dispose();
+            responses.RemoveAt(responses.Count - 1);
+            JsonElement result = (JsonElement)await service.InvokeAsync("eth_getLogs", filter, CancellationToken.None);
+            Assert.That(result.ValueKind, Is.EqualTo(JsonValueKind.Array));
+        }
+        finally
+        {
+            foreach (JsonRpcResponse response in responses) response.Dispose();
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
     public async Task Execution_data_admission_is_prompt_and_released_after_failure([Values] bool cancel)
     {
         using Provider provider = new(new Account(7, 123)) { BlockGate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
@@ -3140,7 +3406,7 @@ public class RpcBackendTests
         Transaction transaction = new() { Nonce = scenario == "nonce" ? 6UL : 7UL, GasLimit = 21_000, GasPrice = 2, To = AccountAddress, Value = 3 };
         new EthereumEcdsa(scenario == "wrong-chain" ? 2UL : 1UL).Sign(key, transaction, true);
         transaction.Hash = transaction.CalculateHash();
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         if (scenario == "trailing") encoded = [.. encoded, 0];
         JsonElement parameters = Parameters("0x" + Convert.ToHexString(encoded).ToLowerInvariant());
         if (scenario == "valid")
@@ -3182,7 +3448,7 @@ public class RpcBackendTests
         }
         Transaction transaction = new() { Nonce = outcome == "timeout" || outcome == "unready" ? 7UL : 8UL, GasLimit = 21_000, GasPrice = 2, To = AccountAddress };
         new EthereumEcdsa(1).Sign(key, transaction, true);
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
 
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
             await provider.Rpc.InvokeAsync("eth_sendRawTransactionSync", Parameters("0x" + Convert.ToHexString(encoded), 5), CancellationToken.None));
@@ -3207,7 +3473,7 @@ public class RpcBackendTests
         using Provider provider = new(new Account(7, 1_000_000), headNumber: 20_000_000, accountAddress: key.Address);
         Transaction transaction = new() { Nonce = 7, GasLimit = 21_000, GasPrice = 2, To = AccountAddress };
         new EthereumEcdsa(1).Sign(key, transaction, true);
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         ConsensusTests.RepairClock clock = new();
         TaskCompletionSource nextHead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using RpcBackend rpc = new(provider, () => provider.Head, 1, specProvider: MainnetSpecProvider.Instance,
@@ -3243,7 +3509,7 @@ public class RpcBackendTests
         Transaction transaction = new() { Nonce = 7, GasLimit = 21_000, GasPrice = 2, To = AccountAddress };
         new EthereumEcdsa(1).Sign(key, transaction, true);
         transaction.Hash = transaction.CalculateHash();
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         LogRangeSource headers = new(20_000_000, 20_000_001);
         VerifiedHead start = headers.Head(20_000_000);
         VerifiedHead next = headers.Head(20_000_001);
@@ -3263,7 +3529,7 @@ public class RpcBackendTests
                 Task.FromException<Block>(new RpcException(-32000, "No execution peer supplied authenticated block data.")), Task.FromResult(included));
         else source.GetBlockAsync(newHeader, Arg.Any<CancellationToken>()).Returns(included);
         source.GetReceiptsAsync(newHeader, Arg.Any<CancellationToken>(), 1).Returns(new[] { new TxReceipt { StatusCode = 1, GasUsedTotal = 21_000, Logs = [] } });
-        source.BroadcastTransactionAsync(Arg.Any<Transaction>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        source.BroadcastTransactionAsync(Arg.Any<MempoolTransaction>(), Arg.Any<CancellationToken>()).Returns(_ =>
         {
             latest = next;
             return Task.CompletedTask;
@@ -3330,7 +3596,7 @@ public class RpcBackendTests
             new EthereumEcdsa(1).Sign(key, transaction, true);
             transaction.Hash = transaction.CalculateHash();
             JsonElement parameters = Parameters("0x" + Convert.ToHexString(TxDecoder.Instance.Encode(transaction,
-                RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm)).ToLowerInvariant());
+                RlpBehaviors.SkipTypedWrapping)).ToLowerInvariant());
             if (rules is "none" or "listed")
             {
                 object submittedHash = await rpc.InvokeAsync("eth_sendRawTransaction", parameters, CancellationToken.None);
@@ -3370,7 +3636,7 @@ public class RpcBackendTests
                 Transaction transaction = new() { Nonce = nonce, GasLimit = 21_000, GasPrice = 2, To = AccountAddress, Value = 3 };
                 new EthereumEcdsa(1).Sign(key, transaction, true);
                 return Parameters("0x" + Convert.ToHexString(TxDecoder.Instance.Encode(transaction,
-                    RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm)).ToLowerInvariant());
+                    RlpBehaviors.SkipTypedWrapping)).ToLowerInvariant());
             }
 
             if (relayFails)
@@ -3429,11 +3695,10 @@ public class RpcBackendTests
             MaxFeePerBlobGas = 2,
             To = Address.Zero,
             BlobVersionedHashes = hashes,
-            NetworkWrapper = wrapper,
         };
         new EthereumEcdsa(1).Sign(key, transaction);
         transaction.Hash = transaction.CalculateHash();
-        byte[] encoded = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] encoded = MempoolTxDecoder.Instance.Encode(new MempoolTransaction(transaction, wrapper), RlpBehaviors.SkipTypedWrapping);
         JsonElement parameters = Parameters("0x" + Convert.ToHexString(encoded).ToLowerInvariant());
         if (tamper)
         {
@@ -3458,7 +3723,7 @@ public class RpcBackendTests
         private readonly Dictionary<Hash256, Block> _byHash = [];
         private readonly Dictionary<Hash256, TxReceipt[]> _receipts = [];
         private static readonly Hash256 Topic = Keccak.Compute("recent range log");
-        internal readonly List<VerifiedHead> Anchors = [];
+        internal readonly ConcurrentQueue<VerifiedHead> Anchors = new();
         internal readonly TaskCompletionSource AncestorsStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource? AncestorGate { get; init; }
         internal Func<BlockHeader, BlockHeader>? TransformHeader { get; set; }
@@ -3469,7 +3734,8 @@ public class RpcBackendTests
         internal readonly Channel<ulong> ReceiptsCompleted = Channel.CreateUnbounded<ulong>();
         internal readonly ConcurrentQueue<ulong[]> ReceiptWindows = new();
         internal bool TamperReceipts { get; set; }
-        internal int HeaderReads { get; private set; }
+        internal int HeaderReads => Volatile.Read(ref _headerReads);
+        private int _headerReads;
         private int _receiptReads;
         internal int ReceiptReads => Volatile.Read(ref _receiptReads);
         internal Block this[ulong number] => _blocks[number];
@@ -3548,7 +3814,7 @@ public class RpcBackendTests
         public Task<BlockHeader> GetHeaderByHashAsync(Hash256 hash, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            HeaderReads++;
+            Interlocked.Increment(ref _headerReads);
             BlockHeader header = _byHash[hash].Header;
             return Task.FromResult(TransformHeader?.Invoke(header) ?? header);
         }
@@ -3556,7 +3822,7 @@ public class RpcBackendTests
         public async Task<Hash256[]> GetAncestorHashesAsync(VerifiedHead head, ulong firstNumber, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Anchors.Add(head);
+            Anchors.Enqueue(head);
             AncestorsStarted.TrySetResult();
             if (AncestorGate is not null) await AncestorGate.Task.WaitAsync(cancellationToken);
             if (head.Number - firstNumber > 256 || _blocks[head.Number].Hash != head.BlockHash)
@@ -3668,7 +3934,7 @@ public class RpcBackendTests
         public TaskCompletionSource? BlockGate { get; set; }
         public VerifiedHead? LastQueriedHead { get; private set; }
         public List<(string Kind, Hash256? BlockHash)> Requests { get; } = [];
-        public List<Transaction> Broadcasts { get; } = [];
+        public List<MempoolTransaction> Broadcasts { get; } = [];
         public Exception? BroadcastFailure { get; set; }
         public bool OmitProof { get; init; }
         public bool TamperProof { get; init; }
@@ -3715,7 +3981,7 @@ public class RpcBackendTests
             return Task.FromResult(_code);
         }
 
-        public Task BroadcastTransactionAsync(Transaction transaction, CancellationToken cancellationToken)
+        public Task BroadcastTransactionAsync(MempoolTransaction transaction, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (BroadcastFailure is not null) throw BroadcastFailure;

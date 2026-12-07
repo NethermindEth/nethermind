@@ -149,8 +149,9 @@ public class StateSyncRunner(
     }
 
     /// <remarks>
-    /// A deep reorg orphans the synced state, so it is discarded and synced again from a canonical pivot, as is the state
-    /// of a resumed sync that healing fails on.
+    /// A deep reorg orphans the synced state, so it is discarded and synced again from a canonical pivot. So is state that
+    /// healing fails on, but only once: a sync started over that fails again throws rather than downloading the state
+    /// for ever.
     /// <para>
     /// Healing writes are not durable until they are flushed, so the checkpoint of the finished state ranges is deleted
     /// before healing starts, and a crash during healing starts the sync over. A graceful shutdown flushes them and saves
@@ -159,7 +160,7 @@ public class StateSyncRunner(
     /// </remarks>
     public async Task RunSnapSyncWithBalHealing(BlockHeader pivot, CancellationToken token)
     {
-        bool resumed = syncConfig.SnapResume && snapTrieFactory.LoadCheckpoint() is not null;
+        bool startedOver = false;
         while (true)
         {
             await RunSnapSync(token);
@@ -179,12 +180,12 @@ public class StateSyncRunner(
             {
                 if (_logger.IsWarn) _logger.Warn($"{e.Message} Discarding the synced state and starting over.");
             }
-            catch (Exception e) when (resumed && !token.IsCancellationRequested)
+            catch (InvalidHealingStateException e) when (!startedOver && !token.IsCancellationRequested)
             {
-                if (_logger.IsWarn) _logger.Warn($"BAL healing of the resumed snap sync failed. Discarding the synced state and starting over: {e}");
+                if (_logger.IsWarn) _logger.Warn($"BAL healing failed. Discarding the synced state and starting over: {e}");
             }
 
-            resumed = false;
+            startedOver = true;
             pivot = await WaitForStateSyncPivot(token);
             while (!blockTree.IsMainChain(pivot))
             {
@@ -231,7 +232,7 @@ public class StateSyncRunner(
         if (_logger.IsInfo) _logger.Info($"Starting BAL healing from block {firstPivot.Number}.");
 
         Hash256 root = balHealing.Reassemble(stateSyncPivot.UpdatedStorages, token)
-            ?? throw new InvalidOperationException("BAL healing failed - trie reassembly produced no base state root.");
+            ?? throw new InvalidHealingStateException("BAL healing failed - trie reassembly produced no base state root.");
 
         BlockHeader currentPivot = firstPivot;
         BlockHeader? finalPivot = null;
@@ -276,7 +277,7 @@ public class StateSyncRunner(
             if (newRoot is null)
             {
                 if (!baseRootIntact)
-                    throw new InvalidOperationException($"BAL healing failed - could not apply BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number}.");
+                    throw new InvalidHealingStateException($"BAL healing failed - could not apply BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number}.");
 
                 if (_logger.IsDebug) _logger.Debug($"BAL healing stalled - BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number} went missing, retrying.");
                 await Task.Delay(1000, token);
@@ -300,7 +301,7 @@ public class StateSyncRunner(
 
         if (root != finalPivot.StateRoot)
         {
-            throw new InvalidOperationException($"BAL healing failed - produced root {root} does not match pivot state root {finalPivot.StateRoot}.");
+            throw new InvalidHealingStateException($"BAL healing failed - produced root {root} does not match pivot state root {finalPivot.StateRoot}.");
         }
 
         if (_logger.IsInfo) _logger.Info($"BAL healing finished at block {finalPivot.Number}");
@@ -361,6 +362,8 @@ public class StateSyncRunner(
         stateDb?.Tune(tuneType);
         codeDb?.Tune(tuneType);
     }
+
+    private sealed class InvalidHealingStateException(string message) : InvalidOperationException(message);
 
     private sealed class PivotReorgedException(BlockHeader pivot)
         : Exception($"State sync pivot {pivot.Number} ({pivot.Hash}) was reorged out.");

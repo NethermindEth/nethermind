@@ -184,10 +184,10 @@ public class ReadOnlyAccountChanges : IEquatable<ReadOnlyAccountChanges>
     /// </summary>
     [JsonIgnore]
     public bool HasStateChanges
-        => BalanceChanges.Length > 0
-            || NonceChanges.Length > 0
-            || CodeChanges.Length > 0
-            || StorageChanges.Length > 0;
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (BalanceChanges.Length | NonceChanges.Length | CodeChanges.Length | StorageChanges.Length) != 0;
+    }
 
     /// <summary>
     /// True iff the BAL changes this account's balance, nonce or code.

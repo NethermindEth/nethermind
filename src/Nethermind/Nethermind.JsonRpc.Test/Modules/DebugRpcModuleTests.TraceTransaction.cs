@@ -348,7 +348,7 @@ public partial class DebugRpcModuleTests
         {
             "unknown" => "transaction not found",
             "native" or "extension" => "time: invalid duration \"bad\"",
-            "config" or "config-valid-timeout" => "Cannot convert",
+            "config" or "config-valid-timeout" => "cannot unmarshal",
             _ => null
         };
         using (Assert.EnterMultipleScope())
@@ -625,7 +625,7 @@ public partial class DebugRpcModuleTests
             if (invalid)
             {
                 Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
-                Assert.That((string?)json["error"]?["message"], Does.Contain("Cannot convert"), response);
+                Assert.That((string?)json["error"]?["message"], Does.Contain("cannot unmarshal"), response);
                 Assert.That(json["result"], Is.Null, response);
             }
             else
@@ -825,10 +825,15 @@ public partial class DebugRpcModuleTests
             return result.Result.Error;
         }
 
-        // The receipt proof is built from the replay's receipts and the transaction proof from the block's own
-        // transactions, so both must still prove against the block's roots.
+        // The receipt proof is built from the replay's receipts when stored receipts do not match receiptsRoot, and
+        // the transaction proof from the block's own transactions, so both must still prove against the block's roots.
         static string? ProveReceipt(TestRpcBlockchain chain, Hash256 txHash, BlockHeader head)
         {
+            Block headBlock = chain.BlockTree.Head!;
+            TxReceipt[] storedReceipts = chain.ReceiptStorage.Get(headBlock);
+            storedReceipts[0].GasUsedTotal++;
+            chain.ReceiptStorage.Insert(headBlock, storedReceipts);
+
             ResultWrapper<ReceiptWithProof?> result = chain.ProofRpcModule.proof_getTransactionReceipt(txHash, false);
             if (result.Data is not { } proof) return result.Result.Error ?? "no receipt";
             using (Assert.EnterMultipleScope())
@@ -860,6 +865,43 @@ public partial class DebugRpcModuleTests
             Assert.That(result["failed"]?.Value<bool>(), Is.False, response);
             Assert.That(result["gas"]?.Value<ulong>(), Is.EqualTo(GasCostOf.Transaction));
         }
+    }
+
+    [Test]
+    public async Task Historical_trace_reads_storage_override([Values] bool wholeBlock, [Values("callTracer", "prestateTracer", "javascript")] string tracer)
+    {
+        using Context ctx = await Context.Create();
+        Transaction tx = Build.A.Transaction.WithTo(TestItem.AddressD).WithNonce(ctx.Blockchain.ReadOnlyState.GetNonce(TestItem.AddressA))
+            .WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Block block = await ctx.Blockchain.AddBlock(tx);
+        const string key = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        const string value = "0x000000000000000000000000000000000000000000000000000000000000002a";
+        const string untouchedKey = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        const string untouchedValue = "0x000000000000000000000000000000000000000000000000000000000000002b";
+        object options = new
+        {
+            tracer = tracer == "javascript" ? "{fault:function(){},result:function(ctx,db){return toHex(db.getState(ctx.to,toWord('0x1')))}}" : tracer,
+            tracerConfig = new { diffMode = true },
+            stateOverrides = new Dictionary<string, object>
+            {
+                [TestItem.AddressD.ToString()] = new
+                {
+                    code = "0x600054600052600160005560206000f3",
+                    stateDiff = new Dictionary<string, string> { [key] = value, [untouchedKey] = untouchedValue }
+                }
+            }
+        };
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, wholeBlock ? "debug_traceBlockByHash" : "debug_traceTransaction",
+            wholeBlock ? block.Hash : tx.Hash, options);
+        JToken result = JToken.Parse(response)["result"]!;
+        if (wholeBlock) result = result[0]!["result"]!;
+        string? actual = tracer switch
+        {
+            "prestateTracer" => (string?)result["pre"]?[TestItem.AddressD.ToString()]?["storage"]?[key],
+            "callTracer" => (string?)result["output"],
+            _ => (string?)result
+        };
+        Assert.That(actual, Is.EqualTo(tracer == "javascript" ? untouchedValue : value), response);
     }
 
     [Test]

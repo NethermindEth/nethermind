@@ -1031,14 +1031,30 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
 
         if (block.Slot != payload.SlotNumber
+            || message.ParentBeaconBlockRoot != block.ParentRoot
             || message.BuilderIndex != block.BuilderIndex
+            || payload.PrevRandao != block.PrevRandao
+            || payload.GasLimit != block.GasLimit
             || payload.BlockHash != block.BlockHash
             || SszRoots.HashTreeRoot(requests) != block.ExecutionRequestsRoot)
         {
             return Verdict.Reject(GossipDropReason.InvalidField);
         }
 
-        return (payload.Withdrawals?.Length ?? 0) > Presets.MaxWithdrawalsPerPayload ? Verdict.Reject(GossipDropReason.LimitExceeded) : null;
+        if ((payload.Withdrawals?.Length ?? 0) > Presets.MaxWithdrawalsPerPayload)
+        {
+            return Verdict.Reject(GossipDropReason.LimitExceeded);
+        }
+
+        foreach (TransactionGloas transaction in payload.Transactions ?? [])
+        {
+            if (transaction.Bytes is not { Length: > 0 })
+            {
+                return Verdict.Reject(GossipDropReason.InvalidField);
+            }
+        }
+
+        return null;
     }
 
     // gloas/p2p-interface.md validate_payload_attestation_message_gossip: known invalid blocks reject after the prior IGNOREs.
@@ -1183,7 +1199,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             if (stored.IsGloas)
             {
                 ExecutionPayloadBid.RefReader bid = stored.Bid;
-                block = new EnvelopeBlock(true, stored.Slot, bid.BuilderIndex, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256());
+                block = new EnvelopeBlock(true, stored.Slot, stored.ParentRoot, bid.BuilderIndex, bid.PrevRandao.ToHash256(), bid.GasLimit, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256());
             }
         }
         catch (Exception e) when (e is BeaconStateException or InvalidDataException)
@@ -1362,10 +1378,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         BudgetSpent,
     }
 
-    /// <summary>The bid fields of a held block that an envelope is checked against; <see cref="IsGloas"/> is false for a held block with no readable bid.</summary>
-    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, ulong BuilderIndex, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
+    /// <summary>The parent root and bid fields of a held block that an envelope is checked against; <see cref="IsGloas"/> is false for a held block with no readable bid.</summary>
+    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, Hash256? ParentRoot, ulong BuilderIndex, Hash256? PrevRandao, ulong GasLimit, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
     {
-        public static readonly EnvelopeBlock NotGloas = new(false, 0, 0, null, null);
+        public static readonly EnvelopeBlock NotGloas = new(false, 0, null, 0, null, 0, null, null);
     }
 
     /// <param name="Settled">Whether the message is raised with <paramref name="Validity"/> given at once, rather than dropped or left to the consumer.</param>

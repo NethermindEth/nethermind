@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core.Extensions;
+using Nethermind.Db;
 using Nethermind.Pbt;
 
 namespace Nethermind.State.Pbt;
@@ -27,7 +28,7 @@ public class PbtConfig : IPbtConfig
     public int MinReorgDepth { get; set; } = 128;
     public int MaxReorgDepth { get; set; } = 256;
     public bool EnableLongFinality { get; set; } = true;
-    public ulong LongFinalityMaxReorgDepth { get; set; } = 90000;
+    public ulong LongFinalityMaxReorgDepth { get; set; } = FlatDbConfig.ReorgRetentionWindow;
     public int MaxInMemoryBaseSnapshotCount { get; set; } = 160;
     public ulong MaxInMemorySnapshotBytes { get; set; } = 0;
     public int MaxInFlightCompactJob { get; set; } = 32;

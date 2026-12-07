@@ -33,6 +33,33 @@ public class CommitteeCacheLruTests
     }
 
     [Test]
+    public void Concurrent_misses_allocate_only_one_shuffling()
+    {
+        BeaconStateFulu state = CreateState(1);
+        state.Validators = [.. Enumerable.Repeat(state.Validators![0], 16_384)];
+        CommitteeCacheLru cache = new();
+        CommitteeCache.Build(state, 2);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        CommitteeCache.Build(state, 2);
+        long singleBuildAllocation = GC.GetAllocatedBytesForCurrentThread() - before;
+        using Barrier start = new(8);
+        long[] allocations = new long[start.ParticipantCount];
+        Thread[] workers = [.. Enumerable.Range(0, allocations.Length).Select(index => new Thread(() =>
+        {
+            start.SignalAndWait();
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            cache.GetOrBuild(state, 2);
+            allocations[index] = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        }))];
+
+        foreach (Thread worker in workers) worker.Start();
+        foreach (Thread worker in workers) worker.Join();
+
+        Assert.That(allocations.Sum(), Is.LessThan(2 * singleBuildAllocation),
+            "concurrent callers must not allocate duplicate full validator shufflings");
+    }
+
+    [Test]
     public async Task Concurrent_evictions_keep_assignments_separate()
     {
         BeaconStateFulu[] states = [.. Enumerable.Range(1, 8).Select(i => CreateState((byte)i))];

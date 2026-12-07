@@ -19,6 +19,7 @@ public sealed partial class KeccakHash
         Debug.Assert(Avx512F.IsSupported);
         Debug.Assert(Avx2.IsSupported);
 
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
         Vector512<ulong> a0 = Vector512<ulong>.Zero;
         Vector512<ulong> a1 = Vector512<ulong>.Zero;
         Vector512<ulong> a2 = Vector512<ulong>.Zero;
@@ -44,7 +45,6 @@ public sealed partial class KeccakHash
         Vector512<ulong> a22 = Vector512<ulong>.Zero;
         Vector512<ulong> a23 = Vector512<ulong>.Zero;
         Vector512<ulong> a24 = Vector512<ulong>.Zero;
-        ref ulong constants = ref MemoryMarshal.GetArrayDataReference(RoundConstants);
         // Gathers stay within eight complete 532-byte inputs; the final lane reads only its four remaining bytes.
         fixed (byte* inputPtr = &input)
         {
@@ -109,6 +109,7 @@ public sealed partial class KeccakHash
         Debug.Assert(Avx512F.IsSupported);
         Debug.Assert(Avx2.IsSupported);
 
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
         Vector512<ulong> a0 = Vector512<ulong>.Zero;
         Vector512<ulong> a1 = Vector512<ulong>.Zero;
         Vector512<ulong> a2 = Vector512<ulong>.Zero;
@@ -134,7 +135,6 @@ public sealed partial class KeccakHash
         Vector512<ulong> a22 = Vector512<ulong>.Zero;
         Vector512<ulong> a23 = Vector512<ulong>.Zero;
         Vector512<ulong> a24 = Vector512<ulong>.Zero;
-        ref ulong constants = ref MemoryMarshal.GetArrayDataReference(RoundConstants);
         // Every gather stays within the eight complete padded inputs supplied by the caller.
         fixed (byte* inputPtr = &input)
         {
@@ -199,6 +199,64 @@ public sealed partial class KeccakHash
             Vector512<ulong>.Zero, Vector512<ulong>.Zero, Vector512<ulong>.Zero, Vector512<ulong>.Zero, Vector512<ulong>.Zero,
             Vector512<ulong>.Zero, Vector512<ulong>.Zero, Vector512<ulong>.Zero, Vector512<ulong>.Zero, Vector512<ulong>.Zero,
             Vector512<ulong>.Zero, Vector512.Create(0x8000000000000000UL), ref output);
+    }
+
+    /// <summary>Hashes eight transposed short pre-padded inputs into the first 8 bytes of each 32-byte digest.</summary>
+    /// <remarks>The caller must ensure AVX-512F support and provide five 8-lane <see cref="ulong"/> rows and eight output <see cref="ulong"/> values.</remarks>
+    [SkipLocalsInit]
+    internal static void ComputeShortBlocks8Avx512(ref ulong lanes, ref ulong outputPrefixes)
+    {
+        Debug.Assert(Avx512F.IsSupported);
+        ref ulong roundConstants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
+
+        Vector512<ulong> a0 = Vector512.LoadUnsafe(ref lanes, 0 * ShortBatchLaneStride);
+        Vector512<ulong> a1 = Vector512.LoadUnsafe(ref lanes, 1 * ShortBatchLaneStride);
+        Vector512<ulong> a2 = Vector512.LoadUnsafe(ref lanes, 2 * ShortBatchLaneStride);
+        Vector512<ulong> a3 = Vector512.LoadUnsafe(ref lanes, 3 * ShortBatchLaneStride);
+        Vector512<ulong> a4 = Vector512.LoadUnsafe(ref lanes, 4 * ShortBatchLaneStride);
+        Vector512<ulong> a5 = Vector512<ulong>.Zero;
+        Vector512<ulong> a6 = Vector512<ulong>.Zero;
+        Vector512<ulong> a7 = Vector512<ulong>.Zero;
+        Vector512<ulong> a8 = Vector512<ulong>.Zero;
+        Vector512<ulong> a9 = Vector512<ulong>.Zero;
+        Vector512<ulong> a10 = Vector512<ulong>.Zero;
+        Vector512<ulong> a11 = Vector512<ulong>.Zero;
+        Vector512<ulong> a12 = Vector512<ulong>.Zero;
+        Vector512<ulong> a13 = Vector512<ulong>.Zero;
+        Vector512<ulong> a14 = Vector512<ulong>.Zero;
+        Vector512<ulong> a15 = Vector512<ulong>.Zero;
+        Vector512<ulong> a16 = Vector512.Create(0x8000000000000000UL);
+        Vector512<ulong> a17 = Vector512<ulong>.Zero;
+        Vector512<ulong> a18 = Vector512<ulong>.Zero;
+        Vector512<ulong> a19 = Vector512<ulong>.Zero;
+        Vector512<ulong> a20 = Vector512<ulong>.Zero;
+        Vector512<ulong> a21 = Vector512<ulong>.Zero;
+        Vector512<ulong> a22 = Vector512<ulong>.Zero;
+        Vector512<ulong> a23 = Vector512<ulong>.Zero;
+        Vector512<ulong> a24 = Vector512<ulong>.Zero;
+
+        for (int round = 0; round < ROUNDS - 1; round++)
+        {
+            RoundX8(
+                ref a0, ref a1, ref a2, ref a3, ref a4,
+                ref a5, ref a6, ref a7, ref a8, ref a9,
+                ref a10, ref a11, ref a12, ref a13, ref a14,
+                ref a15, ref a16, ref a17, ref a18, ref a19,
+                ref a20, ref a21, ref a22, ref a23, ref a24,
+                Vector512.Create(Unsafe.Add(ref roundConstants, round)));
+        }
+
+        // Peel the final round for lane 0 only: the remaining 24 output lanes are never read.
+        Vector512<ulong> c0 = Avx512F.TernaryLogic(Avx512F.TernaryLogic(a0, a5, a10, Xor3), a15, a20, Xor3);
+        Vector512<ulong> c1 = Avx512F.TernaryLogic(Avx512F.TernaryLogic(a1, a6, a11, Xor3), a16, a21, Xor3);
+        Vector512<ulong> c2 = Avx512F.TernaryLogic(Avx512F.TernaryLogic(a2, a7, a12, Xor3), a17, a22, Xor3);
+        Vector512<ulong> c3 = Avx512F.TernaryLogic(Avx512F.TernaryLogic(a3, a8, a13, Xor3), a18, a23, Xor3);
+        Vector512<ulong> c4 = Avx512F.TernaryLogic(Avx512F.TernaryLogic(a4, a9, a14, Xor3), a19, a24, Xor3);
+
+        Vector512<ulong> b0 = Avx512F.TernaryLogic(a0, c4, Avx512F.RotateLeft(c1, 1), Xor3);
+        Vector512<ulong> b1 = Avx512F.RotateLeft(Avx512F.TernaryLogic(a6, c0, Avx512F.RotateLeft(c2, 1), Xor3), 44);
+        Vector512<ulong> b2 = Avx512F.RotateLeft(Avx512F.TernaryLogic(a12, c1, Avx512F.RotateLeft(c3, 1), Xor3), 43);
+        Avx512F.Xor(Avx512F.TernaryLogic(b0, b1, b2, Chi), Vector512.Create(FinalRoundConstant)).StoreUnsafe(ref outputPrefixes);
     }
 
     /// <summary>Hashes eight consecutive 64-byte inputs into eight consecutive 32-byte outputs.</summary>
@@ -312,6 +370,7 @@ public sealed partial class KeccakHash
         Vector512<ulong> a15, Vector512<ulong> a16,
         ref byte output)
     {
+        ref ulong roundConstants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
         Vector512<ulong> a17 = Vector512<ulong>.Zero;
         Vector512<ulong> a18 = Vector512<ulong>.Zero;
         Vector512<ulong> a19 = Vector512<ulong>.Zero;
@@ -321,7 +380,6 @@ public sealed partial class KeccakHash
         Vector512<ulong> a23 = Vector512<ulong>.Zero;
         Vector512<ulong> a24 = Vector512<ulong>.Zero;
 
-        ref ulong roundConstants = ref MemoryMarshal.GetArrayDataReference(RoundConstants);
         for (int round = 0; round < ROUNDS; round++)
         {
             RoundX8(
@@ -353,7 +411,7 @@ public sealed partial class KeccakHash
         byte* lanePtr = input + lane * sizeof(ulong);
         Vector256<ulong> lower = Avx2.GatherVector256((ulong*)lanePtr, Vector256.Create(0L, stride, 2L * stride, 3L * stride), 1);
         Vector256<ulong> upper = Avx2.GatherVector256((ulong*)lanePtr, Vector256.Create(4L * stride, 5L * stride, 6L * stride, 7L * stride), 1);
-        return Vector512.Create(lower, upper);
+        return lower.ToVector512Unsafe().WithUpper(upper);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

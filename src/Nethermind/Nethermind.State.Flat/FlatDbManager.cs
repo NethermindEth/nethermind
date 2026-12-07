@@ -304,6 +304,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         long sw = 0;
         int attempt = 0;
         bool persistedAtBase = false;
+        bool emptyBase = false;
         while (true)
         {
             // Fastpath: Share a recently created ReadOnlySnapshotBundle
@@ -340,6 +341,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             // retry unless baseBlock itself was pruned (orphaned), which no retry can recover.
             if (assembled.SnapshotCount == 0 && persistenceReader.CurrentState != baseBlock)
             {
+                bool readerAtPreGenesis = persistenceReader.CurrentState == StateId.PreGenesis;
                 assembled.Dispose();
                 persistenceReader.Dispose();
 
@@ -347,8 +349,13 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
                 // baseBlock, a reader leased after it got there reads baseBlock. One that doesn't means the pointer is
                 // stale against the database (e.g. after the snap-sync wipe), which no retry can fix either.
                 bool wasPersistedAtBase = persistedAtBase;
-                persistedAtBase = _persistenceManager.GetCurrentPersistedStateId() == baseBlock;
-                if (!HasStateForBlock(baseBlock) || (wasPersistedAtBase && persistedAtBase))
+                StateId persisted = _persistenceManager.GetCurrentPersistedStateId();
+                persistedAtBase = persisted == baseBlock;
+                // An empty database (e.g. wiped for a state sync) keeps its pointer at PreGenesis until a state is
+                // persisted, so no persist removed the path in between: snapshots that do not reach it never will.
+                bool wasEmptyBase = emptyBase;
+                emptyBase = readerAtPreGenesis && persisted == StateId.PreGenesis;
+                if (!HasStateForBlock(baseBlock) || (wasPersistedAtBase && persistedAtBase) || (wasEmptyBase && emptyBase))
                 {
                     throw new StateNotRetainedException($"No state available for block {baseBlock.BlockNumber} with state root {baseBlock.StateRoot}");
                 }

@@ -38,6 +38,7 @@ public sealed class BlockImporter : IBlockImporter
     private static readonly StringLabel BodyAttestationRejected = new("body_attestation");
     private static readonly StringLabel BodyAttesterSlashingRejected = new("body_attester_slashing");
     private static readonly StringLabel GossipAggregateRejected = new("gossip_aggregate");
+    private static readonly StringLabel GossipAttestationRejected = new("gossip_attestation");
     private static readonly StringLabel GossipAttesterSlashingRejected = new("gossip_attester_slashing");
     private static readonly StringLabel GossipPayloadAttestationRejected = new("gossip_payload_attestation");
 
@@ -1148,7 +1149,7 @@ public sealed class BlockImporter : IBlockImporter
     }
 
     /// <inheritdoc/>
-    public bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope) => _envelopes.VerifySignature(envelope);
+    public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => _envelopes.VerifyGossip(envelope);
 
     /// <summary>Advances fork-choice time to the node's clock when the block reached the importer, before <c>on_block</c>, whose proposer boost and <c>record_block_timeliness</c> read <c>store.time_ms</c>.</summary>
     /// <remarks>
@@ -1333,6 +1334,22 @@ public sealed class BlockImporter : IBlockImporter
         {
             Metrics.BeaconChainForkChoiceRejections.Increment(GossipAggregateRejected);
             if (_logger.IsTrace) _logger.Trace($"Rejected Gloas gossip aggregate: {e.Message}");
+            return IsGossipRejection(e) ? false : null;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool? OnGossipAttestation(Attestation attestation)
+    {
+        try
+        {
+            _runner.OnAttestation(attestation);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Metrics.BeaconChainForkChoiceRejections.Increment(GossipAttestationRejected);
+            if (_logger.IsTrace) _logger.Trace($"Rejected gossip attestation: {e.Message}");
             return IsGossipRejection(e) ? false : null;
         }
     }

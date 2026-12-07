@@ -347,7 +347,7 @@ public sealed class SortedSpool : IDisposable
         records.Sort(new RecordKeyComparer(segment));
 
         string path = NewRun();
-        ArenaBufferWriter writer = new(File.Create(path), firstOffset: 0);
+        ArenaBufferWriter writer = new(File.Create(path), firstOffset: 0, estimatedSize: buffer.Length);
         try
         {
             SortedTableBuilder<ArenaBufferWriter> table = new(ref writer);
@@ -383,7 +383,7 @@ public sealed class SortedSpool : IDisposable
     private string MergeRuns(List<string> group)
     {
         string path = NewRun();
-        ArenaBufferWriter writer = new(File.Create(path), firstOffset: 0);
+        ArenaBufferWriter writer = new(File.Create(path), firstOffset: 0, estimatedSize: 1024 * 1024);
         try
         {
             SortedTableBuilder<ArenaBufferWriter> table = new(ref writer);

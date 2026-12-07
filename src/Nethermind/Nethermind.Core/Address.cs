@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -261,7 +262,28 @@ namespace Nethermind.Core
 
         public AddressStructRef ToStructRef() => new(Bytes);
 
-        public int CompareTo(Address? other) => other is null ? 1 : Bytes.SequenceCompareTo(other.Bytes);
+        /// <remarks>
+        /// The order of the bytes is that of the address as one big-endian number, so three word compares give it:
+        /// two random addresses differ in the first, where a compare of spans sets up a loop over bytes.
+        /// </remarks>
+        public int CompareTo(Address? other)
+        {
+            if (other is null) return 1;
+
+            ref byte left = ref Unsafe.AsRef(in FirstByte);
+            ref byte right = ref Unsafe.AsRef(in other.FirstByte);
+            ulong a = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref left));
+            ulong b = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref right));
+            if (a != b) return a < b ? -1 : 1;
+
+            a = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref left, sizeof(ulong))));
+            b = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref right, sizeof(ulong))));
+            if (a != b) return a < b ? -1 : 1;
+
+            uint c = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref left, 2 * sizeof(ulong))));
+            uint d = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref right, 2 * sizeof(ulong))));
+            return c == d ? 0 : c < d ? -1 : 1;
+        }
 
         private class AddressTypeConverter : TypeConverter
         {

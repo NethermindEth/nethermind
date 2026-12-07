@@ -585,6 +585,7 @@ public class PbtSnapshotRepositoryTests
     {
         public void Add(CatalogEntry entry) { }
         public bool Remove(in StateId to, SnapshotTier tier) { deleting(); return true; }
+        public int Clear() => 0;
         public IEnumerable<CatalogEntry> Load() => [];
     }
 
@@ -593,6 +594,7 @@ public class PbtSnapshotRepositoryTests
         internal bool Fail { get; set; } = true;
         public void Add(CatalogEntry entry) { }
         public bool Remove(in StateId to, SnapshotTier tier) => Fail ? throw new IOException("injected catalog sync failure") : true;
+        public int Clear() => 0;
         public IEnumerable<CatalogEntry> Load() => [];
     }
 

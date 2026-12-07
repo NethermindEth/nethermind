@@ -438,6 +438,7 @@ public class PbtDbManagerTests
             if (Fail && rollbackFails) throw new IOException("injected rollback failure");
             return inner.Remove(to, tier);
         }
+        public int Clear() => inner.Clear();
         public IEnumerable<CatalogEntry> Load() => inner.Load();
     }
 

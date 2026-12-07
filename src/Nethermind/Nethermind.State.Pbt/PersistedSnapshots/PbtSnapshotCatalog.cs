@@ -27,5 +27,12 @@ public sealed class PbtSnapshotCatalog([KeyFilter(PbtSnapshotCatalog.DatabaseKey
         return removed;
     }
 
+    public int Clear()
+    {
+        int removed = _catalog.Clear();
+        db.SyncWal();
+        return removed;
+    }
+
     public IEnumerable<CatalogEntry> Load() => _catalog.Load();
 }

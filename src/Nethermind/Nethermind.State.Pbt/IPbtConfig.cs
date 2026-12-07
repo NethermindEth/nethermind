@@ -99,8 +99,8 @@ public interface IPbtConfig : IConfig
     [ConfigItem(Description = "Keep persisted snapshots during delayed finality.", DefaultValue = "true")]
     bool EnableLongFinality { get; set; }
 
-    /// <summary>Maximum persisted reorg depth in blocks when long finality is enabled. Defaults to 90000.</summary>
-    [ConfigItem(Description = "Maximum persisted reorg depth in blocks when long finality is enabled.", DefaultValue = "90000")]
+    /// <summary>Maximum persisted reorg depth in blocks when long finality is enabled. Defaults to 262144.</summary>
+    [ConfigItem(Description = "Maximum persisted reorg depth in blocks when long finality is enabled.", DefaultValue = "262144")]
     ulong LongFinalityMaxReorgDepth { get; set; }
 
     /// <summary>Maximum in-memory base snapshot count before conversion. Defaults to 160.</summary>
