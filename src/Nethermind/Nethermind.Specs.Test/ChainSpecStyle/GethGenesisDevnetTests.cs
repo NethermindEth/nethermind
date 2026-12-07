@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
@@ -70,6 +71,7 @@ public class GethGenesisDevnetTests
 
         ChainSpecBasedSpecProvider provider = new(chainSpec);
         Dictionary<string, string> forksByKey = GethGenesisParityTests.GethTimeKeysByFork.Value.ToDictionary(static p => p.Value, static p => p.Key, StringComparer.OrdinalIgnoreCase);
+        foreach ((string label, string forkName) in GethGenesisParityTests.GethLabelAliases) forksByKey[label] = forkName;
         Dictionary<string, NamedReleaseSpec> forkClasses = GethGenesisParityTests.MainnetForks.Value.ToDictionary(static f => f.GetType().Name, StringComparer.OrdinalIgnoreCase);
 
         using (Assert.EnterMultipleScope())
@@ -108,7 +110,9 @@ public class GethGenesisDevnetTests
         foreach (JsonProperty entry in blobSchedule.EnumerateObject())
         {
             string timeKey = entry.Name + "Time";
-            bool honoured = forksByKey.TryGetValue(timeKey, out string? fork) && GethGenesisParityTests.IsBlobScheduleKeyHonoured(forkClasses[fork]);
+            // An alias's blob entry is honoured at its fork; the value check below still verifies it.
+            bool honoured = forksByKey.TryGetValue(timeKey, out string? fork)
+                && (GethGenesisParityTests.GethLabelAliases.ContainsKey(timeKey) || GethGenesisParityTests.IsBlobScheduleKeyHonoured(forkClasses[fork]));
             Assert.That(honoured, $"blobSchedule.{entry.Name} is not a key Nethermind reads, so it is ignored");
             if (honoured && config.TryGetProperty(timeKey, out JsonElement time)) times[entry.Name] = Math.Max(ReadUlong(time), genesisTimestamp);
         }
@@ -128,7 +132,7 @@ public class GethGenesisDevnetTests
     /// <summary>Runs the devnet checks on a synthetic genesis, so they are exercised without <see cref="GenesisDirectoryVariable"/>.</summary>
     [TestCase(nameof(Osaka))]
     [TestCase(nameof(BPO2))]
-    [TestCase(nameof(Bogota))]
+    [TestCase(nameof(Amsterdam))]
     public void Synthetic_genesis_passes_devnet_checks(string forkName)
     {
         NamedReleaseSpec fork = GethGenesisParityTests.MainnetForks.Value.Single(f => f.GetType().Name == forkName);
@@ -136,6 +140,25 @@ public class GethGenesisDevnetTests
         // Own blobSchedule entry with values no fork class has, so ignoring the key fails the check.
         string blobKey = GethGenesisParityTests.StripTime(GethGenesisParityTests.GethTimeKeysByFork.Value[forkName]);
         File.WriteAllText(path, GethGenesisParityTests.BuildGethGenesis(fork, (blobKey, 7, 11, 1234567)));
+        try
+        {
+            Devnet_genesis_loads_and_activates_its_forks(path);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Runs the devnet checks on a synthetic bogota-devnet genesis, which labels its fork <c>bogotaTime</c>.</summary>
+    [Test]
+    public void Synthetic_bogota_devnet_genesis_passes_devnet_checks()
+    {
+        JsonNode genesis = JsonNode.Parse(GethGenesisParityTests.BuildGethGenesis(Amsterdam.Instance))!;
+        genesis["config"]!["bogotaTime"] = 0x10000;
+        genesis["config"]!["blobSchedule"]!["bogota"] = JsonNode.Parse("""{ "target": 7, "max": 11, "baseFeeUpdateFraction": 1234567 }""");
+        string path = Path.Combine(Path.GetTempPath(), $"{nameof(GethGenesisDevnetTests)}-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, genesis.ToJsonString());
         try
         {
             Devnet_genesis_loads_and_activates_its_forks(path);

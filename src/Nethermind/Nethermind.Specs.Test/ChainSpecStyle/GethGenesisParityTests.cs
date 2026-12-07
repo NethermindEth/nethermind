@@ -59,6 +59,14 @@ public class GethGenesisParityTests
         nameof(BogotaDevnet2),
     ];
 
+    /// <summary>Named forks no geth label schedules on this branch, with the reason.</summary>
+    private static readonly Dictionary<string, string> ForksWithoutGethLabel = new()
+    {
+        [nameof(Bogota)] = BogotaLabelRouted,
+    };
+
+    private const string BogotaLabelRouted = "bogotaTime schedules BogotaDevnet2 on the Bogota devnet branches";
+
     /// <summary>Parity <c>*TransitionTimestamp</c> fields a geth genesis cannot set, with the reason.</summary>
     private static readonly Dictionary<string, string> ParityOnlyTransitionTimestamps = new()
     {
@@ -66,6 +74,7 @@ public class GethGenesisParityTests
         [nameof(ChainSpecParamsJson.Eip4844FeeCollectorTransitionTimestamp)] = "Gnosis blob fee collector; Gnosis and Chiado ship Parity chainspecs",
         [nameof(ChainSpecParamsJson.MaxCodeSizeTransitionTimestamp)] = "Gnosis and Chiado code-size limit; L1 genesis gets EIP-170 from spuriousDragon and EIP-7954 from amsterdamTime",
         [nameof(ChainSpecParamsJson.Rip7212TransitionTimestamp)] = "rollup precompile; L1 gets P-256 verification from EIP-7951 in osakaTime",
+        [nameof(ChainSpecParamsJson.Eip7805TransitionTimestamp)] = BogotaLabelRouted,
 
         // Standalone EIPs in no named fork. EIP-7949 has no per-EIP fields, so a geth-style devnet cannot schedule them.
         // TODO: add each to a fork, or give it a *Prototype fork and geth label as EIP-8141 has, once a devnet needs it.
@@ -89,6 +98,13 @@ public class GethGenesisParityTests
         [nameof(GethGenesisConfigJson.Eip150Block)] = "Parity's eip150Transition",
         [nameof(GethGenesisConfigJson.Eip155Block)] = "Parity's eip155Transition",
         [nameof(GethGenesisConfigJson.Eip158Block)] = "Parity's eip161abcTransition and eip161dTransition",
+        [nameof(GethGenesisConfigJson.BogotaTime)] = "devnet alias, see GethLabelAliases",
+    };
+
+    /// <summary>Geth labels that schedule a fork together with its ancestors above Amsterdam, keyed by label.</summary>
+    internal static readonly Dictionary<string, string> GethLabelAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["bogotaTime"] = nameof(BogotaDevnet2),
     };
 
     /// <summary>
@@ -120,7 +136,7 @@ public class GethGenesisParityTests
     internal static readonly Lazy<Dictionary<string, string>> GethTimeKeysByFork = new(DiscoverGethTimeKeys);
 
     public static IEnumerable<TestCaseData> TimestampForkCases() =>
-        MainnetForks.Value.Where(IsTimestampFork).Select(f => new TestCaseData(f).SetArgDisplayNames(f.GetType().Name));
+        MainnetForks.Value.Where(static f => IsTimestampFork(f) && !ForksWithoutGethLabel.ContainsKey(f.GetType().Name)).Select(f => new TestCaseData(f).SetArgDisplayNames(f.GetType().Name));
 
     /// <summary>
     /// A geth genesis that schedules <paramref name="fork"/> at <see cref="ForkTime"/>, its ancestors at genesis, gives at
@@ -189,7 +205,7 @@ public class GethGenesisParityTests
     [Test]
     public void Bogota_blob_schedule_wins_over_bpo5_at_the_same_timestamp()
     {
-        JsonNode genesis = JsonNode.Parse(BuildGethGenesis(Bogota.Instance, ("bogota", 7, 11, 222)))!;
+        JsonNode genesis = JsonNode.Parse(BuildGethGenesis(BogotaDevnet2.Instance, ("bogota", 7, 11, 222)))!;
         genesis["config"]!["bpo5Time"] = ForkTime;
         genesis["config"]!["blobSchedule"]!["bpo5"] = JsonNode.Parse("""{ "target": 3, "max": 6, "baseFeeUpdateFraction": 111 }""");
         IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadGeth(genesis.ToJsonString())).GetSpec(new ForkActivation(1, ForkTime));
