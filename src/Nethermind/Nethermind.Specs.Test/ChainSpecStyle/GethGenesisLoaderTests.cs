@@ -646,7 +646,11 @@ public class GethGenesisLoaderTests
 
     [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": 15, \"bogotaDevnet2Time\": 15")]
     [TestCase("\"eip8141PrototypeTime\": 15, \"bogotaDevnet2Time\": 15, \"bogotaTime\": 15")]
-    public void Genesis_bogota_label_accepts_equal_fork_timestamps(string labels)
+    [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": null")]
+    [TestCase("\"eip8141PrototypeTime\": null, \"bogotaTime\": 15")]
+    [TestCase("\"bogotaTime\": 15, \"bogotaDevnet2Time\": null")]
+    [TestCase("\"bogotaDevnet2Time\": null, \"bogotaTime\": 15")]
+    public void Genesis_bogota_label_accepts_equal_or_null_fork_timestamps(string labels)
     {
         ChainSpecBasedSpecProvider provider = new(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, {labels}"));
         IReleaseSpec before = provider.GetSpec(ForkActivation.TimestampOnly(14));
@@ -656,8 +660,10 @@ public class GethGenesisLoaderTests
         {
             Assert.That(before.IsEip8141Enabled, Is.False);
             Assert.That(before.IsEip8250Enabled, Is.False);
+            Assert.That(before.IsEip8151Enabled, Is.False);
             Assert.That(after.IsEip8141Enabled, Is.True);
             Assert.That(after.IsEip8250Enabled, Is.True);
+            Assert.That(after.IsEip8151Enabled, Is.True);
             Assert.That(after.IsEip7805Enabled, Is.False);
         }
     }

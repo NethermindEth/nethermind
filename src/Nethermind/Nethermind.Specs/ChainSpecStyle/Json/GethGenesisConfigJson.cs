@@ -31,7 +31,6 @@ public class GethGenesisConfigJson : IHasNamedForks
 {
     private readonly Dictionary<string, ulong> _blocks = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<string, ulong> _timestamps = [with(StringComparer.OrdinalIgnoreCase)];
-    private ulong? _bogotaTime;
 
     public ulong ChainId { get; set; }
 
@@ -73,44 +72,15 @@ public class GethGenesisConfigJson : IHasNamedForks
     /// <see cref="BogotaDevnet2"/> above Amsterdam. A genesis wanting EIP-7805 inclusion lists
     /// schedules them through the chainspec's <c>eip7805TransitionTimestamp</c>.
     /// A genesis that also sets <c>eip8141PrototypeTime</c> or <c>bogotaDevnet2Time</c> must give it the same
-    /// value, or the result would depend on the order of the JSON properties.
+    /// value. The label is resolved after all labels are read, and an explicit <c>null</c> counts as unset,
+    /// so the result does not depend on the order of the JSON properties.
     /// </remarks>
-    public ulong? BogotaTime
-    {
-        get => _bogotaTime;
-        set
-        {
-            // A target timestamp that differs from the previous bogotaTime was set by its own label.
-            if (value is not null)
-            {
-                foreach ((string forkName, string label) in BogotaTimeTargetLabels)
-                {
-                    if (_timestamps.TryGetValue(forkName, out ulong time) && time != value && time != _bogotaTime)
-                    {
-                        ThrowConflictingBogotaTime(value.Value, label, time);
-                    }
-                }
-            }
-
-            _bogotaTime = value;
-            SetTime(value, nameof(Eip8141Prototype));
-            SetTime(value, nameof(FramesDevnet1));
-            SetTime(value, nameof(BogotaDevnet2));
-        }
-    }
+    public ulong? BogotaTime { get; set; }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo4Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo5Time { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-8141 frame transactions, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
-    public ulong? Eip8141PrototypeTime
-    {
-        get => GetTime();
-        set
-        {
-            RejectConflictWithBogotaTime(value, "eip8141PrototypeTime");
-            SetTime(value);
-        }
-    }
+    public ulong? Eip8141PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-8250 keyed nonces, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
     public ulong? Eip8250PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-8272 recent roots, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
@@ -120,15 +90,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip4758PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for the bogota-devnet-2 EIP set, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
-    public ulong? BogotaDevnet2Time
-    {
-        get => GetTime();
-        set
-        {
-            RejectConflictWithBogotaTime(value, "bogotaDevnet2Time");
-            SetTime(value);
-        }
-    }
+    public ulong? BogotaDevnet2Time { get => GetTime(); set => SetTime(value); }
 
     public UInt256? TerminalTotalDifficulty { get; set; }
     public bool? TerminalTotalDifficultyPassed { get; set; }
@@ -153,7 +115,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     public Dictionary<string, GethBlobScheduleEntry>? BlobSchedule { get; set; }
 
     IReadOnlyDictionary<string, ulong>? IHasNamedForks.NamedForkBlocks => _blocks;
-    IReadOnlyDictionary<string, ulong>? IHasNamedForks.NamedForkTimestamps => _timestamps;
+    IReadOnlyDictionary<string, ulong>? IHasNamedForks.NamedForkTimestamps => ResolveBogotaTime();
 
     private ulong? GetBlock([CallerMemberName] string propertyOrForkName = "")
         => _blocks.TryGetValue(StripSuffix(propertyOrForkName, "Block"), out ulong v) ? v : null;
@@ -175,23 +137,32 @@ public class GethGenesisConfigJson : IHasNamedForks
         else _timestamps[forkName] = value.Value;
     }
 
-    /// <summary>The forks <see cref="BogotaTime"/> schedules that a genesis can also set by their own label.</summary>
-    private static readonly (string ForkName, string Label)[] BogotaTimeTargetLabels =
+    /// <summary>The forks <see cref="BogotaTime"/> schedules, with the label that sets each one alone, if any.</summary>
+    private static readonly (string ForkName, string? Label)[] BogotaTimeTargets =
     [
         (nameof(Eip8141Prototype), "eip8141PrototypeTime"),
+        (nameof(FramesDevnet1), null),
         (nameof(BogotaDevnet2), "bogotaDevnet2Time"),
     ];
 
-    private void RejectConflictWithBogotaTime(ulong? value, string label)
+    /// <summary>The fork timestamps with <see cref="BogotaTime"/> expanded into the forks it schedules.</summary>
+    private IReadOnlyDictionary<string, ulong> ResolveBogotaTime()
     {
-        if (value is not null && _bogotaTime is not null && value != _bogotaTime)
-        {
-            ThrowConflictingBogotaTime(_bogotaTime.Value, label, value.Value);
-        }
-    }
+        if (BogotaTime is not { } bogotaTime) return _timestamps;
 
-    private static void ThrowConflictingBogotaTime(ulong bogotaTime, string label, ulong time) =>
-        throw new InvalidDataException($"Conflicting fork timestamps: bogotaTime is {bogotaTime}, but {label} is {time}");
+        Dictionary<string, ulong> timestamps = new(_timestamps, StringComparer.OrdinalIgnoreCase);
+        foreach ((string forkName, string? label) in BogotaTimeTargets)
+        {
+            if (label is not null && timestamps.TryGetValue(forkName, out ulong time) && time != bogotaTime)
+            {
+                throw new InvalidDataException($"Conflicting fork timestamps: bogotaTime is {bogotaTime}, but {label} is {time}");
+            }
+
+            timestamps[forkName] = bogotaTime;
+        }
+
+        return timestamps;
+    }
 
     private static string StripSuffix(string s, string suffix) =>
         s.EndsWith(suffix, StringComparison.Ordinal) ? s[..^suffix.Length] : s;
