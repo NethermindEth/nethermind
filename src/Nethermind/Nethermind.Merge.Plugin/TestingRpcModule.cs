@@ -90,6 +90,8 @@ public class TestingRpcModule(
             if (produced.Result.ResultType == ResultType.Failure)
                 return ResultWrapper<object>.Fail(produced.Result.Error!, produced.ErrorCode);
 
+            // A built block is only returned, never kept.
+            produced.Data.Settle?.Invoke(produced.Data.Block, false);
             if (_logger.IsDebug) _logger.Debug($"testing_buildBlockV1 produced payload for block {produced.Data.Block.Header.ToString(BlockHeader.Format.Short)}.");
             return ResultWrapper<object>.Success(CreateGetPayloadResult(produced.Data.Block, feesTracer.Fees, produced.Data.Spec));
         }

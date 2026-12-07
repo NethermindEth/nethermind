@@ -327,8 +327,8 @@ public class TestingRpcModuleTests
     /// <summary>
     /// A producer that set something aside for the block it built (<see cref="BlockToProduce.Settle"/>) hears once what
     /// became of it: <c>testing_commitBlockV1</c> settles the processed block as canonical once it is the head, and as
-    /// dropped when its list is refused or the commit fails; <c>testing_buildBlockV1</c>, whose block is not kept, settles
-    /// nothing.
+    /// dropped when its list is refused or the commit fails; <c>testing_buildBlockV1</c>, which never keeps its block,
+    /// settles it as dropped, its list refused or not.
     /// </summary>
     [TestCase("0", AddBlockResult.Added, true, TestName = "Settle: committed")]
     [TestCase("01", AddBlockResult.Added, false, TestName = "Settle: list refused")]
@@ -354,7 +354,8 @@ public class TestingRpcModuleTests
         byte[][] txRlps = EncodeTransactions([.. requested.Select(c => candidates[c - '0'])], out _);
         (TestingRpcModule build, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule(processOverride: Process);
         await build.testing_buildBlockV1(parentHash, CreateDefaultPayloadAttributes(parentHeader), txRlps, []);
-        Assert.That(settled, Is.Empty, "a built block is not kept, so there is nothing to settle");
+        Assert.That(settled, Is.EqualTo(new[] { (processedBlock!.Hash, false) }), "a built block is never kept");
+        settled.Clear();
 
         (TestingRpcModule commit, _, BlockHeader headHeader) = CreateCommitTestingModule(suggestResult: suggestResult, processOverride: Process);
         await commit.testing_commitBlockV1(CreateDefaultPayloadAttributes(headHeader), txRlps, []);
