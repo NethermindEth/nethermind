@@ -259,8 +259,11 @@ public sealed class ArkivProducerTests
 
         ResultWrapper<Hash256> refused = await host.Testing.testing_commitBlockV1(attributes, [taken, Encode(Transfer(Sender, 5, Recipient, 1))], null);
 
-        Assert.That(refused.Result.ResultType, Is.EqualTo(ResultType.Failure));
-        Assert.That(refused.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(refused.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+        }
         ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(head.Hash!, attributes, [taken], null);
         Block candidate = ((GetPayloadV5Result)built.Data).ExecutionPayload.TryGetBlock().Data!;
         using (Assert.EnterMultipleScope())
@@ -312,8 +315,12 @@ public sealed class ArkivProducerTests
         }
         if (!accepted)
         {
-            Assert.That(result.ErrorCode, Is.EqualTo(MergeErrorCodes.InvalidPayloadAttributes));
-            Assert.That(await host.Container.Resolve<IPayloadPreparationService>().GetPayload(attributes.GetPayloadId(next.Header)), Is.Null, "no payload was started");
+            IBlockProductionContext? started = await host.Container.Resolve<IPayloadPreparationService>().GetPayload(attributes.GetPayloadId(next.Header));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.ErrorCode, Is.EqualTo(MergeErrorCodes.InvalidPayloadAttributes));
+                Assert.That(started, Is.Null, "no payload was started");
+            }
             return;
         }
         ResultWrapper<GetPayloadV4Result?> payload = await host.Engine.engine_getPayloadV4(Bytes.FromHexString(result.Data.PayloadId!));
