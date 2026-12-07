@@ -50,7 +50,7 @@ internal static unsafe partial class ArkivNative
     private const string LibraryFileName = "libarkiv_ffi.so";
 
     /// <summary>The <c>arkiv_ffi::ABI_VERSION</c> this plugin is written for: its calls, wire formats and statuses.</summary>
-    internal const uint AbiVersion = 2;
+    internal const uint AbiVersion = 3;
 
     private static readonly Lock ConfigureLock = new();
     private static bool _configured;
@@ -146,6 +146,9 @@ internal static unsafe partial class ArkivNative
 
     [LibraryImport(Library)]
     private static partial int arkiv_build_apply(ulong session, byte* tx, nuint txLen, byte* sender, out byte* outPtr, out nuint outLen);
+
+    [LibraryImport(Library)]
+    private static partial int arkiv_build_report_accounts(ulong session, out byte* outPtr, out nuint outLen);
 
     [LibraryImport(Library)]
     private static partial int arkiv_build_finish(ulong session, out byte* outPtr, out nuint outLen);
@@ -330,6 +333,13 @@ internal static unsafe partial class ArkivNative
             int status = arkiv_build_apply(session, t, (nuint)tx.Length, s, out byte* ptr, out nuint len);
             return Take(status, ptr, len);
         }
+    }
+
+    /// <summary>Makes the build's <see cref="BuildFinish"/> report every account its block wrote, as an executed block's result does.</summary>
+    public static void BuildReportAccounts(ulong session)
+    {
+        int status = arkiv_build_report_accounts(session, out byte* ptr, out nuint len);
+        Take(status, ptr, len);
     }
 
     public static byte[] BuildFinish(ulong session)

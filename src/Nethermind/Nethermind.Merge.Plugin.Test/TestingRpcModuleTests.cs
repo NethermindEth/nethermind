@@ -324,6 +324,43 @@ public class TestingRpcModuleTests
         }
     }
 
+    /// <summary>
+    /// A producer that set something aside for the block it built (<see cref="BlockToProduce.Settle"/>) hears once what
+    /// became of it: <c>testing_commitBlockV1</c> settles the processed block as canonical once it is the head, and as
+    /// dropped when its list is refused or the commit fails; <c>testing_buildBlockV1</c>, whose block is not kept, settles
+    /// nothing.
+    /// </summary>
+    [TestCase("0", AddBlockResult.Added, true, TestName = "Settle: committed")]
+    [TestCase("01", AddBlockResult.Added, false, TestName = "Settle: list refused")]
+    [TestCase("0", AddBlockResult.InvalidBlock, false, TestName = "Settle: commit refused")]
+    public async Task Settles_a_committed_block_once_with_its_fate(string requested, AddBlockResult suggestResult, bool canonical)
+    {
+        Transaction[] candidates = BuildSignedTransactions(2);
+        List<(Hash256? Hash, bool Canonical)> settled = [];
+        Block? processedBlock = null;
+
+        Block Process(Block block)
+        {
+            ((BlockToProduce)block).Settle = (processed, kept) => settled.Add((processed.Hash, kept));
+            Block processed = new(block.Header, [candidates[0]], [], block.Withdrawals);
+            processed.Header.StateRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.ReceiptsRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.Bloom ??= Bloom.Empty;
+            processed.Header.Hash ??= Keccak.Compute("produced");
+            processedBlock = processed;
+            return processed;
+        }
+
+        byte[][] txRlps = EncodeTransactions([.. requested.Select(c => candidates[c - '0'])], out _);
+        (TestingRpcModule build, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule(processOverride: Process);
+        await build.testing_buildBlockV1(parentHash, CreateDefaultPayloadAttributes(parentHeader), txRlps, []);
+        Assert.That(settled, Is.Empty, "a built block is not kept, so there is nothing to settle");
+
+        (TestingRpcModule commit, _, BlockHeader headHeader) = CreateCommitTestingModule(suggestResult: suggestResult, processOverride: Process);
+        await commit.testing_commitBlockV1(CreateDefaultPayloadAttributes(headHeader), txRlps, []);
+        Assert.That(settled, Is.EqualTo(new[] { (processedBlock!.Hash, canonical) }));
+    }
+
     [Test]
     public async Task Returns_error_for_unknown_parent()
     {

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
 using Nethermind.Core;
@@ -15,7 +16,8 @@ namespace Nethermind.Arkiv.Test;
 
 /// <summary>
 /// A build as the producer opens it, over a locked session of the store (<see cref="ArkivChain.OpenBuildSession"/>), on
-/// Rabdi's blocks: one overtaken by an adoption is over, and reports so locally.
+/// Rabdi's blocks: one overtaken by an adoption is over, and reports so locally; one kept without being imported reports
+/// the accounts its block wrote.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -71,5 +73,34 @@ public sealed class ArkivBuildTests
         using ArkivBuild next = new(chain.OpenBuildSession(B(22).Header));
         foreach (Transaction tx in B(22).Transactions) Assert.That(next.Apply(tx).Refused, Is.Null);
         Assert.That(next.Finish().StateRoot, Is.EqualTo(B(22).StateRoot));
+    }
+
+    /// <summary>
+    /// A build asked for its accounts (a block kept without being imported) reports exactly the accounts, balances and
+    /// nonces the block's import reports; a build not asked, the producer's ordinary one, reports none.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void A_build_reports_the_accounts_its_block_wrote_only_when_asked(bool asked)
+    {
+        using ArkivChain chain = Open();
+        int target = Enumerable.Range(1, RabdiFixture.Blocks.Count).First(static n => B(n).Transactions.Length > 1);
+        for (int n = 1; n < target; n++) chain.Execute(B(n), commit: true);
+
+        ArkivBlockResult built;
+        using (ArkivBuild build = new(chain.OpenBuildSession(B(target).Header)))
+        {
+            if (asked) build.ReportAccounts();
+            foreach (Transaction tx in B(target).Transactions) Assert.That(build.Apply(tx).Refused, Is.Null);
+            built = build.Finish();
+        }
+        ArkivBlockResult imported = chain.Execute(B(target), commit: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(built.StateRoot, Is.EqualTo(B(target).StateRoot));
+            Assert.That(imported.Accounts, Is.Not.Empty);
+            Assert.That(built.Accounts, asked ? Is.EqualTo(imported.Accounts) : Is.Empty);
+        }
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Arkiv.Native;
@@ -32,7 +33,9 @@ namespace Nethermind.Arkiv.Execution;
 /// The header's <c>stateRoot</c> is GolemDB's commitment, not a Merkle-Patricia root. Nethermind still keeps an account
 /// trie, mirroring each account the block wrote (balance and nonce, read back from GolemDB), so <c>eth_getBalance</c>,
 /// <c>eth_getTransactionCount</c> and <c>eth_getProof</c> answer at every past block. Its root is local: once the trie is
-/// committed, the header gets GolemDB's root back and the pair is recorded for <see cref="State.ArkivWorldStateManager"/>.
+/// committed, the header gets GolemDB's root back and the pair is recorded for <see cref="State.ArkivWorldStateManager"/>
+/// once the block is kept: an imported block's when its import is accepted, a built one's only for a build kept without
+/// being imported (<c>testing_commitBlockV1</c>), once its caller has made it canonical.
 /// </remarks>
 public class ArkivBlockProcessor(
     ArkivChain chain,
@@ -65,6 +68,7 @@ public class ArkivBlockProcessor(
 {
     private readonly ArkivTransactionValidator _admission = new(specProvider.ChainId);
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivBlockProcessor>();
+    private Action<Block, bool>? _settleKeptBuild;
 
     public override (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
@@ -98,6 +102,12 @@ public class ArkivBlockProcessor(
     /// then the candidates in order, each taken or refused by Arkiv's executor; the header gets the root of the sealed,
     /// uncommitted branch. Nothing is committed: the block commits when it comes back for import.
     /// </summary>
+    /// <remarks>
+    /// A build processed without <see cref="ProcessingOptions.ReadOnlyChain"/> is kept without being imported
+    /// (<c>testing_commitBlockV1</c> makes it canonical as built): its session reports the accounts the block wrote, so
+    /// its account trie is the one an import would build, and its root mapping is staged until the caller settles the
+    /// block (<see cref="BlockToProduce.Settle"/>). Any other build is discarded or imported later, so it maps nothing.
+    /// </remarks>
     private (Block Block, TxReceipt[] Receipts) Produce(BlockToProduce block, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
         ulong number = block.Number;
@@ -110,9 +120,15 @@ public class ArkivBlockProcessor(
             ? [.. existing, purge]
             : [purge];
         block.TransactionsExemptFromByteLimit = transactionsExemptFromByteLimit;
-        context.BeginBuild(new ArkivBuild(chain.OpenBuildSession(block.Header)));
+        ArkivBuild build = new(chain.OpenBuildSession(block.Header));
+        context.BeginBuild(build);
         try
         {
+            if (!options.ContainsFlag(ProcessingOptions.ReadOnlyChain))
+            {
+                build.ReportAccounts();
+                block.Settle = _settleKeptBuild ??= SettleKeptBuild;
+            }
             return base.ProcessOne(block, options, blockTracer, spec, token);
         }
         finally
@@ -148,8 +164,8 @@ public class ArkivBlockProcessor(
 
     protected override TxReceipt[] FinalizeBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options, IReleaseSpec spec, TxReceipt[] receipts)
     {
-        // Built: the session seals now, after the last transaction; there is no account to mirror into a block that
-        // is not imported here.
+        // Built: the session seals now, after the last transaction. Only a kept build reports the accounts its block
+        // wrote (see Produce); any other has none to mirror into a block that is not imported here.
         ArkivBlockResult result = context.Build is { } build ? build.Finish() : context.Current!;
         foreach (ArkivAccount account in result.Accounts) Mirror(account, spec);
 
@@ -161,9 +177,17 @@ public class ArkivBlockProcessor(
             header.StateRoot = result.StateRoot;
             header.Hash = header.CalculateHash();
             if (context.Import is { } import) import.MapRoot(header.Hash, trieRoot);
-            else chain.MapRoot(header.Hash, trieRoot);
+            else if (context.Build is null) chain.MapRoot(header.Hash, trieRoot);
+            else if (!options.ContainsFlag(ProcessingOptions.ReadOnlyChain)) chain.StageRoot(header.Hash, trieRoot);
         }
         return receipts;
+    }
+
+    /// <summary>Persists the staged root mapping of a kept build once its caller has made it canonical, or drops it.</summary>
+    private void SettleKeptBuild(Block block, bool canonical)
+    {
+        if (canonical) chain.AcceptRoot(block.Hash!);
+        else chain.DiscardRoot(block.Hash!);
     }
 
     /// <summary>Sets the account trie's copy of <paramref name="account"/> to GolemDB's values.</summary>
