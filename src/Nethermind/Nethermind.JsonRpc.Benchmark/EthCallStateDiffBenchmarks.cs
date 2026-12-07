@@ -37,7 +37,11 @@ public class EthCallStateDiffBenchmarks
         _chain = await BasicTestBlockchain.Create(builder => builder.WithGenesisPostProcessor((_, state, specProvider) =>
         {
             state.CreateAccount(Contract, UInt256.Zero);
-            state.InsertCode(Contract, Bytes.FromHexString("60005460005260206000f3"), specProvider.GenesisSpec);
+            List<byte> code = [];
+            for (int i = 1; i < Slots; i++)
+                code.AddRange([0x61, (byte)(i >> 8), (byte)(i & 255), 0x54, 0x50]);
+            code.AddRange(Bytes.FromHexString("60005460005260206000f3"));
+            state.InsertCode(Contract, code.ToArray(), specProvider.GenesisSpec);
             state.Set(new StorageCell(Contract, UInt256.Zero), 5);
         }));
         _bridge = _chain.Container.Resolve<IBlockchainBridgeFactory>().CreateBlockchainBridge();
@@ -54,7 +58,7 @@ public class EthCallStateDiffBenchmarks
 
     [Benchmark]
     public CallOutput Call() => _bridge.Call(_header,
-        new Transaction { SenderAddress = TestItem.AddressA, To = Contract, GasLimit = 100_000 }, _overrides, noBaseFee: true);
+        new Transaction { SenderAddress = TestItem.AddressA, To = Contract, GasLimit = 2_000_000 }, _overrides, noBaseFee: true);
 
     [GlobalCleanup]
     public void CleanUp() => _chain.Dispose();
