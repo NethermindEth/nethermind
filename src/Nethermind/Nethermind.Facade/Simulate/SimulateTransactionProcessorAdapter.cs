@@ -7,6 +7,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -78,9 +79,17 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
 
         // The per-dimension budgets shrink as the block is processed.
         ulong blockGasAvailable = GetBlockGasAvailable(stateGasAvailable);
+        // EIP-7825 caps the whole gas limit until EIP-8037; with validation a call above the cap fits no block.
+        ulong txGasLimitCap = simulateRequestState.Validate && _spec is { IsEip8037Enabled: false } ? _spec.GetTxGasLimitCap() : ulong.MaxValue;
         if (!simulateRequestState.Calls[_currentTxIndex].HadGasLimitInRequest)
         {
-            transaction.GasLimit = Math.Min(blockGasAvailable, simulateRequestState.TotalGasLeft);
+            transaction.GasLimit = Math.Min(Math.Min(blockGasAvailable, txGasLimitCap), simulateRequestState.TotalGasLeft);
+        }
+        else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock > txGasLimitCap)
+        {
+            TransactionResult result = TransactionResult.ErrorType.GasLimitExceedsCap.WithDetail(
+                TxErrorMessages.TxGasLimitCapExceeded(simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock!.Value, txGasLimitCap));
+            throw new InvalidTransactionException(_header!, result.ErrorDescription, result);
         }
         else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock is { } requestedGas
             && !FitsBlock(transaction, requestedGas, blockGasAvailable, stateGasAvailable, out ulong remaining, out ulong required))

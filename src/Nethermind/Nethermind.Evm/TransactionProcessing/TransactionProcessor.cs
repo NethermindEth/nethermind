@@ -2243,6 +2243,7 @@ namespace Nethermind.Evm.TransactionProcessing
             TransactionNonceTooLow,
             // A violated EIP-8037 state-gas accounting invariant (internal accounting bug, not the sender's fault).
             StateGasInvariantViolated,
+            GasLimitExceedsCap,
         }
     }
 
