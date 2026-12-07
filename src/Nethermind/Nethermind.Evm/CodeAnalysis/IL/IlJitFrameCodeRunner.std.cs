@@ -99,7 +99,8 @@ internal static class IlJitLimits
     internal const int MaxEvictionSteps = 64;
 
     /// <summary>
-    /// Maximum aged heat evicted by one offer, as a multiple of its own heat, shared by admission and publication.
+    /// Maximum aged heat the cache evicts to make room for one offer, as a multiple of its own heat, shared by
+    /// admission and publication.
     /// The allowance lets new code compete with code whose heat includes earlier epochs; density must still improve.
     /// </summary>
     internal const int EvictedHeatPerHeat = 8;
@@ -239,13 +240,13 @@ internal static class IlJitHeat
 /// some size and heat, evicts with a clock hand that keeps its place between offers and passes kept code in the order it
 /// was kept: new code is kept just behind the hand, so the hand comes to it last. The hand evicts a code it passes only
 /// if the code is colder per byte than the offer, so code stays for the work it runs per byte of the bound it takes;
-/// only while the heat of all the offer evicted stays within <see cref="IlJitLimits.EvictedHeatPerHeat"/> times the
-/// offer's own, so an offer pays for what it evicts with its own work and many small offers each pay for what they
-/// evict; and only if the code fits in the room the offer still lacks, unless the offer would not fit at all without
-/// it, so an offer never evicts much more than it takes.
+/// only while the heat evicted to make room stays within <see cref="IlJitLimits.EvictedHeatPerHeat"/> times the
+/// offer's own; and only if the code fits in the room the offer still lacks, unless the offer would not fit without
+/// it, so an offer never evicts much more to make room than it takes.
 /// Code the hand passes without evicting stays as it is. Code evicted keeps its heat, so code frames still run comes
 /// back as soon as it is again the hotter. Room is made ahead, towards keeping <see cref="IlJitLimits.EvictionHeadroom"/>
 /// free, out of code that fits in the room the offer takes.
+/// Publishing a third body set for one owner retires that owner's oldest code separately from this pressure walk.
 /// </summary>
 /// <remarks>
 /// Code no longer kept holds its memory until collected, most of it native, which the collector does not count. It
@@ -287,13 +288,13 @@ internal static class IlJitCache
     /// <summary>
     /// Whether <paramref name="bytes"/> more fit, for an offer at <paramref name="heat"/> that evicted
     /// <paramref name="evicted"/> so far. The hand evicts a code it passes only if the code is colder per byte than the
-    /// offer, the heat of all the offer evicted stays within <see cref="IlJitLimits.EvictedHeatPerHeat"/> times
+    /// offer, the heat evicted to make room stays within <see cref="IlJitLimits.EvictedHeatPerHeat"/> times
     /// <paramref name="heat"/>, and the code fits in what is left of <paramref name="bytes"/> unless the offer would not
     /// fit without it; and it evicts, even if the offer fits, until code kept and not yet collected with the offer
     /// would leave <see cref="IlJitLimits.EvictionHeadroom"/> to spare, the offer evicted as much as
     /// <paramref name="bytes"/>, or the hand has passed <see cref="IlJitLimits.MaxEvictionSteps"/> codes. So room is
-    /// ready before hotter code needs it, but no offer evicts code holding more than
-    /// <see cref="IlJitLimits.EvictedHeatPerHeat"/> times its heat or more than one code beyond the room it takes. Code
+    /// ready before hotter code needs it. The pressure walk cannot evict code holding more than
+    /// <see cref="IlJitLimits.EvictedHeatPerHeat"/> times the offer's heat or overshoot by more than one code. Code
     /// evicted stays counted until collected, so the room it leaves comes only once collections free it, except that
     /// what the offer evicted counts as free for <paramref name="bytes"/>.
     /// </summary>
