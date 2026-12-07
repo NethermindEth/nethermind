@@ -104,7 +104,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             paired = GC.AllocateUninitializedArray<nint>(length, pinned: true);
             paired.AsSpan(0, FollowerHandlersLength).Fill(handlers[(int)Instruction.PUSH1]);
-            ReadOnlySpan<nint> byOpcode = RawCalliHelper.CachesHandlers ? RawCalliHelper.TagResolved(handlers) : handlers;
+            ReadOnlySpan<nint> byOpcode = RawCalliHelper.CachesHandlers ? RawCalliHelper.CachedBaseRow(handlers) : handlers;
             byOpcode.CopyTo(paired.AsSpan(FollowerHandlersLength));
             // Each copy doubles the blocks filled: few long copies, which a zkVM's memcpy moves a block at a time.
             for (int filled = byte.MaxValue + 1; filled < PairedHandlersLength; filled *= 2)
@@ -900,36 +900,36 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
-        // A PUSH1 with no mask to recognize resolves directly through the follower table. All real handlers are aligned.
+        /// <summary>A PUSH1 with no mask to recognize resolves directly through the follower table. All real handlers are aligned.</summary>
         private const nint Push1FollowerTag = -1;
 
         /// <summary>Encodes the opcode in an odd table entry so the resolver can identify it without reloading the code.</summary>
         private static nint ResolutionTag(Instruction opcode) => ((nint)opcode << 1) | 1;
 
         /// <summary>The base opcode row for the cache, with ordinary shapes resolved and multi-byte lookups tagged.</summary>
-        internal static nint[] TagResolved(ReadOnlySpan<nint> handlers)
+        internal static nint[] CachedBaseRow(ReadOnlySpan<nint> handlers)
         {
             nint[] tagged = handlers.ToArray();
-            TagResolved<IsZeroCondition>(tagged, Instruction.ISZERO);
-            TagResolved<EqualCondition>(tagged, Instruction.EQ);
-            TagResolved<LessThanCondition>(tagged, Instruction.LT);
-            TagResolved<GreaterThanCondition>(tagged, Instruction.GT);
-            TagResolved<SignedLessThanCondition>(tagged, Instruction.SLT);
-            TagResolved<SignedGreaterThanCondition>(tagged, Instruction.SGT);
-            TagResolved(tagged, Instruction.PUSH2, Entry(&ExecutePush2<TestedShape>), ResolutionTag(Instruction.PUSH2));
-            TagResolved(tagged, Instruction.DUP1, Entry(&ExecuteDup1<TestedShape>), Entry(&ExecuteDup1<NoFusionShape>));
-            TagResolved(tagged, Instruction.POP, Entry(&ExecutePop<TestedShape>), Entry(&ExecutePop<NoFusionShape>));
+            ReplaceTested<IsZeroCondition>(tagged, Instruction.ISZERO);
+            ReplaceTested<EqualCondition>(tagged, Instruction.EQ);
+            ReplaceTested<LessThanCondition>(tagged, Instruction.LT);
+            ReplaceTested<GreaterThanCondition>(tagged, Instruction.GT);
+            ReplaceTested<SignedLessThanCondition>(tagged, Instruction.SLT);
+            ReplaceTested<SignedGreaterThanCondition>(tagged, Instruction.SGT);
+            ReplaceTested(tagged, Instruction.PUSH2, Entry(&ExecutePush2<TestedShape>), ResolutionTag(Instruction.PUSH2));
+            ReplaceTested(tagged, Instruction.DUP1, Entry(&ExecuteDup1<TestedShape>), Entry(&ExecuteDup1<NoFusionShape>));
+            ReplaceTested(tagged, Instruction.POP, Entry(&ExecutePop<TestedShape>), Entry(&ExecutePop<NoFusionShape>));
             return tagged;
         }
 
-        private static void TagResolved(nint[] tagged, Instruction opcode, nint tested, nint replacement)
+        private static void ReplaceTested(nint[] tagged, Instruction opcode, nint tested, nint replacement)
         {
             if (tagged[(int)opcode] == tested)
                 tagged[(int)opcode] = replacement;
         }
 
-        private static void TagResolved<TCondition>(nint[] tagged, Instruction comparison) where TCondition : struct, IStackCondition =>
-            TagResolved(tagged, comparison, Entry(&ExecuteCondition<TCondition, TestedShape>), Entry(&ExecuteCondition<TCondition, NoFusionShape>));
+        private static void ReplaceTested<TCondition>(nint[] tagged, Instruction comparison) where TCondition : struct, IStackCondition =>
+            ReplaceTested(tagged, comparison, Entry(&ExecuteCondition<TCondition, TestedShape>), Entry(&ExecuteCondition<TCondition, NoFusionShape>));
 
         /// <summary>The handler that <paramref name="table"/> leads to for the instruction at <paramref name="ip"/>.</summary>
         /// <remarks>
