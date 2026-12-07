@@ -39,6 +39,19 @@ public class ArkivNativePathTests
         Assert.That(result, Is.EqualTo(expected is null ? null : Path.Combine(root.Path, expected, LibraryFileName)));
     }
 
+    // The cases this class had before the directories were parameterized, under their earlier names.
+    [Test]
+    public void Prefers_library_beside_plugin_when_both_locations_exist() =>
+        Takes_the_first_directory_holding_the_library("plugin,application", "plugin");
+
+    [Test]
+    public void Falls_back_to_application_directory_when_plugin_library_is_absent() =>
+        Takes_the_first_directory_holding_the_library("application", "application");
+
+    [Test]
+    public void Falls_back_to_application_directory_when_assembly_location_is_empty() =>
+        Searches_on_when_the_assembly_and_executable_locations_are_empty();
+
     [Test]
     public void Searches_on_when_the_assembly_and_executable_locations_are_empty()
     {

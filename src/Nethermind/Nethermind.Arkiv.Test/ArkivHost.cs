@@ -104,6 +104,9 @@ internal sealed class ArkivHost : IAsyncDisposable
 
     public static IEthereumEcdsa Ecdsa { get; } = new EthereumEcdsa(ChainId);
 
+    /// <summary>Starts a node with the default Arkiv settings: the signature this fixture had before it took them.</summary>
+    public static Task<ArkivHost> Start(Action<BlocksConfig>? configure) => Start(configure, null);
+
     /// <summary>
     /// Starts a node on the dev genesis. <paramref name="configure"/> may change the block settings and
     /// <paramref name="configureArkiv"/> the Arkiv ones; the native library must be built (see <see cref="RabdiFixture.OpenChain"/>).

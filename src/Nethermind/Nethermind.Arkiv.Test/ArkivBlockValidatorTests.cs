@@ -82,6 +82,15 @@ public sealed class ArkivBlockValidatorTests
         Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).Error, Is.EqualTo(error));
     }
 
+    /// <summary>The cases above under their earlier signature, each type with the reason it gets.</summary>
+    [TestCase(TxType.Legacy)]
+    [TestCase(TxType.AccessList)]
+    [TestCase(TxType.EIP1559)]
+    [TestCase(TxType.SetCode)]
+    public void Rejects_contract_creation_for_supported_transaction_types(TxType type) =>
+        Rejects_contract_creation_for_supported_transaction_types(
+            type, type == TxType.SetCode ? TxErrorMessages.NotAllowedCreateTransaction : ArkivBlockValidator.ContractCreationNotSupported);
+
     [Test]
     public void Rejects_data_that_exceeds_transfer_gas()
     {
