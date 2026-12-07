@@ -181,33 +181,36 @@ namespace Nethermind.Network.Test.P2P
         [Test]
         public async Task Delayed_sends_keep_enqueue_order()
         {
-            (IChannelHandlerContext context, IMessageSerializationService serializer, TestMessage testMessage) = SetupChannel(isActive: true);
-            List<(IByteBuffer Buffer, long Tick)> writes = [];
+            (IChannelHandlerContext context, IMessageSerializationService serializer, _) = SetupChannel(isActive: true);
+            List<IByteBuffer> writes = [];
             context.WriteAndFlushAsync(Arg.Do<object>(message =>
             {
-                writes.Add(((IByteBuffer)message, Environment.TickCount64));
+                writes.Add((IByteBuffer)message);
             })).Returns(Task.CompletedTask);
 
             TimeSpan delay = TimeSpan.FromMilliseconds(40);
             PacketSender packetSender = new(serializer, LimboLogs.Instance, delay);
             packetSender.HandlerAdded(context);
 
-            packetSender.Enqueue(testMessage);
-            packetSender.Enqueue(testMessage);
-            packetSender.Enqueue(testMessage);
+            // Distinct packet types so the assertion checks FIFO order, not write spacing.
+            TestMessage first = new() { AdaptivePacketType = 1 };
+            TestMessage second = new() { AdaptivePacketType = 2 };
+            TestMessage third = new() { AdaptivePacketType = 3 };
+            packetSender.Enqueue(first);
+            packetSender.Enqueue(second);
+            packetSender.Enqueue(third);
 
-            await Task.Delay(delay * 8);
+            await Task.Delay(delay * 4);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(writes, Has.Count.EqualTo(3));
-                // Chained delays serialize writes: each starts after the previous delay, so
-                // independent Task.Delay continuations cannot flush out of order.
-                Assert.That(writes[1].Tick - writes[0].Tick, Is.GreaterThanOrEqualTo(delay.TotalMilliseconds * 0.5));
-                Assert.That(writes[2].Tick - writes[1].Tick, Is.GreaterThanOrEqualTo(delay.TotalMilliseconds * 0.5));
+                Assert.That(writes[0].GetByte(writes[0].ReaderIndex), Is.EqualTo(1));
+                Assert.That(writes[1].GetByte(writes[1].ReaderIndex), Is.EqualTo(2));
+                Assert.That(writes[2].GetByte(writes[2].ReaderIndex), Is.EqualTo(3));
             }
 
-            foreach ((IByteBuffer buffer, _) in writes)
+            foreach (IByteBuffer buffer in writes)
             {
                 buffer.SafeRelease();
             }
