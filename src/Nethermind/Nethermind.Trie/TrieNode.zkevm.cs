@@ -565,8 +565,8 @@ namespace Nethermind.Trie
         {
             if (ZiskFlag.IsActive)
             {
-                Hash256 child = new(default(ValueHash256));
-                Unsafe.CopyBlockUnaligned(ref MemoryMarshal.GetReference(child.Bytes),
+                Hash256 child = new();
+                Unsafe.CopyBlockUnaligned(ref Unsafe.As<ValueHash256, byte>(ref child.WritableValueHash256),
                     ref MemoryMarshal.GetReference(hash), Hash256.Size);
                 return child;
             }
@@ -579,7 +579,7 @@ namespace Nethermind.Trie
                 Hash256 read = new(default(ValueHash256));
                 // Written in place before anything else can read it: the new object is not yet shared.
                 Bytes.ReadMisalignedWords((byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(hash)),
-                    (ulong*)Unsafe.AsPointer(ref Unsafe.AsRef(in read.ValueHash256)));
+                    (ulong*)Unsafe.AsPointer(ref read.WritableValueHash256));
                 return read;
             }
 
@@ -591,7 +591,7 @@ namespace Nethermind.Trie
             uint* words = (uint*)(address - (nuint)misalignment);
             Hash256 keccak = new(default(ValueHash256));
             // Written in place before anything else can read it: the new object is not yet shared.
-            ref uint merged = ref Unsafe.As<ValueHash256, uint>(ref Unsafe.AsRef(in keccak.ValueHash256));
+            ref uint merged = ref Unsafe.As<ValueHash256, uint>(ref keccak.WritableValueHash256);
             if (misalignment == 0)
             {
                 merged = words[0];
