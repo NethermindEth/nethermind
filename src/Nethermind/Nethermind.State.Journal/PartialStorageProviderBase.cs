@@ -56,6 +56,11 @@ namespace Nethermind.State
         private nuint _largeSlot;
         private nint _largePosition = -1;
 
+        // The last cell found absent from the journal, and the journal length then. Only an append can add the cell,
+        // so the absence holds while the length is the same; a restore or reset forgets it.
+        private StorageCell _journalMissCell;
+        private int _journalMissCount = -1;
+
         // In a large journal, cache the last write or dictionary hit. The slot's low word rejects
         // misses before touching the journal. The full cell check handles collisions and position reuse.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -139,6 +144,7 @@ namespace Nethermind.State
 
             _protectedPosition = snapshot;
             _largePosition = -1;
+            _journalMissCount = -1;
             if (snapshot == currentPosition)
             {
                 return;
@@ -246,6 +252,7 @@ namespace Nethermind.State
 
             _changes.Clear();
             _largePosition = -1;
+            _journalMissCount = -1;
             _protectedPosition = Resettable.EmptyPosition;
             _transactionChangesSnapshots.Clear();
         }
@@ -318,6 +325,7 @@ namespace Nethermind.State
                 }
             }
 
+            RememberJournalMiss(in storageCell);
             position = -1;
             return ref Unsafe.NullRef<Change>();
         }
@@ -418,6 +426,24 @@ namespace Nethermind.State
 
             _headsIndexed = true;
         }
+
+        /// <summary>Records that the journal holds no entry for <paramref name="storageCell"/>.</summary>
+        /// <remarks>
+        /// Only a journal that spans transactions, as in block building, has a transaction snapshot; without one the
+        /// original never reads the journal, so nothing is recorded.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected void RememberJournalMiss(in StorageCell storageCell)
+        {
+            if (_transactionChangesSnapshots.Count == 0) return;
+            _journalMissCell = storageCell;
+            _journalMissCount = _changes.Count;
+        }
+
+        /// <summary>Whether the journal is known to hold no entry for <paramref name="storageCell"/>.</summary>
+        protected bool IsKnownJournalMiss(in StorageCell storageCell) =>
+            _journalMissCount == _changes.Count && _journalMissCell.Index.Equals(in storageCell.Index)
+            && _journalMissCell.Address == storageCell.Address;
 
         /// <summary>
         /// Get the current value at the specified location

@@ -204,6 +204,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     {
         if (_lastStorageAddress == storageCell.Address && _lastStorage is { } cached && !cached.MayHaveJournalled(_originalsRound, in storageCell.Index))
         {
+            // The filter skips the zeros a clear journals unmarked, so it rules the cell out only while no clear is journalled.
+            if (_storageClearJournal.Count == 0) RememberJournalMiss(in storageCell);
             cached.LoadFromTree(in storageCell, out value);
             return;
         }
@@ -224,7 +226,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
         // Journal originals (OriginalIdx != -1) only exist above a transaction snapshot, so with none on the
         // stack the captured original is the answer.
-        if (_transactionChangesSnapshots.Count != 0 && HasJournalHeads
+        if (_transactionChangesSnapshots.Count != 0 && HasJournalHeads && !IsKnownJournalMiss(in storageCell)
             && TryGetJournalledTransactionStartValue(in storageCell, _transactionChangesSnapshots.Peek(), out value))
         {
             return;
@@ -1125,8 +1127,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         private bool _wasWritten = false;
         // Round 0 is never issued, so it means no write journalled.
         private ulong _journalledRound;
-        // The slots journalled in _journalledRound, as a filter of SlotFilterBit.
-        private ulong _journalledSlots;
+        // The slots journalled in _journalledRound, as a filter of SlotFilterWord and SlotFilterBit.
+        private JournalFilter _journalledSlots;
         // Whether the contract held storage before the block and whether the block cleared it: together they say if a
         // cache of pre-block slots must drop them. Captured at the first tree creation, before any flush moves the root.
         private bool _hadStorageBeforeBlock;
@@ -1320,11 +1322,12 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         /// <remarks>
         /// Every round ends with the journal empty, so a mark from an earlier round cannot cover a live entry.
         /// A reused round number after the counter wraps only reports a stale mark, which costs a probe that misses.
-        /// Within a round the marks are a one-word filter over the slot's low bits: a contract that writes one slot
-        /// and goes on reading others still skips the probe for them, and a colliding slot only costs a probe that misses.
+        /// Within a round the marks are a one-cache-line filter over the slot's low nine bits: a contract that writes
+        /// some hundred slots and goes on reading others still skips the probe for most of them, and a colliding slot
+        /// only costs a probe that misses.
         /// </remarks>
         public bool MayHaveJournalled(ulong round, in UInt256 index) =>
-            _journalledRound == round && (_journalledSlots & SlotFilterBit(in index)) != 0;
+            _journalledRound == round && (_journalledSlots[SlotFilterWord(in index)] & SlotFilterBit(in index)) != 0;
 
         /// <summary>Marks that this contract has journalled a write to the slot at <paramref name="index"/> this block and this round.</summary>
         /// <remarks>Also runs off the block thread: the sequential BAL apply executes as iteration 0 of the
@@ -1335,11 +1338,21 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             if (_journalledRound != round)
             {
                 _journalledRound = round;
-                _journalledSlots = 0;
+                _journalledSlots = default;
             }
 
-            _journalledSlots |= SlotFilterBit(in index);
+            _journalledSlots[SlotFilterWord(in index)] |= SlotFilterBit(in index);
         }
+
+        private const int JournalFilterWords = 8;
+
+        [InlineArray(JournalFilterWords)]
+        private struct JournalFilter
+        {
+            private ulong _first;
+        }
+
+        private static int SlotFilterWord(in UInt256 index) => (int)(index.u0 >> 6) & (JournalFilterWords - 1);
 
         // The shift count is taken mod 64, so this keys on the low six bits of the slot.
         private static ulong SlotFilterBit(in UInt256 index) => 1UL << (int)index.u0;

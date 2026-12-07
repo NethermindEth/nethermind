@@ -367,7 +367,8 @@ namespace Nethermind.Evm.TransactionProcessing
 
             Address? simpleTransferRecipient = PrepareSimpleTransferFastPath(tx, spec, out CodeInfo? preloadedCodeInfo, out Address? preloadedDelegationAddress);
 
-            bool commitBeforeExecution = commit && (simpleTransferRecipient is null || restore || _tracerFlags.IsTracingState);
+            // The gas purchase and nonce sit below the execution snapshot, so a failed execution keeps them without a commit.
+            bool commitBeforeExecution = commit && (restore || _tracerFlags.IsTracingState);
             if (commitBeforeExecution) WorldState.Commit(spec, _tracerFlags.IsTracingState ? tracer : NullTxTracer.Instance, commitRoots: false);
 
             // The callees compute the available gas first thing, so the 48-byte policy is never copied
@@ -1093,10 +1094,10 @@ namespace Nethermind.Evm.TransactionProcessing
 
             // EIP-8037: tx.gas as a whole (both dimensions) is capped at TX_MAX_TOTAL_GAS_LIMIT. Simulation (SkipSenderChecks) and SkipTxGasCaps do not apply the cap.
             if (spec.IsEip8037Enabled && !SkipSenderChecks && !opts.HasFlag(ExecutionOptions.SkipTxGasCaps) && tx.GasLimit > Eip8037Constants.TxMaxTotalGasLimit)
-                return GasLimitExceedsMaxTotalCap(tx);
+                return TotalGasCapExceeded(tx);
 
             if (spec.IsEip8037Enabled && !SkipsExecutionGasCap(opts) && intrinsicGas.ExceedsCap(Eip7825Constants.DefaultTxGasLimitCap, out ulong execution, out ulong floor))
-                return IntrinsicGasExceedsCap(tx, execution, floor);
+                return IntrinsicGasCapExceeded(tx, execution, floor);
 
             TGasPolicy standard = intrinsicGas.Standard;
             TGasPolicy floorGas = intrinsicGas.FloorGas;
@@ -1115,6 +1116,10 @@ namespace Nethermind.Evm.TransactionProcessing
             return ValidateGas(tx, header, spec, in standard, minGasRequired, validate);
         }
 
+        protected virtual bool IsAboveInitCode(Transaction tx, IReleaseSpec spec) => tx.IsAboveInitCode(spec);
+
+        // The rejections below build their messages out of line. Inlined, each interpolated string adds a handler
+        // local that the validation zeroes in its prologue on every call, accepted or not.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private TransactionResult InitCodeSizeExceeded(Transaction tx, IReleaseSpec spec)
         {
@@ -1143,7 +1148,7 @@ namespace Nethermind.Evm.TransactionProcessing
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private TransactionResult GasLimitExceedsMaxTotalCap(Transaction tx)
+        private TransactionResult TotalGasCapExceeded(Transaction tx)
         {
             if (Logger.IsTrace) TraceLogInvalidTx(tx, $"TX_GAS_LIMIT_EXCEEDS_MAX_TOTAL {tx.GasLimit} > {Eip8037Constants.TxMaxTotalGasLimit}");
             return TransactionResult.ErrorType.GasLimitExceedsMaxTotalCap.WithDetail(
@@ -1151,7 +1156,7 @@ namespace Nethermind.Evm.TransactionProcessing
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private TransactionResult IntrinsicGasExceedsCap(Transaction tx, ulong execution, ulong floor)
+        private TransactionResult IntrinsicGasCapExceeded(Transaction tx, ulong execution, ulong floor)
         {
             if (Logger.IsTrace) TraceLogInvalidTx(tx, $"TX_INTRINSIC_GAS_EXCEEDS_CAP execution={execution} floor={floor} > {Eip7825Constants.DefaultTxGasLimitCap}");
             return TransactionResult.ErrorType.GasLimitBelowIntrinsicGas.WithDetail(
@@ -1173,8 +1178,6 @@ namespace Nethermind.Evm.TransactionProcessing
             return TransactionResult.ErrorType.GasLimitBelowFloorGas.WithDetail(
                 $"{TxErrorMessages.GasBelowFloorDataCost}: have {tx.GasLimit}, want {floorGasUsed}");
         }
-
-        protected virtual bool IsAboveInitCode(Transaction tx, IReleaseSpec spec) => tx.IsAboveInitCode(spec);
 
         protected virtual TransactionResult ValidateGas(Transaction tx, BlockHeader header, IReleaseSpec spec, in TGasPolicy intrinsicGas, ulong minGasRequired, bool validate)
         {
@@ -1327,14 +1330,14 @@ namespace Nethermind.Evm.TransactionProcessing
             // stores, which cannot be forwarded and stalls.
             UInt256 gasLimit = new(tx.GasLimit);
             if (UInt256.MultiplyOverflow(in gasLimit, in effectiveGasPrice, out senderReservedGasPayment))
-                return RequiredBalanceExceeds256Bits(tx, "INSUFFICIENT_SENDER_BALANCE", in balance);
+                return BalanceRequirementOverflow(tx, "INSUFFICIENT_SENDER_BALANCE", in balance);
 
             // balanceCheck = gasLimit * MaxFeePerGas (EIP-1559) or mgval — the maximum the sender must hold.
             UInt256 balanceCheck;
             if (spec.IsEip1559Enabled && !tx.IsFree())
             {
                 if (UInt256.MultiplyOverflow(in gasLimit, tx.MaxFeePerGas, out balanceCheck))
-                    return MaxFeeRequiredBalanceExceeds256Bits(tx, in balance);
+                    return MaxFeeRequirementOverflow(tx, in balance);
             }
             else
             {
@@ -1343,7 +1346,7 @@ namespace Nethermind.Evm.TransactionProcessing
 
             // Include tx.Value in the balance requirement.
             if (UInt256.AddOverflow(balanceCheck, tx.ValueRef, out balanceCheck))
-                return RequiredBalanceExceeds256Bits(tx, "INSUFFICIENT_SENDER_BALANCE", in balance);
+                return BalanceRequirementOverflow(tx, "INSUFFICIENT_SENDER_BALANCE", in balance);
 
             if (tx.SupportsBlobs)
             {
@@ -1365,7 +1368,7 @@ namespace Nethermind.Evm.TransactionProcessing
                     return TransactionResult.Ok;
                 }
 
-                return InsufficientFundsForGas(tx, in balance, in balanceCheck);
+                return InsufficientSenderBalance(tx, in balance, in balanceCheck);
             }
 
             if (!senderReservedGasPayment.IsZero) DebitSender(sender, in senderReservedGasPayment, spec);
@@ -1382,11 +1385,11 @@ namespace Nethermind.Evm.TransactionProcessing
             // Add blob fee cap to balance check.
             if (UInt256.MultiplyOverflow(blobGas, (UInt256)tx.MaxFeePerBlobGas!, out UInt256 maxBlobGasFee)
                 || UInt256.AddOverflow(balanceCheck, maxBlobGasFee, out balanceCheck))
-                return RequiredBalanceExceeds256Bits(tx, "INSUFFICIENT_MAX_FEE_PER_BLOB_GAS_FOR_SENDER_BALANCE", in balance);
+                return BalanceRequirementOverflow(tx, "INSUFFICIENT_MAX_FEE_PER_BLOB_GAS_FOR_SENDER_BALANCE", in balance);
 
             // Compute actual blob fee and add to mgval.
             if (!_blobBaseFeeCalculator.TryCalculateBlobFees(header, tx, spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas, out blobBaseFee))
-                return RequiredBalanceExceeds256Bits(tx, "BLOB_BASE_FEE_OVERFLOW", in balance);
+                return BalanceRequirementOverflow(tx, "BLOB_BASE_FEE_OVERFLOW", in balance);
 
             if (tx.MaxFeePerBlobGas < feePerBlobGas)
             {
@@ -1395,17 +1398,39 @@ namespace Nethermind.Evm.TransactionProcessing
             }
 
             if (UInt256.AddOverflow(senderReservedGasPayment, blobBaseFee, out senderReservedGasPayment))
-                return RequiredBalanceExceeds256Bits(tx, "INSUFFICIENT_SENDER_BALANCE", in balance);
+                return BalanceRequirementOverflow(tx, "INSUFFICIENT_SENDER_BALANCE", in balance);
 
             return TransactionResult.Ok;
         }
 
+        // Out of line for the same reason as InitCodeSizeExceeded.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private TransactionResult MaxFeePerGasBelowBaseFee(Transaction tx, BlockHeader header)
         {
             TraceLogInvalidTx(tx, "MINER_PREMIUM_IS_NEGATIVE");
             string errorDetail = $"max fee per gas less than block base fee: address {tx.SenderAddress?.ToString(withEip55Checksum: true) ?? "unknown"}, maxFeePerGas: {tx.MaxFeePerGas}, baseFee: {header.BaseFeePerGas}";
             return TransactionResult.ErrorType.MaxFeePerGasBelowBaseFee.WithDetail(errorDetail);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private TransactionResult BalanceRequirementOverflow(Transaction tx, string reason, in UInt256 balance)
+        {
+            if (Logger.IsTrace) TraceLogInvalidTx(tx, $"{reason}: ({tx.SenderAddress})_BALANCE = {balance}");
+            return RequiredBalanceExceeds256Bits(tx);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private TransactionResult MaxFeeRequirementOverflow(Transaction tx, in UInt256 balance)
+        {
+            if (Logger.IsTrace) TraceLogInvalidTx(tx, $"INSUFFICIENT_MAX_FEE_PER_GAS_FOR_SENDER_BALANCE: ({tx.SenderAddress})_BALANCE = {balance}, MAX_FEE_PER_GAS: {tx.MaxFeePerGas}");
+            return RequiredBalanceExceeds256Bits(tx);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private TransactionResult InsufficientSenderBalance(Transaction tx, in UInt256 balance, in UInt256 balanceCheck)
+        {
+            if (Logger.IsTrace) TraceLogInvalidTx(tx, $"INSUFFICIENT_SENDER_BALANCE: ({tx.SenderAddress})_BALANCE = {balance}");
+            return InsufficientFundsForGas(tx, balance, balanceCheck);
         }
 
         private void DebitSender(Address sender, in UInt256 amount, IReleaseSpec spec)
@@ -1423,31 +1448,13 @@ namespace Nethermind.Evm.TransactionProcessing
             _deferredSenderDebit = default;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private TransactionResult RequiredBalanceExceeds256Bits(Transaction tx, string reason, in UInt256 balance)
-        {
-            if (Logger.IsTrace) TraceLogInvalidTx(tx, $"{reason}: ({tx.SenderAddress})_BALANCE = {balance}");
-            return RequiredBalanceExceeds256Bits(tx);
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private TransactionResult MaxFeeRequiredBalanceExceeds256Bits(Transaction tx, in UInt256 balance)
-        {
-            if (Logger.IsTrace) TraceLogInvalidTx(tx, $"INSUFFICIENT_MAX_FEE_PER_GAS_FOR_SENDER_BALANCE: ({tx.SenderAddress})_BALANCE = {balance}, MAX_FEE_PER_GAS: {tx.MaxFeePerGas}");
-            return RequiredBalanceExceeds256Bits(tx);
-        }
-
         private static TransactionResult RequiredBalanceExceeds256Bits(Transaction tx) =>
             TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance.WithDetail(
                 $"{TxErrorMessages.InsufficientFundsForGas}: address {tx.SenderAddress?.ToString(withEip55Checksum: true)} required balance exceeds 256 bits");
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private TransactionResult InsufficientFundsForGas(Transaction tx, in UInt256 senderBalance, in UInt256 want)
-        {
-            if (Logger.IsTrace) TraceLogInvalidTx(tx, $"INSUFFICIENT_SENDER_BALANCE: ({tx.SenderAddress})_BALANCE = {senderBalance}");
-            return TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance.WithDetail(
+        private static TransactionResult InsufficientFundsForGas(Transaction tx, UInt256 senderBalance, UInt256 want) =>
+            TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance.WithDetail(
                 $"{TxErrorMessages.InsufficientFundsForGas}: address {tx.SenderAddress?.ToString(withEip55Checksum: true)} have {senderBalance} want {want}");
-        }
 
         /// <remarks>
         /// Within <c>Execute</c>, the base implementation also applies the gas debit deferred by the base <see cref="BuyGas"/>;
@@ -1721,9 +1728,7 @@ namespace Nethermind.Evm.TransactionProcessing
                     bool deferFinalization = spec.IsEip8037Enabled;
                     JournalSet<Address>? destroyList = substate.DestroyList;
                     if (!deferFinalization && destroyList?.Count > 0)
-                    {
-                        FinalizeDestroyList(spec, tracer, opts, destroyList, in substate);
-                    }
+                        DestroyAccounts(destroyList, in substate, spec, opts, tracer);
 
                     statusCode = StatusCode.Success;
                 }
@@ -1796,15 +1801,10 @@ namespace Nethermind.Evm.TransactionProcessing
                 : RefundOnFail(tx, spec, opts, in gasAvailable, VirtualMachine.TxExecutionContext.GasPrice, in intrinsicGasStandard, ExecutedFloorGas(spec, floorGasLong));
         }
 
-        /// <summary>The floor to settle an executed transaction against: the static floor extended by EIP-8279's metered bytes.</summary>
-        /// <remarks>Metered bytes are never rewound, so the extension applies whether execution succeeded, reverted or halted.</remarks>
-        private ulong ExecutedFloorGas(IReleaseSpec spec, ulong staticFloorGas) =>
-            SpecFlags.Eip8279(spec) && VirtualMachine.TxExecutionContext.BalDataMeter is { } balDataMeter
-                ? balDataMeter.FloorGas
-                : staticFloorGas;
-
+        /// <summary>Destroys the accounts a successful transaction self-destructed, before EIP-8037 defers that until after the fees.</summary>
+        /// <remarks>Out of line: only a transaction that self-destructs gets here, and inlined, its locals would widen the frame every transaction zeroes.</remarks>
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void FinalizeDestroyList(IReleaseSpec spec, ITxTracer tracer, ExecutionOptions opts, JournalSet<Address> destroyList, in TransactionSubstate substate)
+        private void DestroyAccounts(JournalSet<Address> destroyList, in TransactionSubstate substate, IReleaseSpec spec, ExecutionOptions opts, ITxTracer tracer)
         {
             // Same derivation as Execute: !commit = build-up round spanning the block. A restore run
             // (eth_call, estimateGas) must be able to undo the destroy, so it takes the journaled clear too.
@@ -1837,6 +1837,13 @@ namespace Nethermind.Evm.TransactionProcessing
             }
         }
 
+        /// <summary>The floor to settle an executed transaction against: the static floor extended by EIP-8279's metered bytes.</summary>
+        /// <remarks>Metered bytes are never rewound, so the extension applies whether execution succeeded, reverted or halted.</remarks>
+        private ulong ExecutedFloorGas(IReleaseSpec spec, ulong staticFloorGas) =>
+            SpecFlags.Eip8279(spec) && VirtualMachine.TxExecutionContext.BalDataMeter is { } balDataMeter
+                ? balDataMeter.FloorGas
+                : staticFloorGas;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void RefundRevertedExecutionStateGas(IReleaseSpec spec, long stateGasFloor, ref TGasPolicy gas)
         {
@@ -1852,6 +1859,7 @@ namespace Nethermind.Evm.TransactionProcessing
             }
         }
 
+        // Halt path, kept out of line so its locals do not widen ExecuteEvmCall's frame.
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal RefundResult CompleteEip8037Halt(
             Transaction tx,

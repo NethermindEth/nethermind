@@ -141,6 +141,44 @@ public partial class StorageProviderTests(bool useFlat)
         Assert.That((beforeWrite, afterWrites, current), Is.EqualTo(((UInt256)1, (UInt256)1, (UInt256)3)));
     }
 
+    /// <summary>A read that found no journal entry must not hide one that a restore and a later write put back at the same journal length.</summary>
+    [Test]
+    public void Original_after_a_restore_and_rewrite_is_read_from_the_journal()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        Snapshot beforeWrites = provider.TakeSnapshot();
+        provider.Set(new StorageCell(ctx.Address1, 2), 1);
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.Get(cell, out _);
+        provider.Restore(beforeWrites);
+        provider.Set(cell, 5);
+        provider.TakeSnapshot(newTransactionStart: true);
+
+        provider.GetOriginal(cell, out UInt256 original);
+        Assert.That(original, Is.EqualTo((UInt256)5));
+    }
+
+    /// <summary>The original after a clear journalled by an earlier transaction of the same journal is the cleared value.</summary>
+    /// <remarks>The clear journals the slot's zero without a filter mark, so the read takes the filter's fast path.</remarks>
+    [Test]
+    public void Original_after_a_journalled_clear_is_zero()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        provider.Set(cell, 7);
+        provider.Commit(Frontier.Instance);
+        provider.Get(cell, out _);
+        provider.ClearStorage(ctx.Address1);
+        provider.TakeSnapshot(newTransactionStart: true);
+
+        provider.Get(cell, out UInt256 current);
+        provider.GetOriginal(cell, out UInt256 original);
+        Assert.That((current, original), Is.EqualTo((UInt256.Zero, UInt256.Zero)));
+    }
+
     [Test]
     public void Committed_clear_restores_a_slot_rewritten_to_its_original_value()
     {
@@ -257,9 +295,9 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     /// <summary>A write must stay visible while the contract goes on reading its other slots.</summary>
-    /// <remarks>The journal gate filters on the slot: 65 shares slot 1's filter bit, 2 does not.</remarks>
+    /// <remarks>The journal gate filters on the slot: 513 shares slot 1's filter bit, 2 and 65 do not.</remarks>
     [Test]
-    public void Write_is_visible_between_reads_of_other_slots_of_the_contract([Values(2, 65)] int otherSlot)
+    public void Write_is_visible_between_reads_of_other_slots_of_the_contract([Values(2, 65, 513)] int otherSlot)
     {
         using Context ctx = new(useFlat);
         WorldState provider = BuildStorageProvider(ctx);
@@ -282,9 +320,9 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     /// <summary>A clear must hide committed values from slots the journal filter never marked, until it is reverted.</summary>
-    /// <remarks><c>ClearSlot</c> journals zeros without a mark, so the cleared slot map, not the probe, answers slot 2; 65 shares slot 1's filter bit.</remarks>
+    /// <remarks><c>ClearSlot</c> journals zeros without a mark, so the cleared slot map, not the probe, answers slots 2 and 65; 513 shares slot 1's filter bit.</remarks>
     [Test]
-    public void Clear_is_visible_to_reads_of_slots_outside_the_journal_filter([Values(2, 65)] int otherSlot)
+    public void Clear_is_visible_to_reads_of_slots_outside_the_journal_filter([Values(2, 65, 513)] int otherSlot)
     {
         using Context ctx = new(useFlat);
         WorldState provider = BuildStorageProvider(ctx);
