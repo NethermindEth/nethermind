@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Nethermind.Config;
+using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 
 namespace Nethermind.Arkiv.Native;
@@ -346,8 +347,16 @@ internal static unsafe partial class ArkivNative
         }
     }
 
+    /// <summary>
+    /// Applies <paramref name="tx"/> from <paramref name="sender"/>, an address's 20 bytes: the native side reads exactly
+    /// that many at the pointer, so any other length throws <see cref="ArgumentException"/> before the session is reached.
+    /// </summary>
     public static byte[] BuildApply(ulong session, ReadOnlySpan<byte> tx, ReadOnlySpan<byte> sender)
     {
+        if (sender.Length != Address.Size)
+        {
+            throw new ArgumentException($"A transaction sender is an address of {Address.Size} bytes, not {sender.Length}", nameof(sender));
+        }
         fixed (byte* t = tx)
         fixed (byte* s = sender)
         {

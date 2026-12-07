@@ -330,6 +330,29 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// The native side reads exactly an address's 20 bytes for a build's sender, so a sender span of any other length is
+    /// refused before it reaches the store (a longer one would be cut short, a shorter one overrun). The build goes on:
+    /// with each sender's own 20 bytes the block seals to its header's root.
+    /// </summary>
+    [TestCase(19)]
+    [TestCase(21)]
+    public void A_build_refuses_a_sender_that_is_not_an_address_wide(int width)
+    {
+        using ArkivChain chain = Open();
+        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        using ArkivBuildSession build = chain.OpenBuildSession(B(21).Header);
+        Transaction purge = B(21).Transactions[0];
+        // The sender's 20 bytes come first either way: a shorter span is read past its end into them.
+        byte[] padded = [.. purge.SenderAddress!.Bytes, 0];
+        byte[] encoded = Rlp.Encode(purge, RlpBehaviors.SkipTypedWrapping).Bytes;
+
+        Assert.That(() => build.Apply(encoded, padded.AsSpan(0, width)),
+            Throws.ArgumentException.With.Message.Contains($"an address of 20 bytes, not {width}"));
+        foreach (Transaction tx in B(21).Transactions) Apply(build, tx);
+        Assert.That(ArkivBlockResult.Decode(build.Finish()).StateRoot, Is.EqualTo(B(21).StateRoot!));
+    }
+
+    /// <summary>
     /// A restore replaces the store under an open build session, and closing the chain closes it: the session's next
     /// call fails locally, disposing it is safe, and a build over the restored head runs.
     /// </summary>
