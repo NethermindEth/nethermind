@@ -2,8 +2,9 @@ name: Arkiv tests
 
 # The Arkiv plugin's tests need its native library (src/native/arkiv-ffi, Rust), which the main test workflows do not
 # build; there they are skipped. Here the library is built and both suites run, failing if the library is missing.
-# Pull requests and pushes run it for the plugin, its shim and tools, the Runner files that ship and start it, and the
-# build inputs. The plugin also depends on most of src/Nethermind: the daily run catches drift from changes there.
+# Pull requests and pushes run it for the plugin, its shim and tools, the Runner files that ship and start it, the
+# Runner smoke project and the build inputs. The plugin also depends on most of src/Nethermind: the daily run catches
+# drift from changes there.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
@@ -20,7 +21,9 @@ on:
       - 'src/Nethermind/Nethermind.Runner/configs/rabdi*.json'
       - 'src/Nethermind/Nethermind.Runner/Nethermind.Runner.csproj'
       - 'src/Nethermind/Nethermind.Runner/NethermindPlugins.cs'
+      - 'src/Nethermind/Nethermind.Runner/packages.lock.json'
       - 'src/Nethermind/Nethermind.Runner.Test/EthereumRunnerTests.cs'
+      - 'src/Nethermind/Nethermind.Runner.Test/Nethermind.Runner.Test.csproj'
       - 'Directory.*'
       - 'src/Nethermind/Directory.*'
       - 'global.json'
