@@ -31,17 +31,34 @@ v1.0.0's, and they cover admission fixture by fixture, not as a whole: they hold
 | `eth_getBalance`, `eth_getTransactionCount` at the head | ✓ | identical |
 | … at a past block | refused: "arkiv serves state at the chain head only" | answered (archive account trie), checked against values the reference reported when that block was its head |
 | `eth_getProof` | method not available | answered, against the **local account trie** (its root is not in the header; GolemDB proofs have no RPC yet in either client) |
-| `eth_call`, `eth_estimateGas` | Arkiv executor at the head. A past or same-height different-hash block is refused: "arkiv serves state at the chain head only" | The same executor runs at the committed head. With `HoldHeadBlock=true`, the exact canonical child that is still held is also accepted and runs over its committed parent state; past, same-height sibling and unsupported descendant requests are refused with "Arkiv serves state at the chain head only". The block is identified by its hash: a block override (number, timestamp, …) changes the block fields the call runs under, never its state. "No state available" can occur first when local trie state is absent. |
+| `eth_call`, `eth_estimateGas` | Arkiv executor at the head. A past block is refused: "arkiv serves state at the chain head only", as `-32603`. A known block of another hash at the head's height is not established: read from the v1.0.0 source, not measured, its state provider can resolve such a block to the head's state instead of refusing it | The same executor runs at the committed head. With `HoldHeadBlock=true`, the exact canonical child that is still held is also accepted and runs over its committed parent state; past, same-height sibling (`ArkivTransactionProcessorTests.A_call_at_a_different_hash_at_the_head_height_is_refused`) and unsupported descendant requests are refused with "Arkiv serves state at the chain head only", as `-32000`. The block is identified by its hash: a block override (number, timestamp, …) changes the block fields the call runs under, never its state. "No state available" can occur first when local trie state is absent. |
+| `eth_simulateV1` | not compared | unsupported: answers `-32603` (internal error). The simulation setup needs a transaction processor that can skip sender checks, refuses the plugin's, and stops before any block is simulated |
 | `eth_getCode`, `eth_getStorageAt` | `0x` / zero for every address (the reference's state provider holds no code or storage) | user accounts: identical. The six genesis predeploys (deposit contract, EIP-4788/2935/7002/7251 contracts, CREATE2 factory) return their genesis code, and EIP-4788/2935 storage carries the system calls' writes: Nethermind keeps the state system calls run on, reth discards it. Not consensus on Arkiv. |
 | `eth_sendRawTransaction` | ✓ | a replayed user transaction is refused (`already known`; the reference says `nonce too low`), the protocol purge too (zero balance; the reference: fee cap). New transactions (entity creates, transfers, a contract creation) accepted into the pool on the devnet below |
 | `debug_trace*` | method not available | refused with "Arkiv transactions run no EVM and cannot be traced": a tracer re-runs transactions one at a time, off their block, which an Arkiv transaction is not |
-| `arkiv_getEntity` at the head | ✓ | identical (Arkiv's own read code) |
-| `arkiv_getEntity` at a past block | `-32006 state for this block is not retained` | answered from the node's entity archive (`Arkiv.EntityHistory`) where it is complete from genesis up to that block (`rabdi_archive` run from genesis); `-32006` elsewhere ([README](../README.md#prototype-limits)) |
-| `arkiv_query`, `arkiv_getEntityCount`, `arkiv_debugEntityExists` at the head | ✓ | identical (Arkiv's own query engine, cursors and errors) |
+| `arkiv_getEntity` at the head | ✓ | identical (Arkiv's own read code), at the head the node has committed, which can trail the canonical head: see [Reads at the head](#reads-at-the-head) |
+| `arkiv_getEntity` at a past block | `-32006 state for this block is not retained` | answered from the node's entity archive (`Arkiv.EntityHistory`) where it is complete from genesis up to that block (`rabdi_archive` run from genesis); `-32006` elsewhere ([README](../README.md#prototype-limits)). The canonical-head check and the archive lookup run under the execution lock, so the read waits for a block import, store copy or restore in progress |
+| `arkiv_query`, `arkiv_getEntityCount`, `arkiv_debugEntityExists` at the head | ✓ | identical (Arkiv's own query engine, cursors and error codes), at the committed head as `arkiv_getEntity` is. Two error differences: an empty query, `arkiv_query("")`, answers `-32602` (the RPC layer takes an empty required string as missing) where the reference answers `-32001`; and the cursor error, `-32005` in both, comes with HTTP status 503 for a single call over HTTP (200 inside a batch), where the reference sends 200 |
 | … at a past block | `-32006` | `-32006` (same) — except `arkiv_debugEntityExists`, which answers from the archive as `arkiv_getEntity` does |
 | `arkiv_getBlockTiming` | ✓ | identical (checked at block 771 922) |
 | `eth_getBlockByNumber("safe" / "finalized")` | ✓ | identical number and hash (checked at 0xbc72e / 0xbc70e) |
 | revert messages (`eth_call`) | `execution reverted: <reason>` + `Error(string)` data | identical message and data |
+
+### Reads at the head
+
+arkiv-reth answers the `arkiv_*` state reads at its head. Nethermind answers them at the head the plugin has committed
+to the store, and only while that is the canonical head or, with `HoldHeadBlock`, the canonical head's parent
+([README](../README.md#configuration-arkiv)); `arkiv_getBlockTiming` reads the canonical head's header in every case.
+
+- With `HoldHeadBlock=true` (the default) the newest block is held, executed but not committed, until a block builds on
+  it or this node builds a payload on it. While it is held, a read that names no block (or `latest`) answers at the
+  committed parent. A read that names the held block's own number N, the number `eth_blockNumber` returns, such as
+  `arkiv_getEntity(key, N)`, `arkiv_query` with `atBlock` N or `arkiv_getEntityCount` with `block` N, answers `-32006`
+  ("ahead of the chain tip") until that block is committed. arkiv-reth answers both at its head N.
+- With `HoldHeadBlock=false` each block is committed while it is imported, before forkchoice makes it the canonical
+  head. In between, every `arkiv_*` state read answers `-32006`, and `eth_call` and `eth_estimateGas` at the canonical
+  head are refused; once the canonical head reaches the block, both are answered at it. A client that reads as soon as
+  a new payload arrives can see this.
 
 ## Block production
 
