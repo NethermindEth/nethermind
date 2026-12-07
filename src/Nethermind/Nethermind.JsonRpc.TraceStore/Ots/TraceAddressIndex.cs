@@ -54,23 +54,20 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     private bool _loaded;
     private string? _lastPause;
 
+    internal static bool ExperimentalPositionsEnabled =>
+        AppContext.TryGetSwitch(TracePositionSidecar.Switch, out bool enabled) && enabled;
+
     /// <summary>Opens the owned postings database; the startup step starts its background builder.</summary>
     public TraceAddressIndex(IDbFactory dbFactory, [KeyFilter(TraceStorePlugin.DbName)] IDb traces,
         ITraceSerializer<ParityLikeTxTrace> serializer, IBlockFinder blocks, ITraceStoreConfig config, ILogManager logManager)
-        : this(dbFactory, traces, serializer, blocks, config, logManager,
-            AppContext.TryGetSwitch(TracePositionSidecar.Switch, out bool enabled) && enabled)
+        : this(dbFactory, traces, serializer, blocks, config, logManager, ExperimentalPositionsEnabled)
     {
     }
 
     internal TraceAddressIndex(IDbFactory dbFactory, IDb traces, ITraceSerializer<ParityLikeTxTrace> serializer,
         IBlockFinder blocks, ITraceStoreConfig config, ILogManager logManager, bool positionsEnabled, TimeProvider? timeProvider = null)
     {
-        if (positionsEnabled && config.AddressIndexReset)
-            throw new ArgumentException("The experimental position sidecar requires AddressIndexReset=false.", nameof(config));
-        if (config.BlocksToKeep != 0 || (config.TraceTypes & ParityTraceTypes.Trace) == 0)
-            throw new ArgumentException("TraceStore.AddressIndexEnabled requires BlocksToKeep=0 and TraceTypes including Trace.", nameof(config));
-        if (config.AddressIndexFromBlock < 1 || config.AddressIndexLag < 0)
-            throw new ArgumentException("Trace address index start must be positive and lag must be nonnegative.", nameof(config));
+        ValidateConfiguration(config, positionsEnabled);
         _timeProvider = timeProvider ?? TimeProvider.System;
         _traces = traces;
         _serializer = serializer;
@@ -89,6 +86,16 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         _db = factory.Database;
         _meta = _db.GetColumnDb(LogIndexColumns.Meta);
         if (positionsEnabled) _positions = new(_db, traces, serializer, blocks, config, _logger);
+    }
+
+    internal static void ValidateConfiguration(ITraceStoreConfig config, bool positionsEnabled)
+    {
+        if (positionsEnabled && config.AddressIndexReset)
+            throw new ArgumentException("The experimental position sidecar requires AddressIndexReset=false.", nameof(config));
+        if (config.BlocksToKeep != 0 || (config.TraceTypes & ParityTraceTypes.Trace) == 0)
+            throw new ArgumentException("TraceStore.AddressIndexEnabled requires BlocksToKeep=0 and TraceTypes including Trace.", nameof(config));
+        if (config.AddressIndexFromBlock < 1 || config.AddressIndexLag < 0)
+            throw new ArgumentException("Trace address index start must be positive and lag must be nonnegative.", nameof(config));
     }
 
     private void LoadCheckpoint()
