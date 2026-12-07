@@ -42,7 +42,7 @@ public class EthCallStateDiffBenchmarks
         }));
         _bridge = _chain.Container.Resolve<IBlockchainBridgeFactory>().CreateBlockchainBridge();
         _header = _chain.BlockTree.Head!.Header;
-        Dictionary<UInt256, Hash256> diff = new(Slots);
+        Dictionary<UInt256, Hash256> diff = [];
         for (int i = 0; i < Slots; i++)
             diff.Add((UInt256)(uint)i, TestItem.KeccakA);
         _overrides = new() { [Contract] = new AccountOverride { StateDiff = diff } };
