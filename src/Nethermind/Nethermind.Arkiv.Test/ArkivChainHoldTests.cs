@@ -330,6 +330,29 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// The native side reads exactly an address's 20 bytes for a build's sender, so a sender span of any other length is
+    /// refused before it reaches the store (a longer one would be cut short, a shorter one overrun). The build goes on:
+    /// with each sender's own 20 bytes the block seals to its header's root.
+    /// </summary>
+    [TestCase(19)]
+    [TestCase(21)]
+    public void A_build_refuses_a_sender_that_is_not_an_address_wide(int width)
+    {
+        using ArkivChain chain = Open();
+        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        using ArkivBuildSession build = chain.OpenBuildSession(B(21).Header);
+        Transaction purge = B(21).Transactions[0];
+        // The sender's 20 bytes come first either way: a shorter span is read past its end into them.
+        byte[] padded = [.. purge.SenderAddress!.Bytes, 0];
+        byte[] encoded = Rlp.Encode(purge, RlpBehaviors.SkipTypedWrapping);
+
+        Assert.That(() => build.Apply(encoded, padded.AsSpan(0, width)),
+            Throws.ArgumentException.With.Message.Contains($"an address of 20 bytes, not {width}"));
+        foreach (Transaction tx in B(21).Transactions) Apply(build, tx);
+        Assert.That(ArkivBlockResult.Decode(build.Finish()).StateRoot, Is.EqualTo(B(21).StateRoot!));
+    }
+
+    /// <summary>
     /// A restore replaces the store under an open build session, and closing the chain closes it: the session's next
     /// call fails locally, disposing it is safe, and a build over the restored head runs.
     /// </summary>
@@ -558,7 +581,8 @@ public class ArkivChainHoldTests
 
     /// <summary>
     /// Two sibling blocks, one GolemDB root under two hashes, each keep their own local trie root, read from disk after
-    /// an import, a restore and a reopen.
+    /// an import, a restore and a reopen: the arkiv database is RocksDB on disk, closed and opened again, as is the
+    /// native store.
     /// </summary>
     [Test]
     public void Sibling_trie_roots_are_read_from_disk_after_import_restore_and_reopen()
@@ -567,7 +591,11 @@ public class ArkivChainHoldTests
         _tree[sibling55.Hash!] = sibling55;
         _tree[fork52.Hash!] = fork52;
         Hash256 root55 = Keccak.Compute("block 55's trie root"), rootSibling = Keccak.Compute("block 55' trie root");
-        using (ArkivChain chain = Open(checkpointInterval: 50))
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 50);
+        InitConfig init = new() { BaseDbPath = _directory };
+        using Nethermind.Db.Rocks.HyperClockCacheWrapper cache = new();
+        using (IDb written = OpenDiskDatabase(cache))
+        using (ArkivChain chain = RabdiFixture.OpenChain(config, init, written, RabdiFixture.BlockTreeOver(_tree)))
         {
             for (int n = 1; n <= 60; n++)
             {
@@ -580,7 +608,8 @@ public class ArkivChainHoldTests
             Assert.That(chain.Head, Is.EqualTo((52UL, fork52.Hash!)), "restored onto 52'");
         }
 
-        using ArkivChain reopened = Open(checkpointInterval: 50);
+        using IDb readBack = OpenDiskDatabase(cache);
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, readBack, RabdiFixture.BlockTreeOver(_tree));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(B(55).StateRoot, Is.EqualTo(sibling55.StateRoot), "one GolemDB root");
@@ -616,16 +645,19 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
-    /// A database kept before the history-tracking stamp is rebuilt only before a call changes the store. While the
-    /// block tree is behind the recorded head and a header below it is briefly missing, a cached block run again, a
-    /// read-only run, or a preparation over the current head or over an unknown parent changes nothing, and leaves the
-    /// database unstamped: once every header is back, the rebuild finds the history complete.
+    /// A database kept before the history-tracking stamp is rebuilt only once a call actually changes the store. While
+    /// the block tree is behind the recorded head and a header below it is briefly missing, a cached block run again, a
+    /// read-only run, a preparation over the current head or over an unknown parent, and a preparation refused before
+    /// the store moves (no store copy for a fork below the head, no body for a block to replay) change nothing, and
+    /// leave the database unstamped: once every header is back, the rebuild finds the history complete.
     /// </summary>
     [TestCase("cached import")]
     [TestCase("cached read-only run")]
     [TestCase("read-only run on the head")]
     [TestCase("preparation over the head")]
     [TestCase("preparation over an unknown parent")]
+    [TestCase("preparation refused for want of a store copy")]
+    [TestCase("preparation refused for want of a body to replay")]
     public void A_call_that_changes_nothing_leaves_a_legacy_archive_unstamped(string call)
     {
         IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
@@ -645,6 +677,16 @@ public class ArkivChainHoldTests
                     break;
                 case "preparation over the head":
                     restarted.PrepareBuild(B(5).Header);
+                    break;
+                case "preparation refused for want of a store copy":
+                    // A child of 1 forks below the head at 4, and no store copy was ever made.
+                    Assert.That(() => restarted.PrepareBuild(B(2).Header),
+                        Throws.InvalidOperationException.With.Message.Contains("no store copy lies on the new branch"));
+                    break;
+                case "preparation refused for want of a body to replay":
+                    tree.FindBlock(B(5).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
+                    Assert.That(() => restarted.PrepareBuild(B(6).Header),
+                        Throws.InvalidOperationException.With.Message.Contains("has no body to replay"));
                     break;
                 default:
                     _tree.Remove(B(5).Hash!);
@@ -712,6 +754,36 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// A preparation that restores a store copy changes the store, so an older database's entity history is rebuilt
+    /// then, over the restored head: the header missing above the copy is not on the restored branch, and the history
+    /// of blocks 1 and 2 is proven complete by their cached results.
+    /// </summary>
+    [Test]
+    public void A_preparation_that_restores_a_copy_rebuilds_a_legacy_archive_from_the_restored_head()
+    {
+        Block fork3 = RabdiFixture.Sibling(B(3));
+        _tree[fork3.Hash!] = fork3;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(checkpointInterval: 2, blockTree: tree))
+        {
+            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        }
+        _db[HistoryTrackingKey] = null;
+        _tree.Remove(B(3).Hash!);
+
+        LevelLogger logger = new();
+        using ArkivChain restarted = Open(checkpointInterval: 2, blockTree: tree, logs: logger.Manager);
+        restarted.PrepareBuild(fork3.Header);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.Head, Is.EqualTo((2UL, B(2).Hash!)), "the copy at 2 is restored");
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.Null, "the missing header is above the restored head");
+            Assert.That(logger.LevelsOf("the entity history of blocks 1 to 2 is complete"), Is.EqualTo(new[] { "Info" }));
+        }
+    }
+
+    /// <summary>
     /// The read-only overlay of Init.DiagnosticMode=ReadOnlyDb keeps its writes in memory over the rows on disk, so it
     /// can remove neither an older writer's history rows nor its unknown-history height. Whatever keys the database
     /// holds (here no history row, with or without history unknown from block 1), the rebuild is refused before any
@@ -753,7 +825,7 @@ public class ArkivChainHoldTests
     /// <summary>
     /// A database that keeps an unknown-history height the rebuild removes: every cached result reaches its header's root,
     /// but history unknown from block 1, left by an older writer, still reads back. Nothing calls the archive complete:
-    /// one warning, the stamp withdrawn so that a later start checks again, and past reads answer -32006.
+    /// one warning, no stamp written, so that a later start checks again, and past reads answer -32006.
     /// </summary>
     [Test]
     public void A_rebuild_whose_unknown_height_does_not_read_back_is_not_certified()
@@ -783,6 +855,50 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// The process stops right after the rebuild's stamp reaches a database that keeps an older writer's unknown-history
+    /// height. The height is read back before any stamp is written, so there is none to stop after: a restart over a
+    /// database that keeps its writes rebuilds again, and block 1 is served.
+    /// </summary>
+    [Test]
+    public void A_stop_after_the_stamp_leaves_no_certified_height_that_does_not_read_back()
+    {
+        CutoffKeepingDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
+        {
+            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        }
+        db[HistoryTrackingKey] = null;
+        db[UnknownHistoryKey] = HeightBytes(1);
+        db.KeepUnknownHeight = true;
+        db.StopAfterStamp = true;
+        tree.Head.Returns(B(4));
+
+        using (ArkivChain stopped = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
+        {
+            try
+            {
+                new ArkivRpcModule(stopped, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+            }
+            catch (IOException)
+            {
+                // The process stops here, with the database as the stamp's write left it.
+            }
+        }
+
+        db.KeepUnknownHeight = false;
+        db.StopAfterStamp = false;
+        using ArkivChain restarted = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree);
+        ResultWrapper<JsonElement?> past = new ArkivRpcModule(restarted, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(db[UnknownHistoryKey], Is.Null);
+        }
+    }
+
+    /// <summary>
     /// Blocks 1-4 imported, then the history-tracking stamp removed, as an earlier version left the database. After the
     /// restart the block tree is behind, at 1, and the header of 3 is not there yet.
     /// </summary>
@@ -797,6 +913,19 @@ public class ArkivChainHoldTests
         tree.Head.Returns(B(1));
         _tree.Remove(B(3).Hash!);
         return tree;
+    }
+
+    /// <summary>
+    /// The arkiv database in RocksDB under the test directory, as a node opens it: disposing it closes its files, and
+    /// opening it again reads them back.
+    /// </summary>
+    private IDb OpenDiskDatabase(Nethermind.Db.Rocks.HyperClockCacheWrapper cache)
+    {
+        Nethermind.Db.Rocks.Config.DbConfig dbConfig = new();
+        Nethermind.Db.Rocks.Config.RocksDbConfigFactory configs = new(dbConfig, new PruningConfig(),
+            new Nethermind.Core.Test.TestHardwareInfo(1_073_741_824L), LimboLogs.Instance, validateConfig: false);
+        Nethermind.Db.Rocks.RocksDbFactory factory = new(configs, dbConfig, cache, new Testably.Abstractions.RealFileSystem(), LimboLogs.Instance, _directory);
+        return factory.CreateDb(new DbSettings("arkiv", "arkiv-managed"));
     }
 
     private static byte[] HeightBytes(ulong height)
@@ -893,15 +1022,21 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>A database that, once told to, drops every removal of the unknown-history height.</summary>
+    /// <summary>
+    /// A database that, once told to, drops every removal of the unknown-history height, and can stop the process right
+    /// after a history-tracking stamp is written.
+    /// </summary>
     private sealed class CutoffKeepingDb : MemDb
     {
         public bool KeepUnknownHeight { get; set; }
+
+        public bool StopAfterStamp { get; set; }
 
         public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
             if (KeepUnknownHeight && value is null && key.SequenceEqual(UnknownHistoryKey)) return;
             base.Set(key, value, flags);
+            if (StopAfterStamp && value is not null && key.SequenceEqual(HistoryTrackingKey)) throw new IOException("injected stop right after a stamp is written");
         }
     }
 }
