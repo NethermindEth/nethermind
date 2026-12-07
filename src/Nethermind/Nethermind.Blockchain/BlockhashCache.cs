@@ -28,7 +28,7 @@ public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) 
     private ulong _minBlock = ulong.MaxValue;
     private Task _pruningTask = Task.CompletedTask;
 
-    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockhashCache);
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockhashCache) && IStackIndependentBlockhashLookup.Declares(headerFinder);
 
     public Hash256? GetHash(BlockHeader headBlock, ulong depth) =>
         depth == 0 ? headBlock.Hash

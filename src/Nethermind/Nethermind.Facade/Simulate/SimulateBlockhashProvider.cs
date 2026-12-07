@@ -15,7 +15,7 @@ namespace Nethermind.Facade.Simulate;
 public sealed class SimulateBlockhashProvider(IBlockhashProvider blockhashProvider, IBlockTree blockTree)
     : IBlockhashProvider, IStackIndependentBlockhashLookup
 {
-    bool IStackIndependentBlockhashLookup.IsStackIndependent => IStackIndependentBlockhashLookup.Declares(blockhashProvider);
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => IStackIndependentBlockhashLookup.Declares(blockhashProvider) && IStackIndependentBlockhashLookup.Declares(blockTree);
 
     public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
     {

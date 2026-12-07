@@ -18,6 +18,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Db;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
@@ -2480,6 +2481,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         OverrideDecoratorOverUnmarkedBlockhashProvider,
         CustomBlockhashCache,
         CustomUnresolvedBlockhashPolicy,
+        CustomHeaderFinder,
     }
 
     [Test]
@@ -2677,8 +2679,9 @@ public class StackSlabTests : VirtualMachineTestsBase
 
             case ManagedFallbackHook.CustomBlockhashCache:
             case ManagedFallbackHook.CustomUnresolvedBlockhashPolicy:
+            case ManagedFallbackHook.CustomHeaderFinder:
                 {
-                    // Two blocks back with nothing prefetched, the stock provider asks its cache and then its policy.
+                    // Two blocks back with nothing prefetched, the stock provider asks its cache, which reads its header finder, and then its policy.
                     DeployContract(contractAddr, Prepare.EvmCode
                         .PushData((UInt256)0x1111)
                         .PushData((UInt256)(BlockNumber - 2))
@@ -2697,9 +2700,13 @@ public class StackSlabTests : VirtualMachineTestsBase
                         WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
                     }
 
-                    BlockhashProvider provider = hook == ManagedFallbackHook.CustomBlockhashCache
-                        ? new BlockhashProvider(new CallbackBlockhashCache(OnLookup), LimboLogs.Instance)
-                        : new BlockhashProvider(new StatelessBlockTree([]), LimboLogs.Instance, new CallbackUnresolvedBlockhashPolicy(OnLookup));
+                    BlockhashProvider provider = hook switch
+                    {
+                        ManagedFallbackHook.CustomBlockhashCache => new BlockhashProvider(new CallbackBlockhashCache(OnLookup), LimboLogs.Instance),
+                        ManagedFallbackHook.CustomHeaderFinder => new BlockhashProvider(
+                            new BlockhashCache(new CallbackHeaderFinder(OnLookup), LimboLogs.Instance), LimboLogs.Instance, new NullUnresolvedBlockhashPolicy()),
+                        _ => new BlockhashProvider(new StatelessBlockTree([]), LimboLogs.Instance, new CallbackUnresolvedBlockhashPolicy(OnLookup)),
+                    };
                     ownedVm = new EthereumVirtualMachine(provider, SpecProvider, LimboLogs.Instance);
                     vm = ownedVm;
                     break;
@@ -3544,7 +3551,9 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Block_hash_lookups_declare_stack_independence_only_over_stock_dependencies()
     {
-        using BlockhashCache cache = new(Substitute.For<IHeaderFinder>(), LimboLogs.Instance);
+        BlockTree blockTree = Build.A.BlockTree().TestObject;
+        HeaderStore headerStore = new(Substitute.For<IDb>(), Substitute.For<IDb>());
+        using BlockhashCache cache = new(headerStore, LimboLogs.Instance);
         using BlockhashCacheSubclass cacheSubclass = new();
         IBlockhashProvider stock = new BlockhashProvider(cache, LimboLogs.Instance);
         IBlockhashProvider unmarked = new UnmarkedCallbackBlockhashProvider(static () => { });
@@ -3565,12 +3574,47 @@ public class StackSlabTests : VirtualMachineTestsBase
             Assert.That(Declares(new BlockhashProvider(new StatelessBlockTreeSubclass(), LimboLogs.Instance)), Is.False,
                 "a cache subclass can re-implement IBlockhashCache, so it does not inherit the verdict");
             Assert.That(Declares(new Core.Test.TestBlockhashProvider(SpecProvider)), Is.True);
-            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, Substitute.For<IBlockFinder>())), Is.True);
-            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(unmarked, Substitute.For<IBlockFinder>())), Is.False);
-            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stackDependent, Substitute.For<IBlockFinder>())), Is.False);
-            Assert.That(Declares(new SimulateBlockhashProvider(stock, Substitute.For<IBlockTree>())), Is.True);
-            Assert.That(Declares(new SimulateBlockhashProvider(unmarked, Substitute.For<IBlockTree>())), Is.False);
-            Assert.That(Declares(new SimulateBlockhashProvider(stackDependent, Substitute.For<IBlockTree>())), Is.False);
+
+            Assert.That(DeclaresOverFinder(new WitnessCapturingHeaderFinder(headerStore, new WitnessHeaderRecorder())), Is.True);
+            Assert.That(DeclaresOverFinder(new SimulateDictionaryHeaderStore(headerStore)), Is.True);
+            Assert.That(DeclaresOverFinder(Substitute.For<IHeaderFinder>()), Is.False, "a custom header finder runs when the cache misses");
+            Assert.That(DeclaresOverFinder(new WitnessCapturingHeaderFinder(Substitute.For<IHeaderFinder>(), new WitnessHeaderRecorder())), Is.False);
+            Assert.That(DeclaresOverFinder(new SimulateDictionaryHeaderStore(Substitute.For<IHeaderStore>())), Is.False);
+            Assert.That(DeclaresOverFinder(new HeaderStoreSubclass()), Is.False,
+                "a header store subclass can re-implement IHeaderFinder, so it does not inherit the verdict");
+            Assert.That(DeclaresOverFinder(new SimulateDictionaryHeaderStoreSubclass(headerStore)), Is.False,
+                "a header store subclass can re-implement IHeaderFinder, so it does not inherit the verdict");
+
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, blockTree)), Is.True);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, new ReadOnlyBlockTree(blockTree))), Is.True);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(unmarked, blockTree)), Is.False);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stackDependent, blockTree)), Is.False);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, Substitute.For<IBlockFinder>())), Is.False,
+                "a custom block finder runs when the override anchors the call");
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, new ReadOnlyBlockTree(Substitute.For<IBlockTree>()))), Is.False);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, new BlockTreeSubclass(Build.A.BlockTree()))), Is.False,
+                "a block tree subclass can re-implement IBlockFinder, so it does not inherit the verdict");
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, new ReadOnlyBlockTreeSubclass(blockTree))), Is.False,
+                "a block tree subclass can re-implement IBlockFinder, so it does not inherit the verdict");
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, Build.A.BlockTree().WithHeaderStore(new HeaderStoreSubclass()).TestObject)), Is.False,
+                "a block tree reads headers through its header store");
+
+            BlockTreeOverlay overlay = new(new ReadOnlyBlockTree(blockTree), blockTree);
+            Assert.That(Declares(new SimulateBlockhashProvider(stock, overlay)), Is.True);
+            Assert.That(Declares(new SimulateBlockhashProvider(unmarked, overlay)), Is.False);
+            Assert.That(Declares(new SimulateBlockhashProvider(stackDependent, overlay)), Is.False);
+            Assert.That(Declares(new SimulateBlockhashProvider(stock, Substitute.For<IBlockTree>())), Is.False,
+                "a custom block tree runs when the simulated chain is ahead of the lookup");
+            Assert.That(Declares(new SimulateBlockhashProvider(stock, new BlockTreeOverlay(Substitute.For<IReadOnlyBlockTree>(), blockTree))), Is.False);
+            Assert.That(Declares(new SimulateBlockhashProvider(stock, new BlockTreeOverlay(new ReadOnlyBlockTree(blockTree), Substitute.For<IBlockTree>()))), Is.False);
+            Assert.That(Declares(new SimulateBlockhashProvider(stock, new BlockTreeOverlaySubclass(new ReadOnlyBlockTree(blockTree), blockTree))), Is.False,
+                "a block tree subclass can re-implement IBlockTree, so it does not inherit the verdict");
+        }
+
+        static bool DeclaresOverFinder(IHeaderFinder finder)
+        {
+            using BlockhashCache cache = new(finder, LimboLogs.Instance);
+            return Declares(new BlockhashProvider(cache, LimboLogs.Instance));
         }
 
         static bool Declares(IBlockhashProvider provider) => IStackIndependentBlockhashLookup.Declares(provider);
@@ -3579,8 +3623,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Production_block_hash_lookups_declare_stack_independence()
     {
-        // An undeclared provider, cache or policy silently moves every VM built on it off the slab.
-        Type[] lookups = [typeof(IBlockhashProvider), typeof(IBlockhashCache), typeof(IUnresolvedBlockhashPolicy)];
+        // An undeclared provider, cache, policy, header finder or block finder silently moves every VM built on it off the slab.
+        Type[] lookups = [typeof(IBlockhashProvider), typeof(IBlockhashCache), typeof(IUnresolvedBlockhashPolicy), typeof(IHeaderFinder), typeof(IBlockFinder)];
         IEnumerable<Type> undeclared = new[]
             {
                 typeof(VirtualMachine).Assembly, typeof(BlockhashProvider).Assembly,
@@ -3873,7 +3917,38 @@ public class StackSlabTests : VirtualMachineTestsBase
 
     private sealed class BlockhashProviderSubclass(IBlockhashCache cache) : BlockhashProvider(cache, LimboLogs.Instance);
 
-    private sealed class BlockhashCacheSubclass() : BlockhashCache(Substitute.For<IHeaderFinder>(), LimboLogs.Instance);
+    private sealed class BlockhashCacheSubclass() : BlockhashCache(new HeaderStore(Substitute.For<IDb>(), Substitute.For<IDb>()), LimboLogs.Instance);
+
+    private sealed class CallbackHeaderFinder(Action onGet) : IHeaderFinder
+    {
+        public BlockHeader? Get(Hash256 blockHash, ulong? blockNumber = null)
+        {
+            onGet();
+            return null;
+        }
+    }
+
+    private sealed class HeaderStoreSubclass() : HeaderStore(Substitute.For<IDb>(), Substitute.For<IDb>());
+
+    private sealed class SimulateDictionaryHeaderStoreSubclass(IHeaderStore baseStore) : SimulateDictionaryHeaderStore(baseStore);
+
+    private sealed class BlockTreeSubclass(BlockTreeBuilder builder) : BlockTree(
+        builder.BlockStore,
+        builder.HeaderStore,
+        builder.BlockInfoDb,
+        builder.MetadataDb,
+        builder.BadBlockStore,
+        builder.BlockAccessListStore,
+        builder.ChainLevelInfoRepository,
+        Specs.MainnetSpecProvider.Instance,
+        builder.SyncConfig,
+        builder.StateBoundary,
+        LimboLogs.Instance,
+        new BlockTreeMutationLock());
+
+    private sealed class ReadOnlyBlockTreeSubclass(IBlockTree wrapped) : ReadOnlyBlockTree(wrapped);
+
+    private sealed class BlockTreeOverlaySubclass(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : BlockTreeOverlay(baseTree, overlayTree);
 
     private sealed class StatelessBlockTreeSubclass() : StatelessBlockTree([]);
 

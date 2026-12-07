@@ -25,7 +25,7 @@ public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inne
 {
     private Anchor? _anchor;
 
-    bool IStackIndependentBlockhashLookup.IsStackIndependent => IStackIndependentBlockhashLookup.Declares(inner);
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => IStackIndependentBlockhashLookup.Declares(inner) && IStackIndependentBlockhashLookup.Declares(blockFinder);
 
     public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
     {
