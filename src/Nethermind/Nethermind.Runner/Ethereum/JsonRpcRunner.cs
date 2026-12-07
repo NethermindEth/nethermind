@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -57,6 +59,7 @@ namespace Nethermind.Runner.Ethereum
         private readonly IJsonRpcUrlCollection _jsonRpcUrlCollection = jsonRpcUrlCollection;
         private readonly IWebSocketsManager _webSocketsManager = webSocketsManager;
         private WebHost? _webApp;
+        private WebHost? _engineWebApp;
         private readonly IJsonRpcServiceConfigurer[] _jsonRpcServices = jsonRpcServices;
         private readonly ITxPool _txPool = txPool;
         private readonly ISpecProvider _specProvider = specProvider;
@@ -73,15 +76,52 @@ namespace Nethermind.Runner.Ethereum
             if (_logger.IsDebug) _logger.Debug("Initializing JSON RPC");
             string[] urls = _jsonRpcUrlCollection.Urls;
             string[] listenUrls;
+            string[] engineListenUrls;
             try
             {
-                listenUrls = await JsonRpcListenUrls.ResolveAsync(_jsonRpcUrlCollection.Values, Dns.GetHostAddressesAsync, cancellationToken);
+                listenUrls = await JsonRpcListenUrls.ResolveAsync(
+                    _jsonRpcUrlCollection.Values.Where(static url => !url.IsAuthenticated), Dns.GetHostAddressesAsync, cancellationToken);
+                engineListenUrls = await JsonRpcListenUrls.ResolveAsync(
+                    _jsonRpcUrlCollection.Values.Where(static url => url.IsAuthenticated), Dns.GetHostAddressesAsync, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 if (_logger.IsDebug) _logger.Debug("JSON RPC host resolution cancelled");
                 return;
             }
+
+            if (listenUrls.Length > 0) _webApp = BuildHost(listenUrls, isEngine: false);
+            if (engineListenUrls.Length > 0) _engineWebApp = BuildHost(engineListenUrls, isEngine: true);
+
+            string urlsString = string.Join(" ; ", urls);
+            // TODO: replace http with ws where relevant
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                await NetworkHelper.HandlePortTakenError(
+                    async () =>
+                    {
+                        if (_engineWebApp is not null) await _engineWebApp.StartAsync(cancellationToken);
+                        if (_webApp is not null) await _webApp.StartAsync(cancellationToken);
+                    }, urls
+                );
+                // #13203: the first point at which the ports actually accept a request. The engine URL is in the
+                // same set, so this is also when the consensus client can connect. At Debug there was nothing to
+                // distinguish a node still gated behind startup work from one already serving.
+                if (_logger.IsInfo) _logger.Info($"JSON-RPC is listening on {urlsString:hide}");
+            }
+        }
+
+        /// <summary>Builds the server for either the authenticated (engine) URLs or the others.</summary>
+        /// <remarks>
+        /// The engine URLs get a server of their own so their requests never wait in the shared thread pool queue:
+        /// block processing, its pre-warming and public JSON-RPC load fill that queue exactly when the consensus client
+        /// calls engine_newPayload and engine_getBlobs. The engine server runs request handling inline on its socket
+        /// I/O threads instead. Public JSON-RPC keeps the thread pool, where a slow call cannot hold up other
+        /// connections on the same I/O thread.
+        /// </remarks>
+        private WebHost BuildHost(string[] listenUrls, bool isEngine)
+        {
             WebApplicationBuilder builder = JsonRpcHosting.CreateBuilder(new WebApplicationOptions
             {
                 ApplicationName = "Nethermind"
@@ -108,6 +148,10 @@ namespace Nethermind.Runner.Ethereum
             services.AddSingleton<ApplicationLifetime>();
             // WebHost drives only this lifetime, so services that resolve the interface (e.g. the WebSocket pipeline) see shutdown.
             services.Replace(ServiceDescriptor.Singleton<IHostApplicationLifetime>(static provider => provider.GetRequiredService<ApplicationLifetime>()));
+            if (isEngine)
+            {
+                services.Configure<SocketTransportOptions>(static options => options.UnsafePreferInlineScheduling = true);
+            }
             startup.ConfigureServices(services);
             builder.WebHost
                 .UseUrls(listenUrls)
@@ -121,22 +165,7 @@ namespace Nethermind.Runner.Ethereum
                 });
 
             WebApplication webApp = builder.Build();
-
-            string urlsString = string.Join(" ; ", urls);
-            // TODO: replace http with ws where relevant
-
-            _webApp = new WebHost(webApp.Services, webApp.Configuration, startup, _logManager);
-
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                await NetworkHelper.HandlePortTakenError(
-                    () => _webApp.StartAsync(cancellationToken), urls
-                );
-                // #13203: the first point at which the ports actually accept a request. The engine URL is in the
-                // same set, so this is also when the consensus client can connect. At Debug there was nothing to
-                // distinguish a node still gated behind startup work from one already serving.
-                if (_logger.IsInfo) _logger.Info($"JSON-RPC is listening on {urlsString:hide}");
-            }
+            return new WebHost(webApp.Services, webApp.Configuration, startup, _logManager);
         }
 
         public async ValueTask DisposeAsync()
@@ -146,6 +175,7 @@ namespace Nethermind.Runner.Ethereum
             try
             {
                 if (_webApp is not null) await _webApp.DisposeAsync();
+                if (_engineWebApp is not null) await _engineWebApp.DisposeAsync();
                 if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
             }
             catch (Exception e)

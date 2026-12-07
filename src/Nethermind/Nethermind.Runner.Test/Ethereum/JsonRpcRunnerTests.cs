@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -160,6 +161,47 @@ public class JsonRpcRunnerTests
             Assert.That(result.CloseStatus, Is.EqualTo(WebSocketCloseStatus.EndpointUnavailable));
             // Without the close, the host waits a minute for the open socket before aborting it.
             Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    /// <summary>The engine URLs are served by a server of their own; both servers must listen.</summary>
+    [Test]
+    [NonParallelizable]
+    public async Task Start_listens_on_public_and_engine_ports()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        int port = FreePort();
+        int enginePort = FreePort();
+        string host = IPAddress.Loopback.ToString();
+        JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = port, EngineHost = host, EnginePort = enginePort };
+        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
+        Bootstrap.Instance.LogManager = LimboLogs.Instance;
+        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
+        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
+        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
+        JsonRpcUrlCollection urls = new(LimboLogs.Instance, rpcConfig, includeWebSockets: false);
+        Assert.That(urls.Values.Count(static url => url.IsAuthenticated), Is.EqualTo(1), "the fixture must configure an engine URL");
+        await using JsonRpcRunner runner = new(
+            Substitute.For<IJsonRpcProcessor>(),
+            urls,
+            StartupTests.JsonRpcWebSocketsManager(),
+            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
+            Substitute.For<IRpcAuthentication>(),
+            LimboLogs.Instance,
+            [],
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            Substitute.For<IMainProcessingContext>());
+
+        await runner.Start(deadline.Token);
+
+        foreach (int listening in new[] { port, enginePort })
+        {
+            using TcpClient client = new();
+            Assert.That(async () => await client.ConnectAsync(IPAddress.Loopback, listening, deadline.Token), Throws.Nothing, $"port {listening}");
         }
     }
 
