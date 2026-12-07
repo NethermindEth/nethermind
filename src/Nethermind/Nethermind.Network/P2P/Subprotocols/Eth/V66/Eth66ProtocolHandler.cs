@@ -33,7 +33,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
     /// </summary>
     public class Eth66ProtocolHandler : Eth65ProtocolHandler, IStaticProtocolInfo
     {
-        private ClockCache<long, byte>? _pooledTransactionRequests;
+        private const int MaxPooledTransactionRequests = 2048;
+        private readonly PooledTransactionRequests _pooledTransactionRequests = new(MaxPooledTransactionRequests);
 
         private readonly MessageDictionary<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>> _headersRequests66;
         private readonly MessageDictionary<GetBlockBodiesMessage, (OwnedBlockBodies, long)> _bodiesRequests66;
@@ -100,14 +101,16 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                     {
                         if (!Eth66RequestId.TryPeek(message.Content.Span, out long requestId))
                             throw new SubprotocolException($"Could not read request ID from {nameof(PooledTransactionsMessage)}.");
-                        if (Volatile.Read(ref _pooledTransactionRequests)?.Delete(requestId) != true)
+                        if (!_pooledTransactionRequests.TryClaim(requestId, out PooledTransactionRequests.Request requestedHashes))
                         {
                             ReportIn($"Uncorrelated {nameof(PooledTransactionsMessage)} response ignored", size);
                             return true;
                         }
+                        using PooledTransactionRequests.Request snapshot = requestedHashes;
                         if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
                             return true;
                         ReportIn(pooledTxMsg, size);
+                        ReportUndeliveredTransactions(snapshot.Hashes, pooledTxMsg.EthMessage.Transactions.AsSpan());
                         HandlePooledTransactions(pooledTxMsg.EthMessage);
                     }
                     else
@@ -173,7 +176,13 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
         private protected override void TrackPooledTransactionRequest(P2PMessage message)
         {
             if (message is GetPooledTransactionsMessage request)
-                LazyInitializer.EnsureInitialized(ref _pooledTransactionRequests, static () => new(2048, lockPartition: 1)).Set(request.RequestId, 0);
+                _pooledTransactionRequests.Add(request.RequestId, request.EthMessage.Hashes.AsSpan());
+        }
+
+        protected override void OnDisposed()
+        {
+            _pooledTransactionRequests.Dispose();
+            base.OnDisposed();
         }
 
         protected override void Handle(NewPooledTransactionHashesMessage message) => RequestPooledTransactions<GetPooledTransactionsMessage>(message.Hashes);

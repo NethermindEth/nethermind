@@ -719,6 +719,64 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     private void Enqueue(TResourceId resourceId, RetryRequestEntry entry) =>
         _expiringQueue.Enqueue((resourceId, entry.RequestGeneration, _timeProvider.GetTimestamp()));
 
+    /// <summary>Requests a resource from the next peer that announced it, because the peer it was requested from
+    /// answered without it.</summary>
+    /// <remarks>
+    /// Without this, the resource waits for the retry timeout although the answer has already shown it will not
+    /// come. Moving the request generation on retires the pending timeout, so the resource keeps a single one,
+    /// restarted for the new request. With no other announcer left, the resource is dropped as a timeout would drop it.
+    /// </remarks>
+    public void Undelivered(in TResourceId resourceId)
+    {
+        if (!TryEnterOperation())
+        {
+            return;
+        }
+
+        RetryBatches? batchedRetryRequests = null;
+        try
+        {
+            if (!_retryRequests.TryGetValue(resourceId, out RetryRequestEntry entry)
+                || entry.SourceHandler is null
+                || !TryReserveExpiringQueueSlot())
+            {
+                return;
+            }
+
+            bool queueSlotTransferred = false;
+            try
+            {
+                RetryRequestEntry renewed = entry with { RequestGeneration = Interlocked.Increment(ref _requestGeneration) };
+                if (_retryRequests.TryUpdate(resourceId, renewed, entry)
+                    && TryTakeRetryHandler(
+                        (resourceId, renewed.RequestGeneration, 0),
+                        batchedRetryRequests,
+                        out RetryRequestEntry currentEntry,
+                        out IMessageHandler<TMessage>? retryHandler))
+                {
+                    ReleaseHandlerSlot(retryHandler!);
+                    Enqueue(resourceId, currentEntry);
+                    queueSlotTransferred = true;
+                    CollectRetryRequest(resourceId, retryHandler!, ref batchedRetryRequests);
+                }
+            }
+            finally
+            {
+                if (!queueSlotTransferred)
+                {
+                    Interlocked.Decrement(ref _expiringQueueCounter);
+                }
+            }
+
+            SendBatchedRetryRequests(batchedRetryRequests);
+        }
+        finally
+        {
+            ReturnBatchedRetryRequests(batchedRetryRequests);
+            ExitOperation();
+        }
+    }
+
     public void Received(in TResourceId resourceId)
     {
         if (!TryEnterOperation())

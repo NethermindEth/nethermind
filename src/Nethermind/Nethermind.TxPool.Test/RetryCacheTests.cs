@@ -700,6 +700,82 @@ public class RetryCacheTests
     }
 
     [Test]
+    public void Undelivered_RequestsTheNextAnnouncerWithoutWaitingForTheTimeout()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        TestHandler request3 = new();
+
+        _cache.Announced(1, source);
+        _cache.Announced(1, request2);
+        _cache.Announced(1, request3);
+
+        _cache.Undelivered(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request2.HandleMessageCallCount + request3.HandleMessageCallCount, Is.EqualTo(1));
+            Assert.That(source.WasCalled, Is.False);
+        }
+    }
+
+    [Test]
+    public void Undelivered_RestartsTheTimeoutInsteadOfAddingOne()
+    {
+        TestHandler request2 = new();
+        TestHandler request3 = new();
+        TestHandler request4 = new();
+
+        _cache.Announced(1, new TestHandler());
+        _cache.Announced(1, request2);
+        _cache.Announced(1, request3);
+        _cache.Announced(1, request4);
+
+        _cache.Undelivered(1);
+        _timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+
+        Assert.That(
+            () => request2.HandleMessageCallCount + request3.HandleMessageCallCount + request4.HandleMessageCallCount,
+            Is.EqualTo(2).After(AssertTimeoutMs, 10));
+        Assert.That(
+            () => request2.HandleMessageCallCount + request3.HandleMessageCallCount + request4.HandleMessageCallCount,
+            Is.EqualTo(2).After(200, 10),
+            "one timeout must make one retry, not one for the retired timer as well");
+    }
+
+    [Test]
+    public void Undelivered_WithoutAnotherAnnouncer_StopsTracking()
+    {
+        TestHandler source = new();
+        _cache.Announced(1, source);
+
+        _cache.Undelivered(1);
+        // The retired timeout leaves the queue on the next tick.
+        _timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(source.WasCalled, Is.False);
+            Assert.That(() => _cache.ResourcesInRetryQueue, Is.Zero.After(AssertTimeoutMs, 10));
+        }
+    }
+
+    [Test]
+    public void Undelivered_ForAResourceNotAwaited_DoesNothing()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        _cache.Announced(1, source);
+        _cache.Announced(1, request2);
+        _cache.Received(1);
+
+        _cache.Undelivered(1);
+        _cache.Undelivered(2);
+
+        Assert.That(request2.WasCalled, Is.False);
+    }
+
+    [Test]
     public void Received_AfterFirstRetry_PreventsRemainingRetries()
     {
         TestHandler request2 = new() { OnHandleMessage = _ => _cache.Received(1) };

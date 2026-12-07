@@ -282,6 +282,37 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
+        [Test]
+        public void Partial_pooled_response_reports_the_undelivered_transactions()
+        {
+            Transaction delivered = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+            Transaction missing = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyB).TestObject;
+            HandleIncomingStatusMessage();
+            _handler.HandleMessages([delivered.Hash!.ValueHash256, missing.Hash!.ValueHash256]);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { delivered });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            _transactionPool.Received(1).NotifyUndelivered(missing.Hash!.ValueHash256);
+            _transactionPool.DidNotReceive().NotifyUndelivered(delivered.Hash!.ValueHash256);
+        }
+
+        [Test]
+        public void Complete_pooled_response_reports_nothing_undelivered()
+        {
+            Transaction tx = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { tx });
+            HandleIncomingStatusMessage();
+            long requestId = RequestTransaction(tx);
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>());
+        }
+
         private long RequestTransaction(Transaction tx)
         {
             _handler.HandleMessage(PooledTransactionRequestMessage.New(tx.Hash!));

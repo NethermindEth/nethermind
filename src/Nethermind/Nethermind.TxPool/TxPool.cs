@@ -2029,6 +2029,8 @@ namespace Nethermind.TxPool
             }
         }
 
+        public void NotifyUndelivered(in ValueHash256 hash) => _retryCache.Undelivered(in hash);
+
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
         {
             if (!_acceptTxWhenNotSynced && _headInfo.IsSyncing)

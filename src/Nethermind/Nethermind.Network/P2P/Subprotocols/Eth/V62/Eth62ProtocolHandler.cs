@@ -355,6 +355,36 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             return false;
         }
 
+        /// <summary>Reports the requested transactions that a pooled transactions response left out, so the pool can
+        /// request them from another peer that announced them instead of waiting for the retry timeout.</summary>
+        /// <remarks>A response lists what it delivers in request order, so one pass pairs the two up. A response out of
+        /// that order reports nothing rather than reporting transactions it did deliver.</remarks>
+        private protected void ReportUndeliveredTransactions(ReadOnlySpan<ValueHash256> requested, ReadOnlySpan<MempoolTransaction> delivered)
+        {
+            if (delivered.Length >= requested.Length) return;
+
+            using ArrayPoolListRef<ValueHash256> undelivered = new(requested.Length - delivered.Length);
+            int next = 0;
+            foreach (ValueHash256 hash in requested)
+            {
+                if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
+                {
+                    next++;
+                }
+                else
+                {
+                    undelivered.Add(hash);
+                }
+            }
+
+            if (next != delivered.Length) return;
+
+            foreach (ValueHash256 hash in undelivered.AsSpan())
+            {
+                _txPool.NotifyUndelivered(in hash);
+            }
+        }
+
         private protected void HandlePooledTransactions(TransactionsMessage msg)
         {
             if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow))

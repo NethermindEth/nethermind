@@ -210,6 +210,7 @@ public class Eth72ProtocolHandler(
                         throw new SubprotocolException($"Mismatched {nameof(PooledTransactionsMessage66)} response ID {pooledTransactions.RequestId}.");
                     }
 
+                    ReportUndeliveredTransactions(snapshot.Hashes, pooledTransactions.EthMessage.Transactions.AsSpan());
                     HandlePooledTransactions(pooledTransactions.EthMessage);
                 }
                 else

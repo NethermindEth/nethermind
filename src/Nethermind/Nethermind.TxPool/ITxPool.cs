@@ -74,6 +74,10 @@ namespace Nethermind.TxPool
         void RemovePeer(ITxPoolPeer peer);
 
         AnnounceResult NotifyAboutTx(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> retryHandler);
+
+        /// <summary>Reports that a peer answered a pooled transaction request without this transaction, so it can be
+        /// requested from another peer that announced it.</summary>
+        void NotifyUndelivered(in ValueHash256 txhash) { }
         AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions);
         /// <summary>
         /// Validates a sparse blob transaction before sampler cell retrieval without inserting it
