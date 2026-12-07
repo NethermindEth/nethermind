@@ -52,15 +52,20 @@ internal static unsafe partial class ArkivNative
     /// <summary>The <c>arkiv_ffi::ABI_VERSION</c> this plugin is written for: its calls, wire formats and statuses.</summary>
     internal const uint AbiVersion = 2;
 
+    private static readonly Lock ConfigureLock = new();
+    private static bool _configured;
+
+    /// <summary>The library this assembly loads; null leaves the search to the runtime's loader.</summary>
     private static string? _libraryPath;
-    private static int _resolverSet;
+
     private static volatile bool _abiChecked;
 
-    /// <summary>Points the loader at <paramref name="path"/>, or at the packaged native library when null.</summary>
+    /// <summary>Points the loader at <paramref name="path"/>, or, when null, at the library <see cref="ResolveLibraryPath"/> finds.</summary>
     /// <remarks>
-    /// The first configuration that succeeds selects the path for this loaded assembly, and a later one does not change
-    /// it; each <paramref name="path"/> given, later ones too, must name a file. One with no file is refused: the
-    /// runtime's own search would otherwise load whatever library of that name it finds.
+    /// The first configuration that succeeds selects the library for this loaded assembly, and a later one does not
+    /// change it; each <paramref name="path"/> given, later ones too, must name a file. One with no file is refused, and a
+    /// configured library that cannot be loaded fails with its path and the loader's reason: the runtime's own search,
+    /// which would load whatever library of that name it finds, is used only when no path is configured.
     /// </remarks>
     public static void Configure(string? path)
     {
@@ -70,27 +75,38 @@ internal static unsafe partial class ArkivNative
                 $"Arkiv.NativeLibrary is set to '{path}', but there is no file there. Set it to a libarkiv_ffi.so built from src/native/arkiv-ffi, or leave it unset to use the library packaged with the plugin.",
                 ExitCodes.ConflictingConfigurations);
         }
-        _libraryPath ??= ResolveLibraryPath(path, typeof(ArkivNative).Assembly.Location, AppContext.BaseDirectory);
-        if (Interlocked.Exchange(ref _resolverSet, 1) == 0) NativeLibrary.SetDllImportResolver(typeof(ArkivNative).Assembly, Resolve);
+        lock (ConfigureLock)
+        {
+            if (_configured) return;
+            _libraryPath = ResolveLibraryPath(path, typeof(ArkivNative).Assembly.Location, AppContext.BaseDirectory, Environment.ProcessPath);
+            NativeLibrary.SetDllImportResolver(typeof(ArkivNative).Assembly, Resolve);
+            _configured = true;
+        }
     }
 
-    internal static string ResolveLibraryPath(string? path, string? assemblyLocation, string applicationBaseDirectory)
+    /// <summary>
+    /// The library to load: <paramref name="path"/> when configured; otherwise the first <c>libarkiv_ffi.so</c> beside
+    /// the plugin's assembly, in the application's base directory, or beside the executable (a single-file release
+    /// extracts its assemblies elsewhere, so the first two are the extraction directory there); null when none has one,
+    /// which leaves the search to the runtime's loader.
+    /// </summary>
+    internal static string? ResolveLibraryPath(string? path, string? assemblyLocation, string applicationBaseDirectory, string? executablePath)
     {
         if (path is not null) return path;
 
-        if (!string.IsNullOrEmpty(assemblyLocation) && Path.GetDirectoryName(assemblyLocation) is { Length: > 0 } pluginDirectory)
+        foreach (string? directory in (ReadOnlySpan<string?>)[DirectoryOf(assemblyLocation), applicationBaseDirectory, DirectoryOf(executablePath)])
         {
-            string pluginPath = Path.Combine(pluginDirectory, LibraryFileName);
-            if (File.Exists(pluginPath)) return pluginPath;
+            if (string.IsNullOrEmpty(directory)) continue;
+            string candidate = Path.Combine(directory, LibraryFileName);
+            if (File.Exists(candidate)) return candidate;
         }
+        return null;
 
-        return Path.Combine(applicationBaseDirectory, LibraryFileName);
+        static string? DirectoryOf(string? file) => string.IsNullOrEmpty(file) ? null : Path.GetDirectoryName(file);
     }
 
     private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath) =>
-        name == Library && _libraryPath is not null && File.Exists(_libraryPath)
-            ? NativeLibrary.Load(_libraryPath)
-            : IntPtr.Zero;
+        name == Library && _libraryPath is { } path ? NativeLibrary.Load(path) : IntPtr.Zero;
 
     [LibraryImport(Library)]
     private static partial uint arkiv_abi_version();
@@ -180,8 +196,9 @@ internal static unsafe partial class ArkivNative
             }
             catch (Exception exception) when (exception is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
             {
+                string library = _libraryPath is { } path ? $"'{path}'" : $"the loader's search for {LibraryFileName}";
                 throw new InvalidConfigurationException(
-                    $"Arkiv is enabled, but its native library could not be loaded from '{_libraryPath ?? Library}'. Build src/native/arkiv-ffi first (for example with -p:BuildArkivNative=true), or set Arkiv.NativeLibrary to a usable library path.",
+                    $"Arkiv is enabled, but its native library could not be loaded from {library}: {exception.Message} Build src/native/arkiv-ffi first (for example with -p:BuildArkivNative=true), or set Arkiv.NativeLibrary to a usable library path.",
                     ExitCodes.ConflictingConfigurations);
             }
         }
