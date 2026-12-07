@@ -209,9 +209,14 @@ internal static partial class JsonRpcGenerator
             : _objectTypeName;
 
     /// <summary>
-    /// Gets the members of an object as the serializer writes them, and whether the reader accepts null for each.
+    /// Gets the members of an object as the serializer writes them, whether the reader accepts null for each, and whether
+    /// the writer writes it on every call.
     /// </summary>
-    private static IEnumerable<(string Name, Type Type, Type? Converter, bool CanBeNull, bool CanBeOmitted, bool CanBeReadNull)> GetSerializedMembers(Type type, Type? converterType)
+    /// <remarks>
+    /// Only a metadata contract states that: the hand-rolled converters of the hand-written members may write some of them
+    /// in one case and others in another, and the CLR shape is a guess.
+    /// </remarks>
+    private static IEnumerable<(string Name, Type Type, Type? Converter, bool CanBeNull, bool CanBeOmitted, bool CanBeReadNull, bool IsAlwaysWritten)> GetSerializedMembers(Type type, Type? converterType)
     {
         JsonTypeInfo? contract = GetContract(type, converterType);
         Type? shapeConverter = GetShapeConverter(type, converterType);
@@ -223,18 +228,21 @@ internal static partial class JsonRpcGenerator
             string[] omittedMembers = _knownConverterOmittedMembers.GetValueOrDefault(membersKey, []);
 
             return members.Select(m => (m.Name, m.Type, m.Converter, CanBeNull: nullMembers.Contains(m.Name),
-                CanBeOmitted: omittedMembers.Contains(m.Name), CanBeReadNull: nullMembers.Contains(m.Name)));
+                CanBeOmitted: omittedMembers.Contains(m.Name), CanBeReadNull: nullMembers.Contains(m.Name), IsAlwaysWritten: false));
         }
 
+        // A member converter writes only the value, after the name the contract writes, so only the ignore condition omits a member
         if (contract?.Kind is JsonTypeInfoKind.Object)
             return contract.Properties
                 .Where(p => p.Get is not null && !IsNullForSpecialization(type, p))
                 .Select(p => (Property: p, Member: p.AttributeProvider as MemberInfo, Converter: MemberConverter(p.AttributeProvider)))
+                .Select(m => (m.Property, m.Member, m.Converter, CanBeOmitted: IsOmitted(m.Member, m.Property.IsGetNullable)))
                 .Select(m => (Name: m.Property.Name, Type: m.Property.PropertyType, m.Converter,
                     CanBeNull: (m.Property.IsGetNullable && IsWrittenWhenNull(m.Member) && !IsWrittenNonNull(m.Member)) ||
                         WritesDefaultAsNull(m.Property.PropertyType, m.Converter, m.Member),
-                    CanBeOmitted: IsOmitted(m.Member, m.Property.IsGetNullable),
-                    CanBeReadNull: (m.Property.Set is not null || m.Property.AssociatedParameter is not null) && AcceptsNull(m.Member, m.Property.PropertyType)))
+                    m.CanBeOmitted,
+                    CanBeReadNull: (m.Property.Set is not null || m.Property.AssociatedParameter is not null) && AcceptsNull(m.Member, m.Property.PropertyType),
+                    IsAlwaysWritten: !m.CanBeOmitted))
                 .OrderBy(m => m.Name, StringComparer.Ordinal);
 
         // A hand-rolled converter exposes no contract members, leaving the CLR shape as the only guess
@@ -250,7 +258,8 @@ internal static partial class JsonRpcGenerator
             .Select(m => (Name: GetFallbackName(m.Member), m.Type, m.Converter,
                 CanBeNull: (m.IsNullable && IsWrittenWhenNull(m.Member)) || WritesDefaultAsNull(m.Type, m.Converter, m.Member),
                 CanBeOmitted: IsOmitted(m.Member, m.IsNullable),
-                CanBeReadNull: m.Settable && AcceptsNull(m.Member, m.Type)))
+                CanBeReadNull: m.Settable && AcceptsNull(m.Member, m.Type),
+                IsAlwaysWritten: false))
             .OrderBy(m => m.Name, StringComparer.Ordinal);
     }
 

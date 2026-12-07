@@ -32,6 +32,8 @@ internal static partial class JsonRpcGenerator
         public bool IsWriteOnly { get; } = isWriteOnly;
         // The reader accepts null for it: a settable reference or Nullable<T> member, as the serializer does not respect nullable annotations
         public bool CanBeReadNull { get; init; }
+        // The writer writes it on every call of the one transaction type
+        public bool IsAlwaysWritten { get; init; }
         public List<TxVariant> Variants { get; } = [];
     }
 
@@ -82,7 +84,7 @@ internal static partial class JsonRpcGenerator
     private static IEnumerable<TxMember> GetTxVariantMembers(TxVariant variant, bool isInput)
     {
         IEnumerable<TxMember> written = GetSerializedMembers(variant.Type, null)
-            .Select(m => new TxMember(m.Name, m.Type, m.Converter, m.CanBeNull, m.CanBeOmitted, false) { CanBeReadNull = isInput && m.CanBeReadNull });
+            .Select(m => new TxMember(m.Name, m.Type, m.Converter, m.CanBeNull, m.CanBeOmitted, false) { CanBeReadNull = isInput && m.CanBeReadNull, IsAlwaysWritten = m.IsAlwaysWritten });
 
         if (!isInput || GetContract(variant.Type) is not { Kind: JsonTypeInfoKind.Object } contract)
             return written;

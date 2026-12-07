@@ -138,6 +138,26 @@ internal static partial class JsonRpcGenerator
                 stale.Add($"{nameof(_rawJsonParameters)}: {method}({parameter})");
         }
 
+        // The result and parameter tables are keyed by name, so they apply to each chain-specific variant too, which must
+        // keep the result or parameters they were written for
+        ILookup<string, RpcMethod> variants = methods.Where(m => m.IsVariant).ToLookup(m => m.Name, StringComparer.Ordinal);
+        HashSet<string> resultTables = [nameof(_knownResultTypes), nameof(_knownResultLabels), nameof(_nullResults), nameof(_nullItemResults), nameof(_nonNullItemResults)];
+        HashSet<string> parameterTables = [nameof(_pendingRejectingMethods), nameof(_rawJsonParameters)];
+
+        foreach ((string table, string method) in GetMethodOverrides().Where(o => byName.ContainsKey(o.Method)))
+        {
+            MethodInfo primary = byName[method].Method;
+
+            foreach (RpcMethod variant in variants[method])
+            {
+                if (resultTables.Contains(table) && GetReturnType(variant.Method.ReturnType) != GetReturnType(primary.ReturnType))
+                    stale.Add($"{table}: {method} has a {variant.Chain} variant with another result type");
+                else if (parameterTables.Contains(table) &&
+                    !GetJsonParameters(variant.Method).Select(p => (p.Name, p.ParameterType)).SequenceEqual(GetJsonParameters(primary).Select(p => (p.Name, p.ParameterType))))
+                    stale.Add($"{table}: {method} has a {variant.Chain} variant with other parameters");
+            }
+        }
+
         // A null-item entry changes only an array, so one whose result or member is no longer an array would be dropped silently
         foreach (string method in _nullItemResults.Keys.Where(byName.ContainsKey))
         {

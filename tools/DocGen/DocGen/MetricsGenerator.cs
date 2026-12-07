@@ -135,8 +135,8 @@ internal static class MetricsGenerator
     {
         PropertyInfo initializeStaticLabels = typeof(IMetricsConfig).GetProperty(nameof(IMetricsConfig.InitializeStaticLabels))!;
         string? defaultValue = initializeStaticLabels.GetCustomAttribute<ConfigItemAttribute>()?.DefaultValue;
-        IEnumerable<string> labels = ((IReadOnlyDictionary<string, string>)typeof(MetricsController)
-            .GetField("_commonStaticTags", PrivateStatic)!
+        IEnumerable<string> labels = ((IReadOnlyDictionary<string, string>)(typeof(MetricsController).GetField("_commonStaticTags", PrivateStatic)
+            ?? throw new MissingFieldException(nameof(MetricsController), "_commonStaticTags"))
             .GetValue(null)!).Keys;
 
         file.WriteLine($"""

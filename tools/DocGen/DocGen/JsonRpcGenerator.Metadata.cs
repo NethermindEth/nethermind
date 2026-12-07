@@ -79,7 +79,8 @@ internal static partial class JsonRpcGenerator
         [typeof(string)] = "_string_",
         [typeof(TimeSpan)] = "_string_ (duration)",
         // ParsedTraceDuration, internal to Nethermind.Blockchain, read and written as the duration text
-        [typeof(GethTraceOptions).GetProperty("ParsedTimeout", BindingFlags.NonPublic | BindingFlags.Instance)!.PropertyType] = "_string_ (duration)",
+        [(typeof(GethTraceOptions).GetProperty("ParsedTimeout", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingMemberException(nameof(GethTraceOptions), "ParsedTimeout")).PropertyType] = "_string_ (duration)",
         [typeof(TraceCallManyRequest)] = "array of [_object_ (transaction, same as `call` in `trace_call`), array of _string_ (trace type)] pairs",
         [typeof(TxPoolContent)] = $"{_txPoolSenders}_object_ (transaction)",
         [typeof(TxPoolInspection)] = $"{_txPoolSenders}_string_ (`sender: value wei + gas × gasPrice gas`)",
@@ -316,7 +317,8 @@ internal static partial class JsonRpcGenerator
     // internal to Nethermind.Blockchain, reads its WireOptions; a parameter without it reads GethTraceOptions itself.
     private static readonly Dictionary<Type, Type> _knownConverterWireTypes = new()
     {
-        [GethTraceOptionsConverter] = GethTraceOptionsConverter.GetNestedType("WireOptions", BindingFlags.NonPublic)!,
+        [GethTraceOptionsConverter] = GethTraceOptionsConverter.GetNestedType("WireOptions", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(GethTraceOptionsConverter.Name, "WireOptions"),
     };
 
     private static Type GethTraceOptionsConverter => typeof(IDebugRpcModule).GetMethod(nameof(IDebugRpcModule.debug_traceTransaction))!.GetParameters()[1]

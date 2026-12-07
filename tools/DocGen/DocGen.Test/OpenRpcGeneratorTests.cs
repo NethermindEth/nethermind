@@ -5,10 +5,14 @@ using System.Text.Json.Nodes;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
+using Nethermind.Evm;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Facade.Filters;
+using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs;
 using NJsonSchema;
 using NJsonSchema.Validation;
 using NUnit.Framework;
@@ -22,6 +26,7 @@ public class OpenRpcGeneratorTests
     private const string ZeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000";
 
     private JsonObject _document = null!;
+    private byte[] _file = null!;
     private IReadOnlyList<JsonRpcGenerator.RpcMethod> _methods = null!;
 
     private JsonArray DocumentMethods => _document["methods"]!.AsArray();
@@ -34,7 +39,8 @@ public class OpenRpcGeneratorTests
         try
         {
             JsonRpcGenerator.GenerateOpenRpc(root);
-            _document = JsonNode.Parse(File.ReadAllText(Directory.GetFiles(Path.Combine(root, "static", "openrpc")).Single()))!.AsObject();
+            _file = File.ReadAllBytes(Directory.GetFiles(Path.Combine(root, "static", "openrpc")).Single());
+            _document = JsonNode.Parse(_file)!.AsObject();
         }
         finally
         {
@@ -42,6 +48,16 @@ public class OpenRpcGeneratorTests
         }
 
         _methods = JsonRpcGenerator.GetMethods();
+    }
+
+    [Test]
+    public void File_is_utf8_without_bom_and_ends_in_one_newline()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_file[0], Is.EqualTo((byte)'{'));
+            Assert.That(_file[^2..], Is.EqualTo("}\n"u8.ToArray()));
+        }
     }
 
     [Test]
@@ -173,6 +189,15 @@ public class OpenRpcGeneratorTests
         // Quantity schemas are the canonical hex form
         yield return Param("admin_importEraHistory", "from", "\"0x0\"", true);
         yield return Param("admin_importEraHistory", "from", "\"0x00\"", false);
+        yield return Result("eth_blockNumber", "\"0x1\"", true);
+
+        // Byte data is whole bytes, as EIP-1474 DATA
+        foreach ((string data, bool valid) in new[] { ("0x", true), ("0x01", true), ("0x0f", true), ("0x1", false), ("0xf", false) })
+            yield return Result("eth_getCode", $"\"{data}\"", valid);
+
+        // A response object has every member its writer always writes
+        yield return Result("eth_getTransactionReceipt", "{}", false);
+        yield return Param("debug_insertReceipts", "receiptForRpc", "[{}]", true);
 
         // XdcEpochNumberConverter reads a JSON number in any mode
         yield return Param("XDPoS_getBlockInfoByEpochNum", "epochNumber", "7", true);
@@ -219,6 +244,68 @@ public class OpenRpcGeneratorTests
 
         Assert.That(Validate(schema, json), Is.Empty, json);
     }
+
+    private static IEnumerable<TestCaseData> SerializedResults()
+    {
+        TxReceipt txReceipt = new()
+        {
+            TxType = TxType.EIP1559,
+            StatusCode = 1,
+            BlockHash = Keccak.Zero,
+            TxHash = Keccak.Zero,
+            BlockNumber = 1,
+            Index = 0,
+            GasUsed = 21_000,
+            GasUsedTotal = 21_000,
+            Sender = Address.Zero,
+            Recipient = Address.Zero,
+            Bloom = Bloom.Empty,
+            Logs = [new LogEntry(Address.Zero, [1], [Keccak.Zero])],
+        };
+        yield return new TestCaseData("eth_getTransactionReceipt", new ReceiptForRpc(Keccak.Zero, txReceipt, 1, new TxGasInfo(1, null, null)))
+            .SetArgDisplayNames("receipt");
+
+        BlockHeader header = new(Keccak.Zero, Keccak.OfAnEmptySequenceRlp, Address.Zero, 0, 1, 30_000_000, 1, [])
+        {
+            Hash = Keccak.Zero,
+            Bloom = Bloom.Empty,
+            StateRoot = Keccak.EmptyTreeHash,
+            TxRoot = Keccak.EmptyTreeHash,
+            ReceiptsRoot = Keccak.EmptyTreeHash,
+            MixHash = Keccak.Zero,
+            BaseFeePerGas = 1,
+        };
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(new Block(header), false, MainnetSpecProvider.Instance))
+            .SetArgDisplayNames("block");
+        yield return new TestCaseData("eth_getLogs", new[] { new FilterLog(0, 1, 1, Keccak.Zero, 0, Keccak.Zero, Address.Zero, [1], [Keccak.Zero]) })
+            .SetArgDisplayNames("log");
+    }
+
+    [TestCaseSource(nameof(SerializedResults))]
+    public void Result_schema_admits_the_serialized_result(string method, object result)
+    {
+        string json = new EthereumJsonSerializer().Serialize(result);
+
+        Assert.That(Validate(ResultSchema(method), json), Is.Empty, json);
+    }
+
+    [TestCase("eth_getTransactionReceipt", "blockNumber")]
+    [TestCase("eth_getTransactionReceipt", "to")]
+    [TestCase("eth_getBlockByNumber", "number")]
+    [TestCase("eth_getBlockByNumber", "parentHash")]
+    public void Result_schema_rejects_a_result_without_a_member_always_written(string method, string member)
+    {
+        object result = SerializedResults().Single(c => (string)c.Arguments[0]! == method).Arguments[1]!;
+        JsonObject json = JsonNode.Parse(new EthereumJsonSerializer().Serialize(result))!.AsObject();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json.Remove(member), Is.True);
+            Assert.That(Validate(ResultSchema(method), json.ToJsonString()), Is.Not.Empty);
+        }
+    }
+
+    private JsonNode ResultSchema(string method) => DocumentMethods.Single(m => (string)m!["name"]! == method)!["result"]!["schema"]!;
 
     /// <summary>Validates <paramref name="json"/> against a schema of the document, with the components it refers to.</summary>
     private ICollection<ValidationError> Validate(JsonNode schema, string json)

@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Consensus.AuRa;
@@ -19,6 +22,7 @@ using Nethermind.JsonRpc.Modules.Parity;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using NUnit.Framework;
 
@@ -386,6 +390,87 @@ public class JsonRpcGeneratorTests
 
         Assert.That(() => JsonRpcGenerator.ValidateOverrides(methods),
             Throws.InvalidOperationException.With.Message.Contains("_nullItemResults: engine_getPayloadBodiesByHashV1 returns no array"));
+    }
+
+    // The tables are keyed by name, so a chain-specific variant must keep the result or parameters an entry describes
+    [TestCase("_knownResultTypes", "debug_traceBlock", "another result type")]
+    [TestCase("_knownResultLabels", "debug_getConfigValue", "another result type")]
+    [TestCase("_nullResults", "debug_getBadBlocks", "another result type")]
+    [TestCase("_nullItemResults", "engine_getBlobsV1", "another result type")]
+    [TestCase("_nonNullItemResults", "engine_getBlobsV2", "another result type")]
+    [TestCase("_pendingRejectingMethods", "trace_block", "other parameters")]
+    [TestCase("_rawJsonParameters", "eth_subscribe", "other parameters")]
+    public void Validation_fails_for_a_variant_unlike_its_overridden_method(string table, string method, string difference)
+    {
+        IReadOnlyList<JsonRpcGenerator.RpcMethod> declared = JsonRpcGenerator.GetMethods();
+        MethodInfo other = declared.Single(m => m.Name == "eth_blockNumber" && !m.IsVariant).Method;
+        JsonRpcGenerator.RpcMethod variant = declared.Single(m => m.Name == method && !m.IsVariant) with { Method = other, Chain = "Test", IsVariant = true };
+
+        Assert.That(() => JsonRpcGenerator.ValidateOverrides([.. declared, variant]),
+            Throws.InvalidOperationException.With.Message.Contains($"{table}: {method} has a Test variant with {difference}"));
+    }
+
+    // A note bounds its version by forks, which must be those Nethermind.Specs gives the version
+    [TestCase("engine_newPayloadV", nameof(NamedReleaseSpec.EngineApiNewPayloadVersion))]
+    [TestCase("engine_getPayloadV", nameof(NamedReleaseSpec.EngineApiGetPayloadVersion))]
+    public void Version_notes_bound_each_version_by_its_forks(string prefix, string versionProperty)
+    {
+        JsonRpcGenerator.RpcMethod[] methods = [.. JsonRpcGenerator.GetMethods()
+            .Where(m => m.Name.StartsWith(prefix, StringComparison.Ordinal) && JsonRpcGenerator.GetVersionNote(m) is not null)];
+        PropertyInfo versionOf = typeof(NamedReleaseSpec).GetProperty(versionProperty)!;
+
+        Assert.That(methods, Is.Not.Empty);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (JsonRpcGenerator.RpcMethod method in methods)
+            {
+                int version = int.Parse(method.Name[prefix.Length..], CultureInfo.InvariantCulture);
+                Match bounds = Regex.Match(JsonRpcGenerator.GetVersionNote(method)!, "[Ff]or a block (?:from (?<from>[A-Z][a-z]+))?(?: and )?(?:before (?<before>[A-Z][a-z]+))?");
+                Group from = bounds.Groups["from"];
+                Group before = bounds.Groups["before"];
+
+                Assert.That(from.Success || before.Success, Is.True, $"{method.Name} names no fork");
+
+                // The version starts at the fork it is from, and has changed by the fork it is before
+                if (from.Success)
+                {
+                    NamedReleaseSpec fork = GetFork(from.Value);
+                    Assert.That(versionOf.GetValue(fork), Is.EqualTo(version), $"{method.Name} from {from.Value}");
+                    Assert.That(versionOf.GetValue(fork.Parent), Is.Not.EqualTo(version), $"{method.Name} from {from.Value}");
+                }
+
+                if (before.Success)
+                    Assert.That((int?)versionOf.GetValue(GetFork(before.Value)), Is.GreaterThan(version), $"{method.Name} before {before.Value}");
+            }
+        }
+    }
+
+    [Test]
+    public void Payload_attributes_note_gives_each_fork_its_version()
+    {
+        string note = JsonRpcGenerator.GetVersionNote(JsonRpcGenerator.GetMethods().Single(m => m.Name == "engine_forkchoiceUpdatedV1" && !m.IsVariant))!;
+        MatchCollection versions = Regex.Matches(note, "(?<version>[0-9]) (?<from>[A-Z][a-z]+)(?: to (?<to>[A-Z][a-z]+))?");
+
+        Assert.That(versions, Is.Not.Empty);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (Match version in versions)
+            {
+                foreach (Group fork in new[] { version.Groups["from"], version.Groups["to"] }.Where(g => g.Success))
+                    Assert.That(GetFork(fork.Value).EngineApiForkchoiceVersion, Is.EqualTo(int.Parse(version.Groups["version"].Value, CultureInfo.InvariantCulture)), fork.Value);
+            }
+        }
+    }
+
+    private static NamedReleaseSpec GetFork(string name)
+    {
+        Type fork = typeof(Paris).Assembly.GetType($"{typeof(Paris).Namespace}.{name}") is { } type && type.IsSubclassOf(typeof(NamedReleaseSpec))
+            ? type
+            : throw new AssertionException($"{name} is no fork of Nethermind.Specs");
+
+        return (NamedReleaseSpec)typeof(NamedReleaseSpec<>).MakeGenericType(fork).GetProperty(nameof(Paris.Instance))!.GetValue(null)!;
     }
 
     // A null-item member entry needs a member of that name written as an array, not a renamed one or hex data

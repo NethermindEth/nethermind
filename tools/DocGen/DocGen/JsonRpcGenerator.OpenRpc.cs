@@ -23,7 +23,8 @@ internal static partial class JsonRpcGenerator
     {
         ["_string_ (address)"] = "^0x[0-9a-fA-F]{40}$",
         ["_string_ (hash)"] = "^0x[0-9a-fA-F]{64}$",
-        ["_string_ (hex data)"] = "^0x[0-9a-fA-F]*$",
+        // Whole bytes, as EIP-1474 DATA
+        ["_string_ (hex data)"] = "^0x(?:[0-9a-fA-F]{2})*$",
         ["_string_ (hex integer)"] = "^0x(0|[1-9a-fA-F][0-9a-fA-F]*)$",
         ["_string_ (32-byte hex data)"] = "^0x[0-9a-fA-F]{64}$",
         ["_string_ (8-byte hex data)"] = "^0x[0-9a-fA-F]{16}$",
@@ -115,7 +116,8 @@ internal static partial class JsonRpcGenerator
                 ["description"] = $"The JSON-RPC methods declared by Nethermind {NethermindAssemblies.Version} and its bundled plugins. " +
                     "A method is served only when its module (the tag) is enabled for the endpoint; chain-specific methods only on the networks of that chain. " +
                     "Quantity schemas give the canonical EIP-1474 hex form, which responses use and every request may use; " +
-                    $"Nethermind also reads other forms, such as JSON numbers when {Option(typeof(IJsonRpcConfig), nameof(IJsonRpcConfig.StrictHexFormat))} is `false`.",
+                    $"Nethermind also reads other forms, such as JSON numbers when {Option(typeof(IJsonRpcConfig), nameof(IJsonRpcConfig.StrictHexFormat))} is `false`. " +
+                    "Likewise, byte data schemas require whole bytes, as EIP-1474 DATA does, though some request members also read an odd number of hex digits.",
                 ["license"] = new JsonObject { ["name"] = "LGPL-3.0-only" },
             },
             ["servers"] = new JsonArray(new JsonObject { ["name"] = "JSON-RPC", ["url"] = "http://localhost:8545" }),
@@ -125,7 +127,13 @@ internal static partial class JsonRpcGenerator
 
         string fileName = Path.Join(path, $"nethermind-{NethermindAssemblies.Version}.json");
 
-        File.WriteAllText(fileName, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+        using (FileStream stream = File.Create(fileName))
+        {
+            using (Utf8JsonWriter writer = new(stream, new JsonWriterOptions { Indented = true }))
+                document.WriteTo(writer);
+
+            stream.WriteByte((byte)'\n');
+        }
 
         AnsiConsole.MarkupLine($"[green]Generated[/] {fileName} with {methodNodes.Count} methods and {schemas.Components.Count} schemas");
     }
@@ -282,7 +290,8 @@ internal static partial class JsonRpcGenerator
         // TraceCallManyRequest.ReadJson reads an array of [transaction, trace types] pairs, or a string holding it as JSON
         private JsonObject ForTraceCallMany()
         {
-            int maxCalls = (int)typeof(TraceCallManyRequest).GetField("MaxCallCount", BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
+            int maxCalls = (int)(typeof(TraceCallManyRequest).GetField("MaxCallCount", BindingFlags.NonPublic | BindingFlags.Static)
+                ?? throw new MissingFieldException(nameof(TraceCallManyRequest), "MaxCallCount")).GetRawConstantValue()!;
             JsonObject calls = new()
             {
                 ["type"] = "array",
@@ -390,11 +399,12 @@ internal static partial class JsonRpcGenerator
 
             JsonObject properties = [];
 
-            IEnumerable<(string Name, Type Type, Type? Converter, bool CanBeNull, bool IsWriteOnly)> members = variant is not null
-                ? GetTxVariantMembers(variant, isInput).Select(m => (m.Name, m.Type, m.Converter, m.CanBeNull || m.CanBeReadNull, m.IsWriteOnly))
-                : GetSerializedMembers(type, converterType).Select(m => (m.Name, m.Type, m.Converter, m.CanBeNull || (isInput && m.CanBeReadNull), false));
+            IEnumerable<(string Name, Type Type, Type? Converter, bool CanBeNull, bool IsWriteOnly, bool IsAlwaysWritten)> members = variant is not null
+                ? GetTxVariantMembers(variant, isInput).Select(m => (m.Name, m.Type, m.Converter, m.CanBeNull || m.CanBeReadNull, m.IsWriteOnly, m.IsAlwaysWritten))
+                : GetSerializedMembers(type, converterType).Select(m => (m.Name, m.Type, m.Converter, m.CanBeNull || (isInput && m.CanBeReadNull), false, m.IsAlwaysWritten));
+            JsonArray required = [];
 
-            foreach ((string memberName, Type memberType, Type? memberConverter, bool canBeNull, bool isWriteOnly) in members)
+            foreach ((string memberName, Type memberType, Type? memberConverter, bool canBeNull, bool isWriteOnly, bool isAlwaysWritten) in members)
             {
                 JsonObject memberSchema = For(memberType, memberConverter, isInput);
                 memberSchema = _nullItemMembers.Contains((type, memberName)) ? WithNullItems(memberSchema) : memberSchema;
@@ -405,9 +415,16 @@ internal static partial class JsonRpcGenerator
                     memberSchema["writeOnly"] = true;
 
                 properties[memberName] = memberSchema;
+
+                // The reader takes an object without any of its members
+                if (!isInput && isAlwaysWritten)
+                    required.Add(memberName);
             }
 
             schema["properties"] = properties;
+
+            if (required.Count != 0)
+                schema["required"] = required;
 
             return schema;
         }
