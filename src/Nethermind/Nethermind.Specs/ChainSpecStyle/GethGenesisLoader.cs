@@ -267,8 +267,8 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         // not only eip8483PrototypeTime.
         if (chainSpec.Parameters.Eip8483TransitionTimestamp is not null)
         {
-            chainSpec.Parameters.Eip8483ValidatorContractAddress = Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
-            chainSpec.Parameters.Eip8483BuilderContractAddress = Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
+            chainSpec.Parameters.Eip8483ValidatorContractAddress = config.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
+            chainSpec.Parameters.Eip8483BuilderContractAddress = config.Eip8483BuilderContractAddress ?? Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
         }
 
         ChainSpecLoader.RequireCancunAtOrBeforeEip8483(chainSpec.Parameters);
