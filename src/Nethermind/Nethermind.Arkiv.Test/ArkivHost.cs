@@ -77,7 +77,8 @@ internal sealed class ArkivHost : IAsyncDisposable
 
     public static readonly Address FeeRecipient = new("0x000000000000000000000000000000000000fee1");
 
-    private static string GenesisFile => Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
+    /// <summary>The dev genesis the node runs, for a chain a test opens over the node's store and database.</summary>
+    public static string GenesisFile => Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
 
     private readonly string _directory;
     private readonly PseudoNethermindRunner _runner;
@@ -111,7 +112,17 @@ internal sealed class ArkivHost : IAsyncDisposable
     /// Starts a node on the dev genesis. <paramref name="configure"/> may change the block settings and
     /// <paramref name="configureArkiv"/> the Arkiv ones; the native library must be built (see <see cref="RabdiFixture.OpenChain"/>).
     /// </summary>
-    public static async Task<ArkivHost> Start(Action<BlocksConfig>? configure = null, Action<ArkivConfig>? configureArkiv = null)
+    public static Task<ArkivHost> Start(Action<BlocksConfig>? configure = null, Action<ArkivConfig>? configureArkiv = null) =>
+        StartOver(configure, configureArkiv, arkivDb: null);
+
+    /// <summary>
+    /// <see cref="Start(Action{BlocksConfig}, Action{ArkivConfig})"/> with <paramref name="arkivDb"/> as the Arkiv
+    /// plugin's managed database, which the test can read, or make fail, directly.
+    /// </summary>
+    public static Task<ArkivHost> Start(Action<BlocksConfig>? configure, Action<ArkivConfig>? configureArkiv, IDb arkivDb) =>
+        StartOver(configure, configureArkiv, arkivDb);
+
+    private static async Task<ArkivHost> StartOver(Action<BlocksConfig>? configure, Action<ArkivConfig>? configureArkiv, IDb? arkivDb)
     {
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so")))
         {
@@ -137,7 +148,7 @@ internal sealed class ArkivHost : IAsyncDisposable
             new SyncConfig { FastSync = false, SnapSync = false });
 
         CandidateSource candidates = new();
-        IContainer container = new ContainerBuilder()
+        ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new PseudoNethermindModule(chainSpec, configProvider, LimboLogs.Instance))
             .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, directory))
             .AddModule(new TestMergeModule())
@@ -155,8 +166,9 @@ internal sealed class ArkivHost : IAsyncDisposable
             .AddSingleton<ISyncModeSelector>(new StaticSelector(SyncMode.All))
             .AddSingleton(Substitute.For<IPeerRefresher>())
             // Candidates a test names go to the producer ahead of the pool's.
-            .AddDecorator<IBlockProducerTxSourceFactory>((_, inner) => new CandidateSourceFactory(inner, candidates))
-            .Build();
+            .AddDecorator<IBlockProducerTxSourceFactory>((_, inner) => new CandidateSourceFactory(inner, candidates));
+        if (arkivDb is not null) builder.AddKeyedSingleton<IDb>(ArkivModule.DbName, arkivDb);
+        IContainer container = builder.Build();
 
         PseudoNethermindRunner runner = container.Resolve<PseudoNethermindRunner>();
         await runner.StartBlockProcessing(default);

@@ -13,16 +13,19 @@ namespace Nethermind.Arkiv.Test;
 
 /// <summary>
 /// The block-to-trie-root map (<see cref="ArkivChain.TrieRootOf"/>): each import or build of a block stages a mapping of
-/// its own, so another owner of the same block, refusing or accepting it, neither drops nor persists that mapping; and a
-/// mapping counts as persisted, and leaves the staged ones, only once its write has succeeded. Real Rabdi blocks over a
-/// GolemDB store on disk. The managed database is in memory and outlives each chain: "reopened" here is a new chain over
-/// the same database, which reads only what was written to it.
+/// its own, so another owner of the same block, refusing or accepting it, neither drops nor persists that mapping; a
+/// mapping counts as persisted, and leaves the staged ones, only once its write has succeeded; and a mapping owed until
+/// settled stays written until the last owner owing it settles it. Real Rabdi blocks over a GolemDB store on disk.
+/// The managed database is in memory and outlives each chain: "reopened" here is a new chain over the same database,
+/// which reads only what was written to it.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
 public sealed class ArkivRootMapTests
 {
     private const byte RootPrefix = 0x02;
+    // The managed database's prefix of a mapping owed until settled (ArkivChain.StageRootUntilSettled).
+    private const byte OwedRootPrefix = 0x06;
 
     private string _directory = null!;
     private RootWriteFailingDb _db = null!;
@@ -146,21 +149,60 @@ public sealed class ArkivRootMapTests
         Assert.That(chain.TrieRootOf(B(1).Hash), Is.Null);
     }
 
+    /// <summary>
+    /// A mapping staged until settled is written to the database as owed at once, and stays there while any owner that
+    /// staged it so has not settled it: the last owner dropping it removes it, the last owner accepting it replaces it
+    /// with the written mapping.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void An_owed_mapping_stays_until_the_last_owner_owing_it_settles(bool accept)
+    {
+        Hash256 hash = B(1).Hash!;
+        Hash256 root = Keccak.Compute("a kept build's root");
+        object build = new(), rebuild = new();
+        using ArkivChain chain = Open();
+        chain.StageRootUntilSettled(hash, root, build);
+        chain.StageRootUntilSettled(hash, root, rebuild);
+        Hash256? owedOnceStaged = Stored(OwedRootPrefix, hash);
+        bool dropped = chain.DiscardRoot(hash, build);
+        Hash256? owedOnceOneDropped = Stored(OwedRootPrefix, hash);
+        bool settled = accept ? chain.AcceptRoot(hash, rebuild) : chain.DiscardRoot(hash, rebuild);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(owedOnceStaged, Is.EqualTo(root), "owed once staged");
+            Assert.That(dropped, Is.True);
+            Assert.That(owedOnceOneDropped, Is.EqualTo(root), "still owed by the other owner");
+            Assert.That(settled, Is.True);
+            Assert.That(Stored(OwedRootPrefix, hash), Is.Null, "nothing is left owed");
+            Assert.That(Stored(RootPrefix, hash), accept ? Is.EqualTo(root) : Is.Null);
+        }
+    }
+
     private static byte[] RootKey(Hash256 blockHash) => [RootPrefix, .. blockHash.Bytes];
 
+    private Hash256? Stored(byte prefix, Hash256 blockHash)
+    {
+        byte[] key = [prefix, .. blockHash.Bytes];
+        return _db.Get(key) is { } stored ? new Hash256(stored) : null;
+    }
+
     /// <summary>A database that can fail the next write of a root mapping, as a storage error would.</summary>
-    private sealed class RootWriteFailingDb : MemDb
+    internal sealed class RootWriteFailingDb : MemDb
     {
         public bool FailNextRootWrite { get; set; }
 
         public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
-            if (FailNextRootWrite && key.Length == 1 + Hash256.Size && key[0] == RootPrefix)
+            if (FailNextRootWrite && IsRootKey(key))
             {
                 FailNextRootWrite = false;
                 throw new IOException("injected failure of a root mapping write");
             }
             base.Set(key, value, flags);
         }
+
+        private static bool IsRootKey(ReadOnlySpan<byte> key) => key.Length == 1 + Hash256.Size && key[0] == RootPrefix;
     }
 }

@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
+using Nethermind.Blockchain;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Receipts;
 using Nethermind.Core;
@@ -19,6 +22,7 @@ using Nethermind.Evm;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
+using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
@@ -220,8 +224,8 @@ public sealed class ArkivProducerTests
     /// A transfer <c>testing_commitBlockV1</c> makes canonical without importing it leaves the account trie and the root
     /// mapping an ordinary import of the same block gives: the recipient's balance, the sender's nonce and the trie root
     /// match a second node that imported the block, and the mapping is no longer staged but written to the node's
-    /// managed database (read back from that database, not from a node reopened over it). The next block then builds
-    /// and imports over it.
+    /// managed database, with nothing left owed for the block (the written and the owed mapping read back from that
+    /// database, not from a node reopened over it). The next block then builds and imports over it.
     /// </summary>
     [Test]
     public async Task A_committed_block_gets_the_accounts_and_root_mapping_its_import_gives()
@@ -245,6 +249,7 @@ public sealed class ArkivProducerTests
             Assert.That(committing.Chain.TrieRootOf(block.Hash), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)).And.Not.Null);
             Assert.That(committing.Chain.IsRootStaged(block.Hash!), Is.False, "accepted: nothing is left staged");
             Assert.That(WrittenRoot(committing, block.Hash!), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)), "written");
+            Assert.That(OwedRoot(committing, block.Hash!), Is.Null, "settled: nothing is left owed");
         }
 
         Block next = await committing.ProduceAndImport(Transfer(Sender, 1, Recipient, 1));
@@ -281,6 +286,7 @@ public sealed class ArkivProducerTests
             Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(head.Hash));
             Assert.That(new[] { Sender.Address, Other.Address, Recipient }.Select(a => host.TrieAccount(head, a)), Is.EqualTo(accounts));
             Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Null, "the refused candidate is not mapped");
+            Assert.That(OwedRoot(host, candidate.Hash!), Is.Null, "dropped: nothing is left owed");
         }
 
         ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(attributes, [taken], null);
@@ -290,6 +296,60 @@ public sealed class ArkivProducerTests
             Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Not.Null);
             Assert.That(host.Chain.IsRootStaged(candidate.Hash!), Is.False, "accepted: nothing is left staged");
             Assert.That(WrittenRoot(host, candidate.Hash!), Is.EqualTo(host.Chain.TrieRootOf(candidate.Hash)), "written");
+            Assert.That(OwedRoot(host, candidate.Hash!), Is.Null, "settled: nothing is left owed");
+        }
+    }
+
+    /// <summary>
+    /// A block <c>testing_commitBlockV1</c> made canonical keeps its root mapping though writing the mapping failed once
+    /// the block was canonical (the call then ends with that storage error): a chain opened afterwards over the node's
+    /// store and a copy of its managed database, as it was when the call ended, reads the block's root. Without the
+    /// failure, the same.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task A_committed_block_keeps_its_root_though_writing_it_failed(bool fail)
+    {
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        MemDb copy;
+        string store = Path.Combine(Path.GetTempPath(), $"arkiv-committed-root-{Guid.NewGuid():N}");
+        Hash256 hash;
+        Hash256? root;
+        try
+        {
+            await using (ArkivHost host = await ArkivHost.Start(null, arkiv => arkiv.StoreDirectory = store, db))
+            {
+                BlockHeader genesis = host.BlockTree.Head!.Header;
+                db.FailNextRootWrite = fail;
+                string outcome;
+                try
+                {
+                    ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(ArkivHost.NextAttributes(genesis), [Encode(Transfer(Sender, 0, Recipient, 1))], null);
+                    outcome = committed.Result.ResultType.ToString();
+                }
+                catch (IOException)
+                {
+                    outcome = "storage error";
+                }
+
+                Block head = host.BlockTree.Head!;
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(outcome, Is.EqualTo(fail ? "storage error" : nameof(ResultType.Success)));
+                    Assert.That(head.Number, Is.EqualTo(1), "canonical");
+                }
+                hash = head.Hash!;
+                root = host.Chain.TrieRootOf(hash);
+                copy = MemDb.CopyFrom(db);
+            }
+
+            ArkivConfig config = new() { Enabled = true, GenesisFile = ArkivHost.GenesisFile, StoreDirectory = store };
+            using ArkivChain reopened = new(config, new InitConfig(), copy, new Lazy<IBlockTree>(() => Substitute.For<IBlockTree>()), ArkivHost.Ecdsa, LimboLogs.Instance);
+            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(root).And.Not.Null);
+        }
+        finally
+        {
+            if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
         }
     }
 
@@ -350,10 +410,18 @@ public sealed class ArkivProducerTests
     }
 
     /// <summary>The trie root written for <paramref name="blockHash"/> to <paramref name="host"/>'s managed database, read from it directly.</summary>
-    private static Hash256? WrittenRoot(ArkivHost host, Hash256 blockHash)
+    private static Hash256? WrittenRoot(ArkivHost host, Hash256 blockHash) => Read(host, 0x02, blockHash);
+
+    /// <summary>
+    /// The trie root a kept build of <paramref name="blockHash"/> still owes in <paramref name="host"/>'s managed database
+    /// (written before its block could become canonical, gone once the build is settled), read from it directly.
+    /// </summary>
+    private static Hash256? OwedRoot(ArkivHost host, Hash256 blockHash) => Read(host, 0x06, blockHash);
+
+    private static Hash256? Read(ArkivHost host, byte prefix, Hash256 blockHash)
     {
-        // The managed database's key for a block's root mapping: its prefix, then the block hash.
-        byte[] key = [0x02, .. blockHash.Bytes];
+        // The managed database's key for a block's mapping: its prefix, then the block hash.
+        byte[] key = [prefix, .. blockHash.Bytes];
         return host.Container.ResolveKeyed<IDb>(ArkivModule.DbName).Get(key) is { } root ? new Hash256(root) : null;
     }
 

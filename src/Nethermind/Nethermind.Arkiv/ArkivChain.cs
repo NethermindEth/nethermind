@@ -61,6 +61,9 @@ public sealed class ArkivChain : IDisposable
     private const byte RootPrefix = 0x02;
     private const byte EntityIndexPrefix = 0x03;
     private const byte EntityPrefix = 0x04;
+    // A root mapping owed by a kept build (StageRootUntilSettled): written before its block can become canonical, gone
+    // once the build settles it; read only where no mapping is written for the block.
+    private const byte UnsettledRootPrefix = 0x06;
     private const int EntityIndexKeyLength = 1 + Hash256.Size;
     private const int EntityKeyLength = 1 + Hash256.Size + sizeof(ulong);
     private const string RestoreBackupSuffix = ".restore-backup";
@@ -1058,11 +1061,7 @@ public sealed class ArkivChain : IDisposable
     /// Records that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>, persisted
     /// at once. The mapping is cached only once written, so a failed write leaves nothing that reads as persisted.
     /// </summary>
-    public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
-    {
-        _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
-        _roots.Set(blockHash, trieRoot);
-    }
+    public void MapRoot(Hash256 blockHash, Hash256 trieRoot) => WriteRoot(blockHash, trieRoot, settles: false);
 
     /// <summary>
     /// Stages, for <paramref name="owner"/>, that block <paramref name="blockHash"/> has local account trie root
@@ -1074,13 +1073,32 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     public void StageRoot(Hash256 blockHash, Hash256 trieRoot, object owner)
     {
+        lock (_stagedLock) Stage(blockHash, new StagedRoot(owner, trieRoot, Unsettled: false));
+    }
+
+    /// <summary>
+    /// <see cref="StageRoot(Hash256, Hash256, object)"/> for a block that can become canonical before its owner accepts
+    /// the mapping (a build <c>testing_commitBlockV1</c> keeps): the mapping is also written, as owed, before it is
+    /// staged, and stays written until the owner accepts or discards it. So a block made canonical keeps its root though
+    /// the acceptance then fails or never comes (a stop): <see cref="TrieRootOf"/> reads an owed mapping where no mapping
+    /// is written for the block, in this process and after a restart.
+    /// </summary>
+    internal void StageRootUntilSettled(Hash256 blockHash, Hash256 trieRoot, object owner)
+    {
         lock (_stagedLock)
         {
-            if (!_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) _stagedRoots[blockHash] = staged = [];
-            int index = IndexOf(staged, owner);
-            if (index < 0) staged.Add(new StagedRoot(owner, trieRoot));
-            else staged[index] = new StagedRoot(owner, trieRoot);
+            _db.PutSpan(Key(UnsettledRootPrefix, blockHash.Bytes), trieRoot.Bytes);
+            Stage(blockHash, new StagedRoot(owner, trieRoot, Unsettled: true));
         }
+    }
+
+    // Under _stagedLock.
+    private void Stage(Hash256 blockHash, StagedRoot root)
+    {
+        if (!_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) _stagedRoots[blockHash] = staged = [];
+        int index = IndexOf(staged, root.Owner);
+        if (index < 0) staged.Add(root);
+        else staged[index] = root;
     }
 
     /// <summary>
@@ -1092,15 +1110,16 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Persists the mapping <paramref name="owner"/> staged for <paramref name="blockHash"/>, as <see cref="MapRoot"/>
     /// does, even when another owner of the block has dropped its own; false when this owner staged none. The mapping
-    /// stays staged until it is written, so after a failed write a later call writes it.
+    /// stays staged until it is written, so after a failed write a later call writes it. An owed mapping
+    /// (<see cref="StageRootUntilSettled"/>) is forgotten in the same write.
     /// </summary>
     public bool AcceptRoot(Hash256 blockHash, object owner)
     {
-        Hash256? trieRoot;
-        lock (_stagedLock) trieRoot = StagedBy(blockHash, owner);
-        if (trieRoot is null) return false;
+        StagedRoot? staged;
+        lock (_stagedLock) staged = StagedBy(blockHash, owner);
+        if (staged is not { } root) return false;
         // Persisted before the staged entry goes, so the mapping stays readable throughout.
-        MapRoot(blockHash, trieRoot);
+        WriteRoot(blockHash, root.Root, settles: root.Unsettled);
         DiscardRoot(blockHash, owner);
         return true;
     }
@@ -1110,7 +1129,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Drops the mapping <paramref name="owner"/> staged for <paramref name="blockHash"/>; another owner's, and a
-    /// persisted one, stay. False when this owner staged none.
+    /// persisted one, stay. An owed mapping (<see cref="StageRootUntilSettled"/>) is forgotten first, unless another
+    /// owner of the block still owes one. False when this owner staged none.
     /// </summary>
     public bool DiscardRoot(Hash256 blockHash, object owner)
     {
@@ -1119,8 +1139,11 @@ public sealed class ArkivChain : IDisposable
             if (!_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) return false;
             int index = IndexOf(staged, owner);
             if (index < 0) return false;
-            staged.RemoveAt(index);
-            if (staged.Count == 0) _stagedRoots.Remove(blockHash);
+            if (staged[index].Unsettled && staged.Count(static root => root.Unsettled) == 1)
+            {
+                _db.Set(Key(UnsettledRootPrefix, blockHash.Bytes), null);
+            }
+            Unstage(blockHash, staged, index);
             return true;
         }
     }
@@ -1134,10 +1157,38 @@ public sealed class ArkivChain : IDisposable
         lock (_stagedLock) return _stagedRoots.ContainsKey(blockHash);
     }
 
-    private Hash256? StagedBy(Hash256 blockHash, object owner) =>
+    private StagedRoot? StagedBy(Hash256 blockHash, object owner) =>
         _stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged) && IndexOf(staged, owner) is >= 0 and var index
-            ? staged[index].Root
+            ? staged[index]
             : null;
+
+    // Under _stagedLock.
+    private void Unstage(Hash256 blockHash, List<StagedRoot> staged, int index)
+    {
+        staged.RemoveAt(index);
+        if (staged.Count == 0) _stagedRoots.Remove(blockHash);
+    }
+
+    // Written, then cached. A mapping that settles an owed one forgets it in the same batch.
+    private void WriteRoot(Hash256 blockHash, Hash256 trieRoot, bool settles)
+    {
+        if (!settles) _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
+        else
+        {
+            using IWriteBatch batch = _db.StartWriteBatch();
+            try
+            {
+                batch.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
+                batch.Set(Key(UnsettledRootPrefix, blockHash.Bytes), null);
+            }
+            catch
+            {
+                batch.Clear();
+                throw;
+            }
+        }
+        _roots.Set(blockHash, trieRoot);
+    }
 
     private static int IndexOf(List<StagedRoot> staged, object owner)
     {
@@ -1148,13 +1199,13 @@ public sealed class ArkivChain : IDisposable
         return -1;
     }
 
-    private readonly record struct StagedRoot(object Owner, Hash256 Root);
+    private readonly record struct StagedRoot(object Owner, Hash256 Root, bool Unsettled);
 
     /// <summary>
     /// The local account trie root of the block <paramref name="blockHash"/> names, if this node processed that block:
-    /// a persisted mapping this process has cached, else the mapping staged last, else the persisted one.
-    /// Keyed by block hash, not by GolemDB root: sibling blocks can share a GolemDB root and still have their own
-    /// trie roots.
+    /// a persisted mapping this process has cached, else the mapping staged last, else the written one, else an owed
+    /// one (<see cref="StageRootUntilSettled"/>). Keyed by block hash, not by GolemDB root: sibling blocks can share a
+    /// GolemDB root and still have their own trie roots.
     /// </summary>
     public Hash256? TrieRootOf(Hash256? blockHash)
     {
@@ -1164,12 +1215,13 @@ public sealed class ArkivChain : IDisposable
         {
             if (_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) return staged[^1].Root;
         }
-        byte[]? stored = _db.Get(Key(RootPrefix, blockHash.Bytes));
-        if (stored is null) return null;
-        Hash256 root = new(stored);
-        _roots.Set(blockHash, root);
+        Hash256? root = WrittenRoot(RootPrefix, blockHash) ?? WrittenRoot(UnsettledRootPrefix, blockHash);
+        if (root is not null) _roots.Set(blockHash, root);
         return root;
     }
+
+    private Hash256? WrittenRoot(byte prefix, Hash256 blockHash) =>
+        _db.Get(Key(prefix, blockHash.Bytes)) is { } stored ? new Hash256(stored) : null;
 
     // ---- entity history -------------------------------------------------------------------------------------------
 

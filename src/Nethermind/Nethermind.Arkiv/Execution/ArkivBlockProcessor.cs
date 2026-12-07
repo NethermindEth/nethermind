@@ -36,7 +36,7 @@ namespace Nethermind.Arkiv.Execution;
 /// committed, the header gets GolemDB's root back and the pair is recorded for <see cref="State.ArkivWorldStateManager"/>
 /// once the block is kept: an imported block's when its import is accepted, a built one's only for a build processed
 /// without <see cref="ProcessingOptions.ReadOnlyChain"/> (<c>testing_commitBlockV1</c>, or a proposal built on the main
-/// state), once its caller has made it canonical. A read-only run records nothing.
+/// state), once its caller has settled it as kept, and owed from the build until then. A read-only run records nothing.
 /// </remarks>
 public class ArkivBlockProcessor(
     ArkivChain chain,
@@ -111,7 +111,7 @@ public class ArkivBlockProcessor(
     /// without <see cref="ProcessingOptions.ReadOnlyChain"/> may be kept without being imported
     /// (<c>testing_commitBlockV1</c> makes it canonical as built; a proposal built on the main state is processed so
     /// too): its session reports the accounts the block wrote, so its account trie is the one an import would build,
-    /// and its root mapping is staged, as the build's own, until the caller settles the block
+    /// and its root mapping is staged, as the build's own, and written as owed, until the caller settles the block
     /// (<see cref="BlockToProduce.Settle"/>). Any other build is discarded or imported later, so it maps nothing.
     /// </remarks>
     private (Block Block, TxReceipt[] Receipts) Produce(BlockToProduce block, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
@@ -199,8 +199,11 @@ public class ArkivBlockProcessor(
 
     /// <summary>
     /// The root mapping a build processed without <see cref="ProcessingOptions.ReadOnlyChain"/> staged as its own, until
-    /// its caller settles the block (<see cref="BlockToProduce.Settle"/>): persisted once the block is canonical, dropped
-    /// otherwise. Another owner of the same block, such as an import of it, keeps its own mapping either way.
+    /// its caller settles the block (<see cref="BlockToProduce.Settle"/>): persisted once the block is kept, dropped
+    /// otherwise. It is also written as owed before the caller can make the block canonical
+    /// (<see cref="ArkivChain.StageRootUntilSettled"/>), so a canonical block keeps its root though the settlement fails
+    /// to write it or never comes. Another owner of the same block, such as an import of it, keeps its own mapping
+    /// either way.
     /// </summary>
     private sealed class KeptBuild(ArkivChain chain)
     {
@@ -208,7 +211,7 @@ public class ArkivBlockProcessor(
 
         public void Stage(Hash256 blockHash, Hash256 trieRoot)
         {
-            chain.StageRoot(blockHash, trieRoot, this);
+            chain.StageRootUntilSettled(blockHash, trieRoot, this);
             _staged = blockHash;
         }
 
