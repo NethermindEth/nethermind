@@ -16,7 +16,10 @@ public static partial class EvmInstructions
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void MulMod256(in UInt256 a, in UInt256 b, in UInt256 m, out UInt256 result)
-        => UInt256.MultiplyMod(in a, in b, in m, out result);
+    {
+        MulModProfile.Record(in a, in b, in m);
+        UInt256.MultiplyMod(in a, in b, in m, out result);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static partial void Divide256(in UInt256 a, in UInt256 b, out UInt256 result)
