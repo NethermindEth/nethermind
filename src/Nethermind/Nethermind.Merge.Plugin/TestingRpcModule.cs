@@ -130,7 +130,17 @@ public class TestingRpcModule(
             if (produced.Result.ResultType == ResultType.Failure)
                 return ResultWrapper<Hash256>.Fail(produced.Result.Error!, produced.ErrorCode);
 
-            ResultWrapper<Hash256> committed = CommitAsMainChain(produced.Data.Block);
+            ResultWrapper<Hash256> committed;
+            try
+            {
+                committed = CommitAsMainChain(produced.Data.Block);
+            }
+            catch
+            {
+                // The head may have moved before the failure: the block is settled as the chain now has it.
+                SettleAfterFailure(produced.Data.Settle, produced.Data.Block, askChain: true);
+                throw;
+            }
             produced.Data.Settle?.Invoke(produced.Data.Block, committed.Result.ResultType == ResultType.Success);
             return committed;
         }
@@ -173,12 +183,25 @@ public class TestingRpcModule(
         header.TxRoot = TxTrie.CalculateRoot(Array.ConvertAll(transactions, static tx => tx.Transaction));
         BlockToProduce block = new(header, transactions, [], spec.WithdrawalsEnabled ? (payloadAttributes.Withdrawals ?? []) : null);
 
-        Block? processedBlock = env.ChainProcessor.Process(block, options, tracer, cancellationToken);
+        Block? processedBlock;
+        try
+        {
+            processedBlock = env.ChainProcessor.Process(block, options, tracer, cancellationToken);
+        }
+        catch
+        {
+            SettleAfterFailure(block.Settle, block, askChain: false);
+            throw;
+        }
 
         if (processedBlock is null)
+        {
+            // The producer may have set something aside before the processing failed.
+            block.Settle?.Invoke(block, false);
             return cancellationToken.IsCancellationRequested
                 ? ResultWrapper<ProducedBlock>.Fail("node is shutting down", ErrorCodes.InternalError)
                 : ResultWrapper<ProducedBlock>.Fail("payload processing failed", ErrorCodes.InternalError);
+        }
 
         if (txRlps is not null && FindListMismatch(transactions, processedBlock.Transactions, block.MandatoryPrefix) is { } error)
         {
@@ -188,6 +211,24 @@ public class TestingRpcModule(
         }
 
         return ResultWrapper<ProducedBlock>.Success(new ProducedBlock(processedBlock, spec, block.Settle));
+    }
+
+    /// <summary>
+    /// Settles <paramref name="block"/> on an exit by exception: as canonical if <paramref name="askChain"/> and the chain
+    /// has it on its main chain by now, as dropped otherwise. A failure to settle is logged, so the exception that ended
+    /// the call stays the one its caller gets.
+    /// </summary>
+    private void SettleAfterFailure(Action<Block, bool>? settle, Block block, bool askChain)
+    {
+        if (settle is null) return;
+        try
+        {
+            settle(block, askChain && blockTree.IsMainChain(block.Header));
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error($"Settling block {block.ToString(Block.Format.Short)} after a failed call failed", e);
+        }
     }
 
     /// <summary>
