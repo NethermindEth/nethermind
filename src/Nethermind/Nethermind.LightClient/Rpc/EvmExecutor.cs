@@ -859,8 +859,10 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
     }
 
     private sealed class VerifiedBlockhashes(VerifiedHead head, BoundedMemoryCache cache,
-        IReadOnlyDictionary<ulong, Hash256>? simulated, bool traceCall) : IBlockhashProvider
+        IReadOnlyDictionary<ulong, Hash256>? simulated, bool traceCall) : IBlockhashProvider, IStackIndependentBlockhashProvider
     {
+        bool IStackIndependentBlockhashProvider.IsStackIndependent => true;
+
         public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
         {
             if (number >= currentBlock.Number) return null;

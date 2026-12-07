@@ -76,15 +76,16 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private StackSlab? _activeStackSlab;
     private Type? _lastSlabSafeTxTracerType;
     private bool _topLevelSlabAttached;
-    private byte _isNonStockVirtualMachine;
+    private byte _isNonStockMachine;
 
-    internal void EnableStackSlabForTestSubclass() => _isNonStockVirtualMachine = 1;
+    internal void EnableStackSlabForTestSubclass() => _isNonStockMachine = 1;
 
+    /// <summary>Whether this machine is a VM subclass or uses a block-hash provider that may read the operand stack.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsNonStockVirtualMachine()
+    private bool IsNonStockMachine()
     {
-        byte cached = _isNonStockVirtualMachine;
-        return cached != 0 ? cached == 2 : CheckIsNonStockVirtualMachine();
+        byte cached = _isNonStockMachine;
+        return cached != 0 ? cached == 2 : CheckIsNonStockMachine();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -94,10 +95,11 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         || type == typeof(VirtualMachine);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool CheckIsNonStockVirtualMachine()
+    private bool CheckIsNonStockMachine()
     {
-        bool nonStock = !IsStockVirtualMachine(GetType());
-        _isNonStockVirtualMachine = nonStock ? (byte)2 : (byte)1;
+        bool nonStock = !IsStockVirtualMachine(GetType())
+            || _blockHashProvider is not IStackIndependentBlockhashProvider { IsStackIndependent: true };
+        _isNonStockMachine = nonStock ? (byte)2 : (byte)1;
         return nonStock;
     }
 
@@ -126,8 +128,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     {
         _topLevelSlabAttached = false;
         // Traced transactions, tracers that may dynamically enable mid-dispatch reporting or poll cancellation through
-        // unknown code, custom IGasPolicy hooks, frame code runners, and non-stock VM subclasses stay on managed
-        // StackPool backing.
+        // unknown code, custom IGasPolicy hooks, frame code runners, non-stock VM subclasses, and block-hash providers
+        // that may read the operand stack stay on managed StackPool backing.
         bool skipSlab = typeof(TGasPolicy) != typeof(EthereumGasPolicy)
             || TTracingInst.IsActive
             || _tracerFlags.IsTracingInstructions
@@ -140,7 +142,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             || !SlabTracerSupport.IsCompatible(_txTracer, _tracerFlags.IsCancelable, ref _lastSlabSafeTxTracerType)
             || HasOpcodeHooks
             || HasFrameCodeRunner
-            || IsNonStockVirtualMachine();
+            || IsNonStockMachine();
         StackSlab? slab = skipSlab ? null : StackSlab.TryAcquire();
         _activeStackSlab = slab;
         if (slab is not null)

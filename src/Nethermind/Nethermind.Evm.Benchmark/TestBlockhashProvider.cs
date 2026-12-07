@@ -9,8 +9,10 @@ using Nethermind.Core.Specs;
 
 namespace Nethermind.Evm.Benchmark
 {
-    public class TestBlockhashProvider() : IBlockhashProvider
+    public class TestBlockhashProvider() : IBlockhashProvider, IStackIndependentBlockhashProvider
     {
+        bool IStackIndependentBlockhashProvider.IsStackIndependent => GetType() == typeof(TestBlockhashProvider);
+
         public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec) => Keccak.Compute(number.ToString());
 
         public Task Prefetch(BlockHeader currentBlock, CancellationToken token) => Task.CompletedTask;

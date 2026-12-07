@@ -19,7 +19,7 @@ namespace Nethermind.Blockchain
         IBlockhashCache blockhashCache,
         ILogManager? logManager,
         IUnresolvedBlockhashPolicy? unresolvedBlockhashPolicy = null)
-        : IBlockhashProvider
+        : IBlockhashProvider, IStackIndependentBlockhashProvider
     {
         public const ulong MaxDepth = Eip2935Constants.BlockHashServeWindow;
         private readonly Lock _prefetchLock = new();
@@ -27,6 +27,8 @@ namespace Nethermind.Blockchain
         private readonly IUnresolvedBlockhashPolicy _unresolvedBlockhashPolicy = unresolvedBlockhashPolicy ?? ThrowingUnresolvedBlockhashPolicy.Instance;
         private Hash256[]? _hashes;
         private long _prefetchVersion;
+
+        bool IStackIndependentBlockhashProvider.IsStackIndependent => GetType() == typeof(BlockhashProvider);
 
         public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
         {

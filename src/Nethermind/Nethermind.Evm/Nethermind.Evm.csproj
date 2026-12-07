@@ -10,6 +10,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Nethermind.Blockchain" />
     <InternalsVisibleTo Include="Nethermind.State.Flat.History" />
+    <InternalsVisibleTo Include="Nethermind.LightClient" />
+    <InternalsVisibleTo Include="Ethereum.Test.Base" />
     <PackageReference Include="Collections.Pooled" />
     <PackageReference Include="Fody" PrivateAssets="all" />
     <PackageReference Include="InlineIL.Fody" PrivateAssets="all" />

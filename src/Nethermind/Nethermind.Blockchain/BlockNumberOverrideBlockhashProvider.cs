@@ -21,9 +21,11 @@ namespace Nethermind.Blockchain;
 /// in Geth's <c>debug_traceCall</c> (go-ethereum#32175) but not its <c>eth_call</c>.
 /// </remarks>
 /// <param name="servesBaseToSuccessor">Whether an override to the base block's successor resolves the base block's hash.</param>
-public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inner, IBlockFinder blockFinder, bool servesBaseToSuccessor = true) : IBlockhashProvider
+public sealed class BlockNumberOverrideBlockhashProvider(IBlockhashProvider inner, IBlockFinder blockFinder, bool servesBaseToSuccessor = true) : IBlockhashProvider, IStackIndependentBlockhashProvider
 {
     private Anchor? _anchor;
+
+    bool IStackIndependentBlockhashProvider.IsStackIndependent => inner is IStackIndependentBlockhashProvider { IsStackIndependent: true };
 
     public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
     {

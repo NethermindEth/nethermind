@@ -3,11 +3,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -18,6 +21,7 @@ using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Facade.Simulate;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
@@ -129,6 +133,11 @@ public class StackSlabTests : VirtualMachineTestsBase
         const int depth = 64;
         StackRecordingTracer? tracer = traced ? new StackRecordingTracer() : null;
         TopLevelOutcome substate = ExecuteContract(RecursiveContract, ((UInt256)depth).ToBigEndian(), tracer ?? (ITxTracer)NullTxTracer.Instance);
+        StackSlab? slab = StackSlab.CurrentThreadSlab;
+        if (!traced)
+        {
+            Assert.That(slab, Is.Not.Null);
+        }
 
         using (Assert.EnterMultipleScope())
         {
@@ -154,8 +163,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             }
             else
             {
-                Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
-                Assert.That(StackSlab.CurrentThreadSlab!.IsInUse, Is.False, "slab must be released after transaction");
+                Assert.That(slab!.IsInUse, Is.False, "slab must be released after transaction");
             }
         }
 
@@ -163,13 +171,14 @@ public class StackSlabTests : VirtualMachineTestsBase
         {
             // A subsequent untraced transaction reclaims cached fallback arrays back to StackPool and runs on the slab.
             TopLevelOutcome followUp = ExecuteContract(RecursiveContract, ((UInt256)depth).ToBigEndian(), NullTxTracer.Instance);
+            StackSlab? followUpSlab = StackSlab.CurrentThreadSlab;
+            Assert.That(followUpSlab, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(followUp.IsError || followUp.ShouldRevert, Is.False);
                 Assert.That(new UInt256(followUp.Output.Span, isBigEndian: true), Is.EqualTo(ExpectedRecursiveSum(depth, liveWordsPerFrame: 12)));
-                Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
-                Assert.That(StackSlab.CurrentThreadSlab!.IsInUse, Is.False);
-                Assert.That(StackSlab.CurrentThreadSlab.BaseAddress - StackSlab.CurrentThreadSlab.ReservationBaseAddress,
+                Assert.That(followUpSlab!.IsInUse, Is.False);
+                Assert.That(followUpSlab.BaseAddress - followUpSlab.ReservationBaseAddress,
                     Is.EqualTo((nint)StackSlab.DefaultCommitGranularity),
                     "slot 0 must sit directly above the leading uncommitted guard chunk");
                 foreach (VmState<EthereumGasPolicy>? cached in Machine.FrameCache)
@@ -215,6 +224,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             Assert.That(shallow.IsError || shallow.ShouldRevert, Is.False);
         }
 
+        StackSlab? slabAfterTrim = StackSlab.CurrentThreadSlab;
+        Assert.That(OperatingSystem.IsLinux() ? peakSlab : slabAfterTrim, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(substate.IsError, Is.False);
@@ -228,31 +239,29 @@ public class StackSlabTests : VirtualMachineTestsBase
             if (OperatingSystem.IsLinux())
             {
                 // On Linux, oversized thread slabs are retired via munmap to release VM_ACCOUNT kernel commit accounting.
-                Assert.That(StackSlab.CurrentThreadSlab, Is.Null, "oversized Linux thread slab must retire after hysteresis expires");
-                Assert.That(peakSlab, Is.Not.Null);
+                Assert.That(slabAfterTrim, Is.Null, "oversized Linux thread slab must retire after hysteresis expires");
                 Assert.That(peakSlab!.BaseAddress, Is.EqualTo(nint.Zero));
                 Assert.That(peakSlab.CommittedBytes, Is.Zero);
                 Assert.That(peakSlab.ReportedMemoryPressure, Is.Zero);
             }
             else
             {
-                StackSlab? slab = StackSlab.CurrentThreadSlab;
-                Assert.That(slab, Is.Not.Null);
-                Assert.That(slab!.CommittedBytes, Is.EqualTo(StackSlab.DefaultRetainCommittedBytes),
+                Assert.That(slabAfterTrim!.CommittedBytes, Is.EqualTo(StackSlab.DefaultRetainCommittedBytes),
                     "slab must trim committed pages back to retain ceiling after consecutive shallow transactions");
-                Assert.That(slab.ReportedMemoryPressure, Is.EqualTo(StackSlab.DefaultRetainCommittedBytes));
-                Assert.That(slab.IsInUse, Is.False);
+                Assert.That(slabAfterTrim.ReportedMemoryPressure, Is.EqualTo(StackSlab.DefaultRetainCommittedBytes));
+                Assert.That(slabAfterTrim.IsInUse, Is.False);
             }
         }
 
         // Follow-up shallow transaction executes cleanly (re-allocating a fresh 64 KiB slab on Linux).
         TopLevelOutcome followUp = ExecuteContract(DeepWideContract, ((UInt256)1).ToBigEndian(), NullTxTracer.Instance);
+        StackSlab? followUpSlab = StackSlab.CurrentThreadSlab;
+        Assert.That(followUpSlab, Is.Not.Null);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(followUp.IsError || followUp.ShouldRevert, Is.False);
             Assert.That(new UInt256(followUp.Output.Span, isBigEndian: true), Is.EqualTo(ExpectedRecursiveSum(1, liveWordsPerFrame)));
-            Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
-            Assert.That(StackSlab.CurrentThreadSlab!.CommittedBytes, Is.LessThanOrEqualTo(StackSlab.DefaultRetainCommittedBytes));
+            Assert.That(followUpSlab!.CommittedBytes, Is.LessThanOrEqualTo(StackSlab.DefaultRetainCommittedBytes));
         }
     }
 
@@ -330,11 +339,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         Assert.Throws<OperationCanceledException>(() =>
             ExecuteOnMachine(vm, RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance));
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
-            Assert.That(StackSlab.CurrentThreadSlab!.IsInUse, Is.False, "exceptional unwind must release the thread slab");
-        }
+        Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
+        Assert.That(StackSlab.CurrentThreadSlab!.IsInUse, Is.False, "exceptional unwind must release the thread slab");
 
         // Subsequent transaction on the same thread reuses the slab cleanly.
         TopLevelOutcome next = ExecuteContract(RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
@@ -381,10 +387,15 @@ public class StackSlabTests : VirtualMachineTestsBase
         TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(topLevel, TestState, NullTxTracer.Instance);
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(Machine.FrameCache[1], Is.Not.Null);
+            Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
             Assert.That(stockSubstate.IsError || stockSubstate.ShouldRevert, Is.False);
             Assert.That(new UInt256(stockSubstate.Output.Span, isBigEndian: true), Is.EqualTo(ExpectedRecursiveSum(4, 6)));
             Assert.That(topStock.DataStack, Is.SameAs(stockInitialDataStack));
-            Assert.That(Machine.FrameCache[1], Is.Not.Null);
             Assert.That(Machine.FrameCache[1]!.DataStack, Is.Null, "slab-backed child frames must not retain pooled DataStacks on stock VMs");
             Assert.That(substate.IsError, Is.False);
             Assert.That(substate.ShouldRevert, Is.False);
@@ -1683,6 +1694,11 @@ public class StackSlabTests : VirtualMachineTestsBase
         {
             Assert.That(capturedDepth1, Is.Not.Null);
             Assert.That(capturedDepth2, Is.Not.Null);
+            Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
             Assert.That(capturedDepth1!.IsSlabBacked, Is.False, "surviving suspended parent must be detached from slab before inspection");
             Assert.That(capturedDepth1.DataStackHead, Is.EqualTo(5));
             Assert.That(capturedDepth1.DataStack, Is.Not.Null, "surviving suspended parent's live words must be materialized on throwing unwind");
@@ -1693,7 +1709,6 @@ public class StackSlabTests : VirtualMachineTestsBase
             Assert.That(vm.FrameCache[1], Is.Null, "orphaned depth-1 frame slot must be cleared on throwing unwind");
             Assert.That(vm.FrameCache[2], Is.Null, "orphaned depth-2 frame slot must be cleared on throwing unwind");
             Assert.That(vm.ReturnData, Is.Null, "staged return data must be cleared on throwing unwind");
-            Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
             Assert.That(StackSlab.CurrentThreadSlab!.IsInUse, Is.False, "slab must be released even when frame Dispose throws");
         }
 
@@ -2458,6 +2473,9 @@ public class StackSlabTests : VirtualMachineTestsBase
         CompositeWithCustomPollChild,
         CancellationSubclassWithCustomPoll,
         OneShotOpLevelStorageTracer,
+        UnmarkedBlockhashProvider,
+        StackDependentBlockhashProvider,
+        OverrideDecoratorOverUnmarkedBlockhashProvider,
     }
 
     [Test]
@@ -2617,6 +2635,41 @@ public class StackSlabTests : VirtualMachineTestsBase
                     WriteSlabWord(vm.VmState.MemoryStacks(1).Span, 0, expectedOutput);
                 });
                 break;
+
+            case ManagedFallbackHook.UnmarkedBlockhashProvider:
+            case ManagedFallbackHook.StackDependentBlockhashProvider:
+            case ManagedFallbackHook.OverrideDecoratorOverUnmarkedBlockhashProvider:
+                {
+                    DeployContract(contractAddr, Prepare.EvmCode
+                        .PushData((UInt256)0x1111)
+                        .PushData((UInt256)0)
+                        .Op(Instruction.BLOCKHASH)
+                        .Op(Instruction.POP)
+                        .PushData((UInt256)0)
+                        .Op(Instruction.MSTORE)
+                        .PushData((UInt256)32)
+                        .PushData((UInt256)0)
+                        .Op(Instruction.RETURN)
+                        .Done);
+                    void OnGetBlockhash()
+                    {
+                        hookInvoked = true;
+                        observedSlabBacked = topRef!.IsSlabBacked;
+                        WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
+                    }
+
+                    IBlockhashProvider provider = hook == ManagedFallbackHook.StackDependentBlockhashProvider
+                        ? new CallbackBlockhashProvider(OnGetBlockhash, isStackIndependent: false)
+                        : new UnmarkedCallbackBlockhashProvider(OnGetBlockhash);
+                    if (hook == ManagedFallbackHook.OverrideDecoratorOverUnmarkedBlockhashProvider)
+                    {
+                        provider = new BlockNumberOverrideBlockhashProvider(provider, Substitute.For<IBlockFinder>());
+                    }
+
+                    ownedVm = new EthereumVirtualMachine(provider, SpecProvider, LimboLogs.Instance);
+                    vm = ownedVm;
+                    break;
+                }
         }
 
         using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr, gas);
@@ -2938,6 +2991,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             VmState<EthereumGasPolicy> top = topScope.State;
             frameWasSlabBacked = false;
             TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, receiptTracer);
+            StackSlab? slab = StackSlab.CurrentThreadSlab;
+            Assert.That(slab, Is.Not.Null);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(frameWasSlabBacked, Is.True, $"opcode {underflowOpcodes[i]} must run on the guarded slab");
@@ -2945,9 +3000,8 @@ public class StackSlabTests : VirtualMachineTestsBase
                 Assert.That(substate.ShouldRevert, Is.False, $"opcode {underflowOpcodes[i]} must halt with error, not revert");
                 Assert.That(substate.Error, Is.EqualTo(expectedUnderflowError),
                     $"opcode {underflowOpcodes[i]} must fail specifically with StackUnderflow");
-                Assert.That(StackSlab.CurrentThreadSlab, Is.Not.Null);
-                Assert.That(StackSlab.CurrentThreadSlab!.IsInUse, Is.False);
-                Assert.That(StackSlab.CurrentThreadSlab.BaseAddress - StackSlab.CurrentThreadSlab.ReservationBaseAddress,
+                Assert.That(slab!.IsInUse, Is.False);
+                Assert.That(slab.BaseAddress - slab.ReservationBaseAddress,
                     Is.EqualTo((nint)StackSlab.DefaultCommitGranularity),
                     "slot 0 must sit directly above the leading uncommitted guard chunk");
             }
@@ -3454,6 +3508,42 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Block_hash_providers_declare_stack_independence_only_over_stock_providers()
+    {
+        IBlockhashProvider stock = new BlockhashProvider(Substitute.For<IBlockhashCache>(), LimboLogs.Instance);
+        IBlockhashProvider unmarked = new UnmarkedCallbackBlockhashProvider(static () => { });
+        IBlockhashProvider stackDependent = new CallbackBlockhashProvider(static () => { }, isStackIndependent: false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IsStackIndependent(stock), Is.True);
+            Assert.That(IsStackIndependent(new BlockhashProviderSubclass()), Is.False,
+                "a subclass can re-implement IBlockhashProvider, so it does not inherit the verdict");
+            Assert.That(IsStackIndependent(new Core.Test.TestBlockhashProvider(SpecProvider)), Is.True);
+            Assert.That(IsStackIndependent(new BlockNumberOverrideBlockhashProvider(stock, Substitute.For<IBlockFinder>())), Is.True);
+            Assert.That(IsStackIndependent(new BlockNumberOverrideBlockhashProvider(unmarked, Substitute.For<IBlockFinder>())), Is.False);
+            Assert.That(IsStackIndependent(new BlockNumberOverrideBlockhashProvider(stackDependent, Substitute.For<IBlockFinder>())), Is.False);
+            Assert.That(IsStackIndependent(new SimulateBlockhashProvider(stock, Substitute.For<IBlockTree>())), Is.True);
+            Assert.That(IsStackIndependent(new SimulateBlockhashProvider(unmarked, Substitute.For<IBlockTree>())), Is.False);
+            Assert.That(IsStackIndependent(new SimulateBlockhashProvider(stackDependent, Substitute.For<IBlockTree>())), Is.False);
+        }
+
+        static bool IsStackIndependent(IBlockhashProvider provider) =>
+            provider is IStackIndependentBlockhashProvider { IsStackIndependent: true };
+    }
+
+    [Test]
+    public void Production_block_hash_providers_declare_stack_independence()
+    {
+        // An undeclared provider silently moves every VM built on it off the slab.
+        IEnumerable<Type> undeclared = new[] { typeof(VirtualMachine).Assembly, typeof(BlockhashProvider).Assembly, typeof(SimulateBlockhashProvider).Assembly }
+            .SelectMany(static assembly => assembly.GetTypes())
+            .Where(static type => type is { IsAbstract: false, IsInterface: false }
+                && typeof(IBlockhashProvider).IsAssignableFrom(type)
+                && !typeof(IStackIndependentBlockhashProvider).IsAssignableFrom(type));
+        Assert.That(undeclared, Is.Empty);
+    }
+
+    [Test]
     public void Non_stock_VM_subclass_without_overrides_bypasses_slab()
     {
         Address contractAddr = TestItem.AddressD;
@@ -3689,7 +3779,14 @@ public class StackSlabTests : VirtualMachineTestsBase
             EthereumGasPolicy.TryConsumeDataCopyGas(ref gas._inner, spec, isExternalCode, words);
     }
 
-    private sealed class CallbackBlockhashProvider(Action onGetBlockhash) : IBlockhashProvider
+    /// <param name="isStackIndependent">The declared verdict; a declared provider that reads the stack anyway exercises the fail-fast path.</param>
+    private sealed class CallbackBlockhashProvider(Action onGetBlockhash, bool isStackIndependent = true)
+        : UnmarkedCallbackBlockhashProvider(onGetBlockhash), IStackIndependentBlockhashProvider
+    {
+        bool IStackIndependentBlockhashProvider.IsStackIndependent => isStackIndependent;
+    }
+
+    private class UnmarkedCallbackBlockhashProvider(Action onGetBlockhash) : IBlockhashProvider
     {
         public Core.Crypto.Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
         {
@@ -3700,6 +3797,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         public System.Threading.Tasks.Task Prefetch(BlockHeader currentBlock, CancellationToken token) =>
             System.Threading.Tasks.Task.CompletedTask;
     }
+
+    private sealed class BlockhashProviderSubclass() : BlockhashProvider(Substitute.For<IBlockhashCache>(), LimboLogs.Instance);
 
     private sealed class FatalFilterVirtualMachine(
         IBlockhashProvider? blockHashProvider,

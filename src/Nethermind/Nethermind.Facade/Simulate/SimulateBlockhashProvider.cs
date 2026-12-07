@@ -13,8 +13,10 @@ using Nethermind.Evm;
 namespace Nethermind.Facade.Simulate;
 
 public sealed class SimulateBlockhashProvider(IBlockhashProvider blockhashProvider, IBlockTree blockTree)
-    : IBlockhashProvider
+    : IBlockhashProvider, IStackIndependentBlockhashProvider
 {
+    bool IStackIndependentBlockhashProvider.IsStackIndependent => blockhashProvider is IStackIndependentBlockhashProvider { IsStackIndependent: true };
+
     public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
     {
         ulong bestKnown = blockTree.BestKnownNumber;
