@@ -178,6 +178,9 @@ internal static class StartupPipelineWarmer
                 [Eip7251Constants.ConsolidationRequestPredeployAddress] = new() { Code = [0] },
                 [Eip8282Constants.BuilderDepositRequestPredeployAddress] = new() { Code = [0] },
                 [Eip8282Constants.BuilderExitRequestPredeployAddress] = new() { Code = [0] },
+                // The warm chain keeps the live parameters, so stub the EIP-8483 contracts where the chain configures them.
+                [source.Parameters.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress] = new() { Code = [0] },
+                [source.Parameters.Eip8483BuilderContractAddress ?? Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress] = new() { Code = [0] },
                 [Eip4788Constants.BeaconRootsAddress] = new() { Code = [0] },
                 [Eip2935Constants.BlockHashHistoryAddress] = new() { Code = Eip2935Constants.Code }
             }
