@@ -12,6 +12,8 @@
     <InternalsVisibleTo Include="Nethermind.State.Flat.History" />
     <InternalsVisibleTo Include="Nethermind.LightClient" />
     <InternalsVisibleTo Include="Ethereum.Test.Base" />
+    <InternalsVisibleTo Include="Nethermind.Xdc" />
+    <InternalsVisibleTo Include="Nethermind.Xdc.Test" />
     <PackageReference Include="Collections.Pooled" />
     <PackageReference Include="Fody" PrivateAssets="all" />
     <PackageReference Include="InlineIL.Fody" PrivateAssets="all" />
