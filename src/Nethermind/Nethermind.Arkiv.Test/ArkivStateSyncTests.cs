@@ -176,6 +176,82 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>
+    /// A copy that cannot be installed is not fetched again from the peer that served it while the copy is unchanged:
+    /// peer A offers block 20's copy as block 19's (refused at every install), peer B has no copy on the first poll and
+    /// block 20's from the second on. A is downloaded once, and B's copy is installed on the second poll.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_that_failed_is_not_fetched_again_from_its_peer_while_another_trusted_peer_serves_one()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        if (node.TrieRootOf(node.GenesisHash) is null) node.MapRoot(node.GenesisHash, Keccak.EmptyTreeHash);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA, TestItem.PublicKeyB);
+        IArkivSyncPeer failing = Substitute.For<IArkivSyncPeer>();
+        failing.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new StoreManifestMessage { Number = 19, Hash = B(19).Hash!, Files = copy.Files });
+        failing.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => server.ReadServedChunk(copy.Hash, c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
+        IArkivSyncPeer late = Substitute.For<IArkivSyncPeer>();
+        late.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new StoreManifestMessage(), _ => new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = copy.Files });
+        late.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => server.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
+        ArkivStateSyncRunner runner = Runner(node, new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
+            Pool(SyncPeer(TestItem.PublicKeyA, failing), SyncPeer(TestItem.PublicKeyB, late)), trustedNodes);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await runner.Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the second peer's copy is installed");
+            Assert.That(Calls(failing, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(2), "the failing peer is asked at both polls");
+            Assert.That(Calls(failing, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "and its copy is downloaded once");
+        }
+    }
+
+    /// <summary>
+    /// When a failed copy may be fetched from its peer again: after the retry delay, when the peer names another copy, or
+    /// from another peer; only the newest failures are kept.
+    /// </summary>
+    [Test]
+    public void A_failed_copy_waits_out_its_retry_delay_unless_the_peer_or_the_copy_differ()
+    {
+        ArkivStateSyncRunner.FailedCopies failed = new(TimeSpan.FromMinutes(5), capacity: 2);
+        DateTime start = new(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        StoreManifestMessage copy = Manifest(19, "19", 4096);
+        failed.Record(TestItem.PublicKeyA, copy, start);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(19, "19", 4096), start.AddMinutes(4)), Is.True, "the same copy from the same peer");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(19, "19", 8192), start.AddMinutes(4)), Is.False, "the same block with other files");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(19, "other", 4096), start.AddMinutes(4)), Is.False, "another hash");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(20, "19", 4096), start.AddMinutes(4)), Is.False, "another block");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyB, copy, start.AddMinutes(4)), Is.False, "another peer");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, copy, start.AddMinutes(5)), Is.False, "the retry delay has passed");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, copy, start.AddMinutes(4)), Is.False, "and the failure is forgotten");
+        }
+
+        failed.Record(TestItem.PublicKeyA, Manifest(1, "1", 1), start);
+        failed.Record(TestItem.PublicKeyA, Manifest(2, "2", 1), start);
+        failed.Record(TestItem.PublicKeyA, Manifest(1, "1", 1), start.AddSeconds(1));
+        failed.Record(TestItem.PublicKeyA, Manifest(3, "3", 1), start.AddSeconds(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(2, "2", 1), start.AddSeconds(3)), Is.False, "the oldest failure is dropped at capacity");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(1, "1", 1), start.AddSeconds(3)), Is.True, "a failure recorded again counts from then");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(3, "3", 1), start.AddSeconds(3)), Is.True);
+        }
+    }
+
     [TestCase(0L)]
     [TestCase(-1L)]
     public void A_state_sync_limit_that_admits_no_copy_is_refused_before_any_peer_is_asked(long limit)
@@ -247,6 +323,11 @@ public class ArkivStateSyncTests
     }
 
     private static int Calls(IArkivSyncPeer peer, string method) => peer.ReceivedCalls().Count(c => c.GetMethodInfo().Name == method);
+
+    private static long Chunks(ArkivStoreCopy copy) => copy.Files.Sum(static f => (f.Size + ArkivSyncProtocol.MaxChunk - 1) / ArkivSyncProtocol.MaxChunk);
+
+    private static StoreManifestMessage Manifest(ulong number, string hash, long size) =>
+        new() { Number = number, Hash = Keccak.Compute(hash), Files = [("mdbx.dat", size)] };
 
     /// <summary>An arkiv/1 peer serving <paramref name="copy"/> straight from <paramref name="server"/>.</summary>
     private static IArkivSyncPeer Serving(ArkivChain server, ArkivStoreCopy copy)

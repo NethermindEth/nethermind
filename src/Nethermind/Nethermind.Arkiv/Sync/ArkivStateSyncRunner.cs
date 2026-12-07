@@ -62,8 +62,14 @@ public sealed class ArkivStateSyncRunner(
     private const int ChunksInFlight = 2;
     private static readonly TimeSpan Retry = TimeSpan.FromSeconds(2);
 
+    // A copy that failed from a peer is not fetched from it again for this long: other trusted peers are tried meanwhile,
+    // and a failure of this node's own (disk space) clears with time.
+    private static readonly TimeSpan FailedCopyRetryDelay = TimeSpan.FromMinutes(5);
+    private const int FailedCopiesKept = 64;
+
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivStateSyncRunner>();
     private readonly ILogManager _logManager = logManager;
+    private readonly FailedCopies _failedCopies = new(FailedCopyRetryDelay, FailedCopiesKept);
 
     private readonly long _maxStateSyncBytes = StateSyncLimit(config);
 
@@ -103,13 +109,14 @@ public sealed class ArkivStateSyncRunner(
 
     public Task RunStateSyncRounds(CancellationToken token) => Task.CompletedTask;
 
-    private List<IArkivSyncPeer> ArkivPeers()
+    /// <summary>The trusted peers speaking <c>arkiv/1</c>, with their authenticated keys.</summary>
+    private List<(PublicKey Key, IArkivSyncPeer Peer)> ArkivPeers()
     {
-        List<IArkivSyncPeer> peers = [];
+        List<(PublicKey, IArkivSyncPeer)> peers = [];
         foreach (PeerInfo peer in syncPeerPool.InitializedPeers)
         {
             if (!IsTrustedPeer(trustedNodesManager, peer.SyncPeer)) continue;
-            if (peer.SyncPeer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out IArkivSyncPeer arkiv)) peers.Add(arkiv);
+            if (peer.SyncPeer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out IArkivSyncPeer arkiv)) peers.Add((peer.SyncPeer.Node.Id, arkiv));
         }
         return peers;
     }
@@ -121,7 +128,7 @@ public sealed class ArkivStateSyncRunner(
     {
         // Nethermind's forward sync starts after its sync pivot, so the state has to be at a block past it.
         ulong minNumber = blockTree.SyncPivot.BlockNumber + 1;
-        foreach (IArkivSyncPeer peer in ArkivPeers())
+        foreach ((PublicKey key, IArkivSyncPeer peer) in ArkivPeers())
         {
             StoreManifestMessage manifest;
             try
@@ -134,6 +141,11 @@ public sealed class ArkivStateSyncRunner(
                 continue;
             }
             if (manifest.Number < minNumber) continue;
+            if (_failedCopies.IsWaiting(key, manifest, DateTime.UtcNow))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: not fetching the copy at block {manifest.Number} ({manifest.Hash}) from {peer} again yet: it failed less than {FailedCopyRetryDelay} ago");
+                continue;
+            }
 
             // The copy must be of a block on this node's chain: its header is what the store is checked against.
             BlockHeader? header = blockTree.FindHeader(manifest.Hash, BlockTreeLookupOptions.None);
@@ -158,7 +170,8 @@ public sealed class ArkivStateSyncRunner(
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
-                if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable: {e.Message}");
+                _failedCopies.Record(key, manifest, DateTime.UtcNow);
+                if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable, and is not fetched from {peer} again for {FailedCopyRetryDelay} unless it changes: {e.Message}");
             }
             finally
             {
@@ -225,6 +238,41 @@ public sealed class ArkivStateSyncRunner(
         }
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetched {total / (1024 * 1024)} MiB in {elapsed.Elapsed.TotalSeconds:N1} s");
         return true;
+    }
+
+    /// <summary>
+    /// The copies that failed to download or install, by the peer that served them and the manifest that named them: such
+    /// a copy is not fetched from that peer again until <c>retryDelay</c> has passed, unless the peer names another copy.
+    /// At most <c>capacity</c> are kept; the oldest goes first.
+    /// </summary>
+    internal sealed class FailedCopies(TimeSpan retryDelay, int capacity)
+    {
+        private readonly List<(PublicKey Peer, StoreManifestMessage Manifest, DateTime FailedAt)> _failed = [];
+
+        public bool IsWaiting(PublicKey peer, StoreManifestMessage manifest, DateTime now)
+        {
+            bool waiting = false;
+            for (int i = _failed.Count - 1; i >= 0; i--)
+            {
+                (PublicKey failedPeer, StoreManifestMessage failedManifest, DateTime failedAt) = _failed[i];
+                if (now - failedAt >= retryDelay) _failed.RemoveAt(i);
+                else if (failedPeer.Equals(peer) && SameCopy(failedManifest, manifest)) waiting = true;
+            }
+            return waiting;
+        }
+
+        public void Record(PublicKey peer, StoreManifestMessage manifest, DateTime now)
+        {
+            for (int i = _failed.Count - 1; i >= 0; i--)
+            {
+                if (_failed[i].Peer.Equals(peer) && SameCopy(_failed[i].Manifest, manifest)) _failed.RemoveAt(i);
+            }
+            if (_failed.Count >= capacity) _failed.RemoveAt(0);
+            _failed.Add((peer, manifest, now));
+        }
+
+        private static bool SameCopy(StoreManifestMessage a, StoreManifestMessage b) =>
+            a.Number == b.Number && a.Hash == b.Hash && a.Files.SequenceEqual(b.Files);
     }
 
     /// <summary>The most bytes a store copy may hold (<see cref="IArkivConfig.MaxStateSyncBytes"/>).</summary>
