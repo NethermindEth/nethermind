@@ -296,8 +296,24 @@ public class OpenRpcGeneratorTests
             MixHash = Keccak.Zero,
             BaseFeePerGas = 1,
         };
-        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(new Block(header), false, MainnetSpecProvider.Instance))
-            .SetArgDisplayNames("block");
+        Transaction transaction = new()
+        {
+            Type = TxType.EIP1559,
+            ChainId = 1,
+            GasLimit = 21_000,
+            DecodedMaxFeePerGas = 1,
+            To = Address.Zero,
+            Data = new byte[] { 1 },
+            SenderAddress = Address.Zero,
+            Signature = new Signature(1, 1, 27),
+            Hash = Keccak.Zero,
+            AccessList = AccessList.Empty,
+        };
+        Block block = new(header, new BlockBody([transaction], []));
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, false, MainnetSpecProvider.Instance))
+            .SetArgDisplayNames("block with transaction hashes");
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, true, MainnetSpecProvider.Instance))
+            .SetArgDisplayNames("block with transactions");
         yield return new TestCaseData("eth_getLogs", new[] { new FilterLog(0, 1, 1, Keccak.Zero, 0, Keccak.Zero, Address.Zero, [1], [Keccak.Zero]) })
             .SetArgDisplayNames("log");
     }
@@ -308,6 +324,23 @@ public class OpenRpcGeneratorTests
         string json = new EthereumJsonSerializer().Serialize(result);
 
         Assert.That(Validate(ResultSchema(method), json), Is.Empty, json);
+    }
+
+    // An odd-length hash among the hashes, or odd-length input in a full transaction
+    [TestCase("block with transaction hashes")]
+    [TestCase("block with transactions")]
+    public void Block_result_schema_rejects_odd_length_transaction_data(string sample)
+    {
+        object block = SerializedResults().Single(c => c.ArgDisplayNames?[0] == sample).Arguments[1]!;
+        JsonObject json = JsonNode.Parse(new EthereumJsonSerializer().Serialize(block))!.AsObject();
+        JsonArray transactions = json["transactions"]!.AsArray();
+
+        if (transactions[0] is JsonObject transaction)
+            transaction["input"] = "0x1";
+        else
+            transactions[0] = $"0x{new string('0', 63)}";
+
+        Assert.That(Validate(ResultSchema("eth_getBlockByNumber"), json.ToJsonString()), Is.Not.Empty);
     }
 
     [TestCase("eth_getTransactionReceipt", "blockNumber")]

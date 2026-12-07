@@ -5,6 +5,8 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Nethermind.Core.Crypto;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Data;
@@ -249,6 +251,9 @@ internal static partial class JsonRpcGenerator
             if (type == typeof(TraceCallManyRequest))
                 return ForTraceCallMany();
 
+            if (type == typeof(BlockTransactions))
+                return ForBlockTransactions(isInput);
+
             string label = GetJsonTypeName(type, converterType);
 
             if (!label.Equals(_objectTypeName, StringComparison.Ordinal))
@@ -286,6 +291,15 @@ internal static partial class JsonRpcGenerator
 
             return reference;
         }
+
+        // BlockTransactionsConverter writes an array of hashes, or of the transactions when full transactions are requested
+        private JsonObject ForBlockTransactions(bool isInput) => new()
+        {
+            ["anyOf"] = new JsonArray(
+                new JsonObject { ["type"] = "array", ["items"] = For(typeof(Hash256)) },
+                new JsonObject { ["type"] = "array", ["items"] = For(typeof(TransactionForRpc), isInput: isInput) }),
+            ["description"] = PlainLabel(_knownTypeNames[typeof(BlockTransactions)]),
+        };
 
         // TraceCallManyRequest.ReadJson reads an array of [transaction, trace types] pairs, or a string holding it as JSON
         private JsonObject ForTraceCallMany()
