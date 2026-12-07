@@ -72,8 +72,9 @@ public sealed class ArkivStateSyncRunner(
     private const int ChunksInFlight = 2;
     private static readonly TimeSpan Retry = TimeSpan.FromSeconds(2);
 
-    // A copy that failed from a peer is not fetched from it again for this long: other trusted peers are tried meanwhile,
-    // and a failure of this node's own (disk space) clears with time.
+    // A copy that failed from a peer is not fetched from it again for up to this long: other trusted peers are tried
+    // meanwhile, and a failure of this node's own (disk space) clears with time. Only the last FailedCopiesKept failures
+    // are kept, so an older one can be retried sooner.
     private static readonly TimeSpan FailedCopyRetryDelay = TimeSpan.FromMinutes(5);
     private const int FailedCopiesKept = 64;
 
@@ -310,7 +311,7 @@ public sealed class ArkivStateSyncRunner(
                 {
                     // An unchanged copy waits out the retry delay as a failed one does; a newer one is fetched at once.
                     _failedCopies.Record(key, manifest, DateTime.UtcNow);
-                    if (_logger.IsInfo) _logger.Info($"Arkiv state sync: {peer} stopped serving the store copy at block {manifest.Number} ({manifest.Hash}) part-way, and it is not fetched from that peer again for {FailedCopyRetryDelay} unless it changes");
+                    if (_logger.IsInfo) _logger.Info($"Arkiv state sync: {peer} stopped serving the store copy at block {manifest.Number} ({manifest.Hash}) part-way, and it is not fetched from that peer again for up to {FailedCopyRetryDelay} unless it changes");
                     continue;
                 }
                 ThrowIfCopyNotWanted();
@@ -355,7 +356,7 @@ public sealed class ArkivStateSyncRunner(
                 else
                 {
                     _failedCopies.Record(key, manifest, DateTime.UtcNow);
-                    if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable, and is not fetched from {peer} again for {FailedCopyRetryDelay} unless it changes: {e.Message}");
+                    if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable, and is not fetched from {peer} again for up to {FailedCopyRetryDelay} unless it changes: {e.Message}");
                 }
             }
             finally

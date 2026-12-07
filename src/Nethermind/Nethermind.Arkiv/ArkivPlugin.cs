@@ -113,8 +113,10 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
     /// snap sync is how an Arkiv node takes a trusted peer's store (<see cref="ArkivStateSyncRunner"/>), so without
     /// <see cref="IArkivConfig.AllowUnverifiedStateSync"/> it is refused rather than turned off behind the feeds chosen
     /// for it. A block built on the main state that the node never imports leaves its root mapping staged for as long as
-    /// the node runs. Simulated block production builds a payload at every forkchoice update without payload attributes,
-    /// including the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it refuses attributes with withdrawals.
+    /// the node runs. Simulated block production builds a payload at a forkchoice update without payload attributes that
+    /// the stock handler takes as far as payload building (it answers some earlier, such as one whose head is behind the
+    /// finalized block), the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it refuses attributes with
+    /// withdrawals included.
     /// The block-building settings are checked only when given.
     /// </remarks>
     /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, fast or snap sync is on while
@@ -147,7 +149,7 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
         if (merge?.SimulateBlockProduction == true)
         {
             throw new InvalidConfigurationException(
-                "Arkiv cannot simulate block production, which Merge.SimulateBlockProduction=true (a stress-testing setting) asks for: it builds a payload at every forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry withdrawals. Remove the setting; it is off by default.",
+                "Arkiv cannot simulate block production, which Merge.SimulateBlockProduction=true (a stress-testing setting) asks for: it can build a payload at a forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry withdrawals. Remove the setting; it is off by default.",
                 ExitCodes.ConflictingConfigurations);
         }
 

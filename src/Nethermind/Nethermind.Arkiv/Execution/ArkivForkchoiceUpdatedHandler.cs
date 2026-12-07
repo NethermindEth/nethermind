@@ -27,8 +27,9 @@ namespace Nethermind.Arkiv.Execution;
 /// get this refusal, with the same code.
 /// </para>
 /// <para>
-/// The stock handler builds a simulated payload for an update without attributes when <c>Merge.SimulateBlockProduction</c>
-/// is set, the update sent from here included: an Arkiv node refuses that setting as it is composed
+/// The stock handler can build a simulated payload for an update without attributes when <c>Merge.SimulateBlockProduction</c>
+/// is set, once it takes the update as far as payload building, the update sent from here included: an Arkiv node
+/// refuses that setting as it is composed
 /// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
 /// </para>
 /// </remarks>
