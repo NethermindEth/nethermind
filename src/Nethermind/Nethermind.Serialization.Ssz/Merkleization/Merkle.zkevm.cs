@@ -138,8 +138,8 @@ public static partial class Merkle
                 }
 
                 state = initialState;
-                Sha256F((ulong*)&state, (ulong*)pair);
-                Sha256F((ulong*)&state, padding);
+                syscall_sha256_f((ulong*)&state, (ulong*)pair);
+                syscall_sha256_f((ulong*)&state, padding);
                 *parent = new UInt256(ToDigestWord(state.Word0), ToDigestWord(state.Word1), ToDigestWord(state.Word2), ToDigestWord(state.Word3));
             }
 
@@ -198,7 +198,7 @@ public static partial class Merkle
         if (OpenVmSha256Flag.IsActive)
             Accelerators.OpenVMSha256Compress(state, input, state);
         else
-            Sha256F(state, input);
+            syscall_sha256_f(state, input);
     }
 
     /// <summary>Two state words of the precompile, native 32-bit words packed low first, as the digest's next eight bytes.</summary>
@@ -236,10 +236,12 @@ public static partial class Merkle
     /// block; the new state overwrites <paramref name="state"/>. This mirrors the ZiskOS <c>syscall_sha256_f</c>
     /// ABI and nothing checks the two agree at compile time, so recheck it when Nethermind.ZiskOS.Runtime is bumped.
     /// <see cref="Accelerators.Sha256F"/> binds the same import, but calling through it costs up to about 1,400
-    /// more ZisK steps per guest run.
+    /// more ZisK steps per guest run. The method has the import's own name because the JIT matches a
+    /// <c>JitZkCsrPInvokes</c> entry by the managed name: it then emits the call in place as
+    /// <c>csrrs x0, 0x805, state; add x0, input, x0</c>.
     /// </remarks>
     [DllImport("__Internal", EntryPoint = "syscall_sha256_f", ExactSpelling = true), SuppressGCTransition]
-    private static extern unsafe void Sha256F(ulong* state, ulong* input);
+    private static extern unsafe void syscall_sha256_f(ulong* state, ulong* input);
 
     private struct Sha256State
     {
