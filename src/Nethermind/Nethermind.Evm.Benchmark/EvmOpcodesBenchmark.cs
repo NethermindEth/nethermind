@@ -1045,9 +1045,9 @@ public unsafe class EvmOpcodesBenchmark
         }
     }
 
-    private sealed class NoOpBlockhashProvider : IBlockhashProvider, IStackIndependentBlockhashProvider
+    private sealed class NoOpBlockhashProvider : IBlockhashProvider, IStackIndependentBlockhashLookup
     {
-        bool IStackIndependentBlockhashProvider.IsStackIndependent => true;
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => true;
         public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec) => Keccak.Zero;
         public Task Prefetch(BlockHeader currentBlock, CancellationToken token) => Task.CompletedTask;
     }

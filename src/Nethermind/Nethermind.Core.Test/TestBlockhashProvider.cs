@@ -9,9 +9,9 @@ using Nethermind.Evm;
 
 namespace Nethermind.Core.Test
 {
-    public class TestBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider, IStackIndependentBlockhashProvider
+    public class TestBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider, IStackIndependentBlockhashLookup
     {
-        bool IStackIndependentBlockhashProvider.IsStackIndependent => GetType() == typeof(TestBlockhashProvider);
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(TestBlockhashProvider);
 
         public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number)
             => GetBlockhash(currentBlock, number, specProvider.GetSpec(currentBlock));

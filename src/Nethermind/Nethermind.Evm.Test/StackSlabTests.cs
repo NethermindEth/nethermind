@@ -11,10 +11,12 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Consensus.Stateless;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
@@ -2476,6 +2478,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         UnmarkedBlockhashProvider,
         StackDependentBlockhashProvider,
         OverrideDecoratorOverUnmarkedBlockhashProvider,
+        CustomBlockhashCache,
+        CustomUnresolvedBlockhashPolicy,
     }
 
     [Test]
@@ -2666,6 +2670,36 @@ public class StackSlabTests : VirtualMachineTestsBase
                         provider = new BlockNumberOverrideBlockhashProvider(provider, Substitute.For<IBlockFinder>());
                     }
 
+                    ownedVm = new EthereumVirtualMachine(provider, SpecProvider, LimboLogs.Instance);
+                    vm = ownedVm;
+                    break;
+                }
+
+            case ManagedFallbackHook.CustomBlockhashCache:
+            case ManagedFallbackHook.CustomUnresolvedBlockhashPolicy:
+                {
+                    // Two blocks back with nothing prefetched, the stock provider asks its cache and then its policy.
+                    DeployContract(contractAddr, Prepare.EvmCode
+                        .PushData((UInt256)0x1111)
+                        .PushData((UInt256)(BlockNumber - 2))
+                        .Op(Instruction.BLOCKHASH)
+                        .Op(Instruction.POP)
+                        .PushData((UInt256)0)
+                        .Op(Instruction.MSTORE)
+                        .PushData((UInt256)32)
+                        .PushData((UInt256)0)
+                        .Op(Instruction.RETURN)
+                        .Done);
+                    void OnLookup()
+                    {
+                        hookInvoked = true;
+                        observedSlabBacked = topRef!.IsSlabBacked;
+                        WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
+                    }
+
+                    BlockhashProvider provider = hook == ManagedFallbackHook.CustomBlockhashCache
+                        ? new BlockhashProvider(new CallbackBlockhashCache(OnLookup), LimboLogs.Instance)
+                        : new BlockhashProvider(new StatelessBlockTree([]), LimboLogs.Instance, new CallbackUnresolvedBlockhashPolicy(OnLookup));
                     ownedVm = new EthereumVirtualMachine(provider, SpecProvider, LimboLogs.Instance);
                     vm = ownedVm;
                     break;
@@ -3508,38 +3542,54 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Block_hash_providers_declare_stack_independence_only_over_stock_providers()
+    public void Block_hash_lookups_declare_stack_independence_only_over_stock_dependencies()
     {
-        IBlockhashProvider stock = new BlockhashProvider(Substitute.For<IBlockhashCache>(), LimboLogs.Instance);
+        using BlockhashCache cache = new(Substitute.For<IHeaderFinder>(), LimboLogs.Instance);
+        using BlockhashCacheSubclass cacheSubclass = new();
+        IBlockhashProvider stock = new BlockhashProvider(cache, LimboLogs.Instance);
         IBlockhashProvider unmarked = new UnmarkedCallbackBlockhashProvider(static () => { });
         IBlockhashProvider stackDependent = new CallbackBlockhashProvider(static () => { }, isStackIndependent: false);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(IsStackIndependent(stock), Is.True);
-            Assert.That(IsStackIndependent(new BlockhashProviderSubclass()), Is.False,
+            Assert.That(Declares(stock), Is.True);
+            Assert.That(Declares(new BlockhashProvider(cache, LimboLogs.Instance, new NullUnresolvedBlockhashPolicy())), Is.True);
+            Assert.That(Declares(new BlockhashProvider(new StatelessBlockTree([]), LimboLogs.Instance)), Is.True);
+            Assert.That(Declares(new BlockhashProvider(new CallbackBlockhashCache(static () => { }), LimboLogs.Instance)), Is.False,
+                "a custom cache runs inside the lookup");
+            Assert.That(Declares(new BlockhashProvider(cache, LimboLogs.Instance, new CallbackUnresolvedBlockhashPolicy(static () => { }))), Is.False,
+                "a custom policy runs inside the lookup");
+            Assert.That(Declares(new BlockhashProviderSubclass(cache)), Is.False,
                 "a subclass can re-implement IBlockhashProvider, so it does not inherit the verdict");
-            Assert.That(IsStackIndependent(new Core.Test.TestBlockhashProvider(SpecProvider)), Is.True);
-            Assert.That(IsStackIndependent(new BlockNumberOverrideBlockhashProvider(stock, Substitute.For<IBlockFinder>())), Is.True);
-            Assert.That(IsStackIndependent(new BlockNumberOverrideBlockhashProvider(unmarked, Substitute.For<IBlockFinder>())), Is.False);
-            Assert.That(IsStackIndependent(new BlockNumberOverrideBlockhashProvider(stackDependent, Substitute.For<IBlockFinder>())), Is.False);
-            Assert.That(IsStackIndependent(new SimulateBlockhashProvider(stock, Substitute.For<IBlockTree>())), Is.True);
-            Assert.That(IsStackIndependent(new SimulateBlockhashProvider(unmarked, Substitute.For<IBlockTree>())), Is.False);
-            Assert.That(IsStackIndependent(new SimulateBlockhashProvider(stackDependent, Substitute.For<IBlockTree>())), Is.False);
+            Assert.That(Declares(new BlockhashProvider(cacheSubclass, LimboLogs.Instance)), Is.False,
+                "a cache subclass can re-implement IBlockhashCache, so it does not inherit the verdict");
+            Assert.That(Declares(new BlockhashProvider(new StatelessBlockTreeSubclass(), LimboLogs.Instance)), Is.False,
+                "a cache subclass can re-implement IBlockhashCache, so it does not inherit the verdict");
+            Assert.That(Declares(new Core.Test.TestBlockhashProvider(SpecProvider)), Is.True);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, Substitute.For<IBlockFinder>())), Is.True);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(unmarked, Substitute.For<IBlockFinder>())), Is.False);
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stackDependent, Substitute.For<IBlockFinder>())), Is.False);
+            Assert.That(Declares(new SimulateBlockhashProvider(stock, Substitute.For<IBlockTree>())), Is.True);
+            Assert.That(Declares(new SimulateBlockhashProvider(unmarked, Substitute.For<IBlockTree>())), Is.False);
+            Assert.That(Declares(new SimulateBlockhashProvider(stackDependent, Substitute.For<IBlockTree>())), Is.False);
         }
 
-        static bool IsStackIndependent(IBlockhashProvider provider) =>
-            provider is IStackIndependentBlockhashProvider { IsStackIndependent: true };
+        static bool Declares(IBlockhashProvider provider) => IStackIndependentBlockhashLookup.Declares(provider);
     }
 
     [Test]
-    public void Production_block_hash_providers_declare_stack_independence()
+    public void Production_block_hash_lookups_declare_stack_independence()
     {
-        // An undeclared provider silently moves every VM built on it off the slab.
-        IEnumerable<Type> undeclared = new[] { typeof(VirtualMachine).Assembly, typeof(BlockhashProvider).Assembly, typeof(SimulateBlockhashProvider).Assembly }
+        // An undeclared provider, cache or policy silently moves every VM built on it off the slab.
+        Type[] lookups = [typeof(IBlockhashProvider), typeof(IBlockhashCache), typeof(IUnresolvedBlockhashPolicy)];
+        IEnumerable<Type> undeclared = new[]
+            {
+                typeof(VirtualMachine).Assembly, typeof(BlockhashProvider).Assembly,
+                typeof(SimulateBlockhashProvider).Assembly, typeof(StatelessBlockTree).Assembly
+            }
             .SelectMany(static assembly => assembly.GetTypes())
-            .Where(static type => type is { IsAbstract: false, IsInterface: false }
-                && typeof(IBlockhashProvider).IsAssignableFrom(type)
-                && !typeof(IStackIndependentBlockhashProvider).IsAssignableFrom(type));
+            .Where(type => type is { IsAbstract: false, IsInterface: false }
+                && lookups.Any(lookup => lookup.IsAssignableFrom(type))
+                && !typeof(IStackIndependentBlockhashLookup).IsAssignableFrom(type));
         Assert.That(undeclared, Is.Empty);
     }
 
@@ -3781,9 +3831,9 @@ public class StackSlabTests : VirtualMachineTestsBase
 
     /// <param name="isStackIndependent">The declared verdict; a declared provider that reads the stack anyway exercises the fail-fast path.</param>
     private sealed class CallbackBlockhashProvider(Action onGetBlockhash, bool isStackIndependent = true)
-        : UnmarkedCallbackBlockhashProvider(onGetBlockhash), IStackIndependentBlockhashProvider
+        : UnmarkedCallbackBlockhashProvider(onGetBlockhash), IStackIndependentBlockhashLookup
     {
-        bool IStackIndependentBlockhashProvider.IsStackIndependent => isStackIndependent;
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => isStackIndependent;
     }
 
     private class UnmarkedCallbackBlockhashProvider(Action onGetBlockhash) : IBlockhashProvider
@@ -3798,7 +3848,34 @@ public class StackSlabTests : VirtualMachineTestsBase
             System.Threading.Tasks.Task.CompletedTask;
     }
 
-    private sealed class BlockhashProviderSubclass() : BlockhashProvider(Substitute.For<IBlockhashCache>(), LimboLogs.Instance);
+    private sealed class CallbackBlockhashCache(Action onGetHash) : IBlockhashCache
+    {
+        public Core.Crypto.Hash256? GetHash(BlockHeader headBlock, ulong depth)
+        {
+            onGetHash();
+            return Core.Crypto.Hash256.Zero;
+        }
+
+        public System.Threading.Tasks.Task<Core.Crypto.Hash256[]?> Prefetch(BlockHeader blockHeader, CancellationToken cancellationToken) =>
+            System.Threading.Tasks.Task.FromResult<Core.Crypto.Hash256[]?>(null);
+
+        public void Clear() { }
+    }
+
+    private sealed class CallbackUnresolvedBlockhashPolicy(Action onResolve) : IUnresolvedBlockhashPolicy
+    {
+        public Core.Crypto.Hash256? Resolve(BlockHeader currentBlock, ulong number)
+        {
+            onResolve();
+            return null;
+        }
+    }
+
+    private sealed class BlockhashProviderSubclass(IBlockhashCache cache) : BlockhashProvider(cache, LimboLogs.Instance);
+
+    private sealed class BlockhashCacheSubclass() : BlockhashCache(Substitute.For<IHeaderFinder>(), LimboLogs.Instance);
+
+    private sealed class StatelessBlockTreeSubclass() : StatelessBlockTree([]);
 
     private sealed class FatalFilterVirtualMachine(
         IBlockhashProvider? blockHashProvider,

@@ -13,9 +13,9 @@ using Nethermind.Evm;
 namespace Nethermind.Facade.Simulate;
 
 public sealed class SimulateBlockhashProvider(IBlockhashProvider blockhashProvider, IBlockTree blockTree)
-    : IBlockhashProvider, IStackIndependentBlockhashProvider
+    : IBlockhashProvider, IStackIndependentBlockhashLookup
 {
-    bool IStackIndependentBlockhashProvider.IsStackIndependent => blockhashProvider is IStackIndependentBlockhashProvider { IsStackIndependent: true };
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => IStackIndependentBlockhashLookup.Declares(blockhashProvider);
 
     public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec)
     {

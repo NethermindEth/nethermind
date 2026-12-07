@@ -200,9 +200,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         return new CodeInfo(code);
     }
 
-    private sealed class WarmupBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider, IStackIndependentBlockhashProvider
+    private sealed class WarmupBlockhashProvider(ISpecProvider specProvider) : IBlockhashProvider, IStackIndependentBlockhashLookup
     {
-        bool IStackIndependentBlockhashProvider.IsStackIndependent => true;
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => true;
 
         public Hash256 GetBlockhash(BlockHeader currentBlock, ulong number)
             => GetBlockhash(currentBlock, number, specProvider.GetSpec(currentBlock));

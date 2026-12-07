@@ -13,11 +13,12 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
+using Nethermind.Evm;
 using Nethermind.Logging;
 
 namespace Nethermind.Blockchain;
 
-public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) : IDisposable, IBlockhashCache
+public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) : IDisposable, IBlockhashCache, IStackIndependentBlockhashLookup
 {
     private readonly ILogger _logger = logManager.GetClassLogger<BlockhashCache>();
     private readonly ConcurrentDictionary<Hash256AsKey, CacheNode> _blocks = new();
@@ -26,6 +27,8 @@ public class BlockhashCache(IHeaderFinder headerFinder, ILogManager logManager) 
     public const ulong MaxDepth = BlockhashProvider.MaxDepth;
     private ulong _minBlock = ulong.MaxValue;
     private Task _pruningTask = Task.CompletedTask;
+
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockhashCache);
 
     public Hash256? GetHash(BlockHeader headBlock, ulong depth) =>
         depth == 0 ? headBlock.Hash

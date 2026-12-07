@@ -98,7 +98,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private bool CheckIsNonStockMachine()
     {
         bool nonStock = !IsStockVirtualMachine(GetType())
-            || _blockHashProvider is not IStackIndependentBlockhashProvider { IsStackIndependent: true };
+            || !IStackIndependentBlockhashLookup.Declares(_blockHashProvider);
         _isNonStockMachine = nonStock ? (byte)2 : (byte)1;
         return nonStock;
     }
