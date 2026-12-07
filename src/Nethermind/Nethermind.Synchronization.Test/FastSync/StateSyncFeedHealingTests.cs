@@ -278,8 +278,16 @@ public class StateSyncFeedHealingTests : StateSyncFeedTestsBase
             Answer(branch, static _ => true);
             branchHandled = Task.Run(() => ctx.Feed.HandleResponse(branch, peer), cancellationToken);
 
+            // Request preparation can take the first child before the handler queues the second.
             using StateSyncBatch leaves = await PrepareWhileWriteHeld(ctx.Feed, cancellationToken);
-            Assert.That(leaves.RequestedNodes, Has.Count.EqualTo(2), "the branch children were checked and queued while the write was in progress");
+            int requested = leaves.RequestedNodes!.Count;
+            if (requested == 1)
+            {
+                using StateSyncBatch remaining = await PrepareWhileWriteHeld(ctx.Feed, cancellationToken);
+                requested += remaining.RequestedNodes!.Count;
+            }
+
+            Assert.That(requested, Is.EqualTo(2), "the branch children were checked and queued while the write was in progress");
         }
         finally
         {
