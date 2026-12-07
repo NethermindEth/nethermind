@@ -616,16 +616,19 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
-    /// A database kept before the history-tracking stamp is rebuilt only before a call changes the store. While the
-    /// block tree is behind the recorded head and a header below it is briefly missing, a cached block run again, a
-    /// read-only run, or a preparation over the current head or over an unknown parent changes nothing, and leaves the
-    /// database unstamped: once every header is back, the rebuild finds the history complete.
+    /// A database kept before the history-tracking stamp is rebuilt only once a call actually changes the store. While
+    /// the block tree is behind the recorded head and a header below it is briefly missing, a cached block run again, a
+    /// read-only run, a preparation over the current head or over an unknown parent, and a preparation refused before
+    /// the store moves (no store copy for a fork below the head, no body for a block to replay) change nothing, and
+    /// leave the database unstamped: once every header is back, the rebuild finds the history complete.
     /// </summary>
     [TestCase("cached import")]
     [TestCase("cached read-only run")]
     [TestCase("read-only run on the head")]
     [TestCase("preparation over the head")]
     [TestCase("preparation over an unknown parent")]
+    [TestCase("preparation refused for want of a store copy")]
+    [TestCase("preparation refused for want of a body to replay")]
     public void A_call_that_changes_nothing_leaves_a_legacy_archive_unstamped(string call)
     {
         IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
@@ -645,6 +648,16 @@ public class ArkivChainHoldTests
                     break;
                 case "preparation over the head":
                     restarted.PrepareBuild(B(5).Header);
+                    break;
+                case "preparation refused for want of a store copy":
+                    // A child of 1 forks below the head at 4, and no store copy was ever made.
+                    Assert.That(() => restarted.PrepareBuild(B(2).Header),
+                        Throws.InvalidOperationException.With.Message.Contains("no store copy lies on the new branch"));
+                    break;
+                case "preparation refused for want of a body to replay":
+                    tree.FindBlock(B(5).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
+                    Assert.That(() => restarted.PrepareBuild(B(6).Header),
+                        Throws.InvalidOperationException.With.Message.Contains("has no body to replay"));
                     break;
                 default:
                     _tree.Remove(B(5).Hash!);
@@ -708,6 +721,36 @@ public class ArkivChainHoldTests
             Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
             Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(1)), "nothing below a missing header is tied to the recorded branch");
             Assert.That(logger.LevelsOf("a header between its recorded head and genesis is missing"), Is.EqualTo(new[] { "Warn" }));
+        }
+    }
+
+    /// <summary>
+    /// A preparation that restores a store copy changes the store, so an older database's entity history is rebuilt
+    /// then, over the restored head: the header missing above the copy is not on the restored branch, and the history
+    /// of blocks 1 and 2 is proven complete by their cached results.
+    /// </summary>
+    [Test]
+    public void A_preparation_that_restores_a_copy_rebuilds_a_legacy_archive_from_the_restored_head()
+    {
+        Block fork3 = RabdiFixture.Sibling(B(3));
+        _tree[fork3.Hash!] = fork3;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(checkpointInterval: 2, blockTree: tree))
+        {
+            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        }
+        _db[HistoryTrackingKey] = null;
+        _tree.Remove(B(3).Hash!);
+
+        LevelLogger logger = new();
+        using ArkivChain restarted = Open(checkpointInterval: 2, blockTree: tree, logs: logger.Manager);
+        restarted.PrepareBuild(fork3.Header);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.Head, Is.EqualTo((2UL, B(2).Hash!)), "the copy at 2 is restored");
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.Null, "the missing header is above the restored head");
+            Assert.That(logger.LevelsOf("the entity history of blocks 1 to 2 is complete"), Is.EqualTo(new[] { "Info" }));
         }
     }
 
