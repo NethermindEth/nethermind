@@ -115,6 +115,7 @@ internal static partial class IndexedTrieRoot
                     for (int pos = start; pos < end; pos++)
                     {
                         // The branch consumed the last nibble, so every child has the same empty leaf path.
+                        Debug.Assert(GetKeyFromZeroPosition(pos, zeroPosition).Length == depth + 1);
                         NodeReference child = EncodeLeaf([0x20], isRoot: false, pos, precomputed: false,
                             collectProof: typeof(TProof) == typeof(OnFlag) && pos == proofPosition, ref proof);
                         offset += child.WriteTo(encoded[offset..]);
