@@ -73,7 +73,9 @@ public class ArkivBlockProcessor(
             return Produce(toProduce, options, blockTracer, spec, token);
         }
 
-        // A read-only run (tracing, a producer's dry run) must not move the store, which cannot be moved back.
+        // ProcessingOptions.ReadOnlyChain, and only that flag, makes this a dry run: it must not move the store, which
+        // cannot be moved back. Tracing does not come here: debug_* and trace_* replay blocks on the stock trace
+        // processor (TransactionTraceModule).
         bool commit = !options.ContainsFlag(ProcessingOptions.ReadOnlyChain);
         context.Begin(chain.Execute(suggestedBlock, commit));
         try
