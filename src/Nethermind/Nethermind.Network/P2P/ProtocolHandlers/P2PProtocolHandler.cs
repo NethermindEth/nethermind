@@ -66,8 +66,6 @@ public class P2PProtocolHandler(
     private readonly PublicKey _localNodeId = enode.PublicKey;
     private string RemoteClientId { get; set; }
 
-    public bool HasAvailableCapability(Capability capability) => _availableCapabilities.Contains(capability);
-    public bool HasAgreedCapability(Capability capability) => _agreedCapabilities.Contains(capability);
     public void AddSupportedCapability(Capability capability)
     {
         if (_supportedCapabilities.Contains(capability))
@@ -524,7 +522,7 @@ public class P2PProtocolHandler(
             => Logger.Trace($"{Session:hide} sending P2P pong");
     }
 
-    public override void Dispose() => ClearProtocolEvents();
+    public override void Dispose() { }
 
     public IReadOnlyList<Capability> GetCapabilities() =>
         _agreedCapabilities.Count > 0 ? _agreedCapabilities : _supportedCapabilities;

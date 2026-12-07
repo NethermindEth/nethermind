@@ -143,9 +143,32 @@ public class StateSyncRunner(
 
     private async Task RunSnapSync(CancellationToken token)
     {
+        await WaitForSnapSyncDispatch(token);
+        token.ThrowIfCancellationRequested();
         if (_logger.IsInfo) _logger.Info("Starting snap sync.");
         await snapSyncRunner.Run(token);
         if (_logger.IsInfo) _logger.Info("Snap sync completed.");
+    }
+
+    private async Task WaitForSnapSyncDispatch(CancellationToken token)
+    {
+        // Static pivots intentionally keep the existing dispatch behavior and do not require a live StateNodes mode.
+        if (syncConfig.StaticSnapPivot)
+        {
+            token.ThrowIfCancellationRequested();
+            return;
+        }
+
+        await StateSyncPrecursorWait(token);
+        token.ThrowIfCancellationRequested();
+
+        // The mode can drop after the lag window was satisfied. Wait for the next actual StateNodes mode before
+        // handing control to the snap runner, including on BAL-healing retries that enter here directly.
+        while ((syncModeSelector.Current & SyncMode.StateNodes) == 0)
+        {
+            await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
+            token.ThrowIfCancellationRequested();
+        }
     }
 
     /// <remarks>
@@ -335,6 +358,11 @@ public class StateSyncRunner(
                 continue;
             }
 
+            // The mode may have changed while polling the pivot. Static pivots deliberately keep the historical
+            // behavior and do not require a live StateNodes mode here.
+            if (!syncConfig.StaticSnapPivot && (syncModeSelector.Current & SyncMode.StateNodes) == 0)
+                continue;
+
             await stateSyncDispatcher.Run(token);
 
             // If sync completed in this round, the pivot it committed against is roundPivot.
@@ -374,7 +402,11 @@ public class StateSyncRunner(
 
         if (syncConfig.StaticSnapPivot) return;
 
-        ulong totalSyncLag = syncConfig.StateMinDistanceFromHead + syncConfig.HeaderStateDistance;
+        // The header download pauses `StateMinDistanceFromHead` behind the target and resumes once the target moves
+        // on, so with fast blocks the header is rarely that close; accept the union of the header-distance and sticky
+        // StateNodes windows.
+        ulong headerStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(syncConfig.HeaderStateDistance);
+        ulong stickyStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(MultiSyncModeSelector.StickyStateNodesDelta);
 
         while (!token.IsCancellationRequested)
         {
@@ -387,8 +419,12 @@ public class StateSyncRunner(
             }
             ulong targetBlock = beaconSyncStrategy.GetTargetBlockHeight() ?? peerBlock;
 
-            if (targetBlock >= header && (targetBlock - header) <= totalSyncLag)
-                return;
+            if (targetBlock >= header)
+            {
+                ulong lag = targetBlock - header;
+                if (lag <= headerStateWindow || lag < stickyStateWindow)
+                    return;
+            }
 
             await Task.Delay(1000, token);
         }
