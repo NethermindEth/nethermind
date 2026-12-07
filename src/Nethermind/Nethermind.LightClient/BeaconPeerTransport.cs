@@ -103,7 +103,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store),
             new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(config), config),
             new MemoryExecutionPayloadEnvelopePool(config), logManager,
-            messageValidator: null, new SlotClock(spec, clock), new Lazy<IBeaconSyncPeerPool>(() => _peers!), _gossip);
+            new SlotClock(spec, clock), new Lazy<IInboundPeerPolicy>(() => _peers!), _gossip);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
         _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock, store, spec);
         _gossip.ValidatedUpdate = (source, slot) =>

@@ -900,7 +900,7 @@ public class RequestFailureCauseTests
     private static BeaconP2P CreateHost(TimeSpan requestTimeout) =>
         new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, Timestamper.Default),
             BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            messageValidator: null, BeaconTestServices.FarFutureClock(Spec), peerPool: null, NoGossipRouterConfigurer.Instance)
+            BeaconTestServices.FarFutureClock(Spec), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance)
         { RequestTimeout = requestTimeout };
 
     internal static LocalPeer.Session AddWedgedSession(BeaconP2P node)

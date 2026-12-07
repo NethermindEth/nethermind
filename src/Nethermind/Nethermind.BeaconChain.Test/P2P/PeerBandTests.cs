@@ -448,7 +448,7 @@ public class PeerBandTests
     public async Task A_peer_whose_status_passed_our_checks_is_served_blocks_before_our_status_request_to_it_returns([Values] PendingStatus outcome, CancellationToken token)
     {
         PeerManager? manager = null;
-        Node local = CreateNode(peerPool: new Lazy<IBeaconSyncPeerPool>(() => manager!));
+        Node local = CreateNode(inboundPeers: new Lazy<IInboundPeerPolicy>(() => manager!));
         SetMatchingStatus(local);
         bool sameNetwork = outcome != PendingStatus.OnAnotherChain;
         StatusMessageV2 sent = StatusOn(local.StatusHolder.CurrentStatus, sameNetwork);
@@ -1029,13 +1029,13 @@ public class PeerBandTests
     }
 
     internal static Node CreateNode(IBeaconChainStatusSource? statusSource = null, ILogManager? logManager = null, TimeSpan? requestTimeout = null,
-        Lazy<IBeaconSyncPeerPool>? peerPool = null)
+        Lazy<IInboundPeerPolicy>? inboundPeers = null)
     {
         BeaconChainConfig config = new() { P2PPort = 0 };
         ILogManager hostLogs = logManager ?? LoopbackTrace.NewNode() ?? LimboLogs.Instance;
         ContainerBuilder builder = BeaconChainTestContainer.Builder(logManager: hostLogs, config: config);
         if (statusSource is not null) builder.AddSingleton(statusSource);
-        builder.RegisterType<BeaconP2P>().SingleInstance().WithParameter("peerPool", peerPool!);
+        builder.RegisterType<BeaconP2P>().SingleInstance().WithParameter("inboundPeers", inboundPeers ?? AdmitAllInboundPeers.Instance);
         if (requestTimeout is { } timeout)
             builder.RegisterBuildCallback(container => typeof(BeaconP2P).GetProperty(nameof(BeaconP2P.RequestTimeout), BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(container.Resolve<BeaconP2P>(), timeout));

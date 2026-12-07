@@ -66,7 +66,7 @@ public class ChannelTransportTests
     [Test]
     public async Task Beacon_host_offers_yamux_then_mplex([Values] bool quic)
     {
-        await using BeaconP2P host = PeerSessionNodes.Create(quicPort: quic ? 0 : null).P2P;
+        await using BeaconP2P host = PeerSessionNodes.Create(quic: quic).P2P;
         ServiceProvider services = (ServiceProvider)typeof(BeaconP2P)
             .GetField("_serviceProvider", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
         services.GetRequiredService<IPeerFactory>();

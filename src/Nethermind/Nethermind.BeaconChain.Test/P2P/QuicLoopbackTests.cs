@@ -22,8 +22,8 @@ public class QuicLoopbackTests
     public async Task Quic_session_identifies_the_peer_and_exchanges_status_and_ping(CancellationToken token)
     {
         RequireQuic();
-        PeerSessionNodes.Node server = PeerSessionNodes.Create(quicPort: 0);
-        PeerSessionNodes.Node client = PeerSessionNodes.Create(quicPort: 0);
+        PeerSessionNodes.Node server = PeerSessionNodes.Create(quic: true);
+        PeerSessionNodes.Node client = PeerSessionNodes.Create(quic: true);
         await using PeerHostScope hosts = new(client.P2P, server.P2P);
         await hosts.StartAsync(token, server.P2P, client.P2P);
 
@@ -47,8 +47,8 @@ public class QuicLoopbackTests
     public async Task Quic_dial_rejects_a_peer_whose_certificate_has_another_peer_id(CancellationToken token)
     {
         RequireQuic();
-        PeerSessionNodes.Node server = PeerSessionNodes.Create(quicPort: 0);
-        PeerSessionNodes.Node client = PeerSessionNodes.Create(quicPort: 0);
+        PeerSessionNodes.Node server = PeerSessionNodes.Create(quic: true);
+        PeerSessionNodes.Node client = PeerSessionNodes.Create(quic: true);
         await using PeerHostScope hosts = new(client.P2P, server.P2P);
         await hosts.StartAsync(token, server.P2P, client.P2P);
 
@@ -66,8 +66,8 @@ public class QuicLoopbackTests
     public async Task Disposing_an_active_quic_host_closes_its_udp_listener_and_session(CancellationToken token)
     {
         RequireQuic();
-        PeerSessionNodes.Node server = PeerSessionNodes.Create(quicPort: 0);
-        PeerSessionNodes.Node client = PeerSessionNodes.Create(quicPort: 0);
+        PeerSessionNodes.Node server = PeerSessionNodes.Create(quic: true);
+        PeerSessionNodes.Node client = PeerSessionNodes.Create(quic: true);
         await using BeaconP2P clientHost = client.P2P;
         await using BeaconP2P serverHost = server.P2P;
         await serverHost.StartAsync(token);
@@ -87,8 +87,8 @@ public class QuicLoopbackTests
     public async Task Discovered_peer_falls_back_to_tcp_after_a_quic_dial_failure(CancellationToken token)
     {
         RequireQuic();
-        PeerSessionNodes.Node server = PeerSessionNodes.Create(quicPort: 0);
-        PeerSessionNodes.Node client = PeerSessionNodes.Create(quicPort: 0);
+        PeerSessionNodes.Node server = PeerSessionNodes.Create(quic: true);
+        PeerSessionNodes.Node client = PeerSessionNodes.Create(quic: true);
         await using PeerHostScope hosts = new(client.P2P, server.P2P);
         await hosts.StartAsync(token, server.P2P, client.P2P);
 

@@ -15,7 +15,7 @@ public class InboundViolationReportingTests
     public async Task A_violation_is_recorded_against_a_connected_peer_that_selection_leaves_out(CancellationToken token)
     {
         PeerManager? manager = null;
-        PeerSessionNodes.Node listener = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => manager!));
+        PeerSessionNodes.Node listener = PeerSessionNodes.Create(inboundPeers: new Lazy<IInboundPeerPolicy>(() => manager!));
         PeerSessionNodes.Node remote = PeerSessionNodes.Create();
         await using BeaconP2P listenerHost = listener.P2P;
         await using BeaconP2P remoteHost = remote.P2P;
@@ -41,7 +41,7 @@ public class InboundViolationReportingTests
     public async Task A_violation_by_a_peer_that_is_not_connected_is_not_recorded_against_a_connected_one(CancellationToken token)
     {
         PeerManager? manager = null;
-        PeerSessionNodes.Node listener = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => manager!));
+        PeerSessionNodes.Node listener = PeerSessionNodes.Create(inboundPeers: new Lazy<IInboundPeerPolicy>(() => manager!));
         PeerSessionNodes.Node remote = PeerSessionNodes.Create();
         PeerSessionNodes.Node stranger = PeerSessionNodes.Create();
         await using BeaconP2P listenerHost = listener.P2P;

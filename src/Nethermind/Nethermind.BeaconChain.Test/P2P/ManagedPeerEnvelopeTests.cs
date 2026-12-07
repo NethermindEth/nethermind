@@ -65,7 +65,7 @@ public class ManagedPeerEnvelopeTests
             },
         };
         BeaconP2P p2p = new(config, Spec, store, statusHolder, BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), envelopePool, LimboLogs.Instance,
-            messageValidator: null, BeaconTestServices.FarFutureClock(Spec), peerPool: null, NoGossipRouterConfigurer.Instance);
+            BeaconTestServices.FarFutureClock(Spec), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
         return (p2p, statusHolder, config);
     }
 }

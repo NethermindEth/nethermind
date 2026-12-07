@@ -44,7 +44,9 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
     internal Task Completion => _rotation ?? Task.CompletedTask;
     internal Action<PeerId, ulong>? ValidatedUpdate { get; set; }
 
-    public void Configure(PubsubRouter router, PubsubSettings settings)
+    public ITopic GetTopic(PubsubRouter router, string topicId) => router.GetTopic(topicId);
+
+    public void Configure(PubsubRouter router, PubsubSettings settings, CancellationToken token)
     {
         _router = router;
         settings.MaxPendingValidationMessages = MaxPendingUpdates;

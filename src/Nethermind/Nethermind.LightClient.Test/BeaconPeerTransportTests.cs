@@ -59,7 +59,7 @@ public class BeaconPeerTransportTests
             new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
             new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
             new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
-            messageValidator: null, new SlotClock(ConsensusTests.Spec, Timestamper.Default), peerPool: null, NoGossipRouterConfigurer.Instance);
+            new SlotClock(ConsensusTests.Spec, Timestamper.Default), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
         IServiceProvider services = (IServiceProvider)typeof(BeaconP2P).GetField("_serviceProvider", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
         services.GetRequiredService<IPeerFactory>();
         IProtocolStackSettings stack = services.GetRequiredService<IProtocolStackSettings>();
@@ -84,7 +84,7 @@ public class BeaconPeerTransportTests
             new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
             new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
             new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
-            messageValidator: null, new SlotClock(ConsensusTests.Spec, Timestamper.Default), peerPool: null, NoGossipRouterConfigurer.Instance);
+            new SlotClock(ConsensusTests.Spec, Timestamper.Default), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
         if (valid)
         {
             await using BeaconP2P host = Create();

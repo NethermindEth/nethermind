@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Net;
 using System.Net.Quic;
+using System.Net.Sockets;
 using System.Threading.Channels;
 using Google.Protobuf;
 using Multiformats.Address.Net;
@@ -42,13 +44,12 @@ public class LightClientGossipTests
         await using LightClientGossip gossip = new(ConsensusTests.Spec, LimboLogs.Instance, clock);
         PubsubRouter senderRouter = null!, receiverRouter = null!;
         PubsubSettings senderSettings = null!, receiverSettings = null!;
-        int? quicListenPort = quic ? 0 : null;
-        await using BeaconP2P sender = CreateHost(quicListenPort: quicListenPort, configure: (router, settings) =>
+        await using BeaconP2P sender = CreateHost(quic: quic, configure: (router, settings) =>
         {
             senderRouter = router;
             senderSettings = settings;
         });
-        await using BeaconP2P receiver = CreateHost(gossip, quicListenPort, (router, settings) =>
+        await using BeaconP2P receiver = CreateHost(gossip, quic, (router, settings) =>
         {
             receiverRouter = router;
             receiverSettings = settings;
@@ -145,22 +146,31 @@ public class LightClientGossipTests
     private static int ListenPort(BeaconP2P host, bool quic) =>
         host.ListenAddresses.Single(address => quic ? address.Has<QUICv1>() : address.Has<TCP>()).ToEndPoint().Port;
 
-    private static BeaconP2P CreateHost(LightClientGossip? gossip = null, int? quicListenPort = null,
-        Action<PubsubRouter, PubsubSettings>? configure = null) => new(new BeaconChainConfig { P2PPort = 0 },
+    private static BeaconP2P CreateHost(LightClientGossip? gossip = null, bool quic = false,
+        Action<PubsubRouter, PubsubSettings>? configure = null) => new(new BeaconChainConfig { P2PPort = 0, QuicPort = quic ? FreeUdpPort() : 0 },
         ConsensusTests.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec),
         new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
         new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
         new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
-        quicListenPort, messageValidator: null, new SlotClock(ConsensusTests.Spec, Timestamper.Default), peerPool: null,
+        new SlotClock(ConsensusTests.Spec, Timestamper.Default), AdmitAllInboundPeers.Instance,
         new DelegateGossipConfigurer((router, settings) =>
         {
-            gossip?.Configure(router, settings);
+            gossip?.Configure(router, settings, CancellationToken.None);
             configure?.Invoke(router, settings);
         }));
 
+    private static int FreeUdpPort()
+    {
+        using Socket socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+        return ((IPEndPoint)socket.LocalEndPoint!).Port;
+    }
+
     private sealed class DelegateGossipConfigurer(Action<PubsubRouter, PubsubSettings> configure) : IGossipRouterConfigurer
     {
-        public void Configure(PubsubRouter router, PubsubSettings settings) => configure(router, settings);
+        public void Configure(PubsubRouter router, PubsubSettings settings, CancellationToken token) => configure(router, settings);
+
+        public ITopic GetTopic(PubsubRouter router, string topicId) => router.GetTopic(topicId);
     }
 
     [Test]

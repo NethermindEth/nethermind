@@ -91,7 +91,7 @@ internal static class BeaconTestServices
     public static BeaconP2P CreateBeaconP2P(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store, IBeaconChainStatusSource statusSource,
         ILogManager logManager, SlotClock clock, DataColumnSidecarPool? pool = null, IExecutionPayloadEnvelopePool? envelopePool = null) =>
         new(config, spec, store, statusSource, CreateLocalMetadataSource(config, store), pool ?? CreateDataColumnSidecarPool(config: config),
-            envelopePool ?? CreateMemoryExecutionPayloadEnvelopePool(), logManager, messageValidator: null, clock, peerPool: null, NoGossipRouterConfigurer.Instance);
+            envelopePool ?? CreateMemoryExecutionPayloadEnvelopePool(), logManager, clock, AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
 
     public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore? store = null,
         IBeaconChainStatusSource? status = null, FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null) =>
