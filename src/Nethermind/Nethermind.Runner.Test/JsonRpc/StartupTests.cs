@@ -812,6 +812,119 @@ public class StartupTests
 
     [Test]
     [NonParallelizable]
+    public async Task HttpJsonRpcResponseSink_LimitsConcurrentForcedBuffering()
+    {
+        bool fallbackHasStarted = false;
+        HttpJsonRpcResponseSinkFixture first = CreateHttpJsonRpcResponseSink(
+            isAuthenticated: true,
+            responseFeature: CreateResponseFeature(() => false));
+        HttpJsonRpcResponseSinkFixture second = CreateHttpJsonRpcResponseSink(
+            isAuthenticated: true,
+            responseFeature: CreateResponseFeature(() => false));
+        first.Context.Request.Protocol = "HTTP/1.1";
+        second.Context.Request.Protocol = "HTTP/1.1";
+        HttpJsonRpcResponseSinkFixture afterCompletion = default;
+        HttpJsonRpcResponseSinkFixture afterAbort = default;
+
+        try
+        {
+            await first.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(1), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+            await second.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(2), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first.Context.Response.HasStarted, Is.False);
+                Assert.That(first.Context.Response.ContentLength, Is.Null);
+                Assert.That(first.ResponseBody.Length, Is.Zero);
+                Assert.That(second.Context.Response.HasStarted, Is.False);
+                Assert.That(second.Context.Response.ContentLength, Is.Null);
+                Assert.That(second.ResponseBody.Length, Is.Zero);
+            }
+
+            HttpJsonRpcResponseSinkFixture fallback = CreateHttpJsonRpcResponseSink(
+                isAuthenticated: true,
+                responseFeature: CreateResponseFeature(() => fallbackHasStarted));
+            fallback.Context.Request.Protocol = "HTTP/1.1";
+            await fallback.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse
+                {
+                    Id = JsonRpcId.FromObject(3),
+                    Result = new BoundedFlushingStreamableResult(() => fallbackHasStarted = true)
+                },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+            long fallbackBytes = fallback.Sink.BytesWritten;
+            await fallback.Sink.CompleteAsync(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(fallback.Context.Response.HasStarted, Is.True);
+                Assert.That(fallback.Context.Response.ContentLength, Is.Null);
+                Assert.That(fallback.ResponseBody.Length, Is.EqualTo(fallbackBytes));
+            }
+
+            long firstBytes = first.Sink.BytesWritten;
+            await first.Sink.CompleteAsync(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first.Context.Response.HasStarted, Is.False);
+                Assert.That(first.Context.Response.ContentLength, Is.EqualTo(firstBytes));
+                Assert.That(first.ResponseBody.Length, Is.EqualTo(firstBytes));
+            }
+
+            afterCompletion = CreateHttpJsonRpcResponseSink(
+                isAuthenticated: true,
+                responseFeature: CreateResponseFeature(() => false));
+            afterCompletion.Context.Request.Protocol = "HTTP/1.1";
+            await afterCompletion.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(4), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(afterCompletion.Context.Response.HasStarted, Is.False);
+                Assert.That(afterCompletion.Context.Response.ContentLength, Is.Null);
+                Assert.That(afterCompletion.ResponseBody.Length, Is.Zero);
+            }
+
+            second.Sink.Abort(abortTransport: false);
+            afterAbort = CreateHttpJsonRpcResponseSink(
+                isAuthenticated: true,
+                responseFeature: CreateResponseFeature(() => false));
+            afterAbort.Context.Request.Protocol = "HTTP/1.1";
+            await afterAbort.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(5), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+            long afterAbortBytes = afterAbort.Sink.BytesWritten;
+            await afterAbort.Sink.CompleteAsync(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(afterAbort.Context.Response.HasStarted, Is.False);
+                Assert.That(afterAbort.Context.Response.ContentLength, Is.EqualTo(afterAbortBytes));
+                Assert.That(afterAbort.ResponseBody.Length, Is.EqualTo(afterAbortBytes));
+            }
+        }
+        finally
+        {
+            first.Sink.Abort(abortTransport: false);
+            second.Sink.Abort(abortTransport: false);
+            afterCompletion.Sink?.Abort(abortTransport: false);
+            afterAbort.Sink?.Abort(abortTransport: false);
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
     public async Task HttpJsonRpcResponseSink_ReportsStreamableFlushCount()
     {
         HttpJsonRpcResponseSinkFixture fixture = CreateHttpJsonRpcResponseSink(isAuthenticated: true, enableLocalStats: true);
@@ -2234,6 +2347,14 @@ public class StartupTests
             Stopwatch.GetTimestamp());
 
         return new(sink, ctx, responseBody, jsonRpcLocalStats);
+    }
+
+    private static IHttpResponseFeature CreateResponseFeature(Func<bool> hasStarted)
+    {
+        IHttpResponseFeature responseFeature = Substitute.For<IHttpResponseFeature>();
+        responseFeature.Headers.Returns(new HeaderDictionary());
+        responseFeature.HasStarted.Returns(_ => hasStarted());
+        return responseFeature;
     }
 
     private readonly record struct HttpJsonRpcResponseSinkFixture(HttpJsonRpcResponseSink Sink, DefaultHttpContext Context, MemoryStream ResponseBody, IJsonRpcLocalStats LocalStats);

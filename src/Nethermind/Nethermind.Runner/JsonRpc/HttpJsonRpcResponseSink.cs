@@ -28,11 +28,22 @@ internal sealed class HttpJsonRpcResponseSink(
 {
     private const string JsonContentType = "application/json";
     private const int BufferedResponseInitialCapacity = 16 * 1024;
+    // Bounded Engine responses can still be tens of MiB, so cap both live forced buffers and retained pool memory.
+    private const int ForcedBufferSlotCount = 2;
+    private const long ForcedBufferMaximumSmallPoolFreeBytes = 8 * 1024 * 1024;
+    private const long ForcedBufferMaximumLargePoolFreeBytes = 1 * 1024 * 1024;
+    private static readonly SemaphoreSlim ForcedBufferSlots = new(ForcedBufferSlotCount, ForcedBufferSlotCount);
+    private static readonly RecyclableMemoryStreamManager ForcedBufferStreamManager = new(new RecyclableMemoryStreamManager.Options
+    {
+        MaximumSmallPoolFreeBytes = ForcedBufferMaximumSmallPoolFreeBytes,
+        MaximumLargePoolFreeBytes = ForcedBufferMaximumLargePoolFreeBytes
+    });
     private static readonly StringValues JsonContentTypeHeader = new(JsonContentType);
 
     private readonly bool _reportCalls = jsonRpcLocalStats.IsEnabled;
     private CountingWriter? _writer;
     private RecyclableMemoryStream? _bufferedStream;
+    private int _forcedBufferSlotHeld;
     private bool _isFirstBatchItem = true;
     private bool _completed;
     private long _accountedBytes;
@@ -363,8 +374,7 @@ internal sealed class HttpJsonRpcResponseSink(
             }
             finally
             {
-                _bufferedStream.Dispose();
-                _bufferedStream = null;
+                DisposeBufferedStream();
             }
         }
     }
@@ -392,7 +402,6 @@ internal sealed class HttpJsonRpcResponseSink(
     private async ValueTask CompleteBufferedResponseAsync(CancellationToken cancellationToken)
     {
         Stream bufferedStream = _bufferedStream!;
-        _bufferedStream = null;
 
         try
         {
@@ -402,7 +411,7 @@ internal sealed class HttpJsonRpcResponseSink(
         }
         finally
         {
-            await bufferedStream.DisposeAsync();
+            DisposeBufferedStream();
         }
 
         Interlocked.Add(ref Metrics.JsonRpcBytesSentHttp, BytesWritten);
@@ -416,15 +425,61 @@ internal sealed class HttpJsonRpcResponseSink(
             return;
         }
 
-        bool bufferResponse = jsonRpcConfig.BufferResponses && !(jsonRpcUrl.IsAuthenticated && !isCollection)
-            || response is not null && response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IBoundedStreamableResult;
-        _bufferedStream = bufferResponse ? RecyclableStream.GetStream("http", BufferedResponseInitialCapacity) : null;
-        _writer = _bufferedStream is not null ? new RewindableStreamPipeWriter(_bufferedStream) : new CountingPipeWriter(context.Response.BodyWriter);
+        bool bufferResponse = jsonRpcConfig.BufferResponses && !(jsonRpcUrl.IsAuthenticated && !isCollection);
+        bool forceBufferResponse = !bufferResponse
+            && response is not null
+            && response.TryGetStreamableResult(out IStreamableResult? streamable)
+            && streamable is IBoundedStreamableResult
+            && ForcedBufferSlots.Wait(0);
+        _forcedBufferSlotHeld = forceBufferResponse ? 1 : 0;
 
-        context.Response.Headers.ContentType = JsonContentTypeHeader;
-        context.Response.StatusCode = isCollection
-            ? StatusCodes.Status200OK
-            : GetStatusCode(response);
+        try
+        {
+            _bufferedStream = bufferResponse
+                ? RecyclableStream.GetStream("http", BufferedResponseInitialCapacity)
+                : forceBufferResponse
+                    ? ForcedBufferStreamManager.GetStream("http", BufferedResponseInitialCapacity)
+                    : null;
+            _writer = _bufferedStream is not null ? new RewindableStreamPipeWriter(_bufferedStream) : new CountingPipeWriter(context.Response.BodyWriter);
+
+            context.Response.Headers.ContentType = JsonContentTypeHeader;
+            context.Response.StatusCode = isCollection
+                ? StatusCodes.Status200OK
+                : GetStatusCode(response);
+        }
+        catch
+        {
+            if (Volatile.Read(ref _forcedBufferSlotHeld) != 0)
+            {
+                _writer = null;
+                DisposeBufferedStream();
+            }
+
+            throw;
+        }
+    }
+
+    private void ReleaseForcedBufferSlot()
+    {
+        if (Interlocked.Exchange(ref _forcedBufferSlotHeld, 0) == 0)
+        {
+            return;
+        }
+
+        ForcedBufferSlots.Release();
+    }
+
+    private void DisposeBufferedStream()
+    {
+        try
+        {
+            _bufferedStream?.Dispose();
+        }
+        finally
+        {
+            _bufferedStream = null;
+            ReleaseForcedBufferSlot();
+        }
     }
 
     private static int GetStatusCode(JsonRpcResponse? response) =>
