@@ -1777,7 +1777,7 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task Visitor_calculating_missing_total_difficulty_stores_it_before_visiting_each_block([Values] bool alwaysZero)
+    public async Task Visitor_calculating_missing_total_difficulty_stores_it_before_visiting_each_block([Values] bool alwaysZero, [Values(0ul, 2ul)] ulong startLevel)
     {
         CustomSpecProvider specProvider = new(((ForkActivation)0, London.Instance))
         {
@@ -1799,7 +1799,7 @@ public class BlockTreeTests
 
         IBlockTreeVisitor visitor = Substitute.For<IBlockTreeVisitor>();
         visitor.CalculateTotalDifficultyIfMissing.Returns(true);
-        visitor.StartLevelInclusive.Returns(0ul);
+        visitor.StartLevelInclusive.Returns(startLevel);
         visitor.EndLevelExclusive.Returns(3ul);
         List<UInt256> totalDifficultiesWhenVisited = [];
         visitor.VisitBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(callInfo =>
@@ -1819,7 +1819,8 @@ public class BlockTreeTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(totalDifficultiesWhenVisited, Is.EqualTo(alwaysZero ? new UInt256[] { 0, 0, 0 } : new UInt256[] { 1, 3, 6 }));
+            UInt256[] expectedTotalDifficulties = alwaysZero ? [0, 0, 0] : [1, 3, 6];
+            Assert.That(totalDifficultiesWhenVisited, Is.EqualTo(expectedTotalDifficulties[(int)startLevel..]));
             Assert.That(blockTree.WasProcessed(block1.Number, block1.Hash!), Is.True);
             Assert.That(writesDuringVisit, Is.EqualTo(alwaysZero ? 0 : 2));
         }
