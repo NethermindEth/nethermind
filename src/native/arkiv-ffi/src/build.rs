@@ -6,6 +6,7 @@
 //! applies transactions across separate calls.
 
 use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 
@@ -14,7 +15,7 @@ use arkiv_bindings::{MAX_PURGE_KEYS, PURGE_GAS_LIMIT};
 use arkiv_interfaces::gas::{OpCost, purge_cost};
 use arkiv_interfaces::entity::AttributeType;
 use arkiv_interfaces::query::{AnnotKey, AnnotVal, BuiltIn, Direction, OrderBy, Query};
-use arkiv_interfaces::store::Sort;
+use arkiv_interfaces::store::{ReadTarget, Sort, Store};
 use arkiv_reth_executor::ArkivEvmFactory;
 use arkiv_reth_statemanager::{BlockSeals, ExecutionKey};
 use reth_ethereum::evm::EthEvmConfig;
@@ -24,8 +25,8 @@ use reth_ethereum::{Block, TransactionSigned};
 use reth_evm::ConfigureEvm;
 use reth_evm::execute::{BlockExecutionError, BlockExecutor, BlockValidationError};
 
-use crate::wire;
 use crate::{Node, Status};
+use crate::{sealed, wire};
 
 /// Entities read per page while collecting expired candidates.
 const PAGE: u64 = 100;
@@ -88,6 +89,7 @@ impl Node {
         let evm_config =
             EthEvmConfig::new_with_evm_factory(self.spec.clone(), ArkivEvmFactory::new(self.store.clone(), seals.clone(), OpCost::FromStore));
         let genesis_db = self.genesis_db.clone();
+        let store = self.store.clone();
         let (commands, inbox) = mpsc::channel::<Command>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let worker = thread::Builder::new()
@@ -127,7 +129,8 @@ impl Node {
                                 return;
                             }
                         }
-                        Command::Finish(reply) => {
+                        Command::Finish(reply, report_accounts) => {
+                            sealed::clear_last_sealed();
                             let answer = match executor.finish() {
                                 Ok((evm, result)) => {
                                     // Seals the block's branch; nothing is committed.
@@ -135,14 +138,27 @@ impl Node {
                                     let key = ExecutionKey::new(height, taken.iter().map(|(s, n)| (s.into_array(), *n)).collect());
                                     // Nothing charged leaves no seal and the parent's state as it was.
                                     match seals.root_of(&key).map(B256::from).or(taken.is_empty().then_some(head_root)) {
-                                        Some(root) => Ok(wire::BlockResult {
-                                            state_root: root,
-                                            gas_used: result.gas_used,
-                                            receipts: result.receipts.iter().map(wire::Receipt::from).collect(),
-                                            requests_empty: result.requests.is_empty(),
-                                            accounts: Vec::new(),
-                                            entities: Vec::new(),
-                                        }),
+                                        Some(root) => {
+                                            // Read, when asked, from the sealed branch while this session still holds
+                                            // it, as an executed block's are; with nothing sealed, from the head.
+                                            let accounts = if report_accounts {
+                                                let target = match sealed::last_sealed() {
+                                                    Some((branch, _)) => ReadTarget::Branch(branch),
+                                                    None => ReadTarget::Commit(store.head()),
+                                                };
+                                                crate::written_accounts(&store, target, &mut state)
+                                            } else {
+                                                Ok(Vec::new())
+                                            };
+                                            accounts.map(|accounts| wire::BlockResult {
+                                                state_root: root,
+                                                gas_used: result.gas_used,
+                                                receipts: result.receipts.iter().map(wire::Receipt::from).collect(),
+                                                requests_empty: result.requests.is_empty(),
+                                                accounts,
+                                                entities: Vec::new(),
+                                            })
+                                        }
                                         None => Err((Status::Internal, "the built block's Arkiv state was not sealed".to_owned())),
                                     }
                                 }
@@ -159,7 +175,7 @@ impl Node {
             })
             .map_err(|e| (Status::Internal, format!("spawn the build thread: {e}")))?;
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(BuildSession { commands, worker: Some(worker) }),
+            Ok(Ok(())) => Ok(BuildSession { commands, worker: Some(worker), report_accounts: AtomicBool::new(false) }),
             Ok(Err(e)) => Err((Status::InvalidBlock, e)),
             Err(_) => Err((Status::Internal, "the build thread ended before starting".into())),
         }
@@ -168,7 +184,8 @@ impl Node {
 
 enum Command {
     Apply(TransactionSigned, Address, mpsc::Sender<Result<wire::Receipt, (Status, String)>>),
-    Finish(mpsc::Sender<Result<wire::BlockResult, (Status, String)>>),
+    /// Finish; with `true`, the result reports the accounts the block wrote.
+    Finish(mpsc::Sender<Result<wire::BlockResult, (Status, String)>>, bool),
 }
 
 /// What an executor error on a candidate means for the build, as reth's payload builder reads it: a transaction the
@@ -188,6 +205,7 @@ fn apply_error(error: BlockExecutionError) -> (Status, String) {
 pub struct BuildSession {
     commands: mpsc::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
+    report_accounts: AtomicBool,
 }
 
 impl BuildSession {
@@ -199,10 +217,19 @@ impl BuildSession {
         answer.recv().map_err(|_| ended("thread ended"))?
     }
 
-    /// Finish the block: post-execution changes, then the seal. The result carries the root the header must carry.
+    /// Make [`BuildSession::finish`] report every account the block wrote, with the values the sealed block holds, as
+    /// an executed block reports them: for a built block kept without being imported, whose accounts nothing else
+    /// reports. Without it the result carries none, which spares an ordinary build the reads.
+    pub fn report_accounts(&self) {
+        self.report_accounts.store(true, Ordering::Release);
+    }
+
+    /// Finish the block: post-execution changes, then the seal. The result carries the root the header must carry,
+    /// and the accounts the block wrote if [`BuildSession::report_accounts`] asked for them.
     pub fn finish(mut self) -> Result<wire::BlockResult, (Status, String)> {
         let (reply, answer) = mpsc::channel();
-        self.commands.send(Command::Finish(reply)).map_err(|_| ended("has ended"))?;
+        let report_accounts = self.report_accounts.load(Ordering::Acquire);
+        self.commands.send(Command::Finish(reply, report_accounts)).map_err(|_| ended("has ended"))?;
         let result = answer.recv().map_err(|_| ended("thread ended"))?;
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

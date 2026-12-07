@@ -73,6 +73,14 @@ namespace Nethermind.Consensus.Producers
         /// </summary>
         public Transaction[]? MandatoryPrefix { get; set; }
 
+        /// <summary>
+        /// Called once by a caller that processes the block on persistent state and then decides whether it becomes
+        /// canonical (<c>testing_commitBlockV1</c>): with the processed block, and <c>true</c> once it is canonical or
+        /// <c>false</c> when the caller drops it, so the producer can keep or drop what it set aside for the block. Null
+        /// for a stock producer, which sets nothing aside.
+        /// </summary>
+        public Action<Block, bool>? Settle { get; set; }
+
         public Transaction[]? RequiredTransactions { get; set; }
         public Transaction[]? InclusionList { get; set; }
         public CancellationToken AbandonToken { get; internal set; }
@@ -85,6 +93,7 @@ namespace Nethermind.Consensus.Producers
         {
             TransactionsExemptFromByteLimit = TransactionsExemptFromByteLimit,
             MandatoryPrefix = MandatoryPrefix,
+            Settle = Settle,
             RequiredTransactions = RequiredTransactions,
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,

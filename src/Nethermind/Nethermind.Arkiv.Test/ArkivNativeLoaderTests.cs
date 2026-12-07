@@ -60,7 +60,8 @@ public sealed class ArkivNativeLoaderTests
     }
 
     [TestCase(1u, "is of ABI version 1")]
-    [TestCase(3u, "is of ABI version 3")]
+    [TestCase(2u, "is of ABI version 2")]
+    [TestCase(4u, "is of ABI version 4")]
     [TestCase(0u, "is of ABI version 0")]
     [TestCase(null, "has no arkiv_abi_version export (it predates versioning)")]
     public void Refuses_a_library_of_another_version(uint? actual, string found)
@@ -218,6 +219,40 @@ public sealed class ArkivNativeLoaderTests
             {
                 Assert.That(e.InnerException, Is.TypeOf<InvalidConfigurationException>());
                 Assert.That(e.InnerException!.Message, Does.Contain($"'{library}' has no arkiv_abi_version export"));
+                Assert.That(Directory.Exists(directory), Is.False, "no store was opened");
+            }
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    /// <summary>
+    /// A library of the previous ABI, whose builds cannot report the accounts their block wrote, is refused with the
+    /// version it reports before a store opens. <c>ARKIV_PREVIOUS_LIBRARY</c> names one, such as a shim built from the
+    /// source before the version went up; without it there is none to load and the test is skipped.
+    /// </summary>
+    [Test]
+    public void Refuses_a_library_of_the_previous_version_before_opening_a_store()
+    {
+        string? library = Environment.GetEnvironmentVariable("ARKIV_PREVIOUS_LIBRARY");
+        if (library is null || !File.Exists(library)) Assert.Ignore("ARKIV_PREVIOUS_LIBRARY names no library of the previous ABI");
+
+        AssemblyLoadContext context = new($"arkiv-loader-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            Assembly plugin = context.LoadFromAssemblyPath(typeof(ArkivChain).Assembly.Location);
+            Type native = plugin.GetType(typeof(ArkivNative).FullName!, throwOnError: true)!;
+            native.GetMethod(nameof(ArkivNative.Configure))!.Invoke(null, [library]);
+            MethodInfo open = native.GetMethod(nameof(ArkivNative.Open))!;
+            string directory = Path.Combine(Path.GetTempPath(), $"arkiv-loader-{Guid.NewGuid():N}");
+
+            TargetInvocationException e = Assert.Throws<TargetInvocationException>(() => open.Invoke(null, [File.ReadAllText(RabdiFixture.GenesisFile), directory]))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(e.InnerException, Is.TypeOf<InvalidConfigurationException>());
+                Assert.That(e.InnerException!.Message, Does.Contain($"'{library}' is of ABI version {ArkivNative.AbiVersion - 1}, but this Nethermind needs ABI version {ArkivNative.AbiVersion}"));
                 Assert.That(Directory.Exists(directory), Is.False, "no store was opened");
             }
         }

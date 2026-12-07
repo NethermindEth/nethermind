@@ -128,7 +128,9 @@ public class TestingRpcModule(
             if (produced.Result.ResultType == ResultType.Failure)
                 return ResultWrapper<Hash256>.Fail(produced.Result.Error!, produced.ErrorCode);
 
-            return CommitAsMainChain(produced.Data.Block);
+            ResultWrapper<Hash256> committed = CommitAsMainChain(produced.Data.Block);
+            produced.Data.Settle?.Invoke(produced.Data.Block, committed.Result.ResultType == ResultType.Success);
+            return committed;
         }
         finally
         {
@@ -136,7 +138,7 @@ public class TestingRpcModule(
         }
     }
 
-    private readonly record struct ProducedBlock(Block Block, IReleaseSpec Spec);
+    private readonly record struct ProducedBlock(Block Block, IReleaseSpec Spec, Action<Block, bool>? Settle);
 
     private ResultWrapper<ProducedBlock> ProduceBlock(
         IBlockProducerEnv env,
@@ -179,10 +181,11 @@ public class TestingRpcModule(
         if (txRlps is not null && FindListMismatch(transactions, processedBlock.Transactions, block.MandatoryPrefix) is { } error)
         {
             if (_logger.IsWarn) _logger.Warn($"{operationName} failed: {error}");
+            block.Settle?.Invoke(processedBlock, false);
             return ResultWrapper<ProducedBlock>.Fail(error, ErrorCodes.InvalidInput);
         }
 
-        return ResultWrapper<ProducedBlock>.Success(new ProducedBlock(processedBlock, spec));
+        return ResultWrapper<ProducedBlock>.Success(new ProducedBlock(processedBlock, spec, block.Settle));
     }
 
     /// <summary>

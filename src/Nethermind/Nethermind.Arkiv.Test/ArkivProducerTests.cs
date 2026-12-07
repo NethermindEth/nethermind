@@ -120,9 +120,9 @@ public sealed class ArkivProducerTests
     }
 
     /// <summary>
-    /// The protocol purge's address may send an ordinary transfer, which goes in beside the block's one purge. A copy of
-    /// that purge among the candidates is dropped, and a purgeExpired call from another sender is an ordinary candidate,
-    /// refused by Arkiv's executor.
+    /// The protocol purge's address may send an ordinary transfer, which goes in beside the block's one purge. Another
+    /// protocol purge for the block among the candidates (one naming a key, and a copy of the block's own) is dropped, and
+    /// a purgeExpired call from another sender is an ordinary candidate, refused by Arkiv's executor.
     /// </summary>
     [Test]
     public async Task Takes_a_transfer_from_the_purge_sender_beside_the_one_purge()
@@ -132,6 +132,7 @@ public sealed class ArkivProducerTests
         await host.ProduceAndImport(Transfer(Sender, 0, ArkivPurge.Sender, Unit.Ether));
 
         Transaction copy = ArkivPurge.Create(ArkivHost.ChainId, 2, []);
+        Transaction another = ArkivPurge.Create(ArkivHost.ChainId, 2, [Keccak.Compute("no such entity")]);
         Transaction impostor = Build.A.Transaction
             .WithType(TxType.EIP1559)
             .WithChainId(ArkivHost.ChainId)
@@ -145,7 +146,7 @@ public sealed class ArkivProducerTests
             .TestObject;
         Transaction own = Transfer(PurgeKey, 0, Recipient, 1);
 
-        Block block = await host.Produce(copy, impostor, own);
+        Block block = await host.Produce(another, copy, impostor, own);
 
         Assert.That(block.Transactions.Select(static tx => tx.Hash), Is.EqualTo(new[] { copy.Hash, own.Hash }));
         await host.Import(block);
@@ -177,6 +178,108 @@ public sealed class ArkivProducerTests
             Assert.That(block.Transactions.Contains(last), Is.EqualTo(!taken));
         }
         await host.Import(block);
+    }
+
+    // Kept builds------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A block that is built and not kept (a payload build, <c>testing_buildBlockV1</c>) leaves no root mapping: it gets
+    /// its mapping when it is imported.
+    /// </summary>
+    [Test]
+    public async Task A_discarded_build_maps_no_root()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Transaction transfer = Transfer(Sender, 0, Recipient, 1);
+        BlockHeader genesis = host.BlockTree.Head!.Header;
+        Block produced = await host.Produce(transfer);
+        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(genesis.Hash!, ArkivHost.NextAttributes(genesis), [Encode(transfer)], null);
+        Assert.That(built.Result.ResultType, Is.EqualTo(ResultType.Success), built.Result.Error);
+        Block fromTesting = ((GetPayloadV5Result)built.Data).ExecutionPayload.TryGetBlock().Data!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(host.Chain.TrieRootOf(produced.Hash), Is.Null);
+            Assert.That(host.Chain.TrieRootOf(fromTesting.Hash), Is.Null);
+        }
+
+        await host.Import(produced);
+        Assert.That(host.Chain.TrieRootOf(produced.Hash), Is.Not.Null);
+    }
+
+    /// <summary>
+    /// A transfer <c>testing_commitBlockV1</c> makes canonical without importing it leaves the account trie and the root
+    /// mapping an ordinary import of the same block gives: the recipient's balance, the sender's nonce and the trie root
+    /// match a second node that imported the block, and the mapping is persisted, not only staged. The next block then
+    /// builds and imports over it.
+    /// </summary>
+    [Test]
+    public async Task A_committed_block_gets_the_accounts_and_root_mapping_its_import_gives()
+    {
+        await using ArkivHost committing = await ArkivHost.Start();
+        await using ArkivHost importing = await ArkivHost.Start();
+        BlockHeader genesis = committing.BlockTree.Head!.Header;
+
+        ResultWrapper<Hash256> committed = await committing.Testing.testing_commitBlockV1(ArkivHost.NextAttributes(genesis), [Encode(Transfer(Sender, 0, Recipient, 5))], null);
+        Assert.That(committed.Result.ResultType, Is.EqualTo(ResultType.Success), committed.Result.Error);
+        Block block = committing.BlockTree.FindBlock(committed.Data)!;
+        await importing.Import(block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(committing.BlockTree.Head!.Hash, Is.EqualTo(block.Hash));
+            Assert.That(committing.TrieAccount(block.Header, Recipient), Is.EqualTo(importing.TrieAccount(block.Header, Recipient)));
+            Assert.That(committing.TrieAccount(block.Header, Recipient).Balance, Is.EqualTo(committing.TrieAccount(genesis, Recipient).Balance + 5));
+            Assert.That(committing.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
+            Assert.That(committing.TrieAccount(block.Header, Sender.Address), Is.EqualTo(importing.TrieAccount(block.Header, Sender.Address)));
+            Assert.That(committing.Chain.TrieRootOf(block.Hash), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)).And.Not.Null);
+            Assert.That(committing.Chain.DiscardRoot(block.Hash!), Is.False, "accepted: nothing is left staged");
+            Assert.That(committing.Chain.TrieRootOf(block.Hash), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)), "persisted");
+        }
+
+        Block next = await committing.ProduceAndImport(Transfer(Sender, 1, Recipient, 1));
+        await importing.Import(next);
+        Assert.That(committing.TrieAccount(next.Header, Recipient), Is.EqualTo(importing.TrieAccount(next.Header, Recipient)));
+    }
+
+    /// <summary>
+    /// A <c>testing_commitBlockV1</c> list the block cannot carry (one transfer the executor refuses for its nonce) is
+    /// refused, and the block built for it is not kept: the canonical head and its accounts stay as they were, and the
+    /// candidate is not mapped. The same block, built again by <c>testing_buildBlockV1</c> from the list it could carry,
+    /// has the candidate's hash; committed from that list, it is kept and mapped.
+    /// </summary>
+    [Test]
+    public async Task A_refused_commit_keeps_the_head_and_maps_nothing()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        BlockHeader head = host.BlockTree.Head!.Header;
+        (bool, UInt256, ulong)[] accounts = [.. new[] { Sender.Address, Other.Address, Recipient }.Select(a => host.TrieAccount(head, a))];
+        PayloadAttributes attributes = ArkivHost.NextAttributes(head);
+        byte[] taken = Encode(Transfer(Other, 0, Recipient, 7));
+
+        ResultWrapper<Hash256> refused = await host.Testing.testing_commitBlockV1(attributes, [taken, Encode(Transfer(Sender, 5, Recipient, 1))], null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(refused.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+        }
+        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(head.Hash!, attributes, [taken], null);
+        Block candidate = ((GetPayloadV5Result)built.Data).ExecutionPayload.TryGetBlock().Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(head.Hash));
+            Assert.That(new[] { Sender.Address, Other.Address, Recipient }.Select(a => host.TrieAccount(head, a)), Is.EqualTo(accounts));
+            Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Null, "the refused candidate is not mapped");
+        }
+
+        ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(attributes, [taken], null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(committed.Data, Is.EqualTo(candidate.Hash), "the candidate the refused call built");
+            Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Not.Null);
+            Assert.That(host.Chain.DiscardRoot(candidate.Hash!), Is.False, "accepted: nothing is left staged");
+        }
     }
 
     // Forkchoice-------------------------------------------------------------------------------------------------------
@@ -212,8 +315,12 @@ public sealed class ArkivProducerTests
         }
         if (!accepted)
         {
-            Assert.That(result.ErrorCode, Is.EqualTo(MergeErrorCodes.InvalidPayloadAttributes));
-            Assert.That(await host.Container.Resolve<IPayloadPreparationService>().GetPayload(attributes.GetPayloadId(next.Header)), Is.Null, "no payload was started");
+            IBlockProductionContext? started = await host.Container.Resolve<IPayloadPreparationService>().GetPayload(attributes.GetPayloadId(next.Header));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.ErrorCode, Is.EqualTo(MergeErrorCodes.InvalidPayloadAttributes));
+                Assert.That(started, Is.Null, "no payload was started");
+            }
             return;
         }
         ResultWrapper<GetPayloadV4Result?> payload = await host.Engine.engine_getPayloadV4(Bytes.FromHexString(result.Data.PayloadId!));
@@ -221,6 +328,8 @@ public sealed class ArkivProducerTests
     }
 
     // Helpers ---------------------------------------------------------------------------------------------------------
+
+    private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
     private static Transaction Transfer(PrivateKey from, ulong nonce, Address to, UInt256 value, byte[]? data = null) => Build.A.Transaction
         .WithType(TxType.EIP1559)
