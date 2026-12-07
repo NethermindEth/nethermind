@@ -5,6 +5,11 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.Environments;
+using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Toolchains.CsProj;
+using BenchmarkDotNet.Toolchains.DotNetCli;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -28,8 +33,21 @@ namespace Nethermind.Evm.Benchmark;
 /// <c>StackPool</c> exactly as it does when a slab is unavailable. Each frame keeps 12 live words across its CALL.
 /// </remarks>
 [MemoryDiagnoser]
+[Config(typeof(NodeGcConfig))]
 public class StackSlabCallDepthBenchmarks
 {
+    /// <summary>Runs with the node's GC settings: Server GC without dynamic adaptation.</summary>
+    private sealed class NodeGcConfig : ManualConfig
+    {
+        public NodeGcConfig() => AddJob(Job.Default
+            // BenchmarkDotNet 0.15.8 doesn't recognize .NET 11, so the job claims .NET 10 and the toolchain builds for net11.0.
+            .WithRuntime(CoreRuntime.Core10_0)
+            .WithToolchain(CsProjCoreToolchain.From(new NetCoreAppSettings("net11.0", null, ".NET 11.0")))
+            .WithEnvironmentVariable("DOTNET_GCServer", "1")
+            .WithEnvironmentVariable("DOTNET_GCDynamicAdaptationMode", "0")
+            .WithLaunchCount(2));
+    }
+
     private const int LiveWordsPerFrame = 12;
     private static readonly Address Contract = TestItem.AddressC;
     private static readonly IReleaseSpec Spec = Cancun.Instance;
