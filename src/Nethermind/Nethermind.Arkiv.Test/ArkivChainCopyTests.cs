@@ -7,6 +7,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
@@ -239,6 +241,33 @@ public sealed class ArkivChainCopyTests
     }
 
     [Test]
+    public void A_store_copy_holding_another_block_is_refused_before_the_live_store_changes()
+    {
+        MemDb db = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db);
+        // The only copy on the fork's ancestry holds block 50's store under block 100's label: no older copy can serve.
+        string copy = CheckpointAt(100);
+        Directory.Delete(copy, recursive: true);
+        Directory.Move(CheckpointAt(50), copy);
+        Hash256 nativeTag = NativeTag(chain);
+        string[] managed = Contents(db);
+        using (chain)
+        {
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.Exception.With.Message.EqualTo($"Arkiv: checkpoint store at {copy} could not be prepared or validated")
+                .And.InnerException.TypeOf<InvalidDataException>());
+        }
+
+        using ArkivChain reopened = OpenNode(db);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((reopened.Head, NativeTag(reopened)), Is.EqualTo(((120UL, B(120).Hash!), nativeTag)));
+            Assert.That(Contents(db), Is.EqualTo(managed), "the managed head, entity history and journal as they were");
+            Assert.That(Directory.Exists(reopened.StoreDirectory + ".restore-staging") || Directory.Exists(reopened.StoreDirectory + ".restore-backup"), Is.False);
+        }
+        Assert.That(reopened.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
+    }
+
+    [Test]
     public void A_copy_at_a_height_copied_on_another_branch_keeps_the_common_older_copy()
     {
         (ArkivChain chain, _) = ImportWithCopies(new MemDb());
@@ -412,6 +441,178 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [Test]
+    public void A_peer_install_stopped_at_any_step_reopens_on_the_old_or_the_installed_store()
+    {
+        ArkivStoreCopy copy = ServedCopyAt(20);
+        Hash256 trieRoot = Keccak.Compute("trie root");
+        List<(string Step, string Directory, MemDb Db, string Names)> images = [];
+        int thread = Environment.CurrentManagedThreadId;
+        bool armed = false;
+        WalFaultingDb db = null!;
+        string node = null!;
+
+        // The installer's directories and database as a stop at this point leaves them, without the lock files and,
+        // in the first install, without the directory set at the backup's name.
+        void Image(string step, bool trapped)
+        {
+            string image = Path.Combine(_directory, "images", images.Count.ToString());
+            List<string> names = [];
+            foreach (string name in (string[])["store", "store.incoming", "store.restore-backup", "store.restore-staging"])
+            {
+                string source = Path.Combine(node, name);
+                if (!Directory.Exists(source) || (trapped && name == "store.restore-backup")) continue;
+                names.Add(name);
+                ArkivChain.CopyDirectory(source, Path.Combine(image, name));
+            }
+            MemDb contents = new();
+            foreach (KeyValuePair<byte[], byte[]> entry in db.GetAll()) contents[entry.Key] = entry.Value;
+            images.Add((step, image, contents, string.Join(' ', names)));
+        }
+
+        // The first install is stopped where the old store moves aside: a directory set at the backup's name fails that
+        // rename, and the state is imaged as the failure is thrown, before any catch or finally of the installer runs.
+        EventHandler<FirstChanceExceptionEventArgs> atThrow = (_, e) =>
+        {
+            if (!armed || e.Exception is not IOException || Environment.CurrentManagedThreadId != thread) return;
+            (armed, db.OnWalSync) = (false, null);
+            Image("incoming moved to staging", trapped: true);
+        };
+        AppDomain.CurrentDomain.FirstChanceException += atThrow;
+        try
+        {
+            for (int run = 0; run < 2; run++)
+            {
+                bool trap = run == 0;
+                (db, node) = (new WalFaultingDb(), Path.Combine(_directory, $"node{run}"));
+                HookLogger logger = new();
+                using ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(node), new InitConfig { BaseDbPath = node }, db, RabdiFixture.BlockTreeOver(_tree), logger.Manager);
+                chain.Execute(B(1), commit: true);
+                ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
+                Action install = () => chain.InstallStore(B(20).Header, _ =>
+                {
+                    if (!trap) return trieRoot;
+                    Image("before the journal", trapped: false);
+                    Directory.CreateDirectory(Path.Combine(node, "store.restore-backup"));
+                    (armed, db.OnWalSync) = (true, () => Image("journal written", trapped: true));
+                    return trieRoot;
+                });
+                if (trap)
+                {
+                    Assert.That(() => install(), Throws.TypeOf<IOException>());
+                    continue;
+                }
+
+                // The second install runs to the end, imaged as the installed store opens and at each WAL sync after.
+                logger.OnInfo = text =>
+                {
+                    if (!text.StartsWith("Arkiv store at", StringComparison.Ordinal)) return;
+                    Image("installed store opened", trapped: false);
+                    db.OnWalSync = () => Image(db[RestoreJournalKey] is null ? "backup removed" : "published", trapped: false);
+                };
+                install();
+                db.OnWalSync = null;
+            }
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= atThrow;
+        }
+
+        // A stop between the two renames of the live store: the first install's last image, with the old store moved
+        // to the backup's name as that rename does.
+        (_, string staged, MemDb stagedDb, _) = images.Single(i => i.Step == "incoming moved to staging");
+        string movedAside = Path.Combine(_directory, "images", "moved-aside");
+        ArkivChain.CopyDirectory(staged, movedAside);
+        Directory.Move(Path.Combine(movedAside, "store"), Path.Combine(movedAside, "store.restore-backup"));
+        MemDb movedDb = new();
+        foreach (KeyValuePair<byte[], byte[]> entry in stagedDb.GetAll()) movedDb[entry.Key] = entry.Value;
+        images.Add(("old store moved aside", movedAside, movedDb, "store.restore-backup store.restore-staging"));
+
+        Assert.That(images.Select(i => (i.Step, i.Names)), Is.EqualTo(new[]
+        {
+            ("before the journal", "store store.incoming"),
+            ("journal written", "store store.incoming"),
+            ("incoming moved to staging", "store store.restore-staging"),
+            ("installed store opened", "store store.restore-backup"),
+            ("published", "store store.restore-backup"),
+            ("backup removed", "store"),
+            ("old store moved aside", "store.restore-backup store.restore-staging"),
+        }), "each step where it was taken; the journal is durable before any rename");
+        foreach ((string step, string directory, MemDb contents, _) in images)
+        {
+            bool installed = step is "published" or "backup removed";
+            Block head = installed ? B(20) : B(1), next = installed ? B(21) : B(2);
+            using ArkivChain reopened = RabdiFixture.OpenChain(directory, contents, RabdiFixture.BlockTreeOver(_tree));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((reopened.Head, NativeTag(reopened)), Is.EqualTo(((head.Number, head.Hash!), head.Hash!)), step);
+                Assert.That(reopened.TrieRootOf(B(20).Hash), Is.EqualTo(installed ? trieRoot : null), step);
+                Assert.That(reopened.PublishedInstall, Is.EqualTo(installed ? (20UL, B(20).Hash!, trieRoot) : ((ulong, Hash256, Hash256)?)null), step);
+                Assert.That(reopened.Execute(next, commit: true).StateRoot, Is.EqualTo(next.StateRoot!), step);
+            }
+        }
+    }
+
+    [Test]
+    [Platform(Include = "Linux")] // Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_backup_a_restore_cannot_remove_is_kept_and_refuses_the_next_swap_until_it_is_removed()
+    {
+        MemDb db = new();
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, probe, logger.Manager);
+        // A directory of the live store its owner may not change: once the store is the restore's backup, its removal
+        // is denied, to root as well, as the test thread gives up the capabilities that override file modes.
+        string held = Path.Combine(chain.StoreDirectory, "held");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(held).FullName, "file"), "kept");
+        string backup = chain.StoreDirectory + ".restore-backup";
+        string heldInBackup = Path.Combine(backup, "held");
+        File.SetUnixFileMode(held, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            using (chain)
+            {
+                using (new WithoutFileOverride()) Assert.That(chain.Execute(fork, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(logger.LevelsOf($"could not remove old store backup {backup}"), Is.EqualTo(new[] { "Warn" }));
+                    Assert.That(db[RestoreJournalKey], Is.Null);
+                    Assert.That(File.ReadAllText(Path.Combine(heldInBackup, "file")), Is.EqualTo("kept"));
+                }
+            }
+
+            Block next = RabdiFixture.Sibling(fork);
+            _tree[next.Hash!] = next;
+            for (int start = 1; start <= 2; start++)
+            {
+                using ArkivChain reopened = OpenNode(db, probe);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((reopened.Head, NativeTag(reopened)), Is.EqualTo(((101UL, fork.Hash!), fork.Hash!)), $"start {start}");
+                    Assert.That(File.Exists(Path.Combine(heldInBackup, "file")), Is.True, $"the backup is kept at start {start}");
+                }
+                if (start == 1) continue;
+
+                // The next swap is refused before it copies anything until the operator removes the backup.
+                int calls = probe.Calls;
+                Assert.That(() => reopened.Execute(next, commit: true), Throws.TypeOf<IOException>().With.Message.Contains($"restore backup already exists at {backup}"));
+                Assert.That(probe.Calls, Is.EqualTo(calls));
+                File.SetUnixFileMode(heldInBackup, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                Directory.Delete(backup, recursive: true);
+                Assert.That(reopened.Execute(next, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!));
+            }
+        }
+        finally
+        {
+            foreach (string directory in (string[])[held, heldInBackup])
+            {
+                if (Directory.Exists(directory)) File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+    }
+
     /// <summary>
     /// Opens a node over <paramref name="db"/> with the store in <c>store</c>, copies every 50 blocks and
     /// <paramref name="probe"/> as its free-space probe.
@@ -501,6 +702,23 @@ public sealed class ArkivChainCopyTests
             FailNextWal = false;
             throw new IOException("injected WAL failure");
         }
+    }
+
+    /// <summary>A log that runs a step at each Info message.</summary>
+    private sealed class HookLogger : InterfaceLogger
+    {
+        public Action<string>? OnInfo { get; set; }
+        public ILogManager Manager => new OneLoggerLogManager(new ILogger(this));
+        public void Info(string text) => OnInfo?.Invoke(text);
+        public void Warn(string text) { }
+        public void Debug(string text) { }
+        public void Trace(string text) { }
+        public void Error(string text, Exception? ex = null) { }
+        public bool IsInfo => true;
+        public bool IsWarn => false;
+        public bool IsDebug => false;
+        public bool IsTrace => false;
+        public bool IsError => false;
     }
 
     /// <summary>
