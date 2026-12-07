@@ -3127,7 +3127,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// The block a peer's store copy was installed at (<see cref="InstallStore"/>), with the local account trie root
-    /// prepared for it, while that block is still the recorded head and its root mapping is that root. The record is
+    /// prepared for it, while that block is still the recorded head and the root mapping written for it is that root (a
+    /// mapping staged for the block since, which <see cref="TrieRootOf"/> may read first, does not count). The record is
     /// published in one batch with the store's head, the mapping and the journal's published phase, so it is there
     /// exactly when the install was published, whether or not the node has finished syncing from it since. Null when
     /// no install was recorded (stores installed by earlier versions record none), once the head has moved on or a
@@ -3143,7 +3144,7 @@ public sealed class ArkivChain : IDisposable
                 ulong number = BinaryPrimitives.ReadUInt64BigEndian(record);
                 Hash256 hash = new(record.AsSpan(sizeof(ulong), Hash256.Size));
                 Hash256 trieRoot = new(record.AsSpan(sizeof(ulong) + Hash256.Size, Hash256.Size));
-                return Head == (number, hash) && TrieRootOf(hash) == trieRoot ? (number, hash, trieRoot) : null;
+                return Head == (number, hash) && WrittenRoot(RootPrefix, hash) == trieRoot ? (number, hash, trieRoot) : null;
             }
         }
     }

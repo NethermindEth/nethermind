@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -29,6 +30,9 @@ public sealed class ArkivRootMapTests
     private const byte RootPrefix = 0x02;
     // The managed database's prefix of a mapping owed until settled (ArkivChain.StageRootUntilSettled).
     private const byte OwedRootPrefix = 0x06;
+
+    // The managed database's key of the record a published install leaves (ArkivChain.PublishedInstall).
+    private static readonly byte[] InstallKey = [0x05, (byte)'S'];
 
     private string _directory = null!;
     private RootWriteFailingDb _db = null!;
@@ -275,6 +279,38 @@ public sealed class ArkivRootMapTests
             Assert.That(written, Is.EqualTo(later), "the acceptance that came second wrote last");
             Assert.That(live, Is.EqualTo(written), "read live as written");
             Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(written));
+        }
+    }
+
+    /// <summary>
+    /// A store installed from a peer's copy stays recorded as installed (<see cref="ArkivChain.PublishedInstall"/>) while
+    /// another mapping of its block is staged and no persisted one is cached, as on a chain opened again: the install is
+    /// checked against the mapping written with it.
+    /// </summary>
+    [Test]
+    public void An_install_stays_recorded_while_another_mapping_of_its_block_is_staged()
+    {
+        Hash256 root = Keccak.Compute("the installed block's root");
+        using (ArkivChain chain = Open())
+        {
+            using ArkivImport import = chain.BeginImport(B(1), commit: true);
+            import.MapRoot(B(1).Hash!, root);
+            import.Accept();
+        }
+        // What an install publishes beside the head and the block's mapping: the block's number, hash and trie root.
+        byte[] install = new byte[sizeof(ulong) + 2 * Hash256.Size];
+        BinaryPrimitives.WriteUInt64BigEndian(install, 1);
+        B(1).Hash!.Bytes.CopyTo(install.AsSpan(sizeof(ulong)));
+        root.Bytes.CopyTo(install.AsSpan(sizeof(ulong) + Hash256.Size));
+        _db.Set(InstallKey, install);
+
+        using ArkivChain reopened = Open();
+        reopened.StageRoot(B(1).Hash!, Keccak.Compute("another root"), new object());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.PublishedInstall?.Hash, Is.EqualTo(B(1).Hash));
+            Assert.That(reopened.PublishedInstall?.TrieRoot, Is.EqualTo(root));
         }
     }
 
