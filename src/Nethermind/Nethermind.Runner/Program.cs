@@ -53,6 +53,9 @@ Console.Title = ProductInfo.Name;
 // Increase regex cache size as more added in log coloring matches
 Regex.CacheSize = 128;
 BlocksConfig.SetDefaultExtraDataWithVersion();
+// EventSource stays enabled for EVM stub resolution; without this prometheus-net attaches a permanent Informational
+// EventCounter listener to System.Runtime, Kestrel and System.Net on the first scrape.
+Prometheus.Metrics.SuppressDefaultMetrics(new Prometheus.SuppressDefaultMetricOptions { SuppressEventCounters = true });
 
 int cancellationExitCode = ExitCodes.SigInt;
 ILogger logger = new(SimpleConsoleLogger.Instance);

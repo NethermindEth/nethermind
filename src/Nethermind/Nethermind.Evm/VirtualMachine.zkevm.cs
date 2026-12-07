@@ -71,6 +71,10 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <remarks>The guest is compiled ahead of time, so a rebuilt table has no promoted code to capture.</remarks>
     private partial bool ShouldRefreshOpcodes() => false;
 
+    /// <inheritdoc/>
+    /// <remarks>The guest compiles no action-tracing dispatch tables.</remarks>
+    private partial bool ShouldRefreshActionOpcodes() => false;
+
     /// <summary>Whether a fresh untraced table for <paramref name="spec"/> runs SLOAD on the guest handler.</summary>
     /// <remarks>Built apart from the shared table, which keeps the handlers of the first fork it prepares.</remarks>
     internal static bool LoadsStorageThroughGuestHandlerForTests(IReleaseSpec spec) =>
