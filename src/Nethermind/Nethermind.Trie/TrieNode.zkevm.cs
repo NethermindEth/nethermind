@@ -552,6 +552,7 @@ namespace Nethermind.Trie
 
         /// <summary>The child hash <paramref name="hash"/>, read from its parent's RLP.</summary>
         /// <remarks>
+        /// ZisK copies the unaligned RLP bytes straight into the new hash with a single DMA move.
         /// A 32-bit guest writes the hash into the new object a word at a time, where the JIT reads an unaligned hash a byte
         /// at a time and copies it once more. An unaligned hash is read as the nine aligned words that hold it, shifted and
         /// merged. The last word can reach up to three bytes past the RLP when the hash ends it, but no further than the word
@@ -562,6 +563,14 @@ namespace Nethermind.Trie
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe Hash256 ReadChildHash(ReadOnlySpan<byte> hash)
         {
+            if (ZiskFlag.IsActive)
+            {
+                Hash256 child = new(default(ValueHash256));
+                Unsafe.CopyBlockUnaligned(ref MemoryMarshal.GetReference(child.ValueHash256.BytesAsSpan),
+                    ref MemoryMarshal.GetReference(hash), Hash256.Size);
+                return child;
+            }
+
             if (StrictAlignmentFlag.IsActive)
             {
                 if (((nuint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(hash)) & (sizeof(ulong) - 1)) == 0)
