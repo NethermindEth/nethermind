@@ -11,8 +11,11 @@
       and refuses `-p:BuildArkivNative=true`.
       The Runner's RIDs are listed so that a RID-specific publish of the Runner passes its RID to this project (the SDK
       builds a reference that lists none without it) and so that restore covers them; keep them in step.
+      `-p:ArkivNativeLibrary=<file>` packages that file as it is, whatever its architecture, so it is accepted only
+      without a RID; a build with one is refused, and takes its library from the Cargo target directory instead.
     -->
     <RuntimeIdentifiers>linux-arm64;linux-x64;osx-arm64;osx-x64;win-arm64;win-x64</RuntimeIdentifiers>
+    <ArkivNativeLibraryGiven Condition="'$(ArkivNativeLibrary)' != ''">true</ArkivNativeLibraryGiven>
     <ArkivNativeDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'native', 'arkiv-ffi'))</ArkivNativeDir>
     <ArkivNativeTargetDir Condition="'$(ArkivNativeTargetDir)' == ''">$(ArkivNativeDir)target</ArkivNativeTargetDir>
     <ArkivNativeCargoTarget Condition="'$(RuntimeIdentifier)' == 'linux-x64'">x86_64-unknown-linux-gnu</ArkivNativeCargoTarget>
@@ -38,6 +41,10 @@
     <ProjectReference Include="..\Nethermind.State\Nethermind.State.csproj" />
     <ProjectReference Include="..\Nethermind.Synchronization\Nethermind.Synchronization.csproj" />
   </ItemGroup>
+
+  <Target Name="RefuseArkivNativeLibraryForRuntime" BeforeTargets="AssignTargetPaths" Condition="'$(ArkivNativeLibraryGiven)' == 'true' And '$(RuntimeIdentifier)' != ''">
+    <Error Text="ArkivNativeLibrary is packaged as it is, whatever its architecture, so it applies only to a build without a runtime identifier, not to $(RuntimeIdentifier). Build without -p:ArkivNativeLibrary: a linux-x64 or linux-arm64 build takes libarkiv_ffi.so from its Cargo target directory under $(ArkivNativeTargetDir) (built there with -p:BuildArkivNative=true), and another runtime gets no library." />
+  </Target>
 
   <Target Name="BuildArkivNative" BeforeTargets="AssignTargetPaths" Condition="'$(BuildArkivNative)' == 'true'">
     <Error Condition="'$(ArkivNativeOutputDir)' == ''" Text="BuildArkivNative builds libarkiv_ffi only for linux-x64 and linux-arm64, not for $(RuntimeIdentifier). Build without -p:BuildArkivNative=true for a package without the library." />

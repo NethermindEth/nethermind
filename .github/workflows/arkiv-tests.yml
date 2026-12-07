@@ -115,7 +115,8 @@ jobs:
           smoke "$isolated" "no library"
 
       # A publish for a runtime takes the library built for that runtime's Cargo target: the host build above must not
-      # reach a publish for the other architecture, and a native build for a runtime without one is refused.
+      # reach a publish for the other architecture, a native build for a runtime without one is refused, and so is a
+      # library given with -p:ArkivNativeLibrary, which is packaged as it is, for any runtime.
       - name: Native library per runtime
         run: |
           test -f src/native/arkiv-ffi/target/release/libarkiv_ffi.so
@@ -126,3 +127,6 @@ jobs:
           test ! -e "$RUNNER_TEMP/$other/libarkiv_ffi.so"
           if dotnet build src/Nethermind/Nethermind.Arkiv -c release -r win-x64 -p:BuildArkivNative=true > "$RUNNER_TEMP/win-x64.log"; then exit 1; fi
           grep -q 'BuildArkivNative builds libarkiv_ffi only for linux-x64 and linux-arm64' "$RUNNER_TEMP/win-x64.log"
+          host_library="$PWD/src/native/arkiv-ffi/target/release/libarkiv_ffi.so"
+          if dotnet build src/Nethermind/Nethermind.Arkiv -c release -r "$other" -p:ArkivNativeLibrary="$host_library" > "$RUNNER_TEMP/explicit.log"; then exit 1; fi
+          grep -q "ArkivNativeLibrary is packaged as it is, whatever its architecture, so it applies only to a build without a runtime identifier, not to $other" "$RUNNER_TEMP/explicit.log"
