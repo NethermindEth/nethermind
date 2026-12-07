@@ -1755,8 +1755,9 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Copies <paramref name="copy"/> to <paramref name="staging"/> and validates it. A copy that cannot be read or
-    /// fails validation throws <see cref="CheckpointCandidateException"/>; a staging directory that cannot be written,
-    /// while copying or while the staged store is opened to validate it, throws the node's own <see cref="IOException"/>.
+    /// fails validation throws <see cref="CheckpointCandidateException"/>; a staging directory that cannot be written
+    /// while copying, or a failed open of the staged store after which the staging check fails
+    /// (<see cref="StagingRefusesFiles"/>), throws the node's own <see cref="IOException"/>.
     /// Either way the staging is removed; a failure to remove it is logged and never replaces the error that ended the
     /// attempt.
     /// </summary>
@@ -1776,15 +1777,17 @@ public sealed class ArkivChain : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
             {
-                // Opening the staged store creates its lock files beside its data. When a test file then cannot be
-                // created, written and flushed in a staged directory (out of space or inodes, or not writable), the
-                // failure is taken as the node's own, as a failed staging write is, and the restore ends with the
-                // native cause. A check that passes does not show why the open failed: a local cause it does not
-                // reproduce (descriptor pressure, say) still counts as the copy's, and an older copy is tried.
+                // Opening the staged store creates its lock files beside its data. When the staging check then fails,
+                // listing the staged directories or creating, writing or flushing a test file in one (out of space or
+                // inodes, not writable or not listable), the failure is taken as the node's own, as a failed staging
+                // write is: the restore ends with a message naming that step and its error, and the open's error as
+                // the cause. Invalid data is the copy's without a check. A check that passes does not show why the
+                // open failed: a local cause it does not reproduce (descriptor pressure, say) still counts as the
+                // copy's, and an older copy is tried.
                 if (e is not InvalidDataException && StagingRefusesFiles(staging) is { } refused)
                 {
                     throw new IOException(
-                        $"Arkiv: the staged copy of the checkpoint store at {copy} could not be opened, and a test file could not be written in {refused.Directory} ({refused.Error.Message}): {e.Message}", e);
+                        $"Arkiv: the staged copy of the checkpoint store at {copy} could not be opened, and {refused.Failure} ({refused.Error.Message}): {e.Message}", e);
                 }
                 throw new CheckpointCandidateException(copy, e);
             }
@@ -1796,24 +1799,27 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// The first directory of the staged store that does not take a new file of a few kilobytes (the size of a store's
-    /// lock file), with the error, or null when each does. Each test file has a name of its own and is removed as it is
-    /// closed; a file already under that name is left alone, and as it says nothing about the directory, the check
-    /// then reports none, so the validation error decides. This is evidence about the test file's own creation and
-    /// write only, not about what made the validation open fail.
+    /// The step of the staging check that failed, described, with its error, or null when none did. The check creates a
+    /// test file in the staged root (where the store's lock files go), writes 64 KiB to it and flushes it, then lists
+    /// the directories under the root and does the same in each. Each test file has a name of its own and is removed as
+    /// it is closed; a file already under that name is left alone, and as it says nothing about the directory, the
+    /// check then reports none, so the validation error decides. A failure is evidence about its own step only, not
+    /// about what made the validation open fail.
     /// </summary>
-    private static (string Directory, Exception Error)? StagingRefusesFiles(string staging)
+    private static (string Failure, Exception Error)? StagingRefusesFiles(string staging)
     {
-        string current = staging;
+        // Only after a failed validation: the buffer is not worth pooling, and it must not carry stale bytes.
+        byte[] contents = new byte[StagingCheckBytes];
+        string name = $".arkiv-write-check-{Guid.NewGuid():N}";
+        string directory = staging;
+        string step = Created;
+        IEnumerator<string>? below = null;
         try
         {
-            // Only after a failed validation: the buffer is not worth pooling, and it must not carry stale bytes.
-            byte[] contents = new byte[StagingCheckBytes];
-            string name = $".arkiv-write-check-{Guid.NewGuid():N}";
-            foreach (string directory in Directory.EnumerateDirectories(staging, "*", SearchOption.AllDirectories).Prepend(staging))
+            while (true)
             {
-                current = directory;
                 string path = Path.Combine(directory, name);
+                step = Created;
                 FileStream file;
                 try
                 {
@@ -1825,19 +1831,29 @@ public sealed class ArkivChain : IDisposable
                 }
                 using (file)
                 {
+                    step = Written;
                     file.Write(contents);
+                    step = Flushed;
                     file.Flush(flushToDisk: true);
                 }
+                step = Listed;
+                below ??= Directory.EnumerateDirectories(staging, "*", SearchOption.AllDirectories).GetEnumerator();
+                if (!below.MoveNext()) return null;
+                directory = below.Current;
             }
-            return null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return (current, e);
+            return (step == Listed ? $"the directories under {staging} could not be listed" : $"a test file could not be {step} in {directory}", e);
+        }
+        finally
+        {
+            below?.Dispose();
         }
     }
 
     private const int StagingCheckBytes = 64 * 1024;
+    private const string Created = "created", Written = "written", Flushed = "flushed", Listed = "listed";
 
     /// <summary>
     /// Copies the store copy <paramref name="copy"/> to <paramref name="staging"/>, telling the two sides apart: a copy

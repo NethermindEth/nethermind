@@ -439,7 +439,7 @@ public class ArkivChainTests
     [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_staged_store_whose_directory_takes_no_new_file_ends_the_restore_with_the_open_failure() =>
-        AssertAStagedRootTakingNoNewFileEndsTheRestore(fileInCopy: null);
+        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: null, unlistable: false);
 
     // Creating a name that exists fails with "already exists" before the directory's permissions are looked at: a write
     // check under a name the copy can carry would meet the copy's file, not the refusal.
@@ -447,10 +447,22 @@ public class ArkivChainTests
     [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_file_in_the_copy_named_like_the_staging_check_does_not_hide_a_staged_root_that_takes_no_new_file() =>
-        AssertAStagedRootTakingNoNewFileEndsTheRestore(fileInCopy: ".arkiv-write-check");
+        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: ".arkiv-write-check", unlistable: false);
 
+    // The staged root takes the test file, so only the listing fails: the message names the listing, not a write.
+    [Test]
+    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
-    private void AssertAStagedRootTakingNoNewFileEndsTheRestore(string? fileInCopy)
+    public void A_staged_store_whose_directory_cannot_be_listed_ends_the_restore_naming_the_listing() =>
+        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: null, unlistable: true);
+
+    /// <summary>
+    /// Restores with the staged store unable to open and its root taking no new file or, when
+    /// <paramref name="unlistable"/>, its data file unreadable and its root taking files but not listable: the restore
+    /// ends with the open's failure, naming the step of the staging check that failed, and tries no older copy.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    private void AssertAFailedStagingCheckEndsTheRestore(string? fileInCopy, bool unlistable)
     {
         LevelLogger logger = new();
         SpaceProbe probe = new();
@@ -467,13 +479,15 @@ public class ArkivChainTests
             Libc.MakeFifo(pipe);
             int callsBefore = probe.Calls;
             // Then the staged root takes no new file: the copy completes, and opening the staged store, which creates
-            // its lock file there, fails, as on a drive out of space or inodes.
+            // its lock file there, fails, as on a drive out of space or inodes. Or the store's data file cannot be read,
+            // which fails the open, and the root takes files but cannot be listed.
             using ManualResetEventSlim over = new();
             Task release = Task.Run(() =>
             {
                 string filling = Path.Combine(staging, "immutable-data");
                 if (!SpinWait.SpinUntil(() => over.IsSet || Directory.Exists(filling), TimeSpan.FromMinutes(1)) || !Directory.Exists(filling)) return;
-                File.SetUnixFileMode(staging, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                if (unlistable) File.SetUnixFileMode(Path.Combine(staging, "mdbx.dat"), UnixFileMode.None);
+                File.SetUnixFileMode(staging, unlistable ? UnixFileMode.UserWrite | UnixFileMode.UserExecute : UnixFileMode.UserRead | UnixFileMode.UserExecute);
                 using FileStream writer = new(pipe, FileMode.Open, FileAccess.Write);
             });
             IOException failure;
@@ -491,9 +505,10 @@ public class ArkivChainTests
                 File.Delete(pipe);
             }
 
+            string step = unlistable ? $"the directories under {staging} could not be listed (" : $"a test file could not be created in {staging} (";
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and a test file could not be written in {staging} ("));
+                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and {step}"));
                 Assert.That(failure.InnerException, Is.TypeOf<ArkivNativeException>(), "the native open's own error is the cause");
                 Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
                 Assert.That(logger.Containing("could not be prepared"), Is.Empty, "not taken as the copy's failure");
