@@ -2438,7 +2438,6 @@ public class StackSlabTests : VirtualMachineTestsBase
         LogsOnlyTracer,
         PrecompileDirectCheckOverride,
         FrameCodeRunner,
-        CustomCancelableTracer,
         OneShotOpLevelStorageTracer,
     }
 
@@ -2529,38 +2528,6 @@ public class StackSlabTests : VirtualMachineTestsBase
                 vm = ownedVm;
                 break;
 
-            case ManagedFallbackHook.CustomCancelableTracer:
-                {
-                    // Loop > CancellationPollInterval (1024 opcodes) so IsCancelled is polled mid-dispatch.
-                    gas = 5_000_000;
-                    List<byte> code = [];
-                    PushUint(code, 0x1111);
-                    PushUint(code, 300);
-                    int loopStart = code.Count;
-                    code.Add((byte)Instruction.JUMPDEST);
-                    PushUint(code, 1);
-                    code.Add((byte)Instruction.SWAP1);
-                    code.Add((byte)Instruction.SUB);
-                    code.Add((byte)Instruction.DUP1);
-                    code.Add((byte)Instruction.PUSH1);
-                    code.Add((byte)loopStart);
-                    code.Add((byte)Instruction.JUMPI);
-                    code.Add((byte)Instruction.POP);
-                    AppendReturnTopWord(code);
-                    DeployContract(contractAddr, code.ToArray());
-                    int pollCount = 0;
-                    tracer = new CustomCancelableEditTracer(() =>
-                    {
-                        if (++pollCount == 2)
-                        {
-                            hookInvoked = true;
-                            observedSlabBacked = topRef!.IsSlabBacked;
-                            WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
-                        }
-                    });
-                    break;
-                }
-
             case ManagedFallbackHook.OneShotOpLevelStorageTracer:
                 DeployContract(contractAddr, Prepare.EvmCode
                     .PushData((UInt256)0x1111)
@@ -2610,6 +2577,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     public enum StockSlabTracerKind
     {
         CancellationTxTracer,
+        CancellationTxTracerSubclass,
+        CancelableTxTracer,
         BlockReceiptsTracer,
         BlockReceiptsTracerWithCancellation,
         CallOutputTracer,
@@ -2632,6 +2601,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         ITxTracer tracer = kind switch
         {
             StockSlabTracerKind.CancellationTxTracer => new CancellationTxTracer(NullTxTracer.Instance, CancellationToken.None),
+            StockSlabTracerKind.CancellationTxTracerSubclass => new PreWarmCancellationSubclassTracer(NullTxTracer.Instance, CancellationToken.None),
+            StockSlabTracerKind.CancelableTxTracer => new PreWarmCancelableTxTracer(),
             StockSlabTracerKind.BlockReceiptsTracer => CreateBlockReceiptsTracer(NullBlockTracer.Instance),
             StockSlabTracerKind.BlockReceiptsTracerWithCancellation =>
                 CreateBlockReceiptsTracer(new CancellationBlockTracer(NullBlockTracer.Instance, CancellationToken.None)),
@@ -2662,6 +2633,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         TxTracerProtectedSetter,
         TxTracerComputedGetter,
         TxTracerGetterOnlyOverride,
+        TxTracerInterfaceReimplementation,
+        CancellationSubclassReimplementation,
         WrappedInBlockReceiptsTracer,
         DirectITxTracer,
     }
@@ -2726,6 +2699,14 @@ public class StackSlabTests : VirtualMachineTestsBase
 
             case LateBlockHashMode.TxTracerGetterOnlyOverride:
                 tracer = new GetterOnlyBlockHashTxTracer(OnInspectStack);
+                break;
+
+            case LateBlockHashMode.TxTracerInterfaceReimplementation:
+                tracer = new ReimplementedBlockHashTxTracer(OnInspectStack);
+                break;
+
+            case LateBlockHashMode.CancellationSubclassReimplementation:
+                tracer = new ReimplementedBlockHashCancelTracer(OnInspectStack);
                 break;
 
             case LateBlockHashMode.WrappedInBlockReceiptsTracer:
@@ -3616,20 +3597,6 @@ public class StackSlabTests : VirtualMachineTestsBase
         public override void ReportOperationError(EvmExceptionType error) => onError();
     }
 
-    private sealed class CustomCancelableEditTracer(Action onPoll) : TxTracer, ITxTracer
-    {
-        bool ITxTracer.IsCancelable => true;
-
-        bool ITxTracer.IsCancelled
-        {
-            get
-            {
-                onPoll();
-                return false;
-            }
-        }
-    }
-
     private sealed class ChildCompletedVirtualMachine(
         IBlockhashProvider? blockHashProvider,
         ISpecProvider? specProvider,
@@ -3809,6 +3776,40 @@ public class StackSlabTests : VirtualMachineTestsBase
                 return false;
             }
         }
+    }
+
+    private sealed class PreWarmCancellationSubclassTracer(ITxTracer inner, CancellationToken token)
+        : CancellationTxTracer(inner, token), ITxTracer
+    {
+        bool ITxTracer.IsCancelled => base.IsCancelled;
+    }
+
+    private sealed class PreWarmCancelableTxTracer : TxTracer, ITxTracer
+    {
+        public PreWarmCancelableTxTracer() => IsTracingReceipt = true;
+
+        public bool IsCancelable => true;
+
+        public bool IsCancelled => false;
+    }
+
+    private sealed class ReimplementedBlockHashTxTracer(Action onReport) : TxTracer, ITxTracer
+    {
+        private int _reads;
+
+        public new bool IsTracingBlockHash => ++_reads > 1;
+
+        public new void ReportBlockHash(Hash256 blockHash) => onReport();
+    }
+
+    private sealed class ReimplementedBlockHashCancelTracer(Action onReport)
+        : CancellationTxTracer(NullTxTracer.Instance, CancellationToken.None), ITxTracer
+    {
+        private int _reads;
+
+        bool ITxTracer.IsTracingBlockHash => ++_reads > 1;
+
+        void ITxTracer.ReportBlockHash(Hash256 blockHash) => onReport();
     }
 
     private sealed class SingleTxBlockTracer(ITxTracer inner) : IBlockTracer

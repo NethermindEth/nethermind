@@ -125,9 +125,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         where TTracingInst : struct, IFlag
     {
         _topLevelSlabAttached = false;
-        // Traced transactions, tracers that may dynamically enable mid-dispatch reporting or custom cancellation
-        // polling, custom IGasPolicy hooks, frame code runners, and non-stock VM subclasses stay on managed
-        // StackPool backing.
+        // Traced transactions, tracers that may dynamically enable mid-dispatch reporting, custom IGasPolicy hooks,
+        // frame code runners, and non-stock VM subclasses stay on managed StackPool backing.
         bool skipSlab = typeof(TGasPolicy) != typeof(EthereumGasPolicy)
             || TTracingInst.IsActive
             || _tracerFlags.IsTracingInstructions
@@ -137,7 +136,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             || _tracerFlags.IsTracingOpLevelStorage
             || _txTracer.IsTracingBlockHash
             || _txTracer.IsTracingCallOutputMemory
-            || !SlabTracerSupport.IsCompatible(_txTracer, _tracerFlags.IsCancelable, ref _lastSlabSafeTxTracerType)
+            || !SlabTracerSupport.IsCompatible(_txTracer, ref _lastSlabSafeTxTracerType)
             || HasOpcodeHooks
             || HasFrameCodeRunner
             || IsNonStockVirtualMachine();
@@ -258,33 +257,45 @@ file static class SlabTracerSupport
 {
     private sealed class BaseTxTracer : TxTracer;
 
-    private static readonly TxTracer BaseTxTracerInstance = new BaseTxTracer();
+    private static readonly ITxTracer BaseTxTracerInstance = new BaseTxTracer();
+    private static readonly ITxTracer BaseCancellationTracerInstance = new CancellationTxTracer(NullTxTracer.Instance);
     private static readonly ConcurrentDictionary<Type, bool> StaticBlockHashCache = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool IsCompatible(ITxTracer tracer, bool isCancelable, ref Type? lastSafeTxTracerType) =>
+    internal static bool IsCompatible(ITxTracer tracer, ref Type? lastSafeTxTracerType) =>
         ReferenceEquals(tracer, NullTxTracer.Instance)
-            || IsCompatibleSlow(tracer, isCancelable, ref lastSafeTxTracerType);
+            || IsCompatibleSlow(tracer, ref lastSafeTxTracerType);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool IsCompatibleSlow(ITxTracer tracer, bool isCancelable, ref Type? lastSafeTxTracerType)
+    private static bool IsCompatibleSlow(ITxTracer tracer, ref Type? lastSafeTxTracerType)
     {
         ITxTracer current = tracer;
-        bool sawKnownCancelWrapper = false;
         for (int depth = 0; depth < 8; depth++)
         {
             if (ReferenceEquals(current, NullTxTracer.Instance))
             {
-                return !isCancelable || sawKnownCancelWrapper;
+                return true;
+            }
+
+            if (current is CancellationTxTracer cancelWrapper)
+            {
+                if (!HasSameBlockHashSlots(cancelWrapper, BaseCancellationTracerInstance))
+                {
+                    return false;
+                }
+
+                ITxTracer inner = cancelWrapper.InnerTracer;
+                if (ReferenceEquals(inner, current))
+                {
+                    return false;
+                }
+
+                current = inner;
+                continue;
             }
 
             if (current is IStackSlabForwardingTxTracer { IsPureForwarder: true } forwarder)
             {
-                if (current.GetType() == typeof(CancellationTxTracer))
-                {
-                    sawKnownCancelWrapper = true;
-                }
-
                 ITxTracer inner = forwarder.InnerTracer;
                 if (ReferenceEquals(inner, current))
                 {
@@ -297,51 +308,20 @@ file static class SlabTracerSupport
 
             if (current.GetType() == typeof(CompositeTxTracer))
             {
-                CompositeTxTracer composite = (CompositeTxTracer)current;
                 // CompositeTxTracer.IsTracingBlockHash is a readonly property computed once in its constructor
-                // (already checked false at entry). When cancellation is active, verify every cancelable child.
-                if (!isCancelable)
-                {
-                    return true;
-                }
-
-                foreach (ITxTracer child in composite._txTracers)
-                {
-                    if (child.IsCancelable && !IsCompatibleSlow(child, isCancelable: true, ref lastSafeTxTracerType))
-                    {
-                        return false;
-                    }
-                }
-
+                // (already checked false at entry), so its children cannot enable block-hash reporting mid-tx.
                 return true;
             }
 
-            if (current is TxTracer txTracer)
+            if (current is TxTracer)
             {
-                // Only CancellationTxTracer may supply cancellation polling while on the slab.
-                if (current.IsCancelable)
-                {
-                    return false;
-                }
-
                 Type type = current.GetType();
                 if (ReferenceEquals(type, lastSafeTxTracerType))
                 {
                     return true;
                 }
 
-                if (StaticBlockHashCache.TryGetValue(type, out bool cached))
-                {
-                    if (cached)
-                    {
-                        lastSafeTxTracerType = type;
-                    }
-
-                    return cached;
-                }
-
-                bool safe = HasNoBlockHashOverride(txTracer);
-                StaticBlockHashCache[type] = safe;
+                bool safe = HasSameBlockHashSlots(current, BaseTxTracerInstance);
                 if (safe)
                 {
                     lastSafeTxTracerType = type;
@@ -358,21 +338,31 @@ file static class SlabTracerSupport
         return false;
     }
 
-    private static bool HasNoBlockHashOverride(TxTracer tracer) =>
-        GetReportBlockHashSlot(tracer) == GetReportBlockHashSlot(BaseTxTracerInstance)
-        && GetIsTracingBlockHashSlot(tracer) == GetIsTracingBlockHashSlot(BaseTxTracerInstance);
+    private static bool HasSameBlockHashSlots(ITxTracer tracer, ITxTracer baseline)
+    {
+        Type type = tracer.GetType();
+        if (StaticBlockHashCache.TryGetValue(type, out bool cached))
+        {
+            return cached;
+        }
 
-    private static nint GetReportBlockHashSlot(TxTracer tracer)
+        bool safe = GetReportBlockHashSlot(tracer) == GetReportBlockHashSlot(baseline)
+            && GetIsTracingBlockHashSlot(tracer) == GetIsTracingBlockHashSlot(baseline);
+        StaticBlockHashCache[type] = safe;
+        return safe;
+    }
+
+    private static nint GetReportBlockHashSlot(ITxTracer tracer)
     {
         IL.Emit.Ldarg(nameof(tracer));
-        IL.Emit.Ldvirtftn(new MethodRef(typeof(TxTracer), nameof(TxTracer.ReportBlockHash), typeof(Hash256)));
+        IL.Emit.Ldvirtftn(new MethodRef(typeof(ITxTracer), nameof(ITxTracer.ReportBlockHash), typeof(Hash256)));
         return IL.Return<nint>();
     }
 
-    private static nint GetIsTracingBlockHashSlot(TxTracer tracer)
+    private static nint GetIsTracingBlockHashSlot(ITxTracer tracer)
     {
         IL.Emit.Ldarg(nameof(tracer));
-        IL.Emit.Ldvirtftn(MethodRef.PropertyGet(typeof(TxTracer), nameof(TxTracer.IsTracingBlockHash)));
+        IL.Emit.Ldvirtftn(MethodRef.PropertyGet(typeof(ITxTracer), nameof(ITxTracer.IsTracingBlockHash)));
         return IL.Return<nint>();
     }
 }
