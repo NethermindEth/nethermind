@@ -14,6 +14,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Consensus.Stateless;
@@ -27,6 +28,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Simulate;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
@@ -132,6 +134,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     public void Deep_nested_calls_preserve_parent_stack_words_and_retain_no_pinned_data_stacks([Values] bool traced)
     {
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 12));
+        // A slab still committed by an earlier deep transaction on this thread would hide how much of it this recursion used.
+        Assert.That(StackSlab.CurrentThreadSlab?.TryRetireThreadSlab() ?? true, Is.True);
 
         const int depth = 64;
         StackRecordingTracer? tracer = traced ? new StackRecordingTracer() : null;
@@ -167,6 +171,9 @@ public class StackSlabTests : VirtualMachineTestsBase
             else
             {
                 Assert.That(slab!.IsInUse, Is.False, "slab must be released after transaction");
+                // Each child starts right above its parent's 13 live words, so the deepest frame ends at 59,456 B.
+                Assert.That(slab.CommittedBytes, Is.LessThanOrEqualTo(StackSlab.DefaultCommitGranularity),
+                    "child frames must pack above the parent's live words, not a whole stack window apart");
             }
         }
 
@@ -2981,13 +2988,26 @@ public class StackSlabTests : VirtualMachineTestsBase
         return tracer;
     }
 
-    [Test]
-    public void Untraced_depth_zero_stack_underflows_never_fault_below_slab_offset_zero()
+    private static IEnumerable<TestCaseData> ForksFromOsaka()
     {
-        // Exercise a broad set of stack-consuming opcodes (including DUP1..16, SWAP1..16, LOG0..4, CALL*, CREATE*)
-        // at depth 0 on the thread slab (offset 0), which sits directly above the slab's leading uncommitted
-        // PAGE_NOACCESS / PROT_NONE guard chunk so any read below slot 0 deterministically faults.
-        List<Instruction> underflowOpcodes =
+        foreach (IReleaseSpec spec in (IReleaseSpec[])[Osaka.Instance, Amsterdam.Instance, Bogota.Instance, BogotaDevnet2.Instance, Eip8141Prototype.Instance])
+        {
+            yield return new TestCaseData(spec).SetArgDisplayNames(spec.GetType().Name);
+        }
+
+        // EIP-7979 and EIP-5920 are active only where a chain spec opts in.
+        ReleaseSpec optIns = ((ReleaseSpec)Bogota.Instance).Clone();
+        optIns.IsEip7979Enabled = true;
+        optIns.IsEip5920Enabled = true;
+        yield return new TestCaseData(optIns).SetArgDisplayNames("Bogota with EIP-7979 and EIP-5920");
+    }
+
+    [TestCaseSource(nameof(ForksFromOsaka))]
+    public void Untraced_depth_zero_stack_underflows_never_fault_below_slab_offset_zero(IReleaseSpec spec)
+    {
+        // Every byte runs at depth 0 on the thread slab (offset 0) after 0, 1 and 2 pushed words. Slot 0 sits directly
+        // above the slab's leading uncommitted PAGE_NOACCESS / PROT_NONE guard chunk, so any read below it faults the process.
+        HashSet<Instruction> underflowOpcodes =
         [
             Instruction.POP,
             Instruction.ADD,
@@ -3015,43 +3035,73 @@ public class StackSlabTests : VirtualMachineTestsBase
             underflowOpcodes.Add((Instruction)((byte)Instruction.SWAP1 + n));
         }
 
-        // Run on Osaka so CREATE2 and all modern opcodes execute their real stack-underflow paths (not InvalidInstruction),
-        // with ReceiptOnlyTracer (all skipSlab flags false, IsTracing true) so substate.Error carries "StackUnderflow".
-        IReleaseSpec modernSpec = Osaka.Instance;
+        if (spec.IsEip7979Enabled) underflowOpcodes.Add(Instruction.CALLSUB);
+        if (spec.IsEip5920Enabled) underflowOpcodes.Add(Instruction.PAY);
+
+        // Frame-transaction opcodes halt with BadInstruction before reading operands unless a frame transaction runs,
+        // and the EIP-7906 assertion opcodes also need an ASSERT frame with a transaction diff.
+        List<(FrameTxContext? Context, HashSet<Instruction> Underflows)> frameRuns = [(null, underflowOpcodes)];
+        if (spec.IsEip8141Enabled)
+        {
+            frameRuns = [(FrameRun(FrameMode.Default), [.. underflowOpcodes, Instruction.APPROVE])];
+            if (spec.IsEip7906Enabled)
+            {
+                FrameTxContext assertFrame = FrameRun(FrameMode.Assert);
+                assertFrame.AssertFrameDiffView = TransactionDiffView.Build(new BlockAccessListAtIndex(), []);
+                frameRuns.Add((assertFrame, [.. underflowOpcodes, Instruction.APPROVE, Instruction.TXTRACE, Instruction.EVENTDATACOPY]));
+            }
+        }
+
+        // ReceiptOnlyTracer keeps every slab gate open while IsTracing stays true, so substate.Error carries "StackUnderflow".
         ReceiptOnlyTracer receiptTracer = new();
-        BlockHeader modernHeader = Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject;
         bool frameWasSlabBacked = false;
         using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
         {
             frameWasSlabBacked = state.IsSlabBacked;
         });
-        vm.SetBlockExecutionContext(new BlockExecutionContext(modernHeader, modernSpec));
-        vm.SetTxExecutionContext(new TxExecutionContext(TestItem.AddressA, CodeInfoRepository, null, 0));
+        vm.SetBlockExecutionContext(new BlockExecutionContext(header, spec));
 
         string expectedUnderflowError = EvmExceptionType.StackUnderflow.FastToString();
-        for (int i = 0; i < underflowOpcodes.Count; i++)
+        foreach ((FrameTxContext? frameContext, HashSet<Instruction> underflows) in frameRuns)
         {
-            Address addr = new($"0x0000000000000000000000000000000000000D{(i + 1):X2}");
-            DeployContract(addr, [(byte)underflowOpcodes[i]]);
-            using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(addr, spec: modernSpec);
-            VmState<EthereumGasPolicy> top = topScope.State;
-            frameWasSlabBacked = false;
-            TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, receiptTracer);
-            StackSlab? slab = StackSlab.CurrentThreadSlab;
-            Assert.That(slab, Is.Not.Null);
-            using (Assert.EnterMultipleScope())
+            vm.SetTxExecutionContext(new TxExecutionContext(TestItem.AddressA, CodeInfoRepository, null, 0, frameContext));
+            for (int pushed = 0; pushed <= 2; pushed++)
             {
-                Assert.That(frameWasSlabBacked, Is.True, $"opcode {underflowOpcodes[i]} must run on the guarded slab");
-                Assert.That(substate.IsError, Is.True, $"opcode {underflowOpcodes[i]} on empty stack must error");
-                Assert.That(substate.ShouldRevert, Is.False, $"opcode {underflowOpcodes[i]} must halt with error, not revert");
-                Assert.That(substate.Error, Is.EqualTo(expectedUnderflowError),
-                    $"opcode {underflowOpcodes[i]} must fail specifically with StackUnderflow");
-                Assert.That(slab!.IsInUse, Is.False);
-                Assert.That(slab.BaseAddress - slab.ReservationBaseAddress,
-                    Is.EqualTo((nint)StackSlab.DefaultCommitGranularity),
-                    "slot 0 must sit directly above the leading uncommitted guard chunk");
+                for (int opcode = 0; opcode <= byte.MaxValue; opcode++)
+                {
+                    Address addr = new($"0x{0xD0000 + (pushed << 8) + opcode:X40}");
+                    byte[] code = new byte[pushed + 1];
+                    code.AsSpan(0, pushed).Fill((byte)Instruction.PUSH0);
+                    code[pushed] = (byte)opcode;
+                    DeployContract(addr, code);
+                    using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(addr, spec: spec);
+                    frameWasSlabBacked = false;
+                    TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(topScope.State, TestState, receiptTracer);
+                    StackSlab? slab = StackSlab.CurrentThreadSlab;
+                    string label = $"opcode 0x{opcode:X2} after {pushed} pushed words in a {frameContext?.CurrentFrame.Mode.ToString() ?? "plain"} transaction";
+                    Assert.That(slab, Is.Not.Null);
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(frameWasSlabBacked, Is.True, $"{label} must run on the guarded slab");
+                        if (pushed == 0 && underflows.Contains((Instruction)opcode))
+                        {
+                            Assert.That(substate.IsError, Is.True, $"{label} must error");
+                            Assert.That(substate.ShouldRevert, Is.False, $"{label} must halt with error, not revert");
+                            Assert.That(substate.Error, Is.EqualTo(expectedUnderflowError), $"{label} must fail specifically with StackUnderflow");
+                        }
+
+                        Assert.That(slab!.IsInUse, Is.False);
+                        Assert.That(slab.BaseAddress - slab.ReservationBaseAddress,
+                            Is.EqualTo((nint)StackSlab.DefaultCommitGranularity),
+                            "slot 0 must sit directly above the leading uncommitted guard chunk");
+                    }
+                }
             }
         }
+
+        static FrameTxContext FrameRun(FrameMode mode) => new(TestItem.AddressA, 0, [new TxFrame(mode, default, null, 1_000_000, UInt256.Zero, default)], [],
+            Build.A.Transaction.TestObject, default, default, default, default);
     }
 
     [Test]
