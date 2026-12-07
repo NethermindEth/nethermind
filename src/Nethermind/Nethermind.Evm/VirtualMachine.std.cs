@@ -137,9 +137,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             || _tracerFlags.IsTracingLogs
             || _tracerFlags.IsTracingRefunds
             || _tracerFlags.IsTracingOpLevelStorage
-            || _txTracer.IsTracingBlockHash
-            || _txTracer.IsTracingCallOutputMemory
+            // Only a compatible tracer has a stock IsTracingBlockHash getter, so reading it after the check has no side effects.
             || !SlabTracerSupport.IsCompatible(_txTracer, _tracerFlags.IsCancelable, ref _lastSlabSafeTxTracerType)
+            || _txTracer.IsTracingBlockHash
             || HasOpcodeHooks
             || HasFrameCodeRunner
             || IsNonStockMachine();

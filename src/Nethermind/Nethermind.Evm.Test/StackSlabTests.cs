@@ -2868,6 +2868,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Done);
 
         bool callbackInvoked = false;
+        int callbackCount = 0;
         bool wasSlabBackedInCallback = true;
         UInt256 observedWord0 = default;
         EthereumVirtualMachine? vmRef = null;
@@ -2876,6 +2877,7 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         void OnInspectStack()
         {
+            callbackCount++;
             if (callbackInvoked)
             {
                 return;
@@ -2961,6 +2963,9 @@ public class StackSlabTests : VirtualMachineTestsBase
         {
             Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
             Assert.That(callbackInvoked, Is.True, $"{mode} must invoke its dynamic block-hash callback");
+            // Each BLOCKHASH and the closing IsTracing check read the flag once; the getter-only tracer calls back from its second read on.
+            Assert.That(callbackCount, Is.EqualTo(mode == LateBlockHashMode.TxTracerGetterOnlyOverride ? 2 : 1),
+                $"{mode} must observe no block-hash flag reads beyond the VM's own");
             Assert.That(wasSlabBackedInCallback, Is.False, $"{mode} must stay on managed StackPool backing");
             Assert.That(observedWord0, Is.EqualTo((UInt256)0x1111));
             Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x5555),
