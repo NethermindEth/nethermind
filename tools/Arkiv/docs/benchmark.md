@@ -5,7 +5,7 @@
 - **Reference**: `arkiv-reth` built from [Arkiv-Network/arkiv](https://github.com/Arkiv-Network/arkiv) tag `v1.0.0`
   (827a83b; reth fork a91d851, golemdb aa20dbe) — the source of `ghcr.io/arkiv-network/arkiv-reth:v1.0.0`, the image
   Rabdi runs (`rabdi/images.env`). Release build, `--locked`, default settings (GolemDB head-only history).
-- **Nethermind**: `master` (dad2028c, .NET 11) with this plugin, `configs/rabdi_archive.json` (`Pruning.Mode=None`,
+- **Nethermind**: `master` (dad2028c, .NET 11) with earlier builds of this plugin, `configs/rabdi_archive.json` (`Pruning.Mode=None`,
   entity history on).
 
 `arkiv-op-reth` / `arkiv-op-geth` are not compared: they are the earlier OP Stack design (entities in the
@@ -48,8 +48,9 @@ Peak RSS: Nethermind runs .NET **Server GC** (`ServerGarbageCollection` in `Neth
 core, 24 here), which on a host with plenty of free memory lets freed objects pile up while blocks keep arriving.
 Measured on two extra 103k runs with metrics: RSS climbed to ~8 GB under the feed and fell to **0.64–1.4 GB within
 seconds of the feed ending** — the same with archive (`Pruning.Mode=None`) and default (`Hybrid`) pruning. The
-native shim alone (the replay example, no .NET) stays at 16–23 MB anonymous memory over 203 000 blocks. So the
-figure is GC retention under load, not live data, not archive mode and not the plugin.
+native shim alone (the replay example, no .NET) stays at 16–23 MB anonymous memory over 203 000 blocks. The fall is
+consistent with GC retention under load rather than live data, and the pruning mode made no difference; both runs had
+the plugin loaded, so these measurements do not separate the plugin's managed memory from the GC's retention.
 
 Datadir breakdown at the end — arkiv-reth: reth's MDBX `db/` 4.1 GB, GolemDB 339 MB (257 MB MDBX + 83 MB
 immutable segments with headers, transactions and receipts). Nethermind: account-trie `state` 386 MB, `arkiv`
@@ -60,7 +61,7 @@ immutable segments with headers, transactions and receipts). Nethermind: account
 A series script over the corpus recorded from the validated node: each client alone from an empty datadir, pinned
 to cores 8–23 (feeder on 6–7), Lighthouse's forkchoice lags (safe −31, finalized −63), the live node stopped. The only
 other load on the host was one unrelated process pinned to core 1. Every payload `VALID`.
-Nethermind master dad2028c with this plugin; arkiv-reth v1.0.0.
+Nethermind master dad2028c with an earlier build of this plugin (see below); arkiv-reth v1.0.0.
 
 | | arkiv-reth v1.0.0 | Nethermind + plugin (archive) |
 | --- | ---: | ---: |
@@ -73,11 +74,12 @@ Nethermind master dad2028c with this plugin; arkiv-reth v1.0.0.
 | newPayload p99 | **15.37 ms** | 17.65 ms |
 | newPayload max | **159 ms** | 2 449 ms (a GolemDB checkpoint copy) |
 | Client CPU time per block | 6.06 ms | 6.04 ms |
-| Peak RSS | **5.2 GB** | 39.2 GB (Server GC retention under the feed, see above) |
+| Peak RSS | **5.2 GB** | 39.2 GB (under the feed; consistent with Server GC retention, see above) |
 | Datadir at end | **10.4 GB** | 21.0 GB |
 
-The 47 min and 2.03 ms rows above describe the prior build on the 24-core host before adoption WAL sync. A current NUC
-A/B/B/A replay used e1400cf against b92f850 with the same native binary and SDK. Each arm used a fresh archive
+The rows above, the 47 min and 2.03 ms included, were measured on an earlier build of the plugin, before adoption was
+WAL-synced, on the 24-core host; the build in this branch has not been timed over the full chain. A later A/B/B/A
+replay on a NUC compared e1400cf with b92f850, with the same native binary and SDK. Each arm used a fresh archive
 datadir and replayed Rabdi blocks 1–700 with 721 transactions. Safe and finalized lag were 31 and 63 blocks. All
 payloads were VALID and every arm reached actual head 700. The mean per-run p50 moved from 5.08 ms to 5.52 ms
 (+8.7%), while mean throughput moved from 153.35 to 141.67 blocks/s (−7.6%). These timings describe early-block
@@ -86,8 +88,8 @@ import. Full-chain and checkpoint-restore timings require separate runs.
 Nethermind's datadir: GolemDB 4.2 GB, **two full GolemDB copies for reorg recovery 8.2 GB**, account-trie archive
 4.4 GB, block results and entity history 2.5 GB, blocks/headers/receipts 1.5 GB. arkiv-reth's: GolemDB 5.9 GB (with
 1.3 GB of headers, transactions and receipts), reth's MDBX 4.1 GB (the same size at block 103 000: preallocated).
-The copies are the gap: one, taken at a finalized block, would do (a reorg cannot pass finality), and block results
-older than it are not needed — the next change.
+The copies are most of the gap: one, taken at a finalized block, would do (a reorg cannot pass finality), and block
+results older than it would not be needed. Keeping one copy is proposed as a follow-up; this branch still keeps two.
 
 ## First 200 000 blocks (same series)
 
