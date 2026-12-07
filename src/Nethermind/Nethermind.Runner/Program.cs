@@ -21,6 +21,7 @@ using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Config;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Db.Rocks;
 using Nethermind.Init.Snapshot;
@@ -207,6 +208,17 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
 {
     (IConfigProvider configProvider, string? configFile) = CreateConfigProvider(parseResult);
     IInitConfig initConfig = configProvider.GetConfig<IInitConfig>();
+    if (initConfig.KeccakCacheBits is int keccakCacheBits)
+    {
+        if (keccakCacheBits is < KeccakCache.Configuration.MinBucketBits or > KeccakCache.Configuration.MaxBucketBits)
+        {
+            logger.Warn($"{nameof(IInitConfig.KeccakCacheBits)} must be between {KeccakCache.Configuration.MinBucketBits} and {KeccakCache.Configuration.MaxBucketBits}. Using the default Keccak cache size.");
+        }
+        else if (!KeccakCache.Configuration.TrySetBucketBits(keccakCacheBits))
+        {
+            logger.Warn($"{nameof(IInitConfig.KeccakCacheBits)} was ignored because the Keccak cache was already initialized or configured.");
+        }
+    }
     SensitiveLogMasking.Enabled = initConfig.MaskSensitiveData;
     Volatile.Write(ref maskingConfigLoaded, 1);
     pluginLoader.LogDiagnostics();

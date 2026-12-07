@@ -89,8 +89,7 @@ public static partial class Merkle
     /// the <paramref name="nodeCount"/> nodes level by level up to <paramref name="depth"/>, leaving the root in the first.
     /// </summary>
     /// <returns>
-    /// <c>false</c>, having hashed nothing, unless the guest runs on SP1 or ZisK's SHA-256 compression can read the
-    /// leaves in place.
+    /// <c>true</c> on SP1, or when ZisK's or OpenVM's SHA-256 compression can read the leaves in place.
     /// </returns>
     /// <remarks>
     /// One loop owns the state and parameter block for the whole tree, so a pair costs its two compressions, the state
@@ -108,7 +107,7 @@ public static partial class Merkle
             return true;
         }
 
-        if (!ZiskSha256FFlag.IsActive)
+        if (!ZiskSha256FFlag.IsActive && !OpenVmSha256Flag.IsActive)
             return false;
 
         // Nothing below allocates and the guest is single-threaded, so no GC can move the buffers: pinned locals
@@ -131,7 +130,7 @@ public static partial class Merkle
             UInt256* parent = firstNode;
             for (UInt256* pair = children, end = children + 2 * pairs; pair != end; pair += 2, parent++)
             {
-                if (IsZeroSubtree(in pair[0], level) && IsZeroSubtree(in pair[1], level))
+                if (ZiskSha256FFlag.IsActive && IsZeroSubtree(in pair[0], level) && IsZeroSubtree(in pair[1], level))
                 {
                     *parent = ZeroHash(level + 1);
                     continue;
