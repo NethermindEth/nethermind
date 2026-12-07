@@ -8,7 +8,7 @@ using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
-namespace Nethermind.Blockchain.TotalDifficulty;
+namespace Nethermind.Blockchain.SkipList;
 
 /// <summary>
 /// The <see cref="BlockInfoSkipList"/> record of a block: its parent and difficulty, and the sum of difficulty from its

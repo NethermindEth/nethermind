@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core.Crypto;
@@ -67,6 +68,7 @@ namespace Nethermind.Core.Test.Builders
                         BlocksDb.Set(Keccak.Zero, Rlp.Encode(Build.A.BlockHeader.TestObject));
                     }
 
+                    ITotalDifficultyStrategy totalDifficultyStrategy = TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig);
                     _blockTree = new BlockTree(
                         BlockStore,
                         HeaderStore,
@@ -78,7 +80,8 @@ namespace Nethermind.Core.Test.Builders
                         _specProvider,
                         SyncConfig,
                         StateBoundary,
-                        new BlockInfoSkipList(BlockInfoSkipListDb, HeaderStore, ChainLevelInfoRepository, TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig)),
+                        new BlockInfoSkipList(BlockInfoSkipListDb, HeaderStore, ChainLevelInfoRepository, totalDifficultyStrategy),
+                        totalDifficultyStrategy,
                         _logManager,
                         new BlockTreeMutationLock());
                 }

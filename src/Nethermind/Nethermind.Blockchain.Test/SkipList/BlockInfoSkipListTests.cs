@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
@@ -13,7 +14,7 @@ using Nethermind.Int256;
 using Nethermind.State.Repositories;
 using NUnit.Framework;
 
-namespace Nethermind.Blockchain.Test.TotalDifficulty;
+namespace Nethermind.Blockchain.Test.SkipList;
 
 [Parallelizable(ParallelScope.All)]
 public class BlockInfoSkipListTests
@@ -101,7 +102,7 @@ public class BlockInfoSkipListTests
 
         AssertTotalDifficulties(context.Index, chain, n => anchor switch
         {
-            Anchor.SyncPivot => n == 0 ? chain[0].Difficulty : n < AnchorNumber ? null : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
+            Anchor.SyncPivot => n < AnchorNumber ? null : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
             Anchor.Fixed => n < AnchorNumber ? Sum(chain, 0, n) : AnchorTotalDifficulty + Sum(chain, AnchorNumber + 1, n),
             Anchor.Zero => UInt256.Zero,
             _ => Sum(chain, 0, n),
@@ -114,7 +115,7 @@ public class BlockInfoSkipListTests
         {
             foreach (BlockHeader header in headers.Reverse())
             {
-                Assert.That(index.GetTotalDifficulty(header), Is.EqualTo(expected(header.Number)), $"block {header.Number}");
+                Assert.That(index.GetTotalDifficulty(header.Number, header.Hash!.ValueHash256), Is.EqualTo(expected(header.Number)), $"block {header.Number}");
             }
         }
     }

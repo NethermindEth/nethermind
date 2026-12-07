@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
@@ -14,7 +15,7 @@ using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.State.Repositories;
 
-namespace Nethermind.Blockchain.TotalDifficulty;
+namespace Nethermind.Blockchain.SkipList;
 
 /// <summary>
 /// Computes the total difficulty of any stored header from per-block skip entries, without tracking it block by block.
@@ -36,7 +37,7 @@ public sealed class BlockInfoSkipList(
     [KeyFilter(DbNames.BlockInfoSkipList)] IDb db,
     IHeaderStore headerStore,
     IChainLevelInfoRepository chainLevelInfoRepository,
-    ITotalDifficultyStrategy strategy)
+    ITotalDifficultyStrategy strategy) : IBlockInfoSkipList
 {
     private const int CacheSize = 4096;
     private const int KeyLength = 40;
@@ -50,31 +51,20 @@ public sealed class BlockInfoSkipList(
     /// <summary>Returns <paramref name="number"/> with its lowest set bit cleared: the number of the block's skip ancestor.</summary>
     public static ulong GetSkipNumber(ulong number) => number & (number - 1);
 
-    /// <summary>Returns the total difficulty of <paramref name="header"/>, or <see langword="null"/> when an ancestor it needs is not stored.</summary>
-    /// <remarks>A header without a hash, as one being produced, is summed from its parent and gets no entry.</remarks>
-    public UInt256? GetTotalDifficulty(BlockHeader header)
+    /// <inheritdoc/>
+    public UInt256? GetTotalDifficulty(ulong number, in ValueHash256 hash)
     {
-        if (header.Hash is null)
-        {
-            return strategy.GetTotalDifficulty(header.Number, default, header.Difficulty)
-                   ?? (header.Number == 0 || header.ParentHash is null || headerStore.Get(header.ParentHash, header.Number - 1) is not { } parent
-                       ? null
-                       : GetTotalDifficulty(parent) + header.Difficulty);
-        }
+        if (_totalDifficultyCache.TryGet(hash, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
 
-        if (_totalDifficultyCache.TryGet(header.Hash.ValueHash256, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
-
-        UInt256? totalDifficulty = Walk(header);
-        if (totalDifficulty is { } known) _totalDifficultyCache.Set(header.Hash.ValueHash256, known);
+        UInt256? totalDifficulty = Walk(number, hash);
+        if (totalDifficulty is { } known) _totalDifficultyCache.Set(hash, known);
         return totalDifficulty;
     }
 
-    private UInt256? Walk(BlockHeader header)
+    private UInt256? Walk(ulong number, ValueHash256 hash)
     {
         UInt256 accumulated = UInt256.Zero;
-        ulong number = header.Number;
-        ValueHash256 hash = header.Hash!.ValueHash256;
-        BlockHeader? current = header;
+        BlockHeader? current = null;
         while (true)
         {
             BlockInfoSkipListEntry? entry = TryLoad(number, hash);
@@ -113,7 +103,7 @@ public sealed class BlockInfoSkipList(
         }
     }
 
-    /// <summary>Builds and stores the entries of <paramref name="headers"/>, consecutive blocks in ascending order.</summary>
+    /// <inheritdoc/>
     /// <remarks>
     /// The headers are split into partitions aligned to <see cref="PartitionSize"/>, built in parallel: within a
     /// partition every block but the first has its skip ancestor in the partition, so its entry is a difference of

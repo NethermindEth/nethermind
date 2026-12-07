@@ -12,6 +12,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Blockchain.Test.Blocks;
@@ -651,10 +652,12 @@ public class BlockTreeTests
         }
 
         BlockTreeBuilder overlayBuilder = BuildTree(overlayBlocksDb);
+        CumulativeTotalDifficultyStrategy totalDifficultyStrategy = new(overlayBuilder.SyncConfig);
         BlockTree overlayTree = new(overlayBuilder.BlockStore, overlayBuilder.HeaderStore, blocksInfosDb, overlayBuilder.MetadataDb,
             overlayBuilder.BadBlockStore, overlayBuilder.BlockAccessListStore, overlayBuilder.ChainLevelInfoRepository, MainnetSpecProvider.Instance,
             overlayBuilder.SyncConfig, overlayBuilder.StateBoundary,
-            new BlockInfoSkipList(new MemDb(), overlayBuilder.HeaderStore, overlayBuilder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(overlayBuilder.SyncConfig)),
+            new BlockInfoSkipList(new MemDb(), overlayBuilder.HeaderStore, overlayBuilder.ChainLevelInfoRepository, totalDifficultyStrategy),
+            totalDifficultyStrategy,
             LimboLogs.Instance, new BlockTreeMutationLock())
         {
             ClearStaleMarkersOnForcedHeadUpdate = clearStaleMarkers
@@ -6036,6 +6039,7 @@ public class BlockTreeTests
         builder.SyncConfig,
         builder.StateBoundary,
         new BlockInfoSkipList(builder.BlockInfoSkipListDb, builder.HeaderStore, builder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(builder.SyncConfig)),
+        new CumulativeTotalDifficultyStrategy(builder.SyncConfig),
         LimboLogs.Instance,
         new BlockTreeMutationLock())
     {

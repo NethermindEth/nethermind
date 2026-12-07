@@ -15,6 +15,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
@@ -44,6 +45,8 @@ namespace Nethermind.Blockchain
 
         // Bounds the levels held at once by a batched read of a long level range.
         private const int LevelReadChunk = 1024;
+
+        private const int TotalDifficultyCacheSize = 4096;
 
         private readonly IBlockStore _blockStore;
         private readonly IHeaderStore _headerStore;
@@ -124,7 +127,9 @@ namespace Nethermind.Blockchain
         private TaskCompletionSource? _taskCompletionSource;
 
         private readonly ulong _genesisBlockNumber;
-        private readonly BlockInfoSkipList _blockInfoSkipList;
+        private readonly IBlockInfoSkipList _blockInfoSkipList;
+        private readonly ITotalDifficultyStrategy _totalDifficultyStrategy;
+        private readonly ClockCache<ValueHash256, UInt256> _totalDifficultyCache = new(TotalDifficultyCacheSize);
 
         public BlockTree(
             IBlockStore? blockStore,
@@ -137,7 +142,8 @@ namespace Nethermind.Blockchain
             ISpecProvider? specProvider,
             ISyncConfig? syncConfig,
             IStateBoundary? stateBoundary,
-            BlockInfoSkipList blockInfoSkipList,
+            IBlockInfoSkipList blockInfoSkipList,
+            ITotalDifficultyStrategy totalDifficultyStrategy,
             ILogManager? logManager,
             BlockTreeMutationLock mutationLock,
             ulong genesisBlockNumber = 0)
@@ -156,6 +162,7 @@ namespace Nethermind.Blockchain
             _stateBoundary = stateBoundary ?? throw new ArgumentNullException(nameof(stateBoundary));
             _mutationLock = mutationLock;
             _blockInfoSkipList = blockInfoSkipList;
+            _totalDifficultyStrategy = totalDifficultyStrategy;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
             _genesisBlockNumber = genesisBlockNumber;
@@ -2002,9 +2009,27 @@ namespace Nethermind.Blockchain
         protected UInt256? FindTotalDifficulty(BlockHeader? header) => header is null ? null : GetTotalDifficulty(header);
 
         /// <inheritdoc/>
-        /// <remarks>Answers from <see cref="BlockInfoSkipList"/>, except on chains whose total difficulty is always zero.</remarks>
-        public UInt256? GetTotalDifficulty(BlockHeader header) =>
-            IsTotalDifficultyAlwaysZero() ? UInt256.Zero : _blockInfoSkipList.GetTotalDifficulty(header);
+        /// <remarks>
+        /// Zero on chains whose total difficulty is always zero. Otherwise the header's own anchor from
+        /// <see cref="ITotalDifficultyStrategy"/>, else its parent's total difficulty plus its difficulty, so a header that
+        /// is not stored yet, as one being produced, suggested or validated, needs no read of its own. Last, the block
+        /// itself, whose total difficulty an earlier version may have stored without its parent. Totals are cached by
+        /// hash, so each header of a batch that is not stored yet, as a downloaded one, sums from the one before it.
+        /// </remarks>
+        public UInt256? GetTotalDifficulty(BlockHeader header)
+        {
+            if (IsTotalDifficultyAlwaysZero()) return UInt256.Zero;
+            if (header.Hash is not null && _totalDifficultyCache.TryGet(header.Hash.ValueHash256, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
+
+            UInt256? totalDifficulty = _totalDifficultyStrategy.GetTotalDifficulty(header.Number, header.Hash?.ValueHash256 ?? default, header.Difficulty)
+                ?? (header.IsGenesis || header.ParentHash is null ? null : GetTotalDifficulty(header.Number - 1, header.ParentHash.ValueHash256) + header.Difficulty)
+                ?? (header.Hash is null ? null : _blockInfoSkipList.GetTotalDifficulty(header.Number, header.Hash.ValueHash256));
+            if (header.Hash is not null && totalDifficulty is { } knownTotalDifficulty) _totalDifficultyCache.Set(header.Hash.ValueHash256, knownTotalDifficulty);
+            return totalDifficulty;
+        }
+
+        private UInt256? GetTotalDifficulty(ulong number, in ValueHash256 hash) =>
+            _totalDifficultyCache.TryGet(hash, out UInt256 cachedTotalDifficulty) ? cachedTotalDifficulty : _blockInfoSkipList.GetTotalDifficulty(number, hash);
 
         /// <summary>Refuses to create a chain level for a header that does not connect to a block of known total difficulty.</summary>
         private void ThrowIfOrphaned(BlockHeader header)
