@@ -89,9 +89,9 @@ internal static unsafe partial class ArkivNative
 
     /// <summary>
     /// The library to load: <paramref name="path"/> when configured; otherwise the first <c>libarkiv_ffi.so</c> beside
-    /// the plugin's assembly, in the application's base directory, or beside the executable (a single-file release
-    /// extracts its assemblies elsewhere, so the first two are the extraction directory there); null when none has one,
-    /// which leaves the search to the runtime's loader.
+    /// the plugin's assembly, in the application's base directory, or beside the executable (a single-file release can
+    /// extract its assemblies elsewhere, as its bundle says, and then the first two are the extraction directory); null
+    /// when none has one, which leaves the search to the runtime's loader.
     /// </summary>
     internal static string? ResolveLibraryPath(string? path, string? assemblyLocation, string applicationBaseDirectory, string? executablePath)
     {
@@ -213,7 +213,9 @@ internal static unsafe partial class ArkivNative
     /// <summary>The loader's account of why the library did not load.</summary>
     /// <remarks>
     /// On Linux the runtime leaves the loader's reason (<c>dlerror</c>) out of the first failed load in a process, which
-    /// on a node is this one; asked once more, the loader gives it for the resolved library.
+    /// on a node is usually this one. For a <see cref="DllNotFoundException"/> over a resolved library the loader is
+    /// asked once more, directly, and gives its reason; any other failure, or one of the runtime's own search, is
+    /// reported as it came.
     /// </remarks>
     private static string LoaderReason(Exception exception)
     {
