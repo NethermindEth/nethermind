@@ -558,6 +558,10 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>The form with a flag for full state reported at the installed block, in state sync mode, kept for its callers.</summary>
+    public Task An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(bool headerKnownAtStart, bool fullStateReported) =>
+        An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(headerKnownAtStart, fullStateReported ? 20UL : 0UL, SyncMode.StateNodes);
+
     /// <summary>
     /// The node stops after the install was published, and the block is not on the chain the node follows when it starts
     /// again: it does not finish syncing from that store, and asks its peers for a copy of a block on that chain, also
@@ -587,6 +591,23 @@ public class ArkivStateSyncTests
             Assert.That(store.ReceivedCalls(), Is.Empty, "not finished on a block the node does not follow");
             Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)), "the store stays until a copy replaces it");
             Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "the peer's copy of that block is not fetched again");
+        }
+    }
+
+    /// <summary>The form that reports no earlier full state, kept for its callers.</summary>
+    public Task An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished() =>
+        An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished(earlierState: false);
+
+    /// <summary>The forms of the two resume tests above that their callers knew stay callable.</summary>
+    [Test]
+    public void The_earlier_forms_of_the_resume_tests_stay_callable()
+    {
+        Func<bool, bool, Task> fullStateFlag = An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download;
+        Func<Task> noEarlierState = An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullStateFlag, Is.Not.Null);
+            Assert.That(noEarlierState, Is.Not.Null);
         }
     }
 
