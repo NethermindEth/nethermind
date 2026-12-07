@@ -283,7 +283,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             [nameof(BPO3)] = new(6),
             [nameof(BPO4)] = new(7),
             [nameof(BPO5)] = new(8),
-            [nameof(Bogota)] = new(9, nameof(BogotaDevnet2)),
+            [nameof(Bogota)] = new(9, nameof(BogotaDevnet3)),
         };
 
     /// <summary>Geth's <c>params.GenesisGasLimit</c>, which geth uses for a genesis gas limit of zero.</summary>

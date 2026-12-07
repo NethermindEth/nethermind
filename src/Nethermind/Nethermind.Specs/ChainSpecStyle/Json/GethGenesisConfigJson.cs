@@ -65,14 +65,13 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for the Bogota devnet fork, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     /// <remarks>
-    /// The bogota-devnet-2 and bogota-devnet-3 genesis files label their fork Bogota, meaning
-    /// <see cref="BogotaDevnet2"/>, so the label routes there rather than to the <see cref="Bogota"/>
-    /// fork class. A fork label schedules only the EIPs its own class adds, so the label also schedules
-    /// <see cref="Eip8141Prototype"/> and <see cref="FramesDevnet1"/>, the ancestors of
-    /// <see cref="BogotaDevnet2"/> above Amsterdam. A genesis wanting EIP-7805 inclusion lists
+    /// The bogota-devnet-3 genesis labels its fork Bogota, meaning <see cref="BogotaDevnet3"/>, so the label
+    /// routes there rather than to the <see cref="Bogota"/> fork class. A fork label schedules only the EIPs
+    /// its own class adds, so the label also schedules <see cref="Eip8141Prototype"/>, the parent of
+    /// <see cref="BogotaDevnet3"/> above Amsterdam. A genesis wanting EIP-7805 inclusion lists
     /// schedules them through the chainspec's <c>eip7805TransitionTimestamp</c>.
-    /// A genesis that also sets <c>eip8141PrototypeTime</c> or <c>bogotaDevnet2Time</c> must give it the same
-    /// value. The label is resolved after all labels are read, and an explicit <c>null</c> counts as unset,
+    /// A genesis that also sets <c>eip8141PrototypeTime</c> must give it the same value.
+    /// The label is resolved after all labels are read, and an explicit <c>null</c> counts as unset,
     /// so the result does not depend on the order of the JSON properties.
     /// </remarks>
     public ulong? BogotaTime { get; set; }
@@ -141,8 +140,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     private static readonly (string ForkName, string? Label)[] BogotaTimeTargets =
     [
         (nameof(Eip8141Prototype), "eip8141PrototypeTime"),
-        (nameof(FramesDevnet1), null),
-        (nameof(BogotaDevnet2), "bogotaDevnet2Time"),
+        (nameof(BogotaDevnet3), null),
     ];
 
     /// <summary>The fork timestamps with <see cref="BogotaTime"/> expanded into the forks it schedules.</summary>

@@ -55,7 +55,7 @@ public class GethGenesisLoaderTests
     ];
 
     // Fork classes that are not real Geth fork names and therefore have no genesis config property
-    private static readonly HashSet<string> ForkClassesWithoutConfigProp = [nameof(Bogota), nameof(FramesDevnet1)];
+    private static readonly HashSet<string> ForkClassesWithoutConfigProp = [nameof(Bogota), nameof(FramesDevnet1), nameof(BogotaDevnet3)];
 
     private const string ForksThroughShanghaiAtGenesis =
         "\"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 0";
@@ -601,7 +601,7 @@ public class GethGenesisLoaderTests
 
     [TestCase("bogotaTime", true)]
     [TestCase("eip8141PrototypeTime", false)]
-    public void Genesis_bogota_label_schedules_the_whole_bogota_devnet_fork(string label, bool devnet)
+    public void Genesis_bogota_label_schedules_the_whole_bogota_devnet_3_fork(string label, bool devnet)
     {
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"{label}\": 15");
 
@@ -625,11 +625,11 @@ public class GethGenesisLoaderTests
             Assert.That(before.IsEip8298Enabled, Is.False);
             Assert.That(before.IsEip8151Enabled, Is.False);
             Assert.That(after.IsEip8141Enabled, Is.True);
-            Assert.That(after.IsEip8250Enabled, Is.EqualTo(devnet));
-            Assert.That(after.IsEip8272Enabled, Is.EqualTo(devnet));
-            Assert.That(after.IsEip7906Enabled, Is.EqualTo(devnet));
-            Assert.That(after.IsEip8253Enabled, Is.EqualTo(devnet));
-            Assert.That(after.IsEip4758Enabled, Is.EqualTo(devnet));
+            Assert.That(after.IsEip8250Enabled, Is.False);
+            Assert.That(after.IsEip8272Enabled, Is.False);
+            Assert.That(after.IsEip7906Enabled, Is.False);
+            Assert.That(after.IsEip8253Enabled, Is.False);
+            Assert.That(after.IsEip4758Enabled, Is.False);
             Assert.That(after.IsEip8298Enabled, Is.EqualTo(devnet));
             Assert.That(after.IsEip8151Enabled, Is.EqualTo(devnet));
             Assert.That(after.IsEip7805Enabled, Is.False);
@@ -638,18 +638,14 @@ public class GethGenesisLoaderTests
 
     [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": 16", "bogotaTime is 15, but eip8141PrototypeTime is 16")]
     [TestCase("\"eip8141PrototypeTime\": 16, \"bogotaTime\": 15", "bogotaTime is 15, but eip8141PrototypeTime is 16")]
-    [TestCase("\"bogotaTime\": 15, \"bogotaDevnet2Time\": 16", "bogotaTime is 15, but bogotaDevnet2Time is 16")]
-    [TestCase("\"bogotaDevnet2Time\": 16, \"bogotaTime\": 15", "bogotaTime is 15, but bogotaDevnet2Time is 16")]
     public void Genesis_bogota_label_rejects_a_conflicting_fork_timestamp(string labels, string expectedError) =>
         Assert.That(() => LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, {labels}"),
             Throws.InstanceOf<InvalidDataException>().With.Message.Contains($"Conflicting fork timestamps: {expectedError}"));
 
-    [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": 15, \"bogotaDevnet2Time\": 15")]
-    [TestCase("\"eip8141PrototypeTime\": 15, \"bogotaDevnet2Time\": 15, \"bogotaTime\": 15")]
+    [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": 15")]
+    [TestCase("\"eip8141PrototypeTime\": 15, \"bogotaTime\": 15")]
     [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": null")]
     [TestCase("\"eip8141PrototypeTime\": null, \"bogotaTime\": 15")]
-    [TestCase("\"bogotaTime\": 15, \"bogotaDevnet2Time\": null")]
-    [TestCase("\"bogotaDevnet2Time\": null, \"bogotaTime\": 15")]
     public void Genesis_bogota_label_accepts_equal_or_null_fork_timestamps(string labels)
     {
         ChainSpecBasedSpecProvider provider = new(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, {labels}"));
@@ -662,7 +658,7 @@ public class GethGenesisLoaderTests
             Assert.That(before.IsEip8250Enabled, Is.False);
             Assert.That(before.IsEip8151Enabled, Is.False);
             Assert.That(after.IsEip8141Enabled, Is.True);
-            Assert.That(after.IsEip8250Enabled, Is.True);
+            Assert.That(after.IsEip8250Enabled, Is.False);
             Assert.That(after.IsEip8151Enabled, Is.True);
             Assert.That(after.IsEip7805Enabled, Is.False);
         }

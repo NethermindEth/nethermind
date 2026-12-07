@@ -156,6 +156,26 @@ public class ForkTests
     }
 
     [Test]
+    public void BogotaDevnet3_adds_only_its_pq_eips_to_frame_transactions()
+    {
+        IReleaseSpec spec = SpecNameParser.Parse("BogotaDevnet3");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec, Is.SameAs(BogotaDevnet3.Instance));
+            Assert.That(BogotaDevnet3.Instance.Parent, Is.SameAs(Eip8141Prototype.Instance));
+            Assert.That(spec.IsEip8141Enabled, Is.True);
+            Assert.That(spec.IsEip8298Enabled, Is.True);
+            Assert.That(spec.IsEip8151Enabled, Is.True);
+            Assert.That(spec.IsEip7906Enabled, Is.False);
+            Assert.That(spec.IsEip8250Enabled, Is.False);
+            Assert.That(spec.IsEip8272Enabled, Is.False);
+            Assert.That(spec.IsEip4758Enabled, Is.False);
+            Assert.That(spec.IsEip8253Enabled, Is.False);
+            Assert.That(spec.IsEip7805Enabled, Is.False);
+        }
+    }
+
+    [Test]
     public void Bogota_enables_inclusion_lists_without_frame_transactions()
     {
         using (Assert.EnterMultipleScope())
