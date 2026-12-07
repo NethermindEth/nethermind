@@ -528,6 +528,13 @@ internal static partial class JsonRpcGenerator
                 !item.Contains(", ", StringComparison.Ordinal) && !item.Contains(" or ", StringComparison.Ordinal))
                 return new JsonObject { ["type"] = "array", ["items"] = ForLabel(item), ["description"] = PlainLabel(label) };
 
+            // A map of one form, such as `map of address to array of _string_ (32-byte hex data)`, its keys named by the label
+            if (label.StartsWith("map of ", StringComparison.Ordinal) && MapValue(label["map of ".Length..]) is { } value && IsStructural(value))
+                return new JsonObject { ["type"] = "object", ["additionalProperties"] = ForLabel(value), ["description"] = PlainLabel(label) };
+
+            if (label.StartsWith(StateChangeLabel, StringComparison.Ordinal) && label[StateChangeLabel.Length..] is { } changed && IsExactForm(changed))
+                return ForStateChange(changed, PlainLabel(label));
+
             // A single string form with a note, such as `_string_ (decimal integer)`
             if (label.StartsWith("_string_ (", StringComparison.Ordinal) && label.EndsWith(')') &&
                 label.IndexOf('_', "_string_".Length) < 0)
@@ -539,6 +546,44 @@ internal static partial class JsonRpcGenerator
 
             // A union or a composite form the label describes
             return new JsonObject { ["description"] = PlainLabel(label) };
+        }
+
+        private static string MapValue(string map)
+        {
+            int to = map.IndexOf(" to ", StringComparison.Ordinal);
+
+            return to > 0 && map.AsSpan(0, to).IndexOfAny('_', '`') < 0 ? map[(to + " to ".Length)..] : map;
+        }
+
+        private static bool IsStructural(string label) =>
+            IsExactForm(label) ||
+            (label.StartsWith("array of ", StringComparison.Ordinal) && IsExactForm(label["array of ".Length..])) ||
+            (label.StartsWith(StateChangeLabel, StringComparison.Ordinal) && IsExactForm(label[StateChangeLabel.Length..]));
+
+        // ParityAccountStateChangeJsonConverter writes `"="`, or an object holding only the one change
+        private static JsonObject ForStateChange(string value, string description)
+        {
+            static JsonObject Only(string name, JsonNode schema) => new()
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject { [name] = schema },
+                ["required"] = new JsonArray(name),
+                ["additionalProperties"] = false,
+            };
+
+            JsonObject fromTo = new()
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject { ["from"] = ForLabel(value), ["to"] = ForLabel(value) },
+                ["required"] = new JsonArray("from", "to"),
+                ["additionalProperties"] = false,
+            };
+
+            return new JsonObject
+            {
+                ["oneOf"] = new JsonArray(new JsonObject { ["enum"] = new JsonArray("=") }, Only("+", ForLabel(value)), Only("-", ForLabel(value)), Only("*", fromTo)),
+                ["description"] = description,
+            };
         }
 
         private static bool IsExactForm(string label) =>

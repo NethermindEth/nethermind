@@ -231,18 +231,16 @@ internal static partial class JsonRpcGenerator
                 CanBeOmitted: omittedMembers.Contains(m.Name), CanBeReadNull: nullMembers.Contains(m.Name), IsAlwaysWritten: false));
         }
 
-        // A member converter writes only the value, after the name the contract writes, so only the ignore condition omits a member
         if (contract?.Kind is JsonTypeInfoKind.Object)
             return contract.Properties
                 .Where(p => p.Get is not null && !IsNullForSpecialization(type, p))
                 .Select(p => (Property: p, Member: p.AttributeProvider as MemberInfo, Converter: MemberConverter(p.AttributeProvider)))
-                .Select(m => (m.Property, m.Member, m.Converter, CanBeOmitted: IsOmitted(m.Member, m.Property.IsGetNullable)))
                 .Select(m => (Name: m.Property.Name, Type: m.Property.PropertyType, m.Converter,
                     CanBeNull: (m.Property.IsGetNullable && IsWrittenWhenNull(m.Member) && !IsWrittenNonNull(m.Member)) ||
                         WritesDefaultAsNull(m.Property.PropertyType, m.Converter, m.Member),
-                    m.CanBeOmitted,
+                    CanBeOmitted: IsOmitted(m.Member, m.Property.IsGetNullable),
                     CanBeReadNull: (m.Property.Set is not null || m.Property.AssociatedParameter is not null) && AcceptsNull(m.Member, m.Property.PropertyType),
-                    IsAlwaysWritten: !m.CanBeOmitted))
+                    IsAlwaysWritten: IsAlwaysWritten(m.Member, m.Property.PropertyType)))
                 .OrderBy(m => m.Name, StringComparer.Ordinal);
 
         // A hand-rolled converter exposes no contract members, leaving the CLR shape as the only guess
@@ -298,6 +296,12 @@ internal static partial class JsonRpcGenerator
     // A null member is omitted under WhenWritingNull (the serializer default) and only reaches the wire under Never or WhenReading
     private static bool IsWrittenWhenNull(MemberInfo? member) =>
         GetIgnoreCondition(member) is JsonIgnoreCondition.Never or JsonIgnoreCondition.WhenReading;
+
+    // The writer omits a null reference or Nullable<T> member unless its condition is Never or WhenReading, so only those
+    // conditions, a member every writer sets, or a value type not ignored as default write a member on every call
+    private static bool IsAlwaysWritten(MemberInfo? member, Type type) =>
+        IsWrittenWhenNull(member) || IsWrittenNonNull(member) ||
+        (type.IsValueType && Nullable.GetUnderlyingType(type) is null && GetIgnoreCondition(member) is not JsonIgnoreCondition.WhenWritingDefault);
 
     private static bool IsOmitted(MemberInfo? member, bool isNullable) =>
         GetIgnoreCondition(member) switch

@@ -195,6 +195,20 @@ public class OpenRpcGeneratorTests
         foreach ((string data, bool valid) in new[] { ("0x", true), ("0x01", true), ("0x0f", true), ("0x1", false), ("0xf", false) })
             yield return Result("eth_getCode", $"\"{data}\"", valid);
 
+        // Within maps too, such as the slots of eth_getStorageValues and the values of a Parity state diff
+        string address = $"0x{new string('0', 40)}";
+        string slot = $"0x{new string('0', 64)}";
+        foreach ((string data, bool valid) in new[] { (slot, true), ("0x01", false), ("0x1", false) })
+            yield return Result("eth_getStorageValues", $$"""{"{{address}}":["{{data}}"]}""", valid);
+        string StateDiff(JsonNode code, JsonObject storage) => new JsonObject
+        {
+            ["stateDiff"] = new JsonObject { [address] = new JsonObject { ["balance"] = "=", ["code"] = code, ["nonce"] = "=", ["storage"] = storage } },
+        }.ToJsonString();
+        foreach ((string data, bool valid) in new[] { ("0x01", true), ("0x1", false) })
+            yield return Result("trace_replayTransaction", StateDiff(new JsonObject { ["+"] = data }, []), valid);
+        foreach ((string data, bool valid) in new[] { (slot, true), ("0x1", false) })
+            yield return Result("trace_replayTransaction", StateDiff("=", new JsonObject { [slot] = new JsonObject { ["*"] = new JsonObject { ["from"] = slot, ["to"] = data } } }), valid);
+
         // A response object has every member its writer always writes
         yield return Result("eth_getTransactionReceipt", "{}", false);
         yield return Param("debug_insertReceipts", "receiptForRpc", "[{}]", true);
@@ -265,6 +279,13 @@ public class OpenRpcGeneratorTests
         yield return new TestCaseData("eth_getTransactionReceipt", new ReceiptForRpc(Keccak.Zero, txReceipt, 1, new TxGasInfo(1, null, null)))
             .SetArgDisplayNames("receipt");
 
+        // The writer omits a null reference member, whatever its annotation, such as `from` and the logs' `transactionHash`
+        yield return new TestCaseData("eth_getTransactionReceipt",
+                new ReceiptForRpc(Keccak.Zero, new TxReceipt { Logs = [new LogEntry(Address.Zero, [], [])] }, 0, new TxGasInfo(null, null, null)))
+            .SetArgDisplayNames("receipt without references");
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc { Withdrawals = [new Withdrawal()] })
+            .SetArgDisplayNames("block without references");
+
         BlockHeader header = new(Keccak.Zero, Keccak.OfAnEmptySequenceRlp, Address.Zero, 0, 1, 30_000_000, 1, [])
         {
             Hash = Keccak.Zero,
@@ -292,10 +313,10 @@ public class OpenRpcGeneratorTests
     [TestCase("eth_getTransactionReceipt", "blockNumber")]
     [TestCase("eth_getTransactionReceipt", "to")]
     [TestCase("eth_getBlockByNumber", "number")]
-    [TestCase("eth_getBlockByNumber", "parentHash")]
+    [TestCase("eth_getBlockByNumber", "hash")]
     public void Result_schema_rejects_a_result_without_a_member_always_written(string method, string member)
     {
-        object result = SerializedResults().Single(c => (string)c.Arguments[0]! == method).Arguments[1]!;
+        object result = SerializedResults().First(c => (string)c.Arguments[0]! == method).Arguments[1]!;
         JsonObject json = JsonNode.Parse(new EthereumJsonSerializer().Serialize(result))!.AsObject();
 
         using (Assert.EnterMultipleScope())

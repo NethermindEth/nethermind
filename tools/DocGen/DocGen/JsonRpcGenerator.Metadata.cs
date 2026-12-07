@@ -380,8 +380,10 @@ internal static partial class JsonRpcGenerator
     // The `ex` object ParityVmOperationTraceConverter writes from the operation's own members
     private sealed class ParityVmOperationExecution;
 
-    private static string StateChange(string value) =>
-        "`\"=\"` (unchanged), or _object_ `{\"+\": value}` (added), `{\"-\": value}` (removed) or `{\"*\": {\"from\": value, \"to\": value}}` (changed), with each value " + value;
+    private const string StateChangeLabel =
+        "`\"=\"` (unchanged), or _object_ `{\"+\": value}` (added), `{\"-\": value}` (removed) or `{\"*\": {\"from\": value, \"to\": value}}` (changed), with each value ";
+
+    private static string StateChange(string value) => StateChangeLabel + value;
 
     // Assemblies whose RPC modules are registered only on the networks of one chain
     private static readonly Dictionary<string, string> _chainAssemblies = new()

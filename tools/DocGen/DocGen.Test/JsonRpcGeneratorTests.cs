@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Nethermind.Blockchain.Tracing.GethStyle;
@@ -12,6 +13,7 @@ using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
+using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
@@ -21,7 +23,9 @@ using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Parity;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using NUnit.Framework;
@@ -410,14 +414,14 @@ public class JsonRpcGeneratorTests
             Throws.InvalidOperationException.With.Message.Contains($"{table}: {method} has a Test variant with {difference}"));
     }
 
-    // A note bounds its version by forks, which must be those Nethermind.Specs gives the version
-    [TestCase("engine_newPayloadV", nameof(NamedReleaseSpec.EngineApiNewPayloadVersion))]
-    [TestCase("engine_getPayloadV", nameof(NamedReleaseSpec.EngineApiGetPayloadVersion))]
-    public void Version_notes_bound_each_version_by_its_forks(string prefix, string versionProperty)
+    // A note names the forks where its method starts and stops taking a block, which must be where the method's own fork
+    // check changes
+    [TestCase("engine_newPayloadV")]
+    [TestCase("engine_getPayloadV")]
+    public void Version_notes_name_the_forks_the_method_checks(string prefix)
     {
         JsonRpcGenerator.RpcMethod[] methods = [.. JsonRpcGenerator.GetMethods()
             .Where(m => m.Name.StartsWith(prefix, StringComparison.Ordinal) && JsonRpcGenerator.GetVersionNote(m) is not null)];
-        PropertyInfo versionOf = typeof(NamedReleaseSpec).GetProperty(versionProperty)!;
 
         Assert.That(methods, Is.Not.Empty);
 
@@ -426,24 +430,56 @@ public class JsonRpcGeneratorTests
             foreach (JsonRpcGenerator.RpcMethod method in methods)
             {
                 int version = int.Parse(method.Name[prefix.Length..], CultureInfo.InvariantCulture);
-                Match bounds = Regex.Match(JsonRpcGenerator.GetVersionNote(method)!, "[Ff]or a block (?:from (?<from>[A-Z][a-z]+))?(?: and )?(?:before (?<before>[A-Z][a-z]+))?");
-                Group from = bounds.Groups["from"];
-                Group before = bounds.Groups["before"];
+                string note = JsonRpcGenerator.GetVersionNote(method)!;
+                Match bounds = Regex.Match(note, "[Ff]or a block (?:from (?<from>[A-Z][a-z]+))?(?: and )?(?:before (?<before>[A-Z][a-z]+))?");
+                List<string> checkedForks = [];
 
-                Assert.That(from.Success || before.Success, Is.True, $"{method.Name} names no fork");
+                Assert.That(bounds.Groups["from"].Success || bounds.Groups["before"].Success, Is.True, $"{method.Name} names no fork");
 
-                // The version starts at the fork it is from, and has changed by the fork it is before
-                if (from.Success)
+                // A block of the fork it is from is taken and one of the fork before is not; the fork it is before the other way round
+                foreach ((Group bound, bool isFrom) in new[] { (bounds.Groups["from"], true), (bounds.Groups["before"], false) }.Where(b => b.Item1.Success))
                 {
-                    NamedReleaseSpec fork = GetFork(from.Value);
-                    Assert.That(versionOf.GetValue(fork), Is.EqualTo(version), $"{method.Name} from {from.Value}");
-                    Assert.That(versionOf.GetValue(fork.Parent), Is.Not.EqualTo(version), $"{method.Name} from {from.Value}");
+                    NamedReleaseSpec fork = GetFork(bound.Value);
+                    Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.EqualTo(isFrom), $"{method.Name} at {bound.Value}");
+                    Assert.That(Takes(method.Method, version, fork.Parent!, fork.Parent!.WithdrawalsEnabled), Is.EqualTo(!isFrom), $"{method.Name} before {bound.Value}");
+                    checkedForks.Add(bound.Value);
                 }
 
-                if (before.Success)
-                    Assert.That((int?)versionOf.GetValue(GetFork(before.Value)), Is.GreaterThan(version), $"{method.Name} before {before.Value}");
+                // `withdrawals` must be absent before the fork that brings them and present from it
+                foreach (Match withdrawals in Regex.Matches(note, "(?<with>with|without) `withdrawals` (?<side>before|from) (?<fork>[A-Z][a-z]+)"))
+                {
+                    NamedReleaseSpec fork = GetFork(withdrawals.Groups["fork"].Value);
+                    bool with = withdrawals.Groups["with"].Value == "with";
+                    bool isFrom = withdrawals.Groups["side"].Value == "from";
+                    Assert.That(Takes(method.Method, version, isFrom ? fork : fork.Parent!, with), Is.True, $"{method.Name}: {withdrawals.Value}");
+                    Assert.That(Takes(method.Method, version, isFrom ? fork.Parent! : fork, with), Is.False, $"{method.Name}: {withdrawals.Value}");
+                    checkedForks.Add(withdrawals.Groups["fork"].Value);
+                }
+
+                string[] namedForks = [.. Regex.Matches(note, "[A-Z][a-z]+").Select(m => m.Value).Where(w => GetForkType(w) is not null)];
+                Assert.That(namedForks, Is.SubsetOf(checkedForks), $"{method.Name} names a fork no check covers");
             }
         }
+    }
+
+    // Whether the method takes a block of the fork, by the check its handler or its payload runs
+    private static bool Takes(MethodInfo method, int version, IReleaseSpec spec, bool withWithdrawals)
+    {
+        if (method.Name.StartsWith("engine_getPayloadV", StringComparison.Ordinal))
+        {
+            Type handler = typeof(GetPayloadV1Handler).Assembly.GetType($"{typeof(GetPayloadV1Handler).Namespace}.GetPayloadV{version}Handler", throwOnError: true)!;
+            MethodInfo validateFork = handler.GetMethod("ValidateFork", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new MissingMethodException(handler.Name, "ValidateFork");
+
+            return (bool)validateFork.Invoke(RuntimeHelpers.GetUninitializedObject(handler), [spec])!;
+        }
+
+        ExecutionPayload payload = (ExecutionPayload)Activator.CreateInstance(method.GetParameters()[0].ParameterType)!;
+        payload.Withdrawals = withWithdrawals ? [] : null;
+
+        // The payload of the methods before Cancun also checks its withdrawals against the fork
+        return payload.ValidateForkOnNewPayload(new TestSingleReleaseSpecProvider(spec), version) &&
+            (payload.GetType() != typeof(ExecutionPayload) || payload.ValidateParams(spec, version, out _) == Nethermind.Merge.Plugin.Data.ValidationResult.Success);
     }
 
     [Test]
@@ -466,12 +502,13 @@ public class JsonRpcGeneratorTests
 
     private static NamedReleaseSpec GetFork(string name)
     {
-        Type fork = typeof(Paris).Assembly.GetType($"{typeof(Paris).Namespace}.{name}") is { } type && type.IsSubclassOf(typeof(NamedReleaseSpec))
-            ? type
-            : throw new AssertionException($"{name} is no fork of Nethermind.Specs");
+        Type fork = GetForkType(name) ?? throw new AssertionException($"{name} is no fork of Nethermind.Specs");
 
         return (NamedReleaseSpec)typeof(NamedReleaseSpec<>).MakeGenericType(fork).GetProperty(nameof(Paris.Instance))!.GetValue(null)!;
     }
+
+    private static Type? GetForkType(string name) =>
+        typeof(Paris).Assembly.GetType($"{typeof(Paris).Namespace}.{name}") is { } type && type.IsSubclassOf(typeof(NamedReleaseSpec)) ? type : null;
 
     // A null-item member entry needs a member of that name written as an array, not a renamed one or hex data
     [TestCase(typeof(BlobCellsAndProofs), "blob_cells", true)]
