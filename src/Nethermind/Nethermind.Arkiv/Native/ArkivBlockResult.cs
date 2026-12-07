@@ -39,10 +39,10 @@ public sealed class ArkivBlockResult
         ulong gasUsed = reader.U64();
         bool requestsEmpty = reader.U8() != 0;
 
-        ArkivReceipt[] receipts = new ArkivReceipt[reader.U32()];
+        ArkivReceipt[] receipts = new ArkivReceipt[reader.Count(ReceiptSize)];
         for (int i = 0; i < receipts.Length; i++) receipts[i] = ReadReceipt(ref reader);
 
-        ArkivAccount[] accounts = new ArkivAccount[reader.U32()];
+        ArkivAccount[] accounts = new ArkivAccount[reader.Count(AccountSize)];
         for (int i = 0; i < accounts.Length; i++)
         {
             Address address = new(reader.Bytes(20));
@@ -50,7 +50,7 @@ public sealed class ArkivBlockResult
             accounts[i] = new ArkivAccount(address, balance, reader.U64());
         }
 
-        ArkivEntitySnapshot[] entities = new ArkivEntitySnapshot[reader.U32()];
+        ArkivEntitySnapshot[] entities = new ArkivEntitySnapshot[reader.Count(EntitySize)];
         for (int i = 0; i < entities.Length; i++)
         {
             Hash256 key = new(reader.Bytes(32));
@@ -83,13 +83,13 @@ public sealed class ArkivBlockResult
     {
         bool success = reader.U8() != 0;
         ulong cumulative = reader.U64();
-        LogEntry[] logs = new LogEntry[reader.U32()];
+        LogEntry[] logs = new LogEntry[reader.Count(LogSize)];
         for (int j = 0; j < logs.Length; j++)
         {
             Address address = new(reader.Bytes(20));
-            Hash256[] topics = new Hash256[reader.U32()];
+            Hash256[] topics = new Hash256[reader.Count(Hash256.Size)];
             for (int t = 0; t < topics.Length; t++) topics[t] = new Hash256(reader.Bytes(32));
-            byte[] data = reader.Bytes((int)reader.U32()).ToArray();
+            byte[] data = reader.Bytes(reader.Count(1)).ToArray();
             logs[j] = new LogEntry(address, data, topics);
         }
         return new ArkivReceipt(success, cumulative, logs);
@@ -106,6 +106,14 @@ public sealed class ArkivBlockResult
         Entities = [],
     };
 
+    // The fewest bytes each element takes on the wire, so that a count is checked against what is left before an array
+    // of that many is allocated: a receipt (status, gas, log count), an account, an entity (key, length) and a log
+    // (address, topic count, data length).
+    private const int ReceiptSize = 1 + 8 + 4;
+    private const int AccountSize = 20 + 32 + 8;
+    private const int EntitySize = 32 + 4;
+    private const int LogSize = 20 + 4 + 4;
+
     private ref struct Reader(ReadOnlySpan<byte> bytes)
     {
         private ReadOnlySpan<byte> _rest = bytes;
@@ -114,7 +122,7 @@ public sealed class ArkivBlockResult
 
         public ReadOnlySpan<byte> Bytes(int count)
         {
-            if (count > _rest.Length) throw new FormatException("truncated Arkiv block result");
+            if ((uint)count > (uint)_rest.Length) throw new FormatException("truncated Arkiv block result");
             ReadOnlySpan<byte> taken = _rest[..count];
             _rest = _rest[count..];
             return taken;
@@ -124,5 +132,14 @@ public sealed class ArkivBlockResult
         public uint U32() => BinaryPrimitives.ReadUInt32LittleEndian(Bytes(4));
         public int I32() => BinaryPrimitives.ReadInt32LittleEndian(Bytes(4));
         public ulong U64() => BinaryPrimitives.ReadUInt64LittleEndian(Bytes(8));
+
+        /// <summary>A count of elements of at least <paramref name="elementSize"/> bytes each, which the rest must be able to hold.</summary>
+        public int Count(int elementSize)
+        {
+            uint count = U32();
+            return count <= (uint)(_rest.Length / elementSize)
+                ? (int)count
+                : throw new FormatException($"an Arkiv block result counts {count} elements of at least {elementSize} bytes in {_rest.Length} bytes");
+        }
     }
 }

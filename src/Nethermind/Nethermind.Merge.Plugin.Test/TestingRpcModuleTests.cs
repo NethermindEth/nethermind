@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -265,6 +266,102 @@ public class TestingRpcModuleTests
         }
     }
 
+    /// <summary>
+    /// An explicit list is built exactly: the block carries those transactions in that order, alone or after the
+    /// transactions the producer itself puts first (<see cref="BlockToProduce.MandatoryPrefix"/>), which a stock
+    /// producer does not have. Each digit names a requested transaction and P the producer's own; counts alone cannot
+    /// tell the refused cases apart. Both testing methods take the same check.
+    /// </summary>
+    [TestCase("", "", "", true, TestName = "Explicit list: empty")]
+    [TestCase("01", "01", "", true, TestName = "Explicit list: all included")]
+    [TestCase("01", "0", "", false, TestName = "Explicit list: one missing")]
+    [TestCase("01", "02", "", false, TestName = "Explicit list: one substituted")]
+    [TestCase("01", "10", "", false, TestName = "Explicit list: out of order")]
+    [TestCase("01", "00", "", false, TestName = "Explicit list: one duplicated")]
+    [TestCase("01", "P0", "", false, TestName = "Explicit list: a stock producer adds no prefix")]
+    [TestCase("", "P", "P", true, TestName = "Explicit list: empty after the producer's prefix")]
+    [TestCase("01", "P01", "P", true, TestName = "Explicit list: all after the producer's prefix")]
+    [TestCase("P0", "P0", "P", true, TestName = "Explicit list: the prefix itself listed first")]
+    [TestCase("01", "P0", "P", false, TestName = "Explicit list: one missing after the prefix")]
+    [TestCase("01", "P02", "P", false, TestName = "Explicit list: one substituted after the prefix")]
+    [TestCase("01", "P10", "P", false, TestName = "Explicit list: out of order after the prefix")]
+    [TestCase("00", "P0", "P", false, TestName = "Explicit list: a duplicated request after the prefix")]
+    [TestCase("01", "01P", "P", false, TestName = "Explicit list: the prefix not first")]
+    [TestCase("1", "01", "P", false, TestName = "Explicit list: another transaction where the prefix goes")]
+    public async Task Builds_an_explicit_list_exactly(string requested, string included, string prefix, bool accepted)
+    {
+        Transaction[] candidates = BuildSignedTransactions(3);
+        Transaction own = Core.Test.Builders.Build.A.Transaction.WithNonce(100).WithTo(Core.Test.Builders.TestItem.AddressD)
+            .WithGasLimit(21_000).SignedAndResolved(Core.Test.Builders.TestItem.PrivateKeyB).TestObject;
+        Transaction[] Pick(string names) => [.. names.Select(c => c == 'P' ? own : candidates[c - '0'])];
+
+        Block Process(Block block)
+        {
+            if (prefix.Length > 0) ((BlockToProduce)block).MandatoryPrefix = Pick(prefix);
+            Block processed = new(block.Header, Pick(included), [], block.Withdrawals);
+            processed.Header.StateRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.ReceiptsRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.Bloom ??= Bloom.Empty;
+            processed.Header.Hash ??= Keccak.Compute("produced");
+            return processed;
+        }
+
+        byte[][] txRlps = EncodeTransactions(Pick(requested), out _);
+        (TestingRpcModule build, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule(processOverride: Process);
+        ResultWrapper<object> built = await build.testing_buildBlockV1(parentHash, CreateDefaultPayloadAttributes(parentHeader), txRlps, []);
+        (TestingRpcModule commit, _, BlockHeader headHeader) = CreateCommitTestingModule(processOverride: Process);
+        ResultWrapper<Hash256> committed = await commit.testing_commitBlockV1(CreateDefaultPayloadAttributes(headHeader), txRlps, []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(built.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), built.Result.Error);
+            Assert.That(committed.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), committed.Result.Error);
+            if (!accepted)
+            {
+                Assert.That(built.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+                Assert.That(committed.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A producer that set something aside for the block it built (<see cref="BlockToProduce.Settle"/>) hears once what
+    /// became of it: <c>testing_commitBlockV1</c> settles the processed block as canonical once it is the head, and as
+    /// dropped when its list is refused or the commit fails; <c>testing_buildBlockV1</c>, which never keeps its block,
+    /// settles it as dropped, its list refused or not.
+    /// </summary>
+    [TestCase("0", AddBlockResult.Added, true, TestName = "Settle: committed")]
+    [TestCase("01", AddBlockResult.Added, false, TestName = "Settle: list refused")]
+    [TestCase("0", AddBlockResult.InvalidBlock, false, TestName = "Settle: commit refused")]
+    public async Task Settles_a_committed_block_once_with_its_fate(string requested, AddBlockResult suggestResult, bool canonical)
+    {
+        Transaction[] candidates = BuildSignedTransactions(2);
+        List<(Hash256? Hash, bool Canonical)> settled = [];
+        Block? processedBlock = null;
+
+        Block Process(Block block)
+        {
+            ((BlockToProduce)block).Settle = (processed, kept) => settled.Add((processed.Hash, kept));
+            Block processed = new(block.Header, [candidates[0]], [], block.Withdrawals);
+            processed.Header.StateRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.ReceiptsRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.Bloom ??= Bloom.Empty;
+            processed.Header.Hash ??= Keccak.Compute("produced");
+            processedBlock = processed;
+            return processed;
+        }
+
+        byte[][] txRlps = EncodeTransactions([.. requested.Select(c => candidates[c - '0'])], out _);
+        (TestingRpcModule build, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule(processOverride: Process);
+        await build.testing_buildBlockV1(parentHash, CreateDefaultPayloadAttributes(parentHeader), txRlps, []);
+        Assert.That(settled, Is.EqualTo(new[] { (processedBlock!.Hash, false) }), "a built block is never kept");
+        settled.Clear();
+
+        (TestingRpcModule commit, _, BlockHeader headHeader) = CreateCommitTestingModule(suggestResult: suggestResult, processOverride: Process);
+        await commit.testing_commitBlockV1(CreateDefaultPayloadAttributes(headHeader), txRlps, []);
+        Assert.That(settled, Is.EqualTo(new[] { (processedBlock!.Hash, canonical) }));
+    }
+
     [Test]
     public async Task Returns_error_for_unknown_parent()
     {
@@ -469,11 +566,12 @@ public class TestingRpcModuleTests
     private (TestingRpcModule module, RecordingCommitBlockTree blockTree, BlockHeader chainHeadHeader) CreateCommitTestingModule(
         AddBlockResult suggestResult = AddBlockResult.Added,
         bool nullChainHead = false,
-        Action<Block, ProcessingOptions>? onProcess = null)
+        Action<Block, ProcessingOptions>? onProcess = null,
+        Func<Block, Block?>? processOverride = null)
     {
         RecordingCommitBlockTree recordingTree = new();
         (TestingRpcModule module, _, _, BlockHeader chainHeadHeader) =
-            CreateModuleWithMocks(onProcessWithOptions: onProcess, blockTree: recordingTree);
+            CreateModuleWithMocks(processOverride: processOverride, onProcessWithOptions: onProcess, blockTree: recordingTree);
 
         if (!nullChainHead)
             recordingTree.Head = new Block(chainHeadHeader, [], [], []);

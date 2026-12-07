@@ -86,6 +86,11 @@ fn build_finish(session: u64) -> (i32, Vec<u8>) {
     ffi(|p, l| unsafe { arkiv_build_finish(session, p, l) })
 }
 
+fn build_report_accounts(session: u64) -> (i32, String) {
+    let (status, out) = ffi(|p, l| unsafe { arkiv_build_report_accounts(session, p, l) });
+    (status, String::from_utf8_lossy(&out).into_owned())
+}
+
 /// A transfer whose gas limit is `gas_limit`. Builds and executions take senders as given, so its signature is a
 /// placeholder.
 fn transfer(chain_id: u64, gas_limit: u64) -> TransactionSigned {
@@ -369,9 +374,23 @@ fn a_block_without_transactions_needs_no_seal() {
     assert_eq!((tag, head_root), (empty.header.hash_slow(), root));
 }
 
+/// Asking a build for the accounts its block wrote answers nothing but [`Status::Ok`] for an open build, and
+/// [`Status::BadInput`] for one that is over.
+#[test]
+fn asking_a_build_for_its_accounts_needs_an_open_build() {
+    let handle = open();
+    let blocks = rabdi_blocks();
+    let session = build_begin(handle, &blocks[0].0.header);
+    assert_eq!(build_report_accounts(session), (Status::Ok as i32, String::new()));
+    arkiv_build_abort(session);
+    let (status, message) = build_report_accounts(session);
+    assert_eq!(status, Status::BadInput as i32);
+    assert!(message.contains("unknown or closed handle"), "{message}");
+}
+
 /// The library says which ABI it implements, so a host built for another refuses it at startup.
 #[test]
 fn the_library_reports_its_abi_version() {
     assert_eq!(arkiv_abi_version(), ABI_VERSION);
-    assert_eq!(ABI_VERSION, 2, "the head also names the block its commit is tagged with");
+    assert_eq!(ABI_VERSION, 3, "a build reports the accounts its block wrote when asked");
 }

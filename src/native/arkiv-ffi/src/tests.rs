@@ -167,6 +167,41 @@ fn building_rabdi_blocks_reproduces_their_purge_and_root() {
     assert!(checked >= 3, "{checked} blocks with a non-empty purge");
 }
 
+/// A build asked for its accounts reports, for each of the first Rabdi blocks with a user transaction, exactly the
+/// accounts and values executing that block reports; a build not asked reports none. A block kept without being
+/// imported (testing_commitBlockV1) gets its account trie from these.
+#[test]
+fn a_build_asked_for_its_accounts_reports_what_its_execution_reports() {
+    let node = Node::open(RABDI_GENESIS, None).unwrap();
+    let mut checked = 0;
+    for (block, senders) in rabdi_blocks() {
+        if block.body.transactions.len() > 1 {
+            let [reported, unreported] = [true, false].map(|report| {
+                let session = node.build_begin(block.header.clone()).unwrap();
+                if report {
+                    session.report_accounts();
+                }
+                for (tx, sender) in block.body.transactions.iter().zip(&senders) {
+                    session.apply(tx.clone(), *sender).unwrap();
+                }
+                session.finish().unwrap()
+            });
+            let number = block.header.number;
+            let executed = node.execute_block(block, senders, Apply::Commit).unwrap();
+            assert!(!executed.accounts.is_empty(), "block {number} wrote accounts");
+            assert_eq!(reported.accounts, executed.accounts, "accounts of block {number}");
+            assert!(unreported.accounts.is_empty(), "block {number}: a build not asked reports no account");
+            checked += 1;
+            if checked == 5 {
+                return;
+            }
+            continue;
+        }
+        node.execute_block(block, senders, Apply::Commit).unwrap();
+    }
+    panic!("{checked} blocks with user transactions");
+}
+
 /// A transaction Arkiv's executor refuses is skipped and leaves the build as it was.
 #[test]
 fn a_refused_transaction_leaves_the_build_untouched() {

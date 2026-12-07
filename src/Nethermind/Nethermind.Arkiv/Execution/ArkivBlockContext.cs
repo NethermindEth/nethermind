@@ -20,10 +20,20 @@ public sealed class ArkivBlockContext
     /// <summary>The block being built, transaction by transaction, or null when not building.</summary>
     public ArkivBuild? Build { get; private set; }
 
+    /// <summary>The import of the executing block, through which its root mapping is staged; null when the block was not begun from one.</summary>
+    public ArkivImport? Import { get; private set; }
+
     public void Begin(ArkivBlockResult result)
     {
         Current = result;
         _next = 0;
+    }
+
+    /// <summary>Begins the block <paramref name="import"/> executed; the import itself stays its owner's to accept or refuse.</summary>
+    public void Begin(ArkivImport import)
+    {
+        Begin(import.Result);
+        Import = import;
     }
 
     public void BeginBuild(ArkivBuild build) => Build = build;
@@ -32,6 +42,7 @@ public sealed class ArkivBlockContext
     public void End()
     {
         Current = null;
+        Import = null;
         Build?.Dispose();
         Build = null;
     }

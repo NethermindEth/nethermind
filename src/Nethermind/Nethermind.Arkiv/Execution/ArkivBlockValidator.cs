@@ -14,6 +14,9 @@ namespace Nethermind.Arkiv.Execution;
 /// <summary>Validates Arkiv blocks with the intrinsic-gas policy used by the Arkiv executor.</summary>
 public sealed class ArkivBlockValidator : BlockValidator
 {
+    /// <summary>Why a legacy, type-1 or type-2 transaction creating a contract is refused; a type-4 one keeps the stock EIP-7702 reason.</summary>
+    public const string ContractCreationNotSupported = "Arkiv does not support contract creation: its executor runs no EVM";
+
     private readonly ArkivTransactionValidator _transactionValidator;
 
     public ArkivBlockValidator(
@@ -155,9 +158,10 @@ internal sealed class ArkivTransactionValidator : ITxValidator
         return ValidateArkivAdmission(transaction, result);
     }
 
+    // A type-4 creation is refused before this by the stock NoContractCreationTxValidator, with its EIP-7702 reason.
     private static ValidationResult ValidateArkivAdmission(Transaction transaction, ValidationResult result) =>
         transaction.CreatesTopLevelContract && result.AsBool()
-            ? TxErrorMessages.NotAllowedCreateTransaction
+            ? ArkivBlockValidator.ContractCreationNotSupported
             : result;
 }
 

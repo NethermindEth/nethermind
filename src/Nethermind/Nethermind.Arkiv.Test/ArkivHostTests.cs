@@ -117,6 +117,37 @@ public sealed class ArkivHostTests
         }
     }
 
+    // Import-----------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// With each block committed to the store as it imports (no held head) and no checkpoints, a block whose execution
+    /// reaches the header's Arkiv root but whose receipts root is wrong is refused by the checks after its execution, and
+    /// moves nothing: the store's head and the block tree's head stay at its parent, and it leaves no result and no root
+    /// mapping. Its valid sibling then imports over that parent, which no store restore could have brought back.
+    /// </summary>
+    [Test]
+    public async Task A_block_refused_after_its_execution_moves_nothing_and_its_sibling_imports()
+    {
+        await using ArkivHost host = await ArkivHost.Start(configureArkiv: static arkiv => arkiv.HoldHeadBlock = false);
+        Block parent = await host.ProduceAndImport();
+        Block block = await host.Produce(Tx(TxType.EIP1559, 21_000, to: Recipient));
+        Block refused = ArkivHost.Craft(block, block.Transactions, receiptsRoot: Keccak.Compute("not the receipts root"));
+
+        PayloadStatusV1 status = await host.NewPayload(refused);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(host.Chain.Head, Is.EqualTo((parent.Number, parent.Hash!)), "the store's head");
+            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(parent.Hash));
+            Assert.That(host.Chain.TryGetResult(refused.Hash!, out _), Is.False, "no result is published");
+            Assert.That(host.Chain.TrieRootOf(refused.Hash), Is.Null, "no root mapping");
+        }
+
+        await host.Import(block);
+        Assert.That(host.Chain.Head, Is.EqualTo((block.Number, block.Hash!)));
+    }
+
     // Admission--------------------------------------------------------------------------------------------------------
 
     /// <summary>
@@ -177,11 +208,11 @@ public sealed class ArkivHostTests
     {
         foreach (TxType type in (TxType[])[TxType.Legacy, TxType.AccessList, TxType.EIP1559])
         {
-            yield return Case($"create-type{(int)type}", () => Tx(type, 100_000, [0x60, 0x00], create: true), TxErrorMessages.NotAllowedCreateTransaction);
+            yield return Case($"create-type{(int)type}", () => Tx(type, 100_000, [0x60, 0x00], create: true), ArkivBlockValidator.ContractCreationNotSupported);
         }
         byte[] bigInit = NonZero(64);
-        yield return Case($"create-type2-gas-{Floor(bigInit)}", () => Tx(TxType.EIP1559, Floor(bigInit), bigInit, create: true), TxErrorMessages.NotAllowedCreateTransaction);
-        yield return Case($"create-type2-gas-{Floor(bigInit) + 32_004}", () => Tx(TxType.EIP1559, Floor(bigInit) + 32_004, bigInit, create: true), TxErrorMessages.NotAllowedCreateTransaction);
+        yield return Case($"create-type2-gas-{Floor(bigInit)}", () => Tx(TxType.EIP1559, Floor(bigInit), bigInit, create: true), ArkivBlockValidator.ContractCreationNotSupported);
+        yield return Case($"create-type2-gas-{Floor(bigInit) + 32_004}", () => Tx(TxType.EIP1559, Floor(bigInit) + 32_004, bigInit, create: true), ArkivBlockValidator.ContractCreationNotSupported);
         foreach ((string label, byte[] data) in Calldata())
         {
             foreach (TxType type in (TxType[])[TxType.Legacy, TxType.EIP1559, TxType.SetCode])

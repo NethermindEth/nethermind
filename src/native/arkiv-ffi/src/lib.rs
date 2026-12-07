@@ -46,6 +46,8 @@ mod rpc;
 pub mod wire;
 
 #[cfg(test)]
+mod manifest_tests;
+#[cfg(test)]
 mod status_tests;
 #[cfg(test)]
 mod tests;
@@ -265,21 +267,7 @@ impl Node {
             Some((branch, _)) => ReadTarget::Branch(branch),
             None => ReadTarget::Commit(self.store.head()),
         };
-        // Every account the block wrote to: the executor mirrors each GolemDB balance and nonce write into reth's
-        // account diff, so the bundle names them. The values are read from the block's state, which is the only
-        // authority on them.
-        // Executed transactions sit in the state's transitions until merged; without this the bundle is empty
-        // and no account would be reported (reth merges the same way after executing a block).
-        state.merge_transitions(BundleRetention::PlainState);
-        let bundle = state.take_bundle();
-        let mut touched: Vec<Address> = bundle.state.keys().copied().collect();
-        touched.sort();
-        for address in touched {
-            let account = self.read_account(target, address).map_err(|e| (Status::Internal, format!("reading account {address} failed: {e}")))?;
-            if let Some((balance, nonce)) = account {
-                result.accounts.push(wire::Account { address, balance, nonce });
-            }
-        }
+        result.accounts = written_accounts(&self.store, target, &mut state)?;
         for entity_key in touched_entities(&sealed, &execution.receipts) {
             let snapshot = arkiv_interfaces::entity_records::read::<_, arkiv_reth_rpc::store_reads::ReadError>(&*self.store, target, entity_key.0)
                 .map_err(|e| (Status::Internal, format!("reading entity {entity_key} failed: {e}")))?
@@ -333,20 +321,6 @@ impl Node {
         }
         held.retain(|b| b.height > height);
         Ok(())
-    }
-
-    /// An account in `target`'s state: its balance and nonce, or `None` when there is no such Ethereum account.
-    fn read_account(&self, target: ReadTarget, address: Address) -> eyre::Result<Option<(U256, u64)>> {
-        let record = self.store.get(target, record_key(address.into_array()), None, None).map_err(|e| eyre::eyre!("{e:?}"))?.into_value();
-        let Some(record) = record else { return Ok(None) };
-        // As `GolemAccounts::account`: an account is a record with a balance or a nonce, either absent reading zero.
-        let balance = record.cell(CELL_BALANCE).map(|c| <[u8; 32]>::try_from(c.value.as_slice())).transpose();
-        let nonce = record.cell(CELL_NONCE).map(|c| <[u8; 8]>::try_from(c.value.as_slice())).transpose();
-        let (Ok(balance), Ok(nonce)) = (balance, nonce) else { eyre::bail!("malformed account record") };
-        if balance.is_none() && nonce.is_none() {
-            return Ok(None);
-        }
-        Ok(Some((balance.map_or(U256::ZERO, U256::from_be_bytes), nonce.map_or(0, u64::from_be_bytes))))
     }
 
     /// The store's head commit.
@@ -434,6 +408,40 @@ fn block_execution_error(error: BlockExecutionError) -> (Status, String) {
         BlockExecutionError::Internal(_) => Status::Internal,
     };
     (status, error.to_string())
+}
+
+/// Every account a block wrote to, with the values `target` (the block's own state) holds, in address order. The
+/// executor mirrors each GolemDB balance and nonce write into reth's account diff, so the bundle names them; the values
+/// are read from the block's state, which is the only authority on them.
+pub(crate) fn written_accounts(store: &HostStore, target: ReadTarget, state: &mut State<CacheDB<EmptyDB>>) -> Result<Vec<wire::Account>, (Status, String)> {
+    // Executed transactions sit in the state's transitions until merged; without this the bundle is empty and no
+    // account would be reported (reth merges the same way after executing a block).
+    state.merge_transitions(BundleRetention::PlainState);
+    let bundle = state.take_bundle();
+    let mut touched: Vec<Address> = bundle.state.keys().copied().collect();
+    touched.sort();
+    let mut accounts = Vec::new();
+    for address in touched {
+        let account = read_account(store, target, address).map_err(|e| (Status::Internal, format!("reading account {address} failed: {e}")))?;
+        if let Some((balance, nonce)) = account {
+            accounts.push(wire::Account { address, balance, nonce });
+        }
+    }
+    Ok(accounts)
+}
+
+/// An account in `target`'s state: its balance and nonce, or `None` when there is no such Ethereum account.
+fn read_account(store: &HostStore, target: ReadTarget, address: Address) -> eyre::Result<Option<(U256, u64)>> {
+    let record = store.get(target, record_key(address.into_array()), None, None).map_err(|e| eyre::eyre!("{e:?}"))?.into_value();
+    let Some(record) = record else { return Ok(None) };
+    // As `GolemAccounts::account`: an account is a record with a balance or a nonce, either absent reading zero.
+    let balance = record.cell(CELL_BALANCE).map(|c| <[u8; 32]>::try_from(c.value.as_slice())).transpose();
+    let nonce = record.cell(CELL_NONCE).map(|c| <[u8; 8]>::try_from(c.value.as_slice())).transpose();
+    let (Ok(balance), Ok(nonce)) = (balance, nonce) else { eyre::bail!("malformed account record") };
+    if balance.is_none() && nonce.is_none() {
+        return Ok(None);
+    }
+    Ok(Some((balance.map_or(U256::ZERO, U256::from_be_bytes), nonce.map_or(0, u64::from_be_bytes))))
 }
 
 /// The entity keys a block touched: the subject of every entity event the Arkiv address logged, and every key a
@@ -592,7 +600,10 @@ fn guarded(out_ptr: *mut *mut u8, out_len: *mut usize, f: impl FnOnce() -> Resul
 ///
 /// Version 2: [`arkiv_head`] also returns the block the head commit is tagged with, after the root. It differs from the
 /// latest block after unchanged blocks, which are kept in memory only, and it is what a copy of the store reopens at.
-pub const ABI_VERSION: u32 = 2;
+///
+/// Version 3: [`arkiv_build_report_accounts`] makes a build's [`arkiv_build_finish`] report the accounts the block
+/// wrote, as [`arkiv_execute_block`] does; a build not asked reports none, as before.
+pub const ABI_VERSION: u32 = 3;
 
 /// [`ABI_VERSION`].
 #[unsafe(no_mangle)]
@@ -830,7 +841,21 @@ pub unsafe extern "C" fn arkiv_build_apply(session: u64, tx: *const u8, tx_len: 
     })
 }
 
-/// Finish and free a build. Output: [`wire::BlockResult`]'s encoding, whose root the block's header must carry.
+/// Ask an open build to report, when it finishes, every account its block wrote, with the values the sealed block holds
+/// (see [`build::BuildSession::report_accounts`]); for a built block kept without being imported. No output.
+///
+/// # Safety
+/// Out pointers valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arkiv_build_report_accounts(session: u64, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
+    guarded(out_ptr, out_len, || {
+        lookup(&SESSIONS, session)?.report_accounts();
+        Ok(Vec::new())
+    })
+}
+
+/// Finish and free a build. Output: [`wire::BlockResult`]'s encoding, whose root the block's header must carry, with the
+/// accounts the block wrote when [`arkiv_build_report_accounts`] asked for them.
 ///
 /// # Safety
 /// Out pointers valid.

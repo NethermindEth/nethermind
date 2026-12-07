@@ -66,6 +66,21 @@ namespace Nethermind.Consensus.Producers
         public long TxByteLength { get; internal set; }
         internal BlockMarginalWatermark? ArrivalWatermark { get; set; }
         public IReadOnlySet<Transaction>? TransactionsExemptFromByteLimit { get; set; }
+
+        /// <summary>
+        /// The transactions the producer itself put first in the block, ahead of every candidate, in order: a protocol
+        /// transaction a chain requires in each block. Null for a stock producer, which adds none.
+        /// </summary>
+        public Transaction[]? MandatoryPrefix { get; set; }
+
+        /// <summary>
+        /// Called once by a caller that decides whether the processed block becomes canonical (the testing namespace): with
+        /// the processed block, and <c>true</c> once <c>testing_commitBlockV1</c> has made it canonical or <c>false</c>
+        /// when the caller drops it (a refused list, a failed commit, a block only built), so the producer can keep or
+        /// drop what it set aside for the block. Null for a stock producer, which sets nothing aside.
+        /// </summary>
+        public Action<Block, bool>? Settle { get; set; }
+
         public Transaction[]? RequiredTransactions { get; set; }
         public Transaction[]? InclusionList { get; set; }
         public CancellationToken AbandonToken { get; internal set; }
@@ -77,6 +92,8 @@ namespace Nethermind.Consensus.Producers
         public override Block WithReplacedHeader(BlockHeader newHeader) => new BlockToProduce(newHeader, Transactions, Uncles, Withdrawals)
         {
             TransactionsExemptFromByteLimit = TransactionsExemptFromByteLimit,
+            MandatoryPrefix = MandatoryPrefix,
+            Settle = Settle,
             RequiredTransactions = RequiredTransactions,
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,
