@@ -12,7 +12,7 @@ using Nethermind.Libp2p.Core;
 namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 
 /// <summary>Serves a block and its ancestors in descending slot order (Fulu p2p-interface.md).</summary>
-public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconChainStore store, SlotClock? clock = null) : BlocksProtocolBase(spec), ISessionProtocol
+public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconChainStore store, SlotClock? clock) : BlocksProtocolBase(spec), ISessionProtocol
 {
     private const int RequestLength = Hash256.Size + sizeof(ulong);
 

@@ -234,7 +234,8 @@ public partial class GossipValidationTests
 
         List<GossipValidationCase> unrouted = [.. AllCases().Where(IsUnrouted)];
         IEnumerable<string> expected = UnroutedSuites.SelectMany(static s => s.Handlers.Select(handler => $"{s.Fork}/{handler}"));
-        GossipRouter probe = new(FuluDriverSupport.DefaultSpec, new SlotClock(FuluDriverSupport.DefaultSpec, new ManualTimestamper(DateTime.UnixEpoch)), LimboLogs.Instance);
+        GossipRouter probe = new(FuluDriverSupport.DefaultSpec, new SlotClock(FuluDriverSupport.DefaultSpec, new ManualTimestamper(DateTime.UnixEpoch)), LimboLogs.Instance,
+            store: null, status: null, failedBlocks: null, headers: null);
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
         // The router's own dispatch is the probe: a subnet topic name carries a numeric suffix, so both forms are tried.
@@ -349,8 +350,9 @@ public partial class GossipValidationTests
         };
         SeededBlocks seeded = SeedBlocks(testCase.CasePath, meta, spec, gloas);
         SlotClock clock = new(spec, timestamper);
-        ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status,
-            forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch));
+        ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, pool: null, store: seeded.Store, status: status,
+            forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch),
+            pubkeys: null, proposerLookahead: null, failedBlocks: null);
         GossipRouter router = new(spec, clock, LimboLogs.Instance, seeded.Store, status,
             seeded.FailedBlocks, headers);
         int raised = 0;

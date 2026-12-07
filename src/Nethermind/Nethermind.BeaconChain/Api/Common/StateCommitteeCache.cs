@@ -9,7 +9,7 @@ namespace Nethermind.BeaconChain.Api.Common;
 /// <summary>Resolves the three queryable committee epochs without evicting the node's live shufflings.</summary>
 internal sealed class StateCommitteeCache
 {
-    private readonly CommitteeCacheLru _committees = new();
+    private readonly CommitteeCacheLru _committees = new(CommitteeCacheLru.DefaultCapacity);
 
     internal CommitteeCache Get(ApiState state, ulong epoch)
     {

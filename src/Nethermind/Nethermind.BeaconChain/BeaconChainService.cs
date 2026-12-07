@@ -36,9 +36,9 @@ public sealed class BeaconChainService(
     BeaconSyncOrchestrator orchestrator,
     ExternalClDetector externalClDetector,
     ILogManager logManager,
-    DataColumnSidecarPool? columnPool = null,
-    ProcessStallWatchdog? watchdog = null,
-    ColumnBackfill? columnBackfill = null) : IDisposable, IStoppableService
+    DataColumnSidecarPool? columnPool,
+    ProcessStallWatchdog? watchdog,
+    ColumnBackfill? columnBackfill) : IDisposable, IStoppableService
 {
     private static readonly TimeSpan DefaultStartRetryDelay = TimeSpan.FromSeconds(30);
 

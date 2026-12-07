@@ -24,7 +24,7 @@ public class BeaconChainStoreTests
     public void State_range_reads_across_chunks_without_loading_unrelated_chunks()
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         const int chunkSize = 4 * 1024 * 1024;
         byte[] state = new byte[2 * chunkSize + 1];
         state[chunkSize - 1] = 42;
@@ -63,7 +63,7 @@ public class BeaconChainStoreTests
 
     private static void AssertCanonicalSlotIteration(IColumnsDb<BeaconChainDbColumns> db, bool reverse)
     {
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         foreach (ulong slot in new ulong[] { 0, 10, 1_000_000, ulong.MaxValue })
             store.SetCanonicalRoot(slot, Hash256.Zero);
         byte[] middle = new byte[sizeof(ulong)];
@@ -84,7 +84,7 @@ public class BeaconChainStoreTests
     [Test]
     public void Round_trips_blocks_canonical_index_chunked_states_metadata_and_anchor()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         Hash256 blockRoot = new(Bytes.FromHexString("0x1111111111111111111111111111111111111111111111111111111111111111"));
         Hash256 missingRoot = new(Bytes.FromHexString("0x2222222222222222222222222222222222222222222222222222222222222222"));
 
@@ -134,7 +134,7 @@ public class BeaconChainStoreTests
     public void A_state_manifest_that_disagrees_with_itself_is_not_a_state(uint chunkCount, ulong length)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         byte[] manifest = new byte[sizeof(uint) + sizeof(ulong)];
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(manifest, chunkCount);
         System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(manifest.AsSpan(sizeof(uint)), length);
@@ -147,7 +147,7 @@ public class BeaconChainStoreTests
     public void A_state_longer_than_a_stored_state_may_be_is_refused_before_anything_is_written()
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         byte[] oversized = new byte[1024 * 1024 * 1024 + 1];
 
         Assert.That(() => store.PutState(BlockRoot, oversized), Throws.TypeOf<ArgumentException>().With.Message.Contains(oversized.Length.ToString()));
@@ -158,7 +158,7 @@ public class BeaconChainStoreTests
     public void A_block_record_that_claims_an_oversized_decompressed_length_is_not_read()
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         // Raw snappy header declaring 100 MiB of output, with no body.
         db.GetColumnDb(BeaconChainDbColumns.Blocks).Set(BlockRoot.Bytes, [0x80, 0x80, 0x80, 0x32]);
 
@@ -168,7 +168,7 @@ public class BeaconChainStoreTests
     [Test]
     public void An_unversioned_database_is_stamped_with_the_current_schema_version()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         Assert.That(store.TryGetSchemaVersion(out _), Is.False);
 
         store.EnsureSchemaVersion();
@@ -185,7 +185,7 @@ public class BeaconChainStoreTests
         [Values(0u, 1u, 2u, 3u, 4u, 5u, 6u, BeaconChainStore.CurrentSchemaVersion + 1)] uint unsupported)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.SetSchemaVersion(unsupported);
         db.GetColumnDb(BeaconChainDbColumns.Blocks).Set(BlockRoot.Bytes, [0xff]);
 
@@ -203,7 +203,7 @@ public class BeaconChainStoreTests
     public void A_populated_database_without_a_valid_stamp_is_refused_and_left_unchanged([Values] bool malformed)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         byte[]? stamp = malformed ? [1, 2, 3] : null;
         if (stamp is not null) store.PutMetadata(BeaconChainMetadataKeys.SchemaVersion, stamp);
         db.GetColumnDb(BeaconChainDbColumns.Blocks).Set(BlockRoot.Bytes, [0xff]);
@@ -221,7 +221,7 @@ public class BeaconChainStoreTests
     public void A_current_database_is_accepted_without_rebuilding_its_indexes()
     {
         using CountingStatesColumnsDb db = new(sorted: true);
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.SetSchemaVersion(BeaconChainStore.CurrentSchemaVersion);
         db.States.Set([1], [1]);
         db.GetColumnDb(BeaconChainDbColumns.Blocks).Set(BlockRoot.Bytes, [0xff]);
@@ -291,7 +291,7 @@ public class BeaconChainStoreTests
     [Test]
     public void Without_a_spec_every_block_is_the_fulu_shape_and_a_gloas_block_is_refused()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         SignedBeaconBlock fulu = CreateMinimalBlock(FirstGloasSlot);
 
         store.PutBlock(BlockRoot, fulu);

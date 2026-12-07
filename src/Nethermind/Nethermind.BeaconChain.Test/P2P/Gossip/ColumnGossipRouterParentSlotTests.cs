@@ -92,7 +92,7 @@ public class ColumnGossipRouterParentSlotTests
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6));
-        ColumnGossipRouter router = new(Spec, new SlotClock(Spec, clock), LimboLogs.Instance, store: store);
+        ColumnGossipRouter router = BeaconTestServices.CreateColumnGossipRouter(Spec, new SlotClock(Spec, clock), LimboLogs.Instance, store: store);
         router.Start(_ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot)), [Subnet]);
         return (router, store, clock);
     }

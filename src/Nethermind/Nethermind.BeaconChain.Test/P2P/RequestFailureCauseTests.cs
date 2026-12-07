@@ -20,6 +20,7 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Logging;
 using NSubstitute;
 using static Nethermind.BeaconChain.Test.P2P.PeerSessionNodes;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -236,7 +237,7 @@ public class RequestFailureCauseTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         PeerManager manager = cancellation == SlotCancellation.Queued
-            ? new(node.P2P, node.Config, node.StatusHolder, logs) : node.CreatePeerManager();
+            ? BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, logs) : node.CreatePeerManager();
         IBeaconSyncPeer peer = manager.AddPeerForTest(held.Session, PeerAddress);
         using CancellationTokenSource stopping = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task<IReadOnlyList<DataColumnSidecar>> first = peer.RequestDataColumnSidecarsByRootAsync(Identifiers(0), cancellation == SlotCancellation.Queued ? token : stopping.Token);
@@ -373,7 +374,7 @@ public class RequestFailureCauseTests
         HeldSession answeringSession = new();
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, logs);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, logs);
         IBeaconSyncPeer silent = manager.AddPeerForTest(silentSession.Session, PeerAddress);
         IBeaconSyncPeer answering = manager.AddPeerForTest(answeringSession.Session, "/ip4/10.0.0.2/tcp/9000/p2p/16Uiu2HAmIdle");
 
@@ -472,7 +473,7 @@ public class RequestFailureCauseTests
         });
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress);
 
         Exception? failure = columns
@@ -526,7 +527,7 @@ public class RequestFailureCauseTests
 
             return 2;
         });
-        PeerManager manager = new(node.P2P, config, node.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, config, node.StatusHolder, LimboLogs.Instance);
         List<IBeaconSyncPeer> peers = [];
         List<TaskCompletionSource<ulong>> timeouts = [];
         for (int i = 0; i < 3; i++)
@@ -587,7 +588,7 @@ public class RequestFailureCauseTests
         Node node = Create();
         await using (node.P2P)
         {
-            PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, logs);
+            PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, logs);
             IBeaconSyncPeer peer = manager.AddPeerForTest(held.Session, PeerAddress);
 
             Task<IReadOnlyList<DataColumnSidecar>> served = peer.RequestDataColumnSidecarsByRootAsync(Identifiers(0), token);
@@ -757,7 +758,7 @@ public class RequestFailureCauseTests
         };
         ISession session = Substitute.For<ISession>();
         session.DialAsync<StatusProtocolV2, StatusMessageV2, StatusMessageV2>(default!, default).ReturnsForAnyArgs(Task.FromResult(updated));
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, PeerAddress, local);
         clock.Add(TimeSpan.FromSeconds(1));
         await InvokeStatusAsync(manager, peer, "RefreshStatusAsync", token);
@@ -789,7 +790,7 @@ public class RequestFailureCauseTests
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
         PeerManager manager = recovery == HealthRecovery.Reset ? node.CreatePeerManager()
-            : new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+            : BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         HeldSession held = new();
         IBeaconSyncPeer peer = manager.AddPeerForTest(recovery == HealthRecovery.Reset ? Substitute.For<ISession>() : held.Session, PeerAddress, Status);
         using CancellationTokenSource stopped = new();
@@ -850,7 +851,7 @@ public class RequestFailureCauseTests
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
         node.Config.MinPeerCount = 0;
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         IBeaconSyncPeer failed = manager.AddPeerForTest(Substitute.For<ISession>(), PeerAddress, Status);
         ISession answering = Substitute.For<ISession>();
         answering.DialAsync<StatusProtocolV2, StatusMessageV2, StatusMessageV2>(default!, default).ReturnsForAnyArgs(Task.FromResult(node.StatusHolder.CurrentStatus));
@@ -897,8 +898,9 @@ public class RequestFailureCauseTests
         [new DataColumnsByRootIdentifier { BlockRoot = Keccak.Compute(root.ToString()), Columns = [(ulong)root] }];
 
     private static BeaconP2P CreateHost(TimeSpan requestTimeout) =>
-        new(new BeaconChainConfig { P2PPort = 0 }, Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, Timestamper.Default),
-            new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance)
+        new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, Timestamper.Default),
+            BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance)
         { RequestTimeout = requestTimeout };
 
     internal static LocalPeer.Session AddWedgedSession(BeaconP2P node)

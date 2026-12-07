@@ -32,7 +32,7 @@ namespace Nethermind.BeaconChain.Engine;
 /// worker); local blob recovery reads the execution layer concurrently. A forkchoice
 /// update still running past its deadline fails every later call until it finishes.
 /// </remarks>
-public sealed class EngineDriver(ExternalClDetector detector, ILogManager logManager, SlotClock clock, BeaconChainSpec spec, INodeColumnCustodySource custody, IBlockTree? blockTree = null, GCKeeper? gcKeeper = null) : IEngineDriver
+public sealed class EngineDriver(ExternalClDetector detector, ILogManager logManager, SlotClock clock, BeaconChainSpec spec, INodeColumnCustodySource custody, IBlockTree? blockTree, GCKeeper? gcKeeper) : IEngineDriver
 {
     private readonly ILogger _logger = logManager.GetClassLogger<EngineDriver>();
     private volatile bool _isAvailable = true;

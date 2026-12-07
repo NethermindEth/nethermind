@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using Autofac;
+using Autofac.Features.AttributeFilters;
 using Google.Protobuf;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
@@ -46,8 +47,10 @@ public sealed class BeaconDiscovery(
     IIPResolver ipResolver,
     ITimestamper timestamper,
     ILogManager logManager,
-    INetworkStorage? peerStorage = null) : IAsyncDisposable
+    [KeyFilter(BeaconDiscovery.PeerStorageName)] INetworkStorage? peerStorage) : IAsyncDisposable
 {
+    internal const string PeerStorageName = "beaconPeers";
+
     /// <summary>Same metadata key as the libp2p host so both stacks share one secp256k1 identity.</summary>
     internal const string IdentityMetadataKey = "p2pIdentityKey";
 

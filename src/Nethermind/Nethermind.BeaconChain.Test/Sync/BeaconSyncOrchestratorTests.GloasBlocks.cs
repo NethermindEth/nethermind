@@ -479,7 +479,7 @@ public partial class BeaconSyncOrchestratorTests
         store.SetCanonicalRoot(first.Forked.Slot, first.Root);
         store.PutExecutionPayloadEnvelope(first.Root, first.Envelope);
         ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + 34 * chain.Spec.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(chain.Spec, new SlotClock(chain.Spec, clock), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, new SlotClock(chain.Spec, clock), LimboLogs.Instance);
         (BeaconSyncOrchestrator orchestrator, BlockImporter importer, SignedGloasChain.EnvelopeEngine engine) = CreateGloasOrchestrator(chain, store, clock, router);
 
         await orchestrator.ReplayStoredBlocksAsync(CancellationToken.None);
@@ -586,16 +586,16 @@ public partial class BeaconSyncOrchestratorTests
         SignedGloasChain.EnvelopeEngine engine = new();
         StubPool pool = new(peers ?? []);
         BlockImporter importer = chain.CreateImporter(engine, store: store, gloasAnchor: gloasAnchor, clock: importOnClock ? slotClock : null);
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             spec,
             store,
             new ScriptedFactory(importer),
             engine,
             pool,
-            new RangeSync(pool, LimboLogs.Instance, new DataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
+            BeaconTestServices.CreateRangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             slotClock,
-            router ?? new GossipRouter(spec, slotClock, LimboLogs.Instance),
+            router ?? BeaconTestServices.CreateGossipRouter(spec, slotClock, LimboLogs.Instance),
             new BeaconChainStatusHolder(spec, timestamper),
             LimboLogs.Instance,
             envelopePool: envelopePool);

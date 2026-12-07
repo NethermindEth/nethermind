@@ -165,7 +165,7 @@ public sealed class BlockImporter : IBlockImporter
         FailedBlockRoots? failedBlocks = null,
         CommitteeCacheLru? committees = null)
     {
-        _committees = committees ?? new CommitteeCacheLru();
+        _committees = committees ?? new CommitteeCacheLru(CommitteeCacheLru.DefaultCapacity);
         _lineageCache = new(_committees) { Hasher = new CachedBeaconStateHasher() };
         _gloasLineageCache = new(_committees) { Hasher = new CachedBeaconStateHasher() };
         _spec = spec;
@@ -1697,11 +1697,11 @@ public sealed class BlockImporterFactory(
     DataColumnSidecarPool pool,
     SlotClock clock,
     CommitteeCacheLru committees,
-    BeaconDiscovery? discovery = null,
-    ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
-    ProposerLookaheadHolder? proposerLookaheads = null,
-    FailedBlockRoots? failedBlocks = null,
-    ColumnGossipRouter? columnRouter = null) : IBlockImporterFactory
+    BeaconDiscovery? discovery,
+    ForkChoiceSnapshotHolder? forkChoiceSnapshots,
+    ProposerLookaheadHolder? proposerLookaheads,
+    FailedBlockRoots? failedBlocks,
+    ColumnGossipRouter? columnRouter) : IBlockImporterFactory
 {
     public IBlockImporter Create(ForkedBeaconState anchorState, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot)
     {

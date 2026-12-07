@@ -61,7 +61,7 @@ public partial class BeaconSyncOrchestratorTests
         });
         BeaconChainStore store = new(failingDb, chain.Spec);
         ExecutionPayloadEnvelopePool? pool = cache == EnvelopeCache.Absent ? null
-            : new(store: cache == EnvelopeCache.Persistent ? store : null);
+            : BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: cache == EnvelopeCache.Persistent ? store : null);
         (BeaconSyncOrchestrator orchestrator, _, SignedGloasChain.EnvelopeEngine engine) =
             CreateGloasOrchestrator(chain, store, envelopePool: pool);
         engine.EnvelopeVerdict = verdict;
@@ -106,7 +106,7 @@ public partial class BeaconSyncOrchestratorTests
         ExecutionPayloadBid bid = ((ForkedSignedBeaconBlock.OfGloas)parent).Block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         store.PutForkedBlock(root, parent);
-        DataColumnSidecarPool sidecars = new();
+        DataColumnSidecarPool sidecars = BeaconTestServices.CreateDataColumnSidecarPool();
         int columnRequests = 0;
         EnvelopeServingPeer peer = new("peer", wallSlot, byRoot: _ => [EnvelopeFor(root, ColumnSlot)],
             gloasColumnsByRoot: ids => delayedColumns && ++columnRequests == 1 ? []
@@ -148,7 +148,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Gossip_envelope_reaches_the_importer_through_the_worker()
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + (FirstGloasSlot + 1) * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
         Harness harness = CreateHarness(router: router);
         harness.Orchestrator.RouteGossipEvents();
         SignedExecutionPayloadEnvelope envelope = EnvelopeFor(TestItem.KeccakA, FirstGloasSlot + 1);
@@ -167,7 +167,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 1;
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
         Harness harness = CreateHarness(router: router);
         harness.Orchestrator.RouteGossipEvents();
         int sent = 0;
@@ -199,7 +199,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 1;
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
         Harness harness = CreateHarness(router: router);
         harness.Orchestrator.RouteGossipEvents();
 
@@ -703,7 +703,7 @@ public partial class BeaconSyncOrchestratorTests
         ForkedSignedBeaconBlock block = GloasBlobBlock(EnvelopeBlockSlot, AnchorRoot(), ColumnSlot);
         ExecutionPayloadBid bid = ((ForkedSignedBeaconBlock.OfGloas)block).Block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
         Hash256 root = block.ComputeMessageRoot();
-        DataColumnSidecarPool sidecars = new();
+        DataColumnSidecarPool sidecars = BeaconTestServices.CreateDataColumnSidecarPool();
         DiscoveryNodeCustodySource custody = new(discovery);
         if (test.FloodCandidates)
         {
@@ -984,7 +984,7 @@ public partial class BeaconSyncOrchestratorTests
 
     private static BeaconDiscovery CreateDiscovery()
     {
-        BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         return discovery;
     }

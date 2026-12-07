@@ -72,4 +72,19 @@ public interface IBeaconChainConfig : IConfig
 
     [ConfigItem(Description = "A successful external engine progression call disables the embedded driver until process restart, including a transient caller. Whether to permanently disable the embedded driver when an external consensus client calls the engine API.", DefaultValue = "true")]
     bool DisableOnExternalCl { get; set; }
+
+    [ConfigItem(Description = "The most data column sidecars held in each in-memory served map.", DefaultValue = "16384", HiddenFromDocs = true)]
+    int DataColumnSidecarPoolCapacity { get; set; }
+
+    [ConfigItem(Description = "The most execution payload envelopes held in memory.", DefaultValue = "4096", HiddenFromDocs = true)]
+    int ExecutionPayloadEnvelopePoolCapacity { get; set; }
+
+    [ConfigItem(Description = "The most epoch committee shufflings kept in the committee cache.", DefaultValue = "4", HiddenFromDocs = true)]
+    int CommitteeCacheCapacity { get; set; }
+
+    [ConfigItem(Description = "Whether the beacon store must hold the full beacon-state schema. Disabled only for a metadata-only networking store.", DefaultValue = "true", HiddenFromDocs = true)]
+    bool ValidateStoreSchema { get; set; }
+
+    [ConfigItem(Description = "Whether the libp2p host serves light client requests and exposes metadata v2 instead of v3.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool LightClientRequests { get; set; }
 }

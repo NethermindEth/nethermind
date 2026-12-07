@@ -26,7 +26,7 @@ namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 /// <see cref="DataColumnSidecarPool.EarliestCompletelyServableSlot"/> is answered <c>ResourceUnavailable</c>,
 /// as fulu/p2p-interface.md asks of a peer unable to reply within that range; without one, no range is checked.
 /// </remarks>
-public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, DataColumnSidecarPool pool, BeaconChainStore store, SlotClock? clock = null) : DataColumnSidecarsProtocolBase(spec),
+public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, DataColumnSidecarPool pool, BeaconChainStore store, SlotClock? clock) : DataColumnSidecarsProtocolBase(spec),
     ISessionProtocol<DataColumnSidecarsDial<DataColumnSidecarsByRangeRequest>, ForkedDataColumnSidecars>
 {
     /// <summary>Fixed part (2 x Uint64 + a 4-byte list offset) plus the variable columns list, bounded by NUMBER_OF_COLUMNS: an upper bound for framing, not an exact length (the columns list may be shorter).</summary>

@@ -277,7 +277,7 @@ public class GossipMessageValidatorTests
         {
             CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, status: status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, LimboLogs.Instance, status: status);
         List<object> raised = [];
         router.BeaconBlockReceived += (message, _) => raised.Add(message);
         router.AggregateAndProofReceived += (message, _) => raised.Add(message);
@@ -286,7 +286,7 @@ public class GossipMessageValidatorTests
         router.GloasAttesterSlashingReceived += (message, _) => raised.Add(message);
         router.ExecutionPayloadEnvelopeReceived += (message, _) => raised.Add(message);
         router.PayloadAttestationMessageReceived += (message, _) => raised.Add(message);
-        return (new GossipMessageValidator(router, new ColumnGossipRouter(Sepolia, clock, LimboLogs.Instance), Sepolia, clock), router, raised);
+        return (new GossipMessageValidator(router, BeaconTestServices.CreateColumnGossipRouter(Sepolia, clock, LimboLogs.Instance), Sepolia, clock), router, raised);
     }
 
     private static DateTime SlotStart(ulong slot) => DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot);

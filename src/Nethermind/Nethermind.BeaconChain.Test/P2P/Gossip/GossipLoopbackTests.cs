@@ -33,10 +33,10 @@ public class GossipLoopbackTests
         SlotClock slotClock = new(Spec, Timestamper.Default);
         byte[] digest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
-        GossipRouter router = new(Spec, slotClock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance);
 
         await using BeaconP2P publisher = CreateHost();
-        await using BeaconP2P subscriber = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
+        await using BeaconP2P subscriber = CreateHost(new GossipMessageValidator(router, BeaconTestServices.CreateColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
         await publisher.StartAsync(token);
         await subscriber.StartAsync(token);
 
@@ -73,9 +73,9 @@ public class GossipLoopbackTests
         string topicId = GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(reconstructed));
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DataColumnSidecarTestFixture.StoreAsImported(store, DataColumnSidecarTestFixture.BuildValidSidecar(0, slot));
-        ColumnGossipRouter columns = new(Spec, slotClock, LimboLogs.Instance, new DataColumnSidecarPool(), store);
+        ColumnGossipRouter columns = BeaconTestServices.CreateColumnGossipRouter(Spec, slotClock, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), store);
 
-        await using BeaconP2P reconstructing = CreateHost(new GossipMessageValidator(new GossipRouter(Spec, slotClock, LimboLogs.Instance), columns, Spec, slotClock));
+        await using BeaconP2P reconstructing = CreateHost(new GossipMessageValidator(BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance), columns, Spec, slotClock));
         await using BeaconP2P neighbor = CreateHost();
         await reconstructing.StartAsync(token);
         await neighbor.StartAsync(token);
@@ -118,12 +118,12 @@ public class GossipLoopbackTests
         SlotClock slotClock = new(Spec, Timestamper.Default);
         byte[] digest = ForkDigest.Compute(Spec, slotClock.CurrentEpoch);
         string blockTopic = GossipTopics.Topic(digest, GossipTopics.BeaconBlock);
-        GossipRouter router = new(Spec, slotClock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance);
         TaskCompletionSource<GossipVerdict> raised = new(TaskCreationOptions.RunContinuationsAsynchronously);
         router.BeaconBlockReceived += (_, pending) => raised.TrySetResult(pending);
 
         await using BeaconP2P sender = CreateHost();
-        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
+        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(router, BeaconTestServices.CreateColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
         await using BeaconP2P neighbor = CreateHost();
         await sender.StartAsync(token);
         await relay.StartAsync(token);
@@ -176,10 +176,10 @@ public class GossipLoopbackTests
         DataColumnSidecar sidecar = DataColumnSidecarTestFixture.BuildValidSidecar(column, slot);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DataColumnSidecarTestFixture.StoreAsImported(store, sidecar);
-        ColumnGossipRouter columns = new(Spec, slotClock, LimboLogs.Instance, new DataColumnSidecarPool(), store);
+        ColumnGossipRouter columns = BeaconTestServices.CreateColumnGossipRouter(Spec, slotClock, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), store);
 
         await using BeaconP2P sender = CreateHost();
-        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(new GossipRouter(Spec, slotClock, LimboLogs.Instance), columns, Spec, slotClock));
+        await using BeaconP2P relay = CreateHost(new GossipMessageValidator(BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance), columns, Spec, slotClock));
         await using BeaconP2P neighbor = CreateHost();
         await sender.StartAsync(token);
         await relay.StartAsync(token);
@@ -211,9 +211,9 @@ public class GossipLoopbackTests
         byte[] currentDigest = ForkDigest.Compute(Spec, 0);
         string retired = GossipTopics.Topic(retiredDigest, GossipTopics.BeaconBlock);
         string current = GossipTopics.Topic(currentDigest, GossipTopics.BeaconBlock);
-        GossipRouter router = new(Spec, slotClock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance);
 
-        await using BeaconP2P node = CreateHost(new GossipMessageValidator(router, new ColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
+        await using BeaconP2P node = CreateHost(new GossipMessageValidator(router, BeaconTestServices.CreateColumnGossipRouter(Spec, slotClock, LimboLogs.Instance), Spec, slotClock));
         await using BeaconP2P connected = CreateHost();
         await using BeaconP2P later = CreateHost();
         await node.StartAsync(token);
@@ -403,13 +403,13 @@ public class GossipLoopbackTests
     }
 
     private static PeerManager CreatePeerManager(BeaconP2P node) =>
-        new(node, new BeaconChainConfig { P2PPort = 0 }, new BeaconChainStatusHolder(Spec, Timestamper.Default) { CurrentStatus = PeerSessionNodes.Status }, LimboLogs.Instance);
+        BeaconTestServices.CreatePeerManager(node, new BeaconChainConfig { P2PPort = 0 }, new BeaconChainStatusHolder(Spec, Timestamper.Default) { CurrentStatus = PeerSessionNodes.Status }, LimboLogs.Instance);
 
     private static BeaconP2P CreateHost(GossipMessageValidator? validator = null)
     {
         BeaconChainConfig config = new() { P2PPort = 0 };
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
-        return new BeaconP2P(config, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default) { CurrentStatus = PeerSessionNodes.Status }, new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            validator);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        return new BeaconP2P(config, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default) { CurrentStatus = PeerSessionNodes.Status }, BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+            validator, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
     }
 }

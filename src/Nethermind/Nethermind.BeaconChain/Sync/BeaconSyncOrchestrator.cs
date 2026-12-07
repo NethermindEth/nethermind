@@ -44,15 +44,15 @@ public sealed class BeaconSyncOrchestrator(
     GossipRouter gossipRouter,
     BeaconChainStatusHolder statusHolder,
     ILogManager logManager,
-    BeaconP2P? p2p = null,
-    PeerManager? peerManager = null,
-    BeaconDiscovery? discovery = null,
-    ColumnGossipRouter? columnRouter = null,
-    DataColumnSidecarPool? columnPool = null,
-    ExecutionPayloadEnvelopePool? envelopePool = null,
-    HeadSnapshotHolder? headSnapshots = null,
-    ColumnBackfill? columnBackfill = null,
-    ForkChoiceSnapshotHolder? forkChoiceSnapshots = null)
+    BeaconP2P? p2p,
+    PeerManager? peerManager,
+    BeaconDiscovery? discovery,
+    ColumnGossipRouter? columnRouter,
+    DataColumnSidecarPool? columnPool,
+    ExecutionPayloadEnvelopePool? envelopePool,
+    HeadSnapshotHolder? headSnapshots,
+    ColumnBackfill? columnBackfill,
+    ForkChoiceSnapshotHolder? forkChoiceSnapshots)
 {
     private const int MaxBackfillDepth = 32;
 

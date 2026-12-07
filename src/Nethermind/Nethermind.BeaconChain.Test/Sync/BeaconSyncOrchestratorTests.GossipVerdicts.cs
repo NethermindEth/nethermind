@@ -397,7 +397,7 @@ public partial class BeaconSyncOrchestratorTests
         byte[] payload = Snappy.CompressToArray(slashing
             ? AttesterSlashing.Encode(GloasBlockImporterTests.SignedSlashing(chain, first))
             : SignedAggregateAndProofGloas.Encode(GloasBlockImporterTests.SignedAggregate(first)));
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, LimboLogs.Instance, store);
         Harness harness = CreateHarness(anchorSlot: 0, wallSlot: slot, router: router);
         GossipDuringImport forwarding = new(importer);
         harness.Orchestrator.Initialize(forwarding, new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);

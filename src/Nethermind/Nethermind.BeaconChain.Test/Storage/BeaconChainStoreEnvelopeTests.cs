@@ -290,7 +290,7 @@ public class BeaconChainStoreEnvelopeTests
     [Test]
     public void Prune_without_a_spec_is_refused()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
 
         Assert.Throws<InvalidOperationException>(() => store.PruneExecutionPayloadEnvelopes(Sepolia.GloasForkEpoch, ulong.MaxValue));
     }

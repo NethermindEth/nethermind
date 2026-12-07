@@ -19,7 +19,7 @@ public class DataColumnSidecarPoolBackfillFloorTests
     private static (FaultyColumnsDb Db, DataColumnSidecarPool Pool) CreatePoolWithColumnAt(ulong slot)
     {
         FaultyColumnsDb db = new();
-        DataColumnSidecarPool pool = new(store: new BeaconChainStore(db, BeaconChainSpec.Mainnet));
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: new BeaconChainStore(db, BeaconChainSpec.Mainnet));
         pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, slot, Keccak.Compute("first")));
         return (db, pool);
     }
@@ -54,7 +54,7 @@ public class DataColumnSidecarPoolBackfillFloorTests
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)(spec.GenesisTime + Head * spec.SecondsPerSlot)).UtcDateTime);
         SlotClock clock = new(spec, time);
         BeaconChainStore store = new(new FaultyColumnsDb(), spec);
-        DataColumnSidecarPool pool = new(store: store, clock: clock);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: clock);
         pool.SeedCompletelyServableFloor(Head);
         pool.AddGloas(DataColumnSidecarGloasTestFixture.BuildSidecar(0, Head, Keccak.Compute("first")));
         pool.LowerCompletelyServableFloor(Head - 100);

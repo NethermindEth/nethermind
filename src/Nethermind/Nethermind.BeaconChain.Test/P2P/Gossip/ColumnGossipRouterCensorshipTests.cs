@@ -29,7 +29,7 @@ public class ColumnGossipRouterCensorshipTests
     {
         await using DeferredBlockColumnFetchTests.Fixture fixture = DeferredBlockColumnFetchTests.Fixture.Create();
         ulong censored = fixture.Sampled[0];
-        ColumnGossipRouter router = checkedHeader ? RouterCheckingHeaders(fixture) : new(fixture.Chain.Spec, fixture.Clock, LimboLogs.Instance, fixture.SidecarPool);
+        ColumnGossipRouter router = checkedHeader ? RouterCheckingHeaders(fixture) : BeaconTestServices.CreateColumnGossipRouter(fixture.Chain.Spec, fixture.Clock, LimboLogs.Instance, fixture.SidecarPool);
         router.Start(_ => Substitute.For<ITopic>(), [0, 0, 0, 0], fixture.Sampled);
         // The fixture anchor's genesis validators root is not the spec's, so its block signature is not one the router's domain accepts.
         BlsSignature signature = SignHeader(fixture.Chain.Columns[0].SignedBlockHeader!.Message!, fixture.Chain.Spec);
@@ -79,7 +79,7 @@ public class ColumnGossipRouterCensorshipTests
         ForkChoiceSnapshotNode node = new(0, fixture.Chain.AnchorRoot, null, 0, 0, 0, ExecutionStatus.Valid, Hash256.Zero);
         ForkChoiceSnapshotHolder forkChoice = new() { Current = new ForkChoiceSnapshot(anchor, anchor, Hash256.Zero, [node]) };
         ProposerLookaheadHolder lookahead = new() { Current = new ProposerLookaheadSnapshot(0, fixture.Chain.AnchorRoot, new ulong[Presets.ProposerLookaheadSlots]) };
-        return new ColumnGossipRouter(fixture.Chain.Spec, fixture.Clock, LimboLogs.Instance, fixture.SidecarPool, forkChoice: forkChoice, pubkeys: fixture.Chain.Pubkeys, proposerLookahead: lookahead);
+        return BeaconTestServices.CreateColumnGossipRouter(fixture.Chain.Spec, fixture.Clock, LimboLogs.Instance, fixture.SidecarPool, forkChoice: forkChoice, pubkeys: fixture.Chain.Pubkeys, proposerLookahead: lookahead);
     }
 
     private static BlsSignature SignHeader(BeaconBlockHeader header, BeaconChainSpec spec)

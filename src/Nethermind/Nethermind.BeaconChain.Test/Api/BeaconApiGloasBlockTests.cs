@@ -200,7 +200,7 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
         ForkChoiceSnapshotHolder snapshots = new();
         await using BeaconApiTestHost host = await StartAsync(chain.Spec, snapshots);
         BeaconChainStore store = new(host.Db, chain.Spec);
-        ExecutionPayloadEnvelopePool pool = new(store: store);
+        ExecutionPayloadEnvelopePool pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: store);
         MemDb envelopes = (MemDb)host.Db.GetColumnDb(BeaconChainDbColumns.ExecutionPayloadEnvelopes);
         BlockImporter importer = chain.CreateImporter(new SignedGloasChain.EnvelopeEngine { EnvelopeVerdict = verdict }, snapshots: snapshots, store: store);
         SignedGloasChain.Block parent = chain.Next(null, 32, full: false, 0xA1);

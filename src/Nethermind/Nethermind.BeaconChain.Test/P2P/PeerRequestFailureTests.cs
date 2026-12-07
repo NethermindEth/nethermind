@@ -355,7 +355,7 @@ public class PeerRequestFailureTests
 
             await fixture._client.P2P.StartAsync(token);
             await fixture._server.P2P.StartAsync(token);
-            fixture.Manager = new PeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
+            fixture.Manager = BeaconTestServices.CreatePeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
             Assert.That(await fixture.Manager.TryAddPeerAsync(LoopbackAddress(fixture._server.P2P), token), Is.True);
             if (fixture._usable is not null)
             {

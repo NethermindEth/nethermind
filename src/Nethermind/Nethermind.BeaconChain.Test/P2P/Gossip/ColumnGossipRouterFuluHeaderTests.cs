@@ -611,7 +611,7 @@ public class ColumnGossipRouterFuluHeaderTests
         ProposerLookaheadHolder lookaheads = new() { Current = Lookahead(OtherRoot, 0) };
         (ColumnGossipRouter router, DataColumnSidecarPool pool, _) = Create(null, lookaheads: lookaheads, forkChoice: new ForkChoiceSnapshotHolder { Current = Snapshot(Ancestry.DescendsFromFinalized, parentInSnapshot: true) });
         SlotClock clock = new(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6)));
-        GossipMessageValidator validator = new(new GossipRouter(Spec, clock, LimboLogs.Instance), router, Spec, clock);
+        GossipMessageValidator validator = new(BeaconTestServices.CreateGossipRouter(Spec, clock, LimboLogs.Instance), router, Spec, clock);
         DataColumnSidecar sidecar = SignedSidecar();
         Hash256 blockRoot = SszRoots.HashTreeRoot(sidecar.SignedBlockHeader!.Message!);
         List<MessageValidity> given = [];
@@ -808,7 +808,7 @@ public class ColumnGossipRouterFuluHeaderTests
     {
         (ColumnGossipRouter headers, _, _) = Create(snapshot ?? Snapshot(Ancestry.DescendsFromFinalized, parentInSnapshot: true),
             lookaheads: new ProposerLookaheadHolder { Current = Lookahead(dependentRoot, expectedProposer) });
-        GossipRouter router = new(Spec, new SlotClock(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6))),
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6))),
             LimboLogs.Instance, headers: headers);
         List<GossipVerdict> verdicts = [];
         router.BeaconBlockReceived += (_, verdict) => verdicts.Add(verdict);

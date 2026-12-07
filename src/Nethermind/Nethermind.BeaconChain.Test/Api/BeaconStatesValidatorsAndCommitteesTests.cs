@@ -30,7 +30,7 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
     [Test]
     public async Task Committee_cache_shares_concurrent_api_requests_and_isolates_transition_roots_and_epochs([Values] bool gloas)
     {
-        CommitteeCacheLru shared = new();
+        CommitteeCacheLru shared = BeaconTestServices.CreateCommitteeCacheLru();
         StateCommitteeCache cache = new();
         BeaconStateFulu state = RichState(Spec, StateSlot);
         CommitteeCache transition = new EpochCache(shared).GetCommitteeCache(state, StateEpoch);
@@ -60,7 +60,7 @@ public class BeaconStatesValidatorsAndCommitteesTests : BeaconApiFixture
     [Test]
     public void Historical_committee_queries_do_not_evict_transition_assignments()
     {
-        CommitteeCacheLru shared = new();
+        CommitteeCacheLru shared = BeaconTestServices.CreateCommitteeCacheLru();
         StateCommitteeCache cache = new();
         BeaconStateFulu head = RichState(Spec, StateSlot);
         CommitteeCache transition = new EpochCache(shared).GetCommitteeCache(head, StateEpoch);

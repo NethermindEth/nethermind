@@ -430,7 +430,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         SlotClock clock = new(Spec, harness.Timestamper);
         return new DeferredGossipValidation(pubsub,
-            new GossipMessageValidator(harness.Router, new ColumnGossipRouter(Spec, clock, LimboLogs.Instance), Spec, clock),
+            new GossipMessageValidator(harness.Router, BeaconTestServices.CreateColumnGossipRouter(Spec, clock, LimboLogs.Instance), Spec, clock),
             maxPending: 16, maxPendingBytes: 1 << 20, maxPendingVotes: 1024, TimeSpan.FromSeconds(30), LimboLogs.Instance.GetClassLogger<BeaconSyncOrchestratorTests>(), CancellationToken.None)
         {
             ReportRejectedMessage = (peer, _) => rejected.Add(peer),
@@ -740,7 +740,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Head_step_tells_the_router_the_ptc_so_only_members_reach_fork_choice()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
         Harness harness = CreateHarness(wallSlot: slot, router: router);
         harness.Importer.Ptc = _ => [7];
         harness.Orchestrator.RouteGossipEvents();
@@ -763,7 +763,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 2;
         ulong slot = (ulong)((long)wallSlot + slotOffset);
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddMilliseconds(millisecondsIntoWallSlot))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddMilliseconds(millisecondsIntoWallSlot))), LimboLogs.Instance);
         Harness harness = CreateHarness(wallSlot: wallSlot, router: router);
         harness.Importer.Ptc = committeeSlot => [committeeSlot];
         harness.Orchestrator.RouteGossipEvents();
@@ -782,7 +782,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Head_step_that_cannot_read_the_committee_leaves_the_votes_ignored()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
         Harness harness = CreateHarness(wallSlot: slot, router: router);
         harness.Importer.Ptc = _ => null;
         harness.Orchestrator.RouteGossipEvents();
@@ -799,7 +799,7 @@ public partial class BeaconSyncOrchestratorTests
     private static (ulong Slot, GossipRouter Router, Harness Harness) CreatePayloadVoteHarness()
     {
         ulong slot = FirstGloasSlot + 1;
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + slot * Sepolia.SecondsPerSlot + 9))), LimboLogs.Instance);
         return (slot, router, CreateHarness(router: router));
     }
 

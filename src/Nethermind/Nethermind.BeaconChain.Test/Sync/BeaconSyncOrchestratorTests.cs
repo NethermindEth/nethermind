@@ -45,7 +45,7 @@ public partial class BeaconSyncOrchestratorTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: BeaconTestServices.CreatePeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
         Assert.That(Metrics.BeaconChainHeadSlotDelay, Is.EqualTo((long)(WallSlot - AnchorSlot)));
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         TaskCompletionSource<PayloadStatusV1> reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -605,7 +605,7 @@ public partial class BeaconSyncOrchestratorTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: BeaconTestServices.CreatePeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(AnchorSlot);
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         int cacheBuilds = 0;
@@ -1151,7 +1151,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Replay_seeks_populated_slots_across_large_gaps_and_stops_at_the_clock([Values] bool sorted)
     {
         using CountingStatesColumnsDb db = new(sorted, BeaconChainDbColumns.BlockIndex);
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         const ulong wallSlot = 2_000_000;
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 101, 1_000_000, wallSlot + 1);
         TestChain.Persist(store, anchor, anchorRoot, chain);
@@ -1171,7 +1171,7 @@ public partial class BeaconSyncOrchestratorTests
     [Test]
     public async Task Metrics_replay_imports_canonical_store_blocks_without_network_and_stops_at_a_linkage_break()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 101, 102, 103, 104, 105);
         TestChain.Persist(store, anchor, anchorRoot, chain);
         SignedBeaconBlock stale = TestChain.CreateBlock(106, TestItem.KeccakA);
@@ -1229,7 +1229,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Range_sync_replaces_an_orphaned_replayed_tail_from_the_finalized_anchor(CancellationToken token)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] old) = TestChain.BuildLinkedChain(AnchorSlot, 101);
         old[0].Message!.StateRoot = TestItem.KeccakA;
         TestChain.Persist(store, anchor, anchorRoot, old);
@@ -1278,7 +1278,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Range_sync_keeps_a_head_tip_when_one_peer_answers_off_it(CancellationToken token)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 101, 102, 103);
         TestChain.Persist(store, anchor, anchorRoot, chain[..2]);
         ForkedSignedBeaconBlock[] offTip = [new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(103, Keccak.Compute("not the tip")))];
@@ -1307,7 +1307,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task A_replayed_head_near_the_wall_clock_starts_gossip_once_the_libp2p_host_has_started(CancellationToken token)
     {
         const ulong NearHeadAnchorSlot = WallSlot - 10;
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(NearHeadAnchorSlot, NearHeadAnchorSlot + 1, NearHeadAnchorSlot + 2);
         TestChain.Persist(store, anchor, anchorRoot, chain);
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
@@ -1331,16 +1331,16 @@ public partial class BeaconSyncOrchestratorTests
     [CancelAfter(30_000)]
     public async Task Networking_starts_before_the_stored_block_replay(CancellationToken testToken)
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, AnchorSlot + 1);
         TestChain.Persist(store, anchorBlock, anchorRoot, chain);
         int discoveryPort;
         using (UdpClient reservation = new(new IPEndPoint(IPAddress.Loopback, 0)))
             discoveryPort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = discoveryPort }, Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = discoveryPort }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(store: store, discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(store: store, discovery: discovery, p2p: p2p, peerManager: BeaconTestServices.CreatePeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
         harness.Importer.Known.Add(anchorRoot);
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         (bool Listening, bool Discovering)? duringReplay = null;
@@ -1558,16 +1558,16 @@ public partial class BeaconSyncOrchestratorTests
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + wallSlot * Spec.SecondsPerSlot).AddSeconds(6);
         ManualTimestamper timestamper = new(now);
         SlotClock slotClock = new(Spec, timestamper);
-        store ??= new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        store ??= BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         ScriptedImporter importer = new() { Head = CreateHead(TestItem.KeccakA, anchorSlot, finalizedEpoch: Spec.GetEpoch(anchorSlot)) };
         ScriptedEngine engine = new();
         StubPool pool = new(peers ?? [], filterPoolByHead);
-        sidecarPool ??= new DataColumnSidecarPool();
-        router ??= new GossipRouter(Spec, slotClock, LimboLogs.Instance);
+        sidecarPool ??= BeaconTestServices.CreateDataColumnSidecarPool();
+        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance);
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
-        ExecutionPayloadEnvelopePool envelopePool = new();
+        ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool();
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             Spec,
             store,

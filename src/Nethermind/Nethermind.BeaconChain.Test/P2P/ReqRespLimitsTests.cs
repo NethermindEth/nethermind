@@ -37,9 +37,9 @@ public class ReqRespLimitsTests
     public async Task Blocks_by_head_serves_the_requested_ancestry_in_reverse_order()
     {
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(2_000, 2_001, 2_003);
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         TestChain.Persist(store, anchor, anchorRoot, chain);
-        BeaconBlocksByHeadProtocolV1 protocol = new(Spec, store);
+        BeaconBlocksByHeadProtocolV1 protocol = BeaconTestServices.CreateBeaconBlocksByHeadProtocolV1(Spec, store);
         byte[] request = new byte[40];
         SszRoots.HashTreeRoot(chain[^1].Message!).Bytes.CopyTo(request.AsSpan());
         BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(32), 2);
@@ -58,7 +58,7 @@ public class ReqRespLimitsTests
         // Gloas from the epoch after the blocks, which keep their Fulu shape.
         BeaconChainSpec spec = gloas ? Spec with { GloasForkEpoch = Spec.GetEpoch(2_033) + 1 } : Spec;
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(2_000, 2_001, 2_033);
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         TestChain.Persist(store, anchor, anchorRoot, chain);
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime);
         time.Add(TimeSpan.FromSeconds((spec.GetEpoch(2_001) + servedEpochs + epochsPastFloor) * spec.SlotsPerEpoch * spec.SecondsPerSlot));
@@ -155,7 +155,7 @@ public class ReqRespLimitsTests
     [CancelAfter(10000)]
     public async Task Control_requests_from_many_peers_do_not_starve_another_peer(CancellationToken token)
     {
-        Eth2PingProtocol protocol = new(new LocalMetadataSource()) { QuotaTime = new FixedTime() };
+        Eth2PingProtocol protocol = new(BeaconTestServices.CreateLocalMetadataSource()) { QuotaTime = new FixedTime() };
         for (int peer = 0; peer < 52; peer++)
         {
             ISessionContext context = NewPeerContext();
@@ -178,7 +178,7 @@ public class ReqRespLimitsTests
         int servedBeforeTheLimit;
         if (blocksByHead)
         {
-            BeaconBlocksByHeadProtocolV1 protocol = new(Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())) { QuotaTime = time };
+            BeaconBlocksByHeadProtocolV1 protocol = new(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), clock: null) { QuotaTime = time };
             byte[] request = new byte[40];
             BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(32), 128);
             (id, servedBeforeTheLimit) = (protocol.Id, 1);
@@ -186,7 +186,7 @@ public class ReqRespLimitsTests
         }
         else
         {
-            Eth2PingProtocol protocol = new(new LocalMetadataSource()) { QuotaTime = time };
+            Eth2PingProtocol protocol = new(BeaconTestServices.CreateLocalMetadataSource()) { QuotaTime = time };
             ISessionContext context = NewPeerContext();
             (id, servedBeforeTheLimit) = (protocol.Id, 32);
             send = () => PingAsync(protocol, context, token);
@@ -328,7 +328,7 @@ public class ReqRespLimitsTests
     public async Task Metrics_single_response_failures_are_counted_once(
         [Range(0, 2)] int protocolKind, [Range(0, 6)] int failure)
     {
-        LocalMetadataSource source = new();
+        LocalMetadataSource source = BeaconTestServices.CreateLocalMetadataSource();
         Eth2PingProtocol ping = new(source);
         MetaDataProtocolV3 meta = new(source);
         InvalidDecoderProtocol invalidDecoder = new();
@@ -690,7 +690,7 @@ public class ReqRespLimitsTests
     [CancelAfter(60_000)]
     public async Task A_request_the_peer_never_reads_times_out_naming_the_write()
     {
-        BeaconBlocksByRootProtocolV2 protocol = new(Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())) { RespTimeout = ShortRespTimeout };
+        BeaconBlocksByRootProtocolV2 protocol = new(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())) { RespTimeout = ShortRespTimeout };
 
         ReqRespTimeoutException? cut = await Assert.ThrowsAsync<ReqRespTimeoutException>(() => protocol.DialAsync(new Channel(), NewPeerContext(), [Hash256.Zero]));
 
@@ -701,8 +701,8 @@ public class ReqRespLimitsTests
     [CancelAfter(60_000)]
     public async Task A_single_chunk_request_never_answered_times_out_naming_the_response([Values] bool metadata)
     {
-        Eth2PingProtocol protocol = new(new LocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
-        MetaDataProtocolV3 metadataProtocol = new(new LocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
+        Eth2PingProtocol protocol = new(BeaconTestServices.CreateLocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
+        MetaDataProtocolV3 metadataProtocol = new(BeaconTestServices.CreateLocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
         Channel channel = new();
         Task drain = Task.Run(async () =>
         {
@@ -730,7 +730,7 @@ public class ReqRespLimitsTests
     [CancelAfter(5_000)]
     public async Task Metadata_dial_sends_only_eof_before_reading_the_response(CancellationToken token)
     {
-        LocalMetadataSource source = new();
+        LocalMetadataSource source = BeaconTestServices.CreateLocalMetadataSource();
         ISessionProtocol<Uint64Request, MetaDataV3> protocol = new MetaDataProtocolV3(source);
         RequestTiming timing = new();
         Channel channel = new();
@@ -900,14 +900,14 @@ public class ReqRespLimitsTests
     [CancelAfter(10_000)]
     public async Task Block_listeners_apply_their_count_boundaries([Values] bool byHead, [Values(0UL, 129UL)] ulong count, CancellationToken token)
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         byte[] request;
         Func<IChannel, ISessionContext, Task> listen;
         if (byHead)
         {
             request = new byte[40];
             BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(32), count);
-            listen = new BeaconBlocksByHeadProtocolV1(Spec, store).ListenAsync;
+            listen = BeaconTestServices.CreateBeaconBlocksByHeadProtocolV1(Spec, store).ListenAsync;
         }
         else
         {

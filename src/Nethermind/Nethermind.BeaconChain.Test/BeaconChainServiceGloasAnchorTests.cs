@@ -6,7 +6,6 @@ using Autofac;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -127,20 +126,20 @@ public class BeaconChainServiceGloasAnchorTests
         SlotClock clock = new(spec, Timestamper.Default);
         IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
         IEngineDriver engine = Substitute.For<IEngineDriver>();
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             config,
             spec,
             store,
-            new BlockImporterFactory(spec, store, pubkeyCache, engine, config, logManager, new DataColumnSidecarPool(), clock, new()),
+            BeaconTestServices.CreateBlockImporterFactory(spec, store, pubkeyCache, engine, config, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), clock, BeaconTestServices.CreateCommitteeCacheLru()),
             engine,
             pool,
-            new RangeSync(pool, logManager, new DataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
+            BeaconTestServices.CreateRangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             clock,
-            new GossipRouter(spec, clock, logManager),
+            BeaconTestServices.CreateGossipRouter(spec, clock, logManager),
             new BeaconChainStatusHolder(spec, Timestamper.Default),
             logManager);
         using CheckpointSync checkpointSync = new(config, spec, store, logManager);
-        using BeaconChainService service = new(config, spec, store, pubkeyCache, checkpointSync, orchestrator, new ExternalClDetector(config, new Lazy<IEngineRpcModule>(() => Substitute.For<IEngineRpcModule>()), logManager), logManager);
+        using BeaconChainService service = BeaconTestServices.CreateBeaconChainService(config, spec, store, pubkeyCache, checkpointSync, orchestrator, new ExternalClDetector(config, new Lazy<IEngineRpcModule>(() => Substitute.For<IEngineRpcModule>()), logManager), logManager);
         Task run;
         try
         {

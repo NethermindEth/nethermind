@@ -165,8 +165,8 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <param name="timestamper">The clock the request-failure decay reads; the system clock when omitted.</param>
     /// <param name="store">The canonical index a peer's older finalized checkpoint is checked against; without it only our own finalized epoch is checked.</param>
     /// <param name="spec">The epoch length for that check.</param>
-    public PeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager, BeaconDiscovery? discovery = null, ITimestamper? timestamper = null,
-        BeaconChainStore? store = null, BeaconChainSpec? spec = null)
+    public PeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager, BeaconDiscovery? discovery, ITimestamper? timestamper,
+        BeaconChainStore? store, BeaconChainSpec? spec)
     {
         _store = store;
         _spec = spec;

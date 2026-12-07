@@ -14,14 +14,14 @@ using Nethermind.Network.Libp2p;
 namespace Nethermind.LightClient;
 
 /// <summary>Validates and forwards light-client gossip only after local consensus authentication.</summary>
-internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, TimeProvider? time = null) : IAsyncDisposable
+internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, TimeProvider time) : IAsyncDisposable, IGossipRouterConfigurer
 {
     internal const int MaxUpdateBytes = 16 * 1024;
     internal const int MaxPendingUpdates = 32;
     private const ulong SyncMessageDueBps = 3_333;
     private const ulong SyncMessageDueBpsGloas = 2_500;
     private static readonly TimeSpan ValidationTimeout = TimeSpan.FromSeconds(10);
-    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly TimeProvider _time = time;
     private readonly Nethermind.Logging.ILogger _logger = logs.GetClassLogger<LightClientGossip>();
     private readonly SemaphoreSlim _validation = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
@@ -44,7 +44,7 @@ internal sealed class LightClientGossip(BeaconChainSpec spec, ILogManager logs, 
     internal Task Completion => _rotation ?? Task.CompletedTask;
     internal Action<PeerId, ulong>? ValidatedUpdate { get; set; }
 
-    internal void Configure(PubsubRouter router, PubsubSettings settings)
+    public void Configure(PubsubRouter router, PubsubSettings settings)
     {
         _router = router;
         settings.MaxPendingValidationMessages = MaxPendingUpdates;

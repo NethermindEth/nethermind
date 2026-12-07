@@ -6,7 +6,6 @@ using System.IO;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
-using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
@@ -100,7 +99,7 @@ public class CanonicalIndexReorgTests
     [Test]
     public void Index_changes_set_and_clear_slots_and_record_the_top_slot_together()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         store.SetCanonicalRoot(7, Keccak.Compute("seven"));
         store.SetCanonicalRoot(8, Keccak.Compute("eight"));
 
@@ -265,7 +264,7 @@ internal sealed class CanonicalReorgFixture(UnsignedChain chain, FailableCommitC
             new ValidEngine(),
             new BeaconChainConfig(),
             LimboLogs.Instance,
-            new CustodySamplingAvailability(new Engine.TestEngineDriver.FixedCustodySource(null), new DataColumnPoolSource(new DataColumnSidecarPool()), anchor.ClockAtEpoch(0)),
+            new CustodySamplingAvailability(new Engine.TestEngineDriver.FixedCustodySource(null), new DataColumnPoolSource(BeaconTestServices.CreateDataColumnSidecarPool()), anchor.ClockAtEpoch(0)),
             static (_, _) => false,
             new SlotClock(chain.Spec, time),
             // A copy: the importer advances its anchor state in place, and the chain still builds on the original.

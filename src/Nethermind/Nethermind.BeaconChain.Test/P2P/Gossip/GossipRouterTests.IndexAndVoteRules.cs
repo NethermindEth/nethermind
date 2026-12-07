@@ -74,8 +74,8 @@ public partial class GossipRouterTests
                  new(voteSlot, blockRoot, Hash256.Zero, 0, 0, 0, ExecutionStatus.Valid, Hash256.Zero)]),
         };
         SlotClock clock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6)));
-        ColumnGossipRouter headers = new(Sepolia, clock, LimboLogs.Instance, forkChoice: snapshots);
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, store, headers: headers);
+        ColumnGossipRouter headers = BeaconTestServices.CreateColumnGossipRouter(Sepolia, clock, LimboLogs.Instance, forkChoice: snapshots);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, LimboLogs.Instance, store, headers: headers);
         int received = 0;
         router.GloasAggregateAndProofReceived += (_, _) => received++;
 
@@ -105,6 +105,6 @@ public partial class GossipRouterTests
     private static (GossipRouter Router, BeaconChainStore Store) CreateSepoliaRouterWithStore()
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
-        return (new GossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6))), LimboLogs.Instance, store), store);
+        return (BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(VoteSlot).AddSeconds(6))), LimboLogs.Instance, store), store);
     }
 }

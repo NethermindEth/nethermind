@@ -61,7 +61,7 @@ public class PeerBandTests
         using Node node = CreateNode();
         node.Config.StaticPeers = address;
 
-        Assert.That(() => new PeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance),
+        Assert.That(() => BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance),
             configurationError ? Throws.TypeOf<InvalidConfigurationException>() : Throws.Nothing);
     }
 
@@ -76,7 +76,7 @@ public class PeerBandTests
         node.Config.QuicPort = quicEnabled ? 9051 : 0;
         node.Config.StaticPeers = address;
 
-        Assert.That(() => new PeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance),
+        Assert.That(() => BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance),
             configurationError ? Throws.TypeOf<InvalidConfigurationException>() : Throws.Nothing);
     }
 
@@ -100,7 +100,7 @@ public class PeerBandTests
         resolver.SetValue(client.P2P.LocalPeerForTest!, new MultiaddrResolver(lookup));
         client.Config.StaticPeers = LoopbackAddress(server.P2P).Replace("/ip4/127.0.0.1/", $"/dns4/{hostname}/", StringComparison.Ordinal);
         Assert.That(client.Config.StaticPeers, Does.StartWith($"/dns4/{hostname}/"));
-        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
 
         await manager.RunMaintenanceRoundAsync(token);
         using (Assert.EnterMultipleScope())
@@ -129,7 +129,7 @@ public class PeerBandTests
         Node node = CreateNode();
         await using PeerHostScope nodes = new(node);
         await nodes.StartAsync(token, node.P2P);
-        PeerManager peerManager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
 
         Assert.That(await peerManager.TryAddPeerAsync("/ip4/127.0.0.1/tcp/1/p2p/not-a-peer-id", token), Is.False);
     }
@@ -154,7 +154,7 @@ public class PeerBandTests
         SetMatchingStatus(client, server);
         await using PeerHostScope nodes = new(client, server);
         await nodes.StartAsync(token, client.P2P, server.P2P);
-        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         ulong connectedBefore = Metrics.BeaconChainPeersConnected;
         ulong droppedBefore = Metrics.BeaconChainPeersDropped;
 
@@ -267,7 +267,7 @@ public class PeerBandTests
         await using PeerHostScope hosts = new(local, remote);
         await hosts.StartAsync(token, remote.P2P, local.P2P);
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + AnchorSlot * Spec.SecondsPerSlot));
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: time, spec: Spec);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: time, spec: Spec);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(await manager.TryAddPeerAsync(LoopbackAddress(remote.P2P), token), Is.False);
@@ -288,7 +288,7 @@ public class PeerBandTests
         local.Config.MaxPeerCount = 2;
         await using PeerHostScope hosts = new(local, inbound, extraInbound, outbound);
         await hosts.StartAsync(token, inbound.P2P, extraInbound.P2P, outbound.P2P, local.P2P);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
         if (outboundFirst)
             Assert.That(await manager.TryAddPeerAsync(LoopbackAddress(outbound.P2P), token), Is.True);
         await inbound.P2P.DialPeerAsync(Multiaddress.Decode(LoopbackAddress(local.P2P)), token);
@@ -316,7 +316,7 @@ public class PeerBandTests
         local.Config.MaxPeerCount = 3;
         await using PeerHostScope hosts = new(local, first, second);
         await hosts.StartAsync(token, first.P2P, second.P2P, local.P2P);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
         await first.P2P.DialPeerAsync(Multiaddress.Decode(LoopbackAddress(local.P2P)), token);
         await second.P2P.DialPeerAsync(Multiaddress.Decode(LoopbackAddress(local.P2P)), token);
         await WaitUntilAsync(() => manager.PeerCount == 2, token, "the inbound peers were not admitted");
@@ -344,7 +344,7 @@ public class PeerBandTests
         if (path == CeilingAdmission.InboundWithFaultHistory) local.Config.FaultDisconnectsBeforeBan = 2;
         await using PeerHostScope nodes = new([local, .. remotes]);
         await nodes.StartAsync(token, [.. remotes.Select(static node => node.P2P), local.P2P]);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
 
         switch (path)
         {
@@ -411,7 +411,7 @@ public class PeerBandTests
         await using PeerHostScope nodes = new([local, .. remotes]);
         await nodes.StartAsync(token, [.. remotes.Select(static node => node.P2P), local.P2P]);
         if (staticPeers) local.Config.StaticPeers = string.Join(',', remotes.Select(static node => LoopbackAddress(node.P2P)));
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
 
         foreach (Node remote in remotes)
         {
@@ -467,7 +467,7 @@ public class PeerBandTests
         try
         {
             await nodes.StartAsync(token, remote.P2P, local.P2P);
-            manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+            manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
             Volatile.Write(ref holding, true);
             ISession session = await PeerSessionNodes.DialAsync(remote.P2P, local.P2P, token);
             sending.Value = true;
@@ -521,7 +521,7 @@ public class PeerBandTests
         local.Config.MaxPeerCount = 2;
         await using PeerHostScope hosts = new(local, outbound, inbound, configured);
         await hosts.StartAsync(token, outbound.P2P, inbound.P2P, configured.P2P, local.P2P);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
         Assert.That(await manager.TryAddPeerAsync(LoopbackAddress(outbound.P2P), token), Is.True);
         await PeerSessionNodes.DialAsync(inbound.P2P, local.P2P, token);
         await WaitUntilAsync(() => manager.PeerCount == 2, token, "inbound peer was not admitted");
@@ -543,7 +543,7 @@ public class PeerBandTests
         using Node node = CreateNode();
         SetMatchingStatus(node);
         ManualTimestamper time = new();
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: time);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: time);
         StatusMessageV2 sent = StatusOn(node.StatusHolder.CurrentStatus, pass != StatusPass.OnAnotherChain);
         PeerId remote = new Identity().PeerId;
         string address = $"/ip4/1.2.3.4/tcp/9000/p2p/{remote}";
@@ -589,7 +589,7 @@ public class PeerBandTests
         await nodes.StartAsync(token, worse.P2P, better.P2P, local.P2P);
         if (inboundStatic) local.Config.StaticPeers = LoopbackAddress(worse.P2P);
         PeerManager peerManager = inboundStatic ? watch.Watch(local, worse, better)
-            : new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+            : BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
         if (inboundStatic)
         {
             // Its inbound address differs from its configured static address: exemption must use the peer id.
@@ -638,7 +638,7 @@ public class PeerBandTests
 
         await using PeerHostScope hosts = new(local, first, second);
         await hosts.StartAsync(token, first.P2P, second.P2P, local.P2P);
-        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(await manager.TryAddPeerAsync(LoopbackAddress(first.P2P), token), Is.True);
@@ -676,7 +676,7 @@ public class PeerBandTests
         string address = LoopbackAddress(server.P2P);
         client.Config.StaticPeers = address;
         ManualTimestamper? time = expire ? new() : null;
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, timestamper: time);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, timestamper: time);
         string peerId = PeerManager.ExtractPeerIdForTest(address);
         // The address stays reachable, so connectivity failure cannot explain a refusal.
         int faults = expire ? client.Config.FaultDisconnectsBeforeBan : 3;
@@ -712,7 +712,7 @@ public class PeerBandTests
         await nodes.StartAsync(token, remote.P2P, local.P2P);
         string address = LoopbackAddress(remote.P2P);
         string expectedPeerId = outbound ? PeerManager.ExtractPeerIdForTest(address) : remote.P2P.LocalPeerId!.ToString();
-        PeerManager peerManager = outbound ? new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance) : watch.Watch(local, remote);
+        PeerManager peerManager = outbound ? BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance) : watch.Watch(local, remote);
         if (outbound) Assert.That(await peerManager.TryAddPeerAsync(address, token, discoveredEnr), Is.True);
         else
         {
@@ -782,7 +782,7 @@ public class PeerBandTests
 
         await using PeerHostScope nodes = new(local, banned);
         await nodes.StartAsync(token, banned.P2P, local.P2P);
-        PeerManager peerManager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
 
         string bannedId = banned.P2P.LocalPeerId!.ToString();
         peerManager.RecordDisconnect(bannedId, 0, 0, GoodbyeReason.Fault, "repeated failures");
@@ -810,7 +810,7 @@ public class PeerBandTests
         await using PeerHostScope nodes = new(local, remote);
         await nodes.StartAsync(token, remote.P2P, local.P2P);
         ManualTimestamper? clock = outbound ? new() : null;
-        PeerManager peerManager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: clock);
 
         if (outbound)
         {
@@ -865,7 +865,7 @@ public class PeerBandTests
         SetMatchingStatus(server, client);
 
         await using PeerHostScope nodes = new(client, server);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         int originalTarget = client.Config.TargetPeerCount;
         client.Config.TargetPeerCount = 5;
         using (CancellationTokenSource cts = new(TimeSpan.FromSeconds(5)))
@@ -893,7 +893,7 @@ public class PeerBandTests
     {
         using Node node = CreateNode();
         node.Config.MinPeerCount = 20;
-        PeerManager peerManager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
 
         TimeSpan underPeered = peerManager.NextMaintenanceIntervalForTest;
 
@@ -908,7 +908,7 @@ public class PeerBandTests
     public void TryGetPeer_refuses_unmatched_ids(string peerId)
     {
         using Node node = CreateNode();
-        PeerManager peerManager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
         // A real dial clears this unresolved reservation before the test could observe it.
         if (peerId.Length == 0) peerManager.ReserveDialingForTest("/ip4/1.2.3.4/tcp/9000/p2p/");
         IPeerDirectory directory = peerManager;
@@ -977,7 +977,7 @@ public class PeerBandTests
         using Node node = CreateNode();
         node.Config.FaultDisconnectsBeforeBan = 1;
         node.Config.PeerBanMinutes = banMinutes;
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance);
 
         Assert.DoesNotThrow(() => manager.RecordDisconnect("peerA", 0, 0, GoodbyeReason.Fault, "invalid response"));
         Assert.That(manager.IsBannedForTest("peerA"), Is.EqualTo(expectedBanned));
@@ -991,7 +991,7 @@ public class PeerBandTests
         Node node = CreateNode();
         _unstartedNodes.Add(node);
         node.Config.FaultDisconnectsBeforeBan = faultDisconnectsBeforeBan;
-        return new PeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: timestamper);
+        return BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: timestamper);
     }
 
     internal static void SetMatchingStatus(params Node[] nodes)
@@ -1061,7 +1061,7 @@ public class PeerBandTests
         public PeerManager Watch(Node local, params Node[] others)
         {
             _nodes = [local, .. others];
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LogManager);
+            PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LogManager);
             manager.PeerAdmitted += _ => _admitted.TrySetResult();
             return manager;
         }

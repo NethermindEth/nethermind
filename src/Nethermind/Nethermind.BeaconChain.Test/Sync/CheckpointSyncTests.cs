@@ -7,7 +7,6 @@ using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -37,7 +36,7 @@ public class CheckpointSyncTests
     public async Task Live_checkpoint_sync_verifies_anchor_and_resumes_from_store_without_http()
     {
         TestLogManager logManager = new(LogLevel.Info);
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         store.EnsureSchemaVersion();
         BeaconChainConfig config = new() { CheckpointSyncUrl = "https://beaconstate.ethstaker.cc" };
 
@@ -75,7 +74,7 @@ public class CheckpointSyncTests
         PubkeyCache pubkeyCache = new();
         stopwatch.Restart();
         using (CheckpointSync offlineSync = new(offlineConfig, BeaconChainSpec.Mainnet, store, logManager))
-        using (BeaconChainService service = new(offlineConfig, BeaconChainSpec.Mainnet, store, pubkeyCache, offlineSync, CreateOrchestrator(offlineConfig, store, logManager), CreateDetector(logManager), logManager))
+        using (BeaconChainService service = BeaconTestServices.CreateBeaconChainService(offlineConfig, BeaconChainSpec.Mainnet, store, pubkeyCache, offlineSync, CreateOrchestrator(offlineConfig, store, logManager), CreateDetector(logManager), logManager))
         {
             await service.Start();
         }
@@ -85,7 +84,7 @@ public class CheckpointSyncTests
 
         PubkeyCache reloadedCache = new();
         using (CheckpointSync offlineSync = new(offlineConfig, BeaconChainSpec.Mainnet, store, logManager))
-        using (BeaconChainService service = new(offlineConfig, BeaconChainSpec.Mainnet, store, reloadedCache, offlineSync, CreateOrchestrator(offlineConfig, store, logManager), CreateDetector(logManager), logManager))
+        using (BeaconChainService service = BeaconTestServices.CreateBeaconChainService(offlineConfig, BeaconChainSpec.Mainnet, store, reloadedCache, offlineSync, CreateOrchestrator(offlineConfig, store, logManager), CreateDetector(logManager), logManager))
         {
             await service.Start();
         }
@@ -231,7 +230,7 @@ public class CheckpointSyncTests
     {
         BeaconChainSpec spec = noDefault ? BeaconChainSpec.Mainnet with { CheckpointSyncUrl = null } : BeaconChainSpec.Mainnet;
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointSyncUrl = configured }, spec,
-            new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), LimboLogs.Instance);
+            BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), LimboLogs.Instance);
 
         Assert.That(sync.CheckpointSyncUrlForLog, Is.EqualTo(expected));
     }
@@ -414,16 +413,16 @@ public class CheckpointSyncTests
         EngineDriver engine = Engine.TestEngineDriver.Create(CreateDetector(logManager), logManager: logManager);
         SlotClock slotClock = new(BeaconChainSpec.Mainnet, Timestamper.Default);
         RangeSyncTests.StubPool pool = new();
-        return new BeaconSyncOrchestrator(
+        return BeaconTestServices.CreateBeaconSyncOrchestrator(
             config,
             BeaconChainSpec.Mainnet,
             store,
-            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, new DataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), new()),
+            BeaconTestServices.CreateBlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), BeaconTestServices.CreateCommitteeCacheLru()),
             engine,
             pool,
-            new RangeSync(pool, logManager, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
+            BeaconTestServices.CreateRangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
             slotClock,
-            new GossipRouter(BeaconChainSpec.Mainnet, slotClock, logManager),
+            BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Mainnet, slotClock, logManager),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default),
             logManager);
     }

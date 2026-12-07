@@ -134,7 +134,7 @@ public class GloasSeedAndEpochCacheTests
             AssertCommittees(CommitteeCache.Build(gloas, epoch), epoch, expected, "gloas");
         }
 
-        CommitteeCacheLru shared = new();
+        CommitteeCacheLru shared = BeaconTestServices.CreateCommitteeCacheLru();
         EpochCache beforeUpgrade = new(shared);
         EpochCache afterUpgrade = new(shared);
         CommitteeCache builtFromFulu = beforeUpgrade.GetCommitteeCache(fulu, epoch);

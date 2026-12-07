@@ -22,7 +22,7 @@ public class DiscoveryNodeCustodySourceTests
     [Test]
     public async Task Custody_is_derived_from_the_node_id_peers_read_off_the_local_enr()
     {
-        await using BeaconDiscovery discovery = NewDiscovery(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        await using BeaconDiscovery discovery = NewDiscovery(BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         Hash256 enrNodeId = discovery.LocalNodeRecord.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)!.Decompress().Hash;
 
@@ -35,7 +35,7 @@ public class DiscoveryNodeCustodySourceTests
     [Test]
     public async Task Custody_is_re_derived_when_discovery_advertises_a_different_identity()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         // Fixed identities on both sides, so the two custody sets are known to differ rather than differ by chance.
         store.PutMetadata(BeaconDiscovery.IdentityMetadataKey, TestItem.PrivateKeyA.KeyBytes);
         await using BeaconDiscovery discovery = NewDiscovery(store);
@@ -73,5 +73,5 @@ public class DiscoveryNodeCustodySourceTests
         Assert.That(new DiscoveryNodeCustodySource(null).Current, Is.Null);
 
     private static BeaconDiscovery NewDiscovery(BeaconChainStore store) =>
-        new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
 }

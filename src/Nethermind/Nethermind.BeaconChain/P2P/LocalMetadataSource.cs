@@ -3,7 +3,6 @@
 
 using System.Collections;
 using System.Buffers.Binary;
-using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
 
@@ -14,17 +13,16 @@ namespace Nethermind.BeaconChain.P2P;
 /// The node does not attest, so the attestation subnet bitfields stay empty. The custody group count
 /// uses the same configuration as <see cref="Discovery.LocalCustody"/>.
 /// </remarks>
-/// <param name="config">Local custody settings, or the standard custody requirement when omitted.</param>
+/// <param name="config">Local custody settings, and whether <paramref name="store"/> must hold the full beacon-state schema.</param>
 /// <param name="store">Optional durable metadata storage.</param>
-/// <param name="validateStoreSchema">Validates the full beacon-state schema; disable only for a metadata-only networking store.</param>
-public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainStore? store = null, bool validateStoreSchema = true)
+public class LocalMetadataSource(IBeaconChainConfig config, BeaconChainStore? store)
 {
     private readonly Lazy<MetaDataV3> _initial = new(() => new()
     {
-        SeqNumber = Sequence(config?.CustodyGroupCount ?? Eip7594DasConstants.CustodyRequirement, store, validateStoreSchema),
+        SeqNumber = Sequence(config.CustodyGroupCount, store, config.ValidateStoreSchema),
         Attnets = new BitArray(64),
         Syncnets = new BitArray(4),
-        CustodyGroupCount = config?.CustodyGroupCount ?? Eip7594DasConstants.CustodyRequirement,
+        CustodyGroupCount = config.CustodyGroupCount,
     });
 
     public MetaDataV3 Current

@@ -27,7 +27,7 @@ public class PeerHealthCheckRoundTests
         await using (local.P2P)
         {
             local.Config.TargetPeerCount = 0;
-            PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
+            PeerManager manager = BeaconTestServices.CreatePeerManager(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance);
             Task waiting = manager.WaitForAdmissionCapacityAsync(token);
             Assert.That(waiting.IsCompleted, Is.False);
             local.Config.TargetPeerCount = 1;
@@ -275,7 +275,7 @@ public class PeerHealthCheckRoundTests
         }
 
         AdvancingTimestamper clock = new();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, logManager ?? LoopbackTrace.Or(LimboLogs.Instance), timestamper: clock);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, logManager ?? LoopbackTrace.Or(LimboLogs.Instance), timestamper: clock);
         foreach (Node server in servers)
         {
             Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(server.P2P), token), Is.True);

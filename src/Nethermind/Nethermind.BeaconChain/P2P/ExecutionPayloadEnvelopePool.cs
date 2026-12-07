@@ -22,15 +22,15 @@ namespace Nethermind.BeaconChain.P2P;
 /// <see cref="BeaconChainStore.PruneExecutionPayloadEnvelopes"/> bounds that retention. Only envelopes
 /// that passed every check, their signature included, may be added: both protocols serve what it holds.
 /// </remarks>
-/// <param name="capacity">The most envelopes held in memory when no store is provided.</param>
+/// <param name="config">The most envelopes held in memory when no store is provided.</param>
 /// <param name="store">Where envelopes are persisted and <see cref="GetCanonical"/> reads the chain from; <c>null</c> keeps envelopes in memory only and serves no range.</param>
 /// <param name="status">Where <see cref="GetCanonical"/> reads the head from; <c>null</c> serves no range.</param>
 /// <param name="logManager">Reports stored envelopes that cannot be read.</param>
-public sealed class ExecutionPayloadEnvelopePool(int capacity = 1 << 12, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null, ILogManager? logManager = null)
+public sealed class ExecutionPayloadEnvelopePool(IBeaconChainConfig config, BeaconChainStore? store, IBeaconChainStatusSource? status, ILogManager? logManager)
 {
     private readonly ILogger _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<ExecutionPayloadEnvelopePool>();
 
-    private readonly LruCache<Hash256, SignedExecutionPayloadEnvelope> _byRoot = new(capacity, "execution payload envelopes");
+    private readonly LruCache<Hash256, SignedExecutionPayloadEnvelope> _byRoot = new(config.ExecutionPayloadEnvelopePoolCapacity, "execution payload envelopes");
 
     // A corrupt record's header can claim up to MAX_PAYLOAD_SIZE, so each repeat request for it would allocate that much again.
     private readonly LruKeyCache<Hash256> _unreadable = new(256, "unreadable execution payload envelopes");

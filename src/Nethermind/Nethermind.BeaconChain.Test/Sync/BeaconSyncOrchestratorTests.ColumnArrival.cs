@@ -104,7 +104,7 @@ public partial class BeaconSyncOrchestratorTests
         ForkedSignedBeaconBlock block = GloasBlobBlock(EnvelopeBlockSlot, anchorRoot, ColumnSlot);
         ExecutionPayloadBid bid = ((ForkedSignedBeaconBlock.OfGloas)block).Block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
         Hash256 root = block.ComputeMessageRoot();
-        DataColumnSidecarPool sidecars = new();
+        DataColumnSidecarPool sidecars = BeaconTestServices.CreateDataColumnSidecarPool();
         IReadOnlyList<ulong> sampled = new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns;
         Harness harness = CreateHarness(sidecarPool: sidecars, discovery: discovery);
         harness.Importer.Known.Add(anchorRoot);

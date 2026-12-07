@@ -126,13 +126,13 @@ public sealed class ColumnGossipRouter(
     BeaconChainSpec spec,
     SlotClock slotClock,
     ILogManager logManager,
-    DataColumnSidecarPool? pool = null,
-    BeaconChainStore? store = null,
-    IBeaconChainStatusSource? status = null,
-    ForkChoiceSnapshotHolder? forkChoice = null,
-    PubkeyCache? pubkeys = null,
-    ProposerLookaheadHolder? proposerLookahead = null,
-    FailedBlockRoots? failedBlocks = null) : IAsyncDisposable
+    DataColumnSidecarPool? pool,
+    BeaconChainStore? store,
+    IBeaconChainStatusSource? status,
+    ForkChoiceSnapshotHolder? forkChoice,
+    PubkeyCache? pubkeys,
+    ProposerLookaheadHolder? proposerLookahead,
+    FailedBlockRoots? failedBlocks) : IAsyncDisposable
 {
     private readonly ConditionalWeakTable<DataColumnSidecar, PeerId> _sources = [];
 

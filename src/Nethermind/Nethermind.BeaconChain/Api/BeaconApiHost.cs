@@ -41,13 +41,13 @@ public sealed class BeaconApiHost(
     ILogManager logManager,
     IBeaconNodeValidatorApi validatorApi,
     CommitteeCacheLru committees,
-    BeaconP2P? p2p = null,
-    PeerManager? peerManager = null,
-    BeaconDiscovery? discovery = null,
-    ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
-    HeadSnapshotHolder? headSnapshots = null,
-    DataColumnSidecarPool? columnPool = null,
-    BeaconChainService? driver = null) : IAsyncDisposable
+    BeaconP2P? p2p,
+    PeerManager? peerManager,
+    BeaconDiscovery? discovery,
+    ForkChoiceSnapshotHolder? forkChoiceSnapshots,
+    HeadSnapshotHolder? headSnapshots,
+    DataColumnSidecarPool? columnPool,
+    BeaconChainService? driver) : IAsyncDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<BeaconApiHost>();
     private WebApplication? _app;

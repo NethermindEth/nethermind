@@ -44,7 +44,7 @@ public partial class RangeSyncTests
             _ => [new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(startSlot, parentRoot: Hash256.Zero)), .. ServeRange(chain, startSlot + 1, count - 1)],
         });
         StubPeer goodPeer = new("good", headSlot: TargetSlot, (startSlot, count) => ServeRange(chain, startSlot, count));
-        RangeSync sync = new(new StubPool(badPeer, goodPeer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = BeaconTestServices.CreateRangeSync(new StubPool(badPeer, goodPeer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => TargetSlot, token));
 
@@ -59,8 +59,8 @@ public partial class RangeSyncTests
     public async Task Range_synced_blob_block_gets_its_sampled_columns_fetched_and_verified(CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         NodeColumnCustody custody = new DiscoveryNodeCustodySource(discovery).Current!;
 
@@ -69,7 +69,7 @@ public partial class RangeSyncTests
             headSlot: chain.Block.Message!.Slot,
             (startSlot, count) => [new ForkedSignedBeaconBlock.OfFulu(chain.Block)],
             (startSlot, count, columns) => [.. columns.Select(c => chain.Columns[(int)c])]);
-        DataColumnSidecarPool sidecarPool = new();
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool();
         RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, sidecarPool, chain.Spec, chain.ClockAtEpoch(0), discovery);
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => chain.Block.Message!.Slot, token));
@@ -95,15 +95,15 @@ public partial class RangeSyncTests
     public async Task Fulu_blob_blocks_before_the_data_availability_window_get_no_column_request(ulong currentEpoch, int expectedRequests, CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         StubPeer peer = new(
             "peer",
             headSlot: chain.Block.Message!.Slot,
             (startSlot, count) => [new ForkedSignedBeaconBlock.OfFulu(chain.Block)],
             (startSlot, count, columns) => [.. columns.Select(c => chain.Columns[(int)c])]);
-        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), chain.Spec, chain.ClockAtEpoch(currentEpoch), discovery);
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, chain.ClockAtEpoch(currentEpoch), discovery);
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => chain.Block.Message!.Slot, token));
 
@@ -116,11 +116,11 @@ public partial class RangeSyncTests
     public async Task A_range_synced_blob_block_imports_while_the_pool_is_full_of_higher_slot_columns(CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         int sampled = new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns.Count;
-        DataColumnSidecarPool sidecarPool = new(sampled);
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool(sampled);
         const ulong headSlot = 100;
         Hash256 headRoot = Keccak.Compute("head");
         for (int column = 0; column < sampled; column++)
@@ -135,7 +135,7 @@ public partial class RangeSyncTests
             (startSlot, count, columns) => [.. columns.Select(c => chain.Columns[(int)c])]);
         SlotClock clock = chain.ClockAtEpoch(1);
         RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, sidecarPool, chain.Spec, clock, discovery);
-        IBlockImporter importer = new BlockImporterFactory(chain.Spec, store, chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, sidecarPool, clock, new(), discovery)
+        IBlockImporter importer = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, store, chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, sidecarPool, clock, BeaconTestServices.CreateCommitteeCacheLru(), discovery)
             .Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         List<BlockImportResult> results = [];

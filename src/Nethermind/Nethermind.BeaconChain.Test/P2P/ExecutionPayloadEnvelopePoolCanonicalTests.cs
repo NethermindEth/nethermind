@@ -97,7 +97,7 @@ public class ExecutionPayloadEnvelopePoolCanonicalTests
         (Hash256 head, Hash256 headHash) = chain.Put(Base + 1, genesis, genesisHash);
         (Hash256 next, _) = chain.Put(Base + 2, head, headHash);
         HeadAdvancingStatusSource source = new((chain.HeadStatus(head, Base + 1), head), (chain.HeadStatus(next, Base + 2), next));
-        ExecutionPayloadEnvelopePool pool = new(store: chain.Store, status: source);
+        ExecutionPayloadEnvelopePool pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: chain.Store, status: source);
         foreach (Hash256 root in new[] { genesis, head })
         {
             pool.Add(root, chain.Envelope(root));
@@ -342,7 +342,7 @@ internal sealed class EnvelopeChain
                 EarliestAvailableSlot = FirstGloasSlot,
             },
         };
-        Pool = new ExecutionPayloadEnvelopePool(store: withStore ? Store : null, status: withStatus ? Status : null);
+        Pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: withStore ? Store : null, status: withStatus ? Status : null);
     }
 
     public BeaconChainStore Store { get; }

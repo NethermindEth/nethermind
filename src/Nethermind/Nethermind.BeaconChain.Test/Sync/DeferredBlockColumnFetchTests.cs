@@ -9,7 +9,6 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -1506,7 +1505,7 @@ public class DeferredBlockColumnFetchTests
 
     internal sealed class Fixture : IAsyncDisposable
     {
-        private readonly BeaconChainStore _store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        private readonly BeaconChainStore _store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         private BeaconDiscovery _discovery = null!;
         private ManualTimestamper _time = null!;
         private MutablePool _pool = null!;
@@ -1514,7 +1513,7 @@ public class DeferredBlockColumnFetchTests
         public BeaconChainStore Store => _store;
         public BeaconDiscovery Discovery => _discovery;
         public ImportableBlobBlock Chain { get; } = ImportableBlobBlock.Create();
-        public DataColumnSidecarPool SidecarPool { get; } = new();
+        public DataColumnSidecarPool SidecarPool { get; } = BeaconTestServices.CreateDataColumnSidecarPool();
         /// <summary>Starts at epoch 1, which keeps the epoch-0 block inside the data availability window.</summary>
         public SlotClock Clock { get; private set; } = null!;
         public IBlockImporter Importer { get; private set; } = null!;
@@ -1530,12 +1529,12 @@ public class DeferredBlockColumnFetchTests
             {
                 fixture._store.PutMetadata(BeaconDiscovery.IdentityMetadataKey, identity);
             }
-            fixture._discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, fixture.Chain.Spec, fixture._store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+            fixture._discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, fixture.Chain.Spec, fixture._store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
             fixture._discovery.CreateDiscv5Services(IPAddress.Loopback);
             fixture.Sampled = [.. new DiscoveryNodeCustodySource(fixture._discovery).Current!.SampledColumns];
             fixture._time = new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)(fixture.Chain.Spec.GenesisTime + fixture.Chain.Spec.SlotsPerEpoch * fixture.Chain.Spec.SecondsPerSlot)).UtcDateTime);
             fixture.Clock = new SlotClock(fixture.Chain.Spec, fixture._time);
-            fixture.Importer = new BlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, new(), fixture._discovery)
+            fixture.Importer = BeaconTestServices.CreateBlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, BeaconTestServices.CreateCommitteeCacheLru(), fixture._discovery)
                 .Create(new ForkedBeaconState.OfFulu(fixture.Chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(fixture.Chain.AnchorBlock), fixture.Chain.AnchorRoot);
             return fixture;
         }
@@ -1608,17 +1607,23 @@ public class DeferredBlockColumnFetchTests
                 new BeaconChainConfig(),
                 Chain.Spec,
                 _store,
-                new BlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, new(), _discovery),
+                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, BeaconTestServices.CreateCommitteeCacheLru(), _discovery),
                 Engine,
                 pool,
                 RangeSync,
                 Clock,
-                new GossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
+                BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
                 logs ?? LimboLogs.Instance,
+                p2p: null,
+                peerManager: null,
                 discovery: _discovery,
+                columnRouter: null,
                 columnPool: SidecarPool,
-                headSnapshots: headSnapshots)
+                envelopePool: null,
+                headSnapshots: headSnapshots,
+                columnBackfill: null,
+                forkChoiceSnapshots: null)
             {
                 GossipStarted = true,
             };

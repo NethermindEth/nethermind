@@ -23,6 +23,7 @@ using Nethermind.LightClient.Consensus;
 using Nethermind.Libp2p.Core;
 using Nethermind.Logging;
 using NSubstitute;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.LightClient.Test;
 
@@ -53,9 +54,11 @@ public class BeaconPeerTransportTests
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
-        await using BeaconP2P host = new(new BeaconChainConfig(), ConsensusTests.Spec, new BeaconChainStore(db), status,
-            new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            lightClientRequests: lightClient);
+        await using BeaconP2P host = new(new BeaconChainConfig { LightClientRequests = lightClient }, ConsensusTests.Spec, new BeaconChainStore(db, spec: null), status,
+            new LocalMetadataSource(new BeaconChainConfig(), store: null),
+            new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, new BeaconChainConfig()),
+            new ExecutionPayloadEnvelopePool(new BeaconChainConfig(), store: null, status: null, logManager: null), LimboLogs.Instance,
+            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
         IServiceProvider services = (IServiceProvider)typeof(BeaconP2P).GetField("_serviceProvider", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
         services.GetRequiredService<IPeerFactory>();
         IProtocolStackSettings stack = services.GetRequiredService<IProtocolStackSettings>();
@@ -76,8 +79,11 @@ public class BeaconPeerTransportTests
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
-        BeaconP2P Create() => new(new BeaconChainConfig { QuicPort = quicPort }, ConsensusTests.Spec, new BeaconChainStore(db), status,
-            new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
+        BeaconP2P Create() => new(new BeaconChainConfig { QuicPort = quicPort }, ConsensusTests.Spec, new BeaconChainStore(db, spec: null), status,
+            new LocalMetadataSource(new BeaconChainConfig(), store: null),
+            new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, new BeaconChainConfig()),
+            new ExecutionPayloadEnvelopePool(new BeaconChainConfig(), store: null, status: null, logManager: null), LimboLogs.Instance,
+            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
         if (valid)
         {
             await using BeaconP2P host = Create();

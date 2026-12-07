@@ -18,7 +18,7 @@ internal static class TestEngineDriver
     public static readonly BeaconChainSpec Spec = BeaconChainSpec.Sepolia;
 
     public static EngineDriver Create(ExternalClDetector detector, ulong slot = 0, NodeColumnCustody? custody = null, ILogManager? logManager = null, TimeSpan? forkchoiceTimeout = null, TimeSpan? localColumnsTimeout = null) =>
-        new(detector, logManager ?? LimboLogs.Instance, ClockAt(slot), Spec, new FixedCustodySource(custody))
+        new(detector, logManager ?? LimboLogs.Instance, ClockAt(slot), Spec, new FixedCustodySource(custody), blockTree: null, gcKeeper: null)
         {
             ForkchoiceTimeout = forkchoiceTimeout ?? TimeSpan.FromSeconds(8),
             LocalColumnsTimeout = localColumnsTimeout ?? TimeSpan.FromSeconds(1),

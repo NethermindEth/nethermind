@@ -38,7 +38,7 @@ public class BeaconChainServiceTests
 
         for (int i = 0; i < 300; i++)
         {
-            BeaconChainService service = new(config, spec, store, pubkeyCache, checkpointSync, orchestrator, externalClDetector, logManager);
+            BeaconChainService service = BeaconTestServices.CreateBeaconChainService(config, spec, store, pubkeyCache, checkpointSync, orchestrator, externalClDetector, logManager);
             using Barrier barrier = new(2);
             Task stopTask = Task.Run(() =>
             {
@@ -88,7 +88,8 @@ public class BeaconChainServiceTests
         using IContainer container = BuildContainer();
         using BeaconChainService service = new(container.Resolve<IBeaconChainConfig>(), container.Resolve<BeaconChainSpec>(),
             container.Resolve<BeaconChainStore>(), container.Resolve<PubkeyCache>(), container.Resolve<CheckpointSync>(),
-            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), LimboLogs.Instance)
+            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), LimboLogs.Instance,
+            columnPool: null, watchdog: null, columnBackfill: null)
         {
             ShutdownTimeout = TimeSpan.FromMilliseconds(20),
         };

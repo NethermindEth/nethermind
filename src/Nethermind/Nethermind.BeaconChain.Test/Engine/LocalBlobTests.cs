@@ -36,12 +36,12 @@ public class LocalBlobTests
         BeaconChainConfig config = new() { Discv5Port = 0 };
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStore store = new(db, chain.Spec);
-        await using BeaconDiscovery discovery = new(config, chain.Spec, store, new RangeSyncTests.FixedIPResolver(System.Net.IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(config, chain.Spec, store, new RangeSyncTests.FixedIPResolver(System.Net.IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(System.Net.IPAddress.Loopback);
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         NodeColumnCustody custody = new(discovery.LocalCustody.NodeId, config.CustodyGroupCount);
-        BlockImporterFactory factory = new(chain.Spec, store, chain.Pubkeys, TestEngineDriver.Create(EngineTests.CreateDetector(engine, out _), custody: custody),
-            config, LimboLogs.Instance, pool, chain.ClockAtSlot(1), committees: new(), discovery);
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, store, chain.Pubkeys, TestEngineDriver.Create(EngineTests.CreateDetector(engine, out _), custody: custody),
+            config, LimboLogs.Instance, pool, chain.ClockAtSlot(1), committees: BeaconTestServices.CreateCommitteeCacheLru(), discovery);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         if (!validSignature) chain.Block.Signature = default;
 

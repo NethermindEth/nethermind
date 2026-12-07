@@ -161,12 +161,13 @@ public class DataColumnSidecarNetworkingTests
         ColumnGossipRouter router;
         if (anchor is null)
         {
-            router = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status, failedBlocks: seeded.FailedBlocks);
+            router = new(spec, clock, LimboLogs.Instance, pool: null, store: seeded.Store, status: status,
+                forkChoice: null, pubkeys: null, proposerLookahead: null, failedBlocks: seeded.FailedBlocks);
         }
         else
         {
             (ForkChoiceSnapshot snapshot, ProposerLookaheadSnapshot lookahead) = SeedForkChoice(testCase.CasePath, meta, seeded, anchor);
-            router = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status,
+            router = new(spec, clock, LimboLogs.Instance, pool: null, store: seeded.Store, status: status,
                 forkChoice: new ForkChoiceSnapshotHolder { Current = snapshot },
                 pubkeys: FuluDriverSupport.BuildPubkeyCache(anchor.Validators!),
                 proposerLookahead: new ProposerLookaheadHolder { Current = lookahead },

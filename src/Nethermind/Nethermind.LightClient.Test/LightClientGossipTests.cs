@@ -86,7 +86,8 @@ public class LightClientGossipTests
         ITopic optimisticPublisher = sender.GetTopic(optimisticTopic);
         int senderQuicPort = quic ? ListenPort(sender, quic) : 0;
         PeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
-            new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), LimboLogs.Instance);
+            new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), LimboLogs.Instance,
+            discovery: null, timestamper: null, store: null, spec: null);
         int port = ListenPort(receiver, quic);
         string transport = quic ? $"udp/{port}/quic-v1" : $"tcp/{port}";
         bool connected = await manager.TryAddPeerAsync($"/ip4/127.0.0.1/{transport}/p2p/{receiver.LocalPeerId}", token);
@@ -141,14 +142,20 @@ public class LightClientGossipTests
     private static BeaconP2P CreateHost(LightClientGossip? gossip = null, int? quicListenPort = null,
         Action<PubsubRouter, PubsubSettings>? configure = null) => new(new BeaconChainConfig { P2PPort = 0 },
         ConsensusTests.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec),
-        new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), new LocalMetadataSource(),
-        new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-        quicListenPort,
-        configureGossip: (router, settings) =>
+        new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), new LocalMetadataSource(new BeaconChainConfig(), store: null),
+        new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, new BeaconChainConfig()),
+        new ExecutionPayloadEnvelopePool(new BeaconChainConfig(), store: null, status: null, logManager: null), LimboLogs.Instance,
+        quicListenPort, messageValidator: null, clock: null, peerPool: null,
+        new DelegateGossipConfigurer((router, settings) =>
         {
             gossip?.Configure(router, settings);
             configure?.Invoke(router, settings);
-        });
+        }));
+
+    private sealed class DelegateGossipConfigurer(Action<PubsubRouter, PubsubSettings> configure) : IGossipRouterConfigurer
+    {
+        public void Configure(PubsubRouter router, PubsubSettings settings) => configure(router, settings);
+    }
 
     [Test]
     public async Task Finality_then_matching_optimistic_are_authenticated_and_forwarded_once()

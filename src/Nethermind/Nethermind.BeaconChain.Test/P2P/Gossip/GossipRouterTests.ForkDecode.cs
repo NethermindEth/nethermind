@@ -76,7 +76,7 @@ public partial class GossipRouterTests
     private static GossipRouter CreateSepoliaRouter()
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + (FirstGloasSlot + 1) * Sepolia.SecondsPerSlot).AddSeconds(6);
-        return new GossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(now)), LimboLogs.Instance);
+        return BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(now)), LimboLogs.Instance);
     }
 
     private static byte[] SepoliaBlockMessage(bool gloas) => Snappy.CompressToArray(gloas

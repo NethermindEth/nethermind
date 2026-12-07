@@ -56,7 +56,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
     private readonly ILogger _logger;
     private readonly ServiceProvider _serviceProvider;
     private readonly GossipMessageValidator? _messageValidator;
-    private readonly Action<PubsubRouter, PubsubSettings>? _configureGossip;
+    private readonly IGossipRouterConfigurer _gossipConfigurer;
     // Lazy because the pool's implementation is built from this host.
     private readonly Lazy<IBeaconSyncPeerPool>? _peerPool;
 
@@ -93,13 +93,12 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         DataColumnSidecarPool dataColumnSidecarPool,
         ExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
         ILogManager logManager,
-        GossipMessageValidator? messageValidator = null,
-        SlotClock? clock = null,
-        Lazy<IBeaconSyncPeerPool>? peerPool = null,
-        Action<PubsubRouter, PubsubSettings>? configureGossip = null,
-        bool lightClientRequests = false)
+        GossipMessageValidator? messageValidator,
+        SlotClock? clock,
+        Lazy<IBeaconSyncPeerPool>? peerPool,
+        IGossipRouterConfigurer gossipConfigurer)
         : this(config, spec, store, statusSource, metadataSource, dataColumnSidecarPool, executionPayloadEnvelopePool, logManager,
-            config.QuicPort == 0 ? null : config.QuicPort, messageValidator, clock, peerPool, configureGossip, lightClientRequests)
+            config.QuicPort == 0 ? null : config.QuicPort, messageValidator, clock, peerPool, gossipConfigurer)
     { }
 
     // A null port disables QUIC; an explicit zero lets the OS select a port for loopback tests.
@@ -113,11 +112,10 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         ExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
         ILogManager logManager,
         int? quicListenPort,
-        GossipMessageValidator? messageValidator = null,
-        SlotClock? clock = null,
-        Lazy<IBeaconSyncPeerPool>? peerPool = null,
-        Action<PubsubRouter, PubsubSettings>? configureGossip = null,
-        bool lightClientRequests = false)
+        GossipMessageValidator? messageValidator,
+        SlotClock? clock,
+        Lazy<IBeaconSyncPeerPool>? peerPool,
+        IGossipRouterConfigurer gossipConfigurer)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(quicListenPort.GetValueOrDefault(), nameof(IBeaconChainConfig.QuicPort));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(quicListenPort.GetValueOrDefault(), ushort.MaxValue, nameof(IBeaconChainConfig.QuicPort));
@@ -129,7 +127,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         _quicListenPort = quicListenPort;
         _peerPool = peerPool;
         _messageValidator = messageValidator;
-        _configureGossip = configureGossip;
+        _gossipConfigurer = gossipConfigurer;
         _store = store;
         _statusSource = statusSource;
         _metadataSource = metadataSource;
@@ -159,19 +157,19 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
             {
                 builder.WithMplex();
                 if (quicListenPort is not null) builder.WithQuic();
-                if (lightClientRequests)
+                if (config.LightClientRequests)
                     builder.AddProtocol<LightClientBootstrapProtocol>(isExposed: false)
                         .AddProtocol<LightClientUpdatesByRangeProtocol>(isExposed: false)
                         .AddProtocol<LightClientFinalityUpdateProtocol>(isExposed: false)
                         .AddProtocol<LightClientOptimisticUpdateProtocol>(isExposed: false);
                 // Use metadata v2 for zero-custody light clients because peers can reject a v3 custody count below the network minimum.
-                builder.AddProtocolFactory(sp => new ProtocolRef(sp.GetRequiredService<MetaDataProtocolV2>(), isExposed: lightClientRequests)
+                builder.AddProtocolFactory(sp => new ProtocolRef(sp.GetRequiredService<MetaDataProtocolV2>(), isExposed: config.LightClientRequests)
                 {
-                    AcceptInbound = lightClientRequests,
+                    AcceptInbound = config.LightClientRequests,
                 });
-                builder.AddProtocolFactory(sp => new ProtocolRef(sp.GetRequiredService<MetaDataProtocolV3>(), isExposed: !lightClientRequests)
+                builder.AddProtocolFactory(sp => new ProtocolRef(sp.GetRequiredService<MetaDataProtocolV3>(), isExposed: !config.LightClientRequests)
                 {
-                    AcceptInbound = !lightClientRequests,
+                    AcceptInbound = !config.LightClientRequests,
                 });
                 return builder.WithPubsub()
                 .AddProtocol<StatusProtocolV1>()
@@ -386,7 +384,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
                 _router.OnDeferredMessage = _deferredValidation.ValidateAsync;
             }
 
-            _configureGossip?.Invoke(_router, _serviceProvider.GetRequiredService<PubsubSettings>());
+            _gossipConfigurer.Configure(_router, _serviceProvider.GetRequiredService<PubsubSettings>());
             await _router.StartAsync(_localPeer, _startCts.Token);
             if (_logger.IsInfo) _logger.Info($"Beacon chain P2P listening on port {listenEndpoint.Port} as {LocalPeerId}");
             if (quicEndpoint is not null && _logger.IsInfo) _logger.Info($"Beacon chain QUIC listening on UDP port {quicEndpoint.Port}");

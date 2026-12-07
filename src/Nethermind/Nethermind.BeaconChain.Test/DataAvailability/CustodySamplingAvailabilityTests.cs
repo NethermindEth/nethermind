@@ -163,7 +163,7 @@ public class CustodySamplingAvailabilityTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
         RecordingRule rule = new();
-        BlockImporter importer = new(chain.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new NoOpEngineDriver(),
+        BlockImporter importer = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new NoOpEngineDriver(),
             new BeaconChainConfig(), LimboLogs.Instance, rule, static (_, _) => true, chain.ClockAtEpoch(1), new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult child = importer.Import(new ForkedSignedBeaconBlock.OfFulu(chain.Block), chain.BlockRoot, verifySignatures: true);

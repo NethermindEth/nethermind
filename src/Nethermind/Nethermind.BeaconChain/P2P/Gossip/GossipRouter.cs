@@ -85,8 +85,8 @@ public enum GossipDropReason
 /// Checks a Fulu block's header against the published fork-choice snapshot, lookahead and key cache, so the block is accepted, and forwarded,
 /// before its data and execution payload are; <c>null</c> leaves the verdict to the import pipeline.
 /// </param>
-public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
-    FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null)
+public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore? store, IBeaconChainStatusSource? status,
+    FailedBlockRoots? failedBlocks, ColumnGossipRouter? headers)
 {
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;

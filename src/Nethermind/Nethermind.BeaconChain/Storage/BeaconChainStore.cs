@@ -55,7 +55,7 @@ public static class BeaconChainMetadataKeys
 /// </remarks>
 /// <param name="db">The beacon chain columns.</param>
 /// <param name="spec">The fork schedule; null supports only Fulu shapes.</param>
-public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, BeaconChainSpec? spec = null)
+public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, BeaconChainSpec? spec)
 {
     /// <summary>Layout version of every column; bump it whenever a change needs an existing database migrated or refused.</summary>
     public const uint CurrentSchemaVersion = 7;

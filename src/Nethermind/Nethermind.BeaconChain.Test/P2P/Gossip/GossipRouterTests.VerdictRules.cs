@@ -49,7 +49,7 @@ public partial class GossipRouterTests
     [Test]
     public void Valid_Gloas_aggregate_compressed_past_max_compressed_len_of_its_type_bound_is_consumed()
     {
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), LimboLogs.Instance);
         int received = 0;
         router.GloasAggregateAndProofReceived += (_, _) => received++;
         SignedAggregateAndProofGloas aggregate = GossipMessageValidatorTests.GloasAggregate(FirstGloasSlot + 1);
@@ -84,8 +84,8 @@ public partial class GossipRouterTests
             Current = new(checkpoint, checkpoint, Hash256.Zero, parentValidated
                 ? [new(parentSlot, parentRoot, null, 0, 0, 0, ExecutionStatus.Valid, Hash256.Zero, PayloadValid: true)] : []),
         };
-        ColumnGossipRouter headers = new(gloas ? Sepolia : Spec, clock, LimboLogs.Instance, forkChoice: snapshots);
-        GossipRouter router = new(gloas ? Sepolia : Spec, clock, LimboLogs.Instance, store, headers: headers);
+        ColumnGossipRouter headers = BeaconTestServices.CreateColumnGossipRouter(gloas ? Sepolia : Spec, clock, LimboLogs.Instance, forkChoice: snapshots);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, clock, LimboLogs.Instance, store, headers: headers);
         int received = 0;
         router.BeaconBlockReceived += (_, _) => received++;
         byte[] payload;
@@ -135,7 +135,7 @@ public partial class GossipRouterTests
         Hash256 parentRoot = Keccak.Compute("parent");
         blocks.Set(parentRoot.Bytes, [0x01]);
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(6);
-        GossipRouter router = new(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store);
         int received = 0;
         router.BeaconBlockReceived += (_, _) => received++;
 
@@ -156,7 +156,7 @@ public partial class GossipRouterTests
     {
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(6);
-        return (new GossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store), store);
+        return (BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store), store);
     }
 
     // electra p2p beacon_aggregate_and_proof: both REJECTs follow the future-slot IGNORE.
@@ -219,7 +219,7 @@ public partial class GossipRouterTests
         failed.Add(Hash256.Zero, wallSlot);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), gloas ? Sepolia : Spec);
         DateTime now = gloas ? SepoliaSlotStart(wallSlot) : DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + wallSlot * Spec.SecondsPerSlot);
-        GossipRouter router = new(gloas ? Sepolia : Spec, new SlotClock(gloas ? Sepolia : Spec, new ManualTimestamper(now.AddSeconds(6))),
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(gloas ? Sepolia : Spec, new SlotClock(gloas ? Sepolia : Spec, new ManualTimestamper(now.AddSeconds(6))),
             LimboLogs.Instance, store, failedBlocks: failed);
         int received = 0;
         router.AggregateAndProofReceived += (_, _) => received++;

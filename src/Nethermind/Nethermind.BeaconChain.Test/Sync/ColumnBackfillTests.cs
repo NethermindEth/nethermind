@@ -141,12 +141,12 @@ public partial class ColumnBackfillTests
         }
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)(spec.GenesisTime + 33 * spec.SecondsPerSlot)).UtcDateTime);
         SlotClock clock = new(spec, time);
-        DataColumnSidecarPool pool = new(store: store, clock: clock);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store, clock: clock);
         await pool.SeedCompletelyServableFloor(32, token);
         PubkeyCache pubkeys = new();
         pubkeys.Build(gloas.PostState.Validators!);
-        BlockImporterFactory factory = new(spec, store, pubkeys, new SignedGloasChain.EnvelopeEngine(),
-            new BeaconChainConfig(), LimboLogs.Instance, pool, clock, committees: new());
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(spec, store, pubkeys, new SignedGloasChain.EnvelopeEngine(),
+            new BeaconChainConfig(), LimboLogs.Instance, pool, clock, committees: BeaconTestServices.CreateCommitteeCacheLru());
         BlockImporter importer = (BlockImporter)factory.Create(new ForkedBeaconState.OfGloas(gloas.PostState), gloas.Forked, gloas.Root);
         using (Assert.EnterMultipleScope())
         {
@@ -155,7 +155,7 @@ public partial class ColumnBackfillTests
                 new SignedBeaconBlock { Message = fulu.Signed.Message, Signature = default })), Is.False);
         }
 
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, spec, store,
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, spec, store,
             new FixedIPResolver(IPAddress.Loopback), time, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         StubPeer peer = new("honest", 32,
@@ -502,8 +502,8 @@ public partial class ColumnBackfillTests
         store.SetAnchor(childRoot, child.Message.Slot);
         store.PutForkedBlock(childRoot, chain[3]);
         store.ApplyCanonicalIndexChanges([(child.Message.Slot, childRoot)], child.Message.Slot);
-        DataColumnSidecarPool pool = new(store: store);
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         ulong[] sampled = [.. new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns];
         int gloasRequests = 0;
@@ -594,7 +594,7 @@ public partial class ColumnBackfillTests
             _givenLogManager = logManager;
             Clock = new SlotClock(chain.Spec, time);
             Status = new BeaconChainStatusHolder(chain.Spec, time);
-            _discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+            _discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
             _discovery.CreateDiscv5Services(IPAddress.Loopback);
             Sampled = [.. new DiscoveryNodeCustodySource(_discovery).Current!.SampledColumns];
             LogManager = logManager ?? LimboLogs.Instance;
@@ -663,7 +663,7 @@ public partial class ColumnBackfillTests
 
         private void UseFreshPool(ColumnStoreWriter? storeWriter = null)
         {
-            Pool = new DataColumnSidecarPool(store: Store, clock: Clock, storeWriter: storeWriter);
+            Pool = BeaconTestServices.CreateDataColumnSidecarPool(store: Store, clock: Clock, storeWriter: storeWriter);
             _floorCheck = Pool.SeedCompletelyServableFloor(Math.Max(AnchorSlot, Store.GetCanonicalIndexTopSlot() ?? 0));
         }
 

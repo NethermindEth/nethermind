@@ -311,7 +311,7 @@ public class ExecutionPayloadEnvelopeImporterTests
         Hash256 rootB = BlockRootOf(stateB);
         Assert.That(rootB, Is.Not.EqualTo(rootA), "fixture bug: the two states must be the post-states of different blocks");
 
-        PostStateCache states = new(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
+        PostStateCache states = new(BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
         states.RetainGloas(rootA, stateA);
         states.RetainGloas(rootB, stateB);
 

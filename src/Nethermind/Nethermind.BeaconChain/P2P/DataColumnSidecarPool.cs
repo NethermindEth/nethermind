@@ -24,23 +24,22 @@ namespace Nethermind.BeaconChain.P2P;
 /// so by-range serving resolves the canonical root first. Pending Gloas candidates are never served before AddGloas verifies them.
 /// Store retention must satisfy Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests.
 /// </remarks>
-/// <param name="capacity">Maximum sidecars per served map.</param>
 /// <param name="store">Persistence and read-through storage; null is memory-only.</param>
 /// <param name="clock">Retention clock; null disables store pruning.</param>
 /// <param name="status">Finalized epoch for pruning noncanonical sidecars; null disables that pruning.</param>
 /// <param name="logManager">Reports store faults.</param>
 /// <param name="storeWriter">Runs writes and prunes in order after memory insertion; null runs on the caller.</param>
-/// <param name="config">The custody group count used to identify persisted sampled columns.</param>
-public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainStore? store = null, SlotClock? clock = null, IBeaconChainStatusSource? status = null, ILogManager? logManager = null,
-    ColumnStoreWriter? storeWriter = null, IBeaconChainConfig? config = null)
+/// <param name="config">The maximum sidecars per served map, and the custody group count used to identify persisted sampled columns.</param>
+public sealed class DataColumnSidecarPool(BeaconChainStore? store, SlotClock? clock, IBeaconChainStatusSource? status, ILogManager? logManager,
+    ColumnStoreWriter? storeWriter, IBeaconChainConfig config)
 {
     private readonly ILogger _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<DataColumnSidecarPool>();
 
     private readonly Lock _servedLock = new();
     // Membership is an upper bound after eviction or pruning; collection checks actual readability.
     private readonly LruCache<Hash256, UInt128> _reconstructionColumns = new(128, "reconstruction columns");
-    private readonly SlotOrderedSidecars<DataColumnSidecar> _byRootAndColumn = new(store is null ? capacity : Math.Min(capacity, 512), store is null);
-    private readonly SlotOrderedSidecars<DataColumnSidecarGloas> _gloasByRootAndColumn = new(store is null ? capacity : Math.Min(capacity, 512), store is null);
+    private readonly SlotOrderedSidecars<DataColumnSidecar> _byRootAndColumn = new(store is null ? config.DataColumnSidecarPoolCapacity : Math.Min(config.DataColumnSidecarPoolCapacity, 512), store is null);
+    private readonly SlotOrderedSidecars<DataColumnSidecarGloas> _gloasByRootAndColumn = new(store is null ? config.DataColumnSidecarPoolCapacity : Math.Min(config.DataColumnSidecarPoolCapacity, 512), store is null);
     private ulong? _firstGivenSlot;
     private ulong _seededFloor;
     private ulong _writeFailedBelow;
@@ -58,7 +57,7 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
     // A sidecar whose store write is queued stays readable here until the store holds it, as memory may evict it first.
     private readonly ConcurrentDictionary<(Hash256 BlockRoot, ulong Column), object> _unwritten = new();
     // Pending sidecars are unverified and peer-supplied, so they get a smaller bound than the served maps.
-    private readonly int _maxPendingGloas = Math.Min(capacity, MaxPendingGloasSidecars);
+    private readonly int _maxPendingGloas = Math.Min(config.DataColumnSidecarPoolCapacity, MaxPendingGloasSidecars);
     private readonly Lock _pendingLock = new();
     private readonly Dictionary<(Hash256 BlockRoot, ulong Column), List<DataColumnSidecarGloas>> _pendingByKey = [];
     private int _pendingCount;
@@ -212,7 +211,7 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
 
             using PrivateKey nodeKey = new(key);
             UInt128 columns = UInt128.Zero;
-            foreach (ulong column in new NodeColumnCustody(nodeKey.PublicKey.Hash, config?.CustodyGroupCount ?? Eip7594DasConstants.CustodyRequirement).SampledColumns)
+            foreach (ulong column in new NodeColumnCustody(nodeKey.PublicKey.Hash, config.CustodyGroupCount).SampledColumns)
             {
                 columns |= UInt128.One << (int)column;
             }

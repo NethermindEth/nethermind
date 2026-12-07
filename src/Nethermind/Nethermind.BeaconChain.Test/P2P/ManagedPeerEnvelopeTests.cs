@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -29,12 +30,12 @@ public class ManagedPeerEnvelopeTests
         chain.SetHead(headRoot, AnchorSlot + 8);
 
         (BeaconP2P server, _, _) = CreateNode(chain.Pool, chain.Store);
-        (BeaconP2P client, BeaconChainStatusHolder clientStatus, BeaconChainConfig clientConfig) = CreateNode(new ExecutionPayloadEnvelopePool(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        (BeaconP2P client, BeaconChainStatusHolder clientStatus, BeaconChainConfig clientConfig) = CreateNode(BeaconTestServices.CreateExecutionPayloadEnvelopePool(), BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
 
         await using PeerHostScope hosts = new(client, server);
         await hosts.StartAsync(token, server, client);
 
-        PeerManager peerManager = new(client, clientConfig, clientStatus, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client, clientConfig, clientStatus, LimboLogs.Instance);
         Assert.That(await peerManager.TryAddPeerAsync(PeerSessionNodes.LoopbackAddressText(server), token), Is.True);
         IBeaconSyncPeer peer = peerManager.GetBestPeers(0).Single();
 
@@ -63,7 +64,8 @@ public class ManagedPeerEnvelopeTests
                 EarliestAvailableSlot = AnchorSlot,
             },
         };
-        BeaconP2P p2p = new(config, Spec, store, statusHolder, new LocalMetadataSource(), new DataColumnSidecarPool(), envelopePool, LimboLogs.Instance);
+        BeaconP2P p2p = new(config, Spec, store, statusHolder, BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), envelopePool, LimboLogs.Instance,
+            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
         return (p2p, statusHolder, config);
     }
 }

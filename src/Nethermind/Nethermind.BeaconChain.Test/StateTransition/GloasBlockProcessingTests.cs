@@ -320,7 +320,7 @@ public class GloasBlockProcessingTests
         GloasBlockProcessing.ProcessExecutionPayloadBid(state, bid, SyntheticSpec(), new PubkeyCache(), verifySignature: true);
         SignedExecutionPayloadEnvelope envelope = ValidEnvelope(state, bid.Message!, builderSk, builderIndex: 0);
 
-        PostStateCache cache = new(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
+        PostStateCache cache = new(BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
         Assert.That(cache.GetGloasBlockState(BlockRootOf(state)), Is.Null, "nothing retained yet");
         Assert.That(() => GloasBlockProcessing.VerifyExecutionPayloadEnvelope(cache, envelope, new AcceptingNotifier(), new PubkeyCache()),
             Throws.TypeOf<BeaconStateException>().With.Message.Contains("post-state is not known"));

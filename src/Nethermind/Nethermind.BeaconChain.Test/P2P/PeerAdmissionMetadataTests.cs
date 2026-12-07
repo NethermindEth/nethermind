@@ -34,7 +34,7 @@ public class PeerAdmissionMetadataTests
 
         await using PeerHostScope hosts = new(client, other);
         await hosts.StartAsync(token, client.P2P, other.P2P);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         List<(IBeaconSyncPeer Peer, bool InPool, bool CustodyKnown)> announced = [];
         peerManager.PeerAdmitted += peer => announced.Add((peer, peerManager.GetBestPeers(0).Contains(peer), peer.Custody.IsAdvertised));
 
@@ -88,7 +88,7 @@ public class PeerAdmissionMetadataTests
         client.P2P.PeerInfoForTest(peerId).SupportedProtocols = [new StatusProtocolV2(client.StatusHolder).Id];
         ISession session = Substitute.For<ISession>();
         session.RemotePeerId.Returns(peerId);
-        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         IBeaconSyncPeer peer = manager.AddPeerForTest(session, $"/ip4/127.0.0.1/tcp/1/p2p/{peerId}", removeWhenSessionCloses: false);
 
         Assert.That(peer.AdvertisedProtocols, Is.Null);
@@ -110,7 +110,7 @@ public class PeerAdmissionMetadataTests
 
         await using PeerHostScope hosts = new(client, other);
         await hosts.StartAsync(token, client.P2P, other.P2P);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         string silentAddress = silent.Address.ToString();
         if (!silentAddress.Contains("/p2p/", StringComparison.Ordinal))
         {
@@ -137,7 +137,7 @@ public class PeerAdmissionMetadataTests
     public async Task A_peer_that_breaks_the_protocol_and_closes_while_its_metadata_is_awaited_keeps_its_dial_backoff(CancellationToken token)
     {
         Node client = CreateNode();
-        await using BeaconDiscovery discovery = new(client.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(client.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         StallingMetadataProtocol metadata = new();
         await using PlainPeer silent = await PlainPeer.StartAsync(static settings => new Nethermind.Libp2p.Protocols.IdentifyProtocol(settings), token,
@@ -145,7 +145,7 @@ public class PeerAdmissionMetadataTests
 
         await using PeerHostScope hosts = new(client);
         await client.P2P.StartAsync(token);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         string silentAddress = silent.Address.ToString();
         if (!silentAddress.Contains("/p2p/", StringComparison.Ordinal))
         {

@@ -18,6 +18,7 @@ using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -28,7 +29,7 @@ internal static class PeerSessionNodes
 
     public sealed record Node(BeaconP2P P2P, BeaconChainStatusHolder StatusHolder, BeaconChainConfig Config)
     {
-        public PeerManager CreatePeerManager() => new(P2P, Config, StatusHolder, LimboLogs.Instance);
+        public PeerManager CreatePeerManager() => BeaconTestServices.CreatePeerManager(P2P, Config, StatusHolder, LimboLogs.Instance);
     }
 
     public static StatusMessageV2 Status => new()
@@ -46,14 +47,15 @@ internal static class PeerSessionNodes
     {
         BeaconChainConfig config = new() { P2PPort = 0, QuicPort = quicPort.GetValueOrDefault() };
         BeaconChainStatusHolder statusHolder = new(Spec, Timestamper.Default) { CurrentStatus = Status };
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         if (privateKey is not null)
         {
             store.PutMetadata("p2pIdentityKey", privateKey);
         }
 
-        BeaconP2P p2p = new(config, Spec, store, served ?? statusHolder, new LocalMetadataSource(),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance, quicPort, peerPool: peerPool)
+        BeaconP2P p2p = new(config, Spec, store, served ?? statusHolder, BeaconTestServices.CreateLocalMetadataSource(),
+            BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance, quicPort,
+            messageValidator: null, clock: null, peerPool, NoGossipRouterConfigurer.Instance)
         {
             IdentifyTime = identifyTime ?? TimeProvider.System,
         };

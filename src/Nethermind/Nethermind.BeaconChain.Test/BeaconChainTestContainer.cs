@@ -4,7 +4,10 @@
 using System.Net;
 using Autofac;
 using Autofac.Core.Resolving.Pipeline;
+using Nethermind.Api;
+using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.Memory;
 using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Test.Spec;
 using Nethermind.Core.Specs;
@@ -69,6 +72,9 @@ internal static class BeaconChainTestContainer
             .AddSingleton(ipResolver)
             .AddSingleton(specProvider)
             .AddSingleton(chainSpec ?? new ChainSpec())
-            .AddSingleton<IDbFactory, MemDbFactory>();
+            .AddSingleton<IDbFactory, MemDbFactory>()
+            .AddSingleton<IInitConfig>(new InitConfig { DiagnosticMode = DiagnosticMode.MemDb }) // registered by NethermindModule in production
+            .AddSingleton(Substitute.For<IBlockTree>()) // registered by BlockTreeModule in production
+            .AddSingleton(new GCKeeper(NoGCStrategy.Instance, LimboLogs.Instance)); // registered by NethermindModule in production
     }
 }

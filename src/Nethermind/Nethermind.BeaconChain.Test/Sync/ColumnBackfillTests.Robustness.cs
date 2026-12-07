@@ -105,10 +105,10 @@ public partial class ColumnBackfillTests
             p.Time = time;
             p.Clock = new SlotClock(p.Spec, time);
             p.Status = new BeaconChainStatusHolder(p.Spec, time) { CurrentStatus = new StatusMessageV2 { ForkDigest = new byte[4], FinalizedRoot = anchorRoot, HeadRoot = headRoot, HeadSlot = p.HeadSlot } };
-            p.Discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, p.Spec, p.Store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+            p.Discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, p.Spec, p.Store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
             p.Discovery.CreateDiscv5Services(IPAddress.Loopback);
             p.Sampled = [.. new DiscoveryNodeCustodySource(p.Discovery).Current!.SampledColumns];
-            p.Pool = new DataColumnSidecarPool(store: p.Store, clock: p.Clock);
+            p.Pool = BeaconTestServices.CreateDataColumnSidecarPool(store: p.Store, clock: p.Clock);
             p.Pool.SeedCompletelyServableFloor(p.HeadSlot);
             return p;
         }
@@ -342,7 +342,7 @@ public partial class ColumnBackfillTests
         ulong epoch = Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests + 1;
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)(p.Spec.GenesisTime + epoch * p.Spec.SlotsPerEpoch * p.Spec.SecondsPerSlot)).UtcDateTime);
         p.Clock = new SlotClock(p.Spec, time);
-        p.Pool = new DataColumnSidecarPool(store: p.Store, clock: p.Clock);
+        p.Pool = BeaconTestServices.CreateDataColumnSidecarPool(store: p.Store, clock: p.Clock);
         await p.Pool.SeedCompletelyServableFloor(p.HeadSlot, token);
         p.Status.CurrentStatus = new StatusMessageV2 { ForkDigest = new byte[4], FinalizedRoot = Hash256.Zero, HeadRoot = Hash256.Zero, HeadSlot = p.Clock.CurrentSlot - 1 };
         p.WindowPause = TimeSpan.Zero;

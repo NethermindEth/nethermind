@@ -74,7 +74,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         _updateRequests = new(time, _logger, _providers, concurrency: 3);
         _optimisticRequests = new(time, _logger, _providers, concurrency: 3);
         _finalityRequests = new(time, _logger, _providers, concurrency: 3);
-        _gossip = new(spec, logManager, time);
+        _gossip = new(spec, logManager, _time);
         bool quicSupported = QuicListener.IsSupported && QuicConnection.IsSupported;
         if (!quicSupported && quicPort > 0 && _logger.IsWarn)
             _logger.Warn("QUIC is unavailable on this platform; beacon P2P will use TCP. Install the platform's MsQuic runtime to enable QUIC.");
@@ -87,6 +87,8 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             TargetPeerCount = 16,
             MaxPeerCount = MaxPeerCount,
             CustodyGroupCount = 0,
+            ValidateStoreSchema = false,
+            LightClientRequests = true,
         };
         BeaconChainStore store = new(db, spec);
         ITimestamper clock = Timestamper.Default;
@@ -97,11 +99,12 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             CurrentStatus = new StatusMessageV2 { FinalizedRoot = Hash256.Zero, HeadRoot = Hash256.Zero },
         };
         _ipResolver = new IPResolver(new NetworkConfig(), logManager);
-        _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store, validateStoreSchema: false),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), logManager,
-            peerPool: new Lazy<IBeaconSyncPeerPool>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
+        _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store),
+            new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, config),
+            new ExecutionPayloadEnvelopePool(config, store: null, status: null, logManager: null), logManager,
+            messageValidator: null, clock: null, new Lazy<IBeaconSyncPeerPool>(() => _peers!), _gossip);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
-        _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock);
+        _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock, store: null, spec: null);
         _gossip.ValidatedUpdate = (source, slot) =>
         {
             _providers.RecordGossip(source, slot);

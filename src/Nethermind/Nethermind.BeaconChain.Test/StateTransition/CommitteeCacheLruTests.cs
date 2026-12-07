@@ -16,7 +16,7 @@ public class CommitteeCacheLruTests
     public async Task Concurrent_requests_reuse_the_same_assignment()
     {
         BeaconStateFulu state = CreateState(1);
-        CommitteeCacheLru cache = new();
+        CommitteeCacheLru cache = BeaconTestServices.CreateCommitteeCacheLru();
         int[] expected = CommitteeCache.Build(state, 2).ShuffledIndices.ToArray();
 
         CommitteeCache[] results = await Task.WhenAll(Enumerable.Range(0, 32)
@@ -37,7 +37,7 @@ public class CommitteeCacheLruTests
     {
         BeaconStateFulu state = CreateState(1);
         state.Validators = [.. Enumerable.Repeat(state.Validators![0], 16_384)];
-        CommitteeCacheLru cache = new();
+        CommitteeCacheLru cache = BeaconTestServices.CreateCommitteeCacheLru();
         CommitteeCache.Build(state, 2);
         long before = GC.GetAllocatedBytesForCurrentThread();
         CommitteeCache.Build(state, 2);
@@ -64,7 +64,7 @@ public class CommitteeCacheLruTests
     {
         BeaconStateFulu[] states = [.. Enumerable.Range(1, 8).Select(i => CreateState((byte)i))];
         int[][] expected = [.. states.Select(state => CommitteeCache.Build(state, 2).ShuffledIndices.ToArray())];
-        CommitteeCacheLru cache = new();
+        CommitteeCacheLru cache = BeaconTestServices.CreateCommitteeCacheLru();
 
         await Task.WhenAll(Enumerable.Range(0, 16).Select(worker => Task.Run(() =>
         {
@@ -103,7 +103,7 @@ public class CommitteeCacheLruTests
         BeaconStateFulu state = CreateState(1);
         Validator[] validators = state.Validators!;
         state.Validators = [];
-        CommitteeCacheLru cache = new();
+        CommitteeCacheLru cache = BeaconTestServices.CreateCommitteeCacheLru();
         Assert.That(() => cache.GetOrBuild(state, 2), Throws.TypeOf<BeaconStateException>());
 
         state.Validators = validators;
@@ -123,7 +123,7 @@ public class CommitteeCacheLruTests
             RandaoMixes = fulu.RandaoMixes,
             Validators = fulu.Validators,
         };
-        CommitteeCacheLru cache = new();
+        CommitteeCacheLru cache = BeaconTestServices.CreateCommitteeCacheLru();
         CommitteeCache assignment = cache.GetOrBuild(electra, 2);
 
         using (Assert.EnterMultipleScope())

@@ -15,6 +15,7 @@ using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Logging;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -85,8 +86,9 @@ public class BlocksProtocolForkDecodeTests
     }
 
     private static BeaconP2P CreateNode(BeaconChainStore store) =>
-        new(new BeaconChainConfig { P2PPort = 0 }, Sepolia, store, new BeaconChainStatusHolder(Sepolia, Timestamper.Default), new LocalMetadataSource(),
-            new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
+        new(new BeaconChainConfig { P2PPort = 0 }, Sepolia, store, new BeaconChainStatusHolder(Sepolia, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(),
+            BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
 
     private sealed class TestBlocksProtocol(BeaconChainSpec spec) : BlocksProtocolBase(spec)
     {

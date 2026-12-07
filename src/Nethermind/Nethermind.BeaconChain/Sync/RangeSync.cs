@@ -27,7 +27,7 @@ namespace Nethermind.BeaconChain.Sync;
 /// No columns are requested before <see cref="DataAvailabilityBoundary"/> (fulu/fork-choice.md is_data_available).
 /// </remarks>
 /// <param name="clock">The wall clock shared with the importer's availability gate so both use the same window.</param>
-public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, DataColumnSidecarPool sidecarPool, BeaconChainSpec spec, SlotClock clock, BeaconDiscovery? discovery = null)
+public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, DataColumnSidecarPool sidecarPool, BeaconChainSpec spec, SlotClock clock, BeaconDiscovery? discovery)
 {
     /// <summary>Half-epoch batches avoid response rate limits, timeouts and exhaustion of scarce peers' failure budgets.</summary>
     public const ulong DefaultBatchSize = 16;
