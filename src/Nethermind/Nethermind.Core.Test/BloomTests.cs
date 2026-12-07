@@ -46,11 +46,13 @@ namespace Nethermind.Core.Test
                 receipt.Bloom = Bloom.ZeroLength;
 
             TxReceipt.CalculateBlooms(receipts);
-            using var assertions = Assert.EnterMultipleScope();
-            for (int i = 0; i < count; i++)
+            using (Assert.EnterMultipleScope())
             {
-                Assert.That(receipts[i].Bloom, Is.EqualTo(expected[i]));
-                Assert.That(ReferenceEquals(receipts[i].Bloom, Bloom.Empty), Is.EqualTo(receipts[i].Logs?.Length == 0));
+                for (int i = 0; i < count; i++)
+                {
+                    Assert.That(receipts[i].Bloom, Is.EqualTo(expected[i]));
+                    Assert.That(ReferenceEquals(receipts[i].Bloom, Bloom.Empty), Is.EqualTo(receipts[i].Logs?.Length == 0));
+                }
             }
         }
 
