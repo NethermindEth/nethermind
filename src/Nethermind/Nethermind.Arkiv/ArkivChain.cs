@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
@@ -92,6 +93,12 @@ public sealed class ArkivChain : IDisposable
     // store is opened again (a restart, a restore, an install) and pruned as an adoption drops the holds at or below
     // its height. Under the execution lock.
     private readonly Dictionary<ValueHash256, HeldBlock> _held = [];
+    // Block-to-trie-root mappings of blocks not accepted yet (an import before its postchecks, a build before its
+    // block is canonical): read through TrieRootOf, persisted by AcceptRoot, dropped by DiscardRoot. Lock-free.
+    private readonly ConcurrentDictionary<ValueHash256, Hash256> _stagedRoots = new();
+    // The native build sessions open over the store's current head. An adoption, a reopen or a close ends them all
+    // (aborted natively), so a session never runs over a head or a store other than its own. Under the execution lock.
+    private readonly HashSet<ArkivBuildSession> _builds = [];
     private ulong _handle;
     private bool _publishedRestorePending;
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
@@ -110,7 +117,14 @@ public sealed class ArkivChain : IDisposable
         : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
 
     /// <summary>A block the native store holds over its head, with the result its execution reported.</summary>
-    private sealed record HeldBlock(ulong Number, byte[] Encoded, ArkivBlockResult Result);
+    private sealed record HeldBlock(ulong Number, byte[] Encoded, ArkivBlockResult Result)
+    {
+        /// <summary>
+        /// The block passed its import (<see cref="ArkivImport.Accept"/>) or is replayed from the chain: only then may an
+        /// adoption commit it. An import in progress, or one refused, leaves its hold unaccepted.
+        /// </summary>
+        public bool Accepted { get; set; }
+    }
 
     public ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager)
         : this(config, initConfig, arkivDb, blockTree, ecdsa, logManager, AvailableFreeSpace)
@@ -275,8 +289,9 @@ public sealed class ArkivChain : IDisposable
 
     private void OpenNative(bool recoverStartup = true)
     {
-        // A store opened again holds nothing: its holds were in the closed handle's memory.
+        // A store opened again holds nothing: its holds were in the closed handle's memory, and no build runs over it.
         _held.Clear();
+        EndBuilds("the store was opened again");
         Directory.CreateDirectory(_storeDirectory);
         byte[] opened = ArkivNative.Open(_genesisJson, _storeDirectory);
         _handle = BinaryPrimitives.ReadUInt64LittleEndian(opened);
@@ -471,11 +486,43 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Executes <paramref name="block"/> on the store's head and, when <paramref name="commit"/> is set and its state
     /// root is the header's, applies it: committed, or held until a block builds on it (<see cref="IArkivConfig.HoldHeadBlock"/>).
-    /// Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses.
+    /// Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses. The same as <see cref="BeginImport"/> accepted
+    /// at once, with nothing run in between.
     /// </summary>
     public ArkivBlockResult Execute(Block block, bool commit)
     {
         if (block.IsGenesis) return ArkivBlockResult.Genesis(GenesisRoot);
+        RefuseWithdrawals(block);
+        lock (_lock)
+        {
+            using ArkivImport import = BeginImport(block, commit);
+            import.Accept();
+            return import.Result;
+        }
+    }
+
+    /// <summary>
+    /// Starts the import of <paramref name="block"/>: executes it as <see cref="Execute"/> does, on the store's head (the
+    /// store brought to the block's parent first), and for a committing run holds it there, but adopts and publishes
+    /// nothing. <see cref="ArkivImport.Accept"/> does that once the block has passed the rest of its import; disposing
+    /// the import without it refuses the block. Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses.
+    /// </summary>
+    public ArkivImport BeginImport(Block block, bool commit)
+    {
+        if (block.IsGenesis) return new ArkivImport(this, block, ArkivBlockResult.Genesis(GenesisRoot), held: false);
+        RefuseWithdrawals(block);
+        lock (_lock)
+        {
+            RecoverPending();
+            CheckUnstampedEntityHistory();
+            if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return new ArkivImport(this, block, replayed, held: false);
+            if (!commit) return new ArkivImport(this, block, DryRun(block), held: false);
+            return new ArkivImport(this, block, HoldForImport(block).Result, held: true);
+        }
+    }
+
+    private static void RefuseWithdrawals(Block block)
+    {
         // arkiv-reth refuses any block carrying consensus-layer withdrawals (ArkivPayloadValidator): a withdrawal credits
         // an account outside Arkiv's executor, so GolemDB's balance would never see it. Refused here as there, before
         // anything runs, or the two clients would part ways on such a block.
@@ -483,20 +530,24 @@ public sealed class ArkivChain : IDisposable
         {
             throw new InvalidBlockException(block, $"Arkiv does not support consensus-layer withdrawals; the block carries {withdrawals.Length}");
         }
+    }
+
+    /// <summary>
+    /// Adopts the block an import held, as <see cref="IArkivConfig.HoldHeadBlock"/> says (committed now, or kept held,
+    /// its result beside the store, until a child adopts it). A store opened again since the execution (a restore, an
+    /// install) no longer holds it: the block runs again first.
+    /// </summary>
+    internal void AcceptImport(Block block)
+    {
         lock (_lock)
         {
             RecoverPending();
-            CheckUnstampedEntityHistory();
-            if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return replayed;
-            try
-            {
-                return ExecuteForChain(block, commit);
-            }
-            catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
-            {
-                BringHeadTo(block.Header);
-                return ExecuteForChain(block, commit);
-            }
+            if (Head.Hash == block.Hash) return;
+            HeldBlock held = HoldForImport(block);
+            held.Accepted = true;
+            // Kept beside the store, not durably, until a child adopts the block (TryAdopt stages it then).
+            if (_config.HoldHeadBlock) _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), held.Encoded);
+            else AdoptHeld(block.Header, held);
         }
     }
 
@@ -564,23 +615,42 @@ public sealed class ArkivChain : IDisposable
         return held;
     }
 
-    private ArkivBlockResult ExecuteForChain(Block block, bool commit)
+    private ArkivBlockResult DryRun(Block block)
     {
-        if (!commit) return ArkivBlockResult.Decode(ExecuteOnHead(block, ArkivApply.DryRun));
-        // A block the store still holds (its adoption failed after the execution) is not executed again.
-        if (!_held.TryGetValue(block.Hash!, out HeldBlock? held))
+        try
         {
-            held = HoldOnHead(block);
-            // Kept beside the store, not durably, until a child adopts the block (TryAdopt stages it then).
-            if (_config.HoldHeadBlock) _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), held.Encoded);
+            return ArkivBlockResult.Decode(ExecuteOnHead(block, ArkivApply.DryRun));
         }
-        if (!_config.HoldHeadBlock) AdoptHeld(block.Header, held);
-        return held.Result;
+        catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
+        {
+            BringHeadTo(block.Header);
+            return ArkivBlockResult.Decode(ExecuteOnHead(block, ArkivApply.DryRun));
+        }
     }
 
+    /// <summary>
+    /// The store's hold of <paramref name="block"/>: the one it still has (an earlier attempt's, refused or failed after
+    /// the execution, is not executed again), or a new execution over the block's parent.
+    /// </summary>
+    private HeldBlock HoldForImport(Block block)
+    {
+        if (_held.TryGetValue(block.Hash!, out HeldBlock? held)) return held;
+        try
+        {
+            return HoldOnHead(block);
+        }
+        catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
+        {
+            BringHeadTo(block.Header);
+            return HoldOnHead(block);
+        }
+    }
+
+    /// <summary>Executes and commits a block of the chain being replayed (its import was accepted when it first came).</summary>
     private ArkivBlockResult ExecuteAndAdopt(Block block)
     {
         HeldBlock held = HoldOnHead(block);
+        held.Accepted = true;
         AdoptHeld(block.Header, held);
         return held.Result;
     }
@@ -650,11 +720,16 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not (this
     /// handle never held it, or an adoption dropped it), with nothing written: the caller executes the block then. A
-    /// cached result alone is not a hold.
+    /// cached result alone is not a hold, and a hold whose import was not accepted (in progress, or refused) is never
+    /// adopted.
     /// </summary>
     private bool TryAdopt(BlockHeader header)
     {
         if (!_held.TryGetValue(header.Hash!, out HeldBlock? held)) return false;
+        if (!held.Accepted)
+        {
+            throw new InvalidOperationException($"Arkiv: block {header.ToString(BlockHeader.Format.Short)} is held, but its import was not accepted (still in progress, or refused)");
+        }
         try
         {
             AdoptHeld(header, held);
@@ -678,6 +753,7 @@ public sealed class ArkivChain : IDisposable
             _held.Remove(header.Hash!);
             throw;
         }
+        EndBuilds("its parent is no longer the store head");
         DropHolds(header.Number);
         Committed(header, result);
     }
@@ -860,6 +936,76 @@ public sealed class ArkivChain : IDisposable
         lock (_lock) return new ArkivBuild(ArkivNative.BuildBegin(_handle, Rlp.Encode(header)));
     }
 
+    /// <summary>
+    /// Opens a native build of the block <paramref name="header"/> describes, over the store's head (its parent). Each
+    /// call on the session runs under the execution lock, so it never overlaps an import, an adoption, a restore or a
+    /// close; an adoption, a reopen or a close of the store ends the session (aborted natively), and its next call
+    /// fails locally with <see cref="ArkivStatus.Internal"/>.
+    /// </summary>
+    public ArkivBuildSession OpenBuildSession(BlockHeader header)
+    {
+        lock (_lock)
+        {
+            ArkivBuildSession build = new(this, ArkivNative.BuildBegin(_handle, Rlp.Encode(header)), _handle, header.Number, header.ParentHash!);
+            _builds.Add(build);
+            return build;
+        }
+    }
+
+    internal byte[] ApplyToBuild(ArkivBuildSession build, ReadOnlySpan<byte> transaction, ReadOnlySpan<byte> sender)
+    {
+        lock (_lock) return ArkivNative.BuildApply(LiveSession(build), transaction, sender);
+    }
+
+    internal byte[] FinishBuild(ArkivBuildSession build)
+    {
+        lock (_lock)
+        {
+            ulong session = LiveSession(build);
+            build.End("it was finished");
+            _builds.Remove(build);
+            // The native side frees the session whatever it answers.
+            return ArkivNative.BuildFinish(session);
+        }
+    }
+
+    internal void AbortBuild(ArkivBuildSession build)
+    {
+        lock (_lock)
+        {
+            if (build.Session == 0) return;
+            ArkivNative.arkiv_build_abort(build.Session);
+            build.End("it was abandoned");
+            _builds.Remove(build);
+        }
+    }
+
+    /// <summary>The native session of <paramref name="build"/> while it still runs over the store's handle and head; a local failure otherwise.</summary>
+    private ulong LiveSession(ArkivBuildSession build)
+    {
+        if (build.Session != 0 && build.Handle != _handle)
+        {
+            ArkivNative.arkiv_build_abort(build.Session);
+            build.End("the store it was opened over was closed");
+            _builds.Remove(build);
+        }
+        return build.Session != 0
+            ? build.Session
+            : throw new ArkivNativeException(ArkivStatus.Internal, $"the build of block {build.Number} over {build.ParentHash} is over: {build.EndReason}");
+    }
+
+    /// <summary>Ends every open build session: the store's head, or the store itself, is no longer the one they were opened over.</summary>
+    private void EndBuilds(string reason)
+    {
+        if (_builds.Count == 0) return;
+        foreach (ArkivBuildSession build in _builds)
+        {
+            ArkivNative.arkiv_build_abort(build.Session);
+            build.End(reason);
+        }
+        _builds.Clear();
+    }
+
     // ---- state root map -------------------------------------------------------------------------------------------
 
     /// <summary>Records that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>.</summary>
@@ -869,11 +1015,32 @@ public sealed class ArkivChain : IDisposable
         _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
     }
 
+    /// <summary>
+    /// Stages that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>: readable
+    /// through <see cref="TrieRootOf"/> at once, persisted only by <see cref="AcceptRoot"/>, dropped by
+    /// <see cref="DiscardRoot"/> and by a restart. For a block not accepted yet.
+    /// </summary>
+    public void StageRoot(Hash256 blockHash, Hash256 trieRoot) => _stagedRoots[blockHash] = trieRoot;
+
+    /// <summary>Persists the mapping staged for <paramref name="blockHash"/>, as <see cref="MapRoot"/> does; false when none is staged.</summary>
+    public bool AcceptRoot(Hash256 blockHash)
+    {
+        if (!_stagedRoots.TryGetValue(blockHash, out Hash256? trieRoot)) return false;
+        // Persisted before the staged entry goes, so the mapping stays readable throughout.
+        MapRoot(blockHash, trieRoot);
+        _stagedRoots.TryRemove(new KeyValuePair<ValueHash256, Hash256>(blockHash, trieRoot));
+        return true;
+    }
+
+    /// <summary>Drops the mapping staged for <paramref name="blockHash"/>; a persisted one stays. False when none is staged.</summary>
+    public bool DiscardRoot(Hash256 blockHash) => _stagedRoots.TryRemove(blockHash, out _);
+
     /// <summary>The local account trie root for a header's GolemDB root, if this node processed that block.</summary>
     public Hash256? TrieRootOf(Hash256? blockHash)
     {
         if (blockHash is null) return null;
         if (_roots.TryGet(blockHash, out Hash256? cached)) return cached;
+        if (_stagedRoots.TryGetValue(blockHash, out Hash256? staged)) return staged;
         byte[]? stored = _db.Get(Key(RootPrefix, blockHash.Bytes));
         if (stored is null) return null;
         Hash256 root = new(stored);
@@ -2535,6 +2702,7 @@ public sealed class ArkivChain : IDisposable
     {
         lock (_lock)
         {
+            EndBuilds("the store was closed");
             if (_handle != 0) ArkivNative.arkiv_close(_handle);
             _handle = 0;
         }

@@ -7,11 +7,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
+using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
@@ -161,6 +164,212 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// With <c>HoldHeadBlock=false</c> an import refused after its execution (a later check of the block failed) moves
+    /// nothing: the store's head, the recorded head, the published results and the root map stay at its parent, the
+    /// staged mapping readable until then. The same block offered again is adopted from the hold the refusal left; a
+    /// sibling instead imports straight over the parent. Either way with one intent and no recovery.
+    /// </summary>
+    [TestCase(false, TestName = "A_refused_import_moves_nothing_and_its_retry_is_adopted")]
+    [TestCase(true, TestName = "A_refused_import_moves_nothing_and_its_sibling_imports_without_recovery")]
+    public void A_refused_import_moves_nothing(bool sibling)
+    {
+        using ArkivChain chain = Open();
+        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        Hash256 trieRoot = Keccak.Compute("block 21's trie root");
+        using (ArkivImport import = chain.BeginImport(B(21), commit: true))
+        {
+            import.MapRoot(B(21).Hash!, trieRoot);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(import.Result.StateRoot, Is.EqualTo(B(21).StateRoot!));
+                Assert.That(chain.TrieRootOf(B(21).Hash), Is.EqualTo(trieRoot), "the staged mapping is readable before the import ends");
+                Assert.That(NativeTag(chain), Is.EqualTo(B(20).Hash!), "held, not adopted");
+                Assert.That(chain.TryGetResult(B(21).Hash!, out _), Is.False, "nothing published before the import is accepted");
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head, Is.EqualTo((20UL, B(20).Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(B(20).Hash!));
+            Assert.That(chain.TryGetResult(B(21).Hash!, out _), Is.False, "the refused block's result is not published");
+            Assert.That(chain.TrieRootOf(B(21).Hash), Is.Null, "the staged mapping is dropped");
+            Assert.That(_db[PendingKey], Is.Null);
+        }
+
+        Block next = sibling ? RabdiFixture.Sibling(B(21)) : B(21);
+        _tree[next.Hash!] = next;
+        _db.Syncs.Clear();
+        Assert.That(chain.Execute(next, commit: true).StateRoot, Is.EqualTo(next.StateRoot!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head, Is.EqualTo((21UL, next.Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(next.Hash!));
+            Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 21 }), "one intent, no recovery");
+            Assert.That(chain.TryGetResult(next.Hash!, out _), Is.True);
+        }
+    }
+
+    /// <summary>
+    /// With <c>HoldHeadBlock=true</c> an import in progress holds its block and publishes nothing, and a child cannot
+    /// adopt that hold until the import is accepted.
+    /// </summary>
+    [Test]
+    public void A_held_import_is_adopted_by_its_child_only_once_accepted()
+    {
+        using ArkivChain chain = Open(holdHeadBlock: true);
+        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        using ArkivImport import = chain.BeginImport(B(21), commit: true);
+        Assert.Throws<InvalidOperationException>(() => chain.Execute(B(22), commit: true));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.TryGetResult(B(21).Hash!, out _), Is.False, "nothing published before the import is accepted");
+            Assert.That(chain.Head, Is.EqualTo((20UL, B(20).Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(B(20).Hash!), "the unaccepted hold is not adopted");
+        }
+
+        import.Accept();
+        bool published = chain.TryGetResult(B(21).Hash!, out _);
+        Hash256 root = chain.Execute(B(22), commit: true).StateRoot;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(published, Is.True, "published once accepted");
+            Assert.That(root, Is.EqualTo(B(22).StateRoot!));
+            Assert.That(chain.Head, Is.EqualTo((21UL, B(21).Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(B(21).Hash!));
+        }
+    }
+
+    /// <summary>
+    /// A staged block-to-trie-root mapping is read at once and is persisted only when accepted: one discarded, or never
+    /// accepted before a restart, is gone. An accepted import persists the mapping staged through it.
+    /// </summary>
+    [Test]
+    public void A_staged_root_is_readable_at_once_and_persists_only_once_accepted()
+    {
+        Hash256 accepted = Keccak.Compute("accepted"), discarded = Keccak.Compute("discarded"), forgotten = Keccak.Compute("forgotten");
+        Hash256 rootA = Keccak.Compute("root a"), rootB = Keccak.Compute("root b"), rootC = Keccak.Compute("root c"), root1 = Keccak.Compute("root 1");
+        using (ArkivChain chain = Open())
+        {
+            chain.StageRoot(accepted, rootA);
+            chain.StageRoot(discarded, rootB);
+            chain.StageRoot(forgotten, rootC);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.TrieRootOf(accepted), Is.EqualTo(rootA));
+                Assert.That(chain.TrieRootOf(discarded), Is.EqualTo(rootB));
+                Assert.That(chain.TrieRootOf(forgotten), Is.EqualTo(rootC));
+                Assert.That(chain.AcceptRoot(accepted), Is.True);
+                Assert.That(chain.DiscardRoot(discarded), Is.True);
+                Assert.That(chain.AcceptRoot(discarded), Is.False, "nothing staged any more");
+                Assert.That(chain.TrieRootOf(accepted), Is.EqualTo(rootA));
+                Assert.That(chain.TrieRootOf(discarded), Is.Null);
+            }
+
+            using ArkivImport import = chain.BeginImport(B(1), commit: true);
+            import.MapRoot(B(1).Hash!, root1);
+            import.Accept();
+        }
+
+        using ArkivChain reopened = Open();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.TrieRootOf(accepted), Is.EqualTo(rootA), "accepted, so persisted");
+            Assert.That(reopened.TrieRootOf(discarded), Is.Null);
+            Assert.That(reopened.TrieRootOf(forgotten), Is.Null, "staged only, so gone with the process");
+            Assert.That(reopened.TrieRootOf(B(1).Hash), Is.EqualTo(root1), "the accepted import's mapping");
+        }
+    }
+
+    /// <summary>
+    /// A build session call made while an import holds the store mid-adoption waits for it; the adoption moves the
+    /// store's head, so the call then fails locally without reaching the store, finishing fails the same way,
+    /// disposing is safe, and a build over the new head succeeds.
+    /// </summary>
+    [Test]
+    public void A_build_call_waits_for_an_adoption_and_then_fails_locally()
+    {
+        using ArkivChain chain = Open();
+        for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        ArkivBuildSession build = chain.OpenBuildSession(B(21).Header);
+        Transaction purge = B(21).Transactions[0];
+        Assert.That(Apply(build, purge), Is.Not.Empty, "the build takes the purge");
+
+        _db.HoldSyncAfterIntentFor = B(21).Hash;
+        Task import = Task.Run(() => chain.Execute(B(21), commit: true));
+        Assert.That(_db.SyncHeld.Wait(TimeSpan.FromSeconds(60)), Is.True, "the import holds the store between its intent and its adoption");
+        Task<byte[]> apply = Task.Run(() => Apply(build, purge));
+        bool waited = !((IAsyncResult)apply).AsyncWaitHandle.WaitOne(TimeSpan.FromMilliseconds(500));
+        _db.ReleaseSync.Set();
+        Assert.That(import.Wait(TimeSpan.FromSeconds(60)), Is.True);
+        ArkivNativeException stale = Assert.Throws<ArkivNativeException>(() => apply.GetAwaiter().GetResult())!;
+        ArkivNativeException finished = Assert.Throws<ArkivNativeException>(() => build.Finish())!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(waited, Is.True, "the call waited for the import");
+            Assert.That(chain.Head, Is.EqualTo((21UL, B(21).Hash!)));
+            Assert.That(stale.Status, Is.EqualTo(ArkivStatus.Internal));
+            Assert.That(stale.NativeMessage, Does.Contain("is over: its parent is no longer the store head"), "failed locally");
+            Assert.That(finished.Status, Is.EqualTo(ArkivStatus.Internal));
+            Assert.That(build.Dispose, Throws.Nothing);
+            Assert.That(build.Dispose, Throws.Nothing);
+        }
+
+        using ArkivBuildSession next = chain.OpenBuildSession(B(22).Header);
+        foreach (Transaction tx in B(22).Transactions) Apply(next, tx);
+        Assert.That(ArkivBlockResult.Decode(next.Finish()).StateRoot, Is.EqualTo(B(22).StateRoot!));
+    }
+
+    /// <summary>
+    /// A restore replaces the store under an open build session, and closing the chain closes it: the session's next
+    /// call fails locally, disposing it is safe, and a build over the restored head runs.
+    /// </summary>
+    [Test]
+    public void A_build_session_ends_when_the_store_is_replaced_or_closed()
+    {
+        Block fork52 = RabdiFixture.Sibling(B(52));
+        _tree[fork52.Hash!] = fork52;
+        ArkivChain chain = Open(checkpointInterval: 50);
+        ArkivBuildSession closed;
+        try
+        {
+            for (int n = 1; n <= 60; n++) chain.Execute(B(n), commit: true);
+            ArkivBuildSession replaced = chain.OpenBuildSession(B(61).Header);
+            // 52' forks off 51: the copy at 50 is restored under the session.
+            chain.Execute(fork52, commit: true);
+            ArkivNativeException e = Assert.Throws<ArkivNativeException>(() => Apply(replaced, B(61).Transactions[0]))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(e.Status, Is.EqualTo(ArkivStatus.Internal));
+                Assert.That(e.NativeMessage, Does.Contain("is over: the store was opened again"));
+                Assert.That(replaced.Dispose, Throws.Nothing);
+            }
+
+            Block child = RabdiFixture.OnParent(B(53), fork52);
+            using (ArkivBuildSession next = chain.OpenBuildSession(child.Header))
+            {
+                Assert.That(Apply(next, child.Transactions[0]), Is.Not.Empty, "a build over the restored head runs");
+            }
+            closed = chain.OpenBuildSession(child.Header);
+        }
+        finally
+        {
+            chain.Dispose();
+        }
+
+        ArkivNativeException afterClose = Assert.Throws<ArkivNativeException>(() => Apply(closed, B(53).Transactions[0]))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterClose.Status, Is.EqualTo(ArkivStatus.Internal));
+            Assert.That(afterClose.NativeMessage, Does.Contain("is over: the store was closed"));
+            Assert.That(closed.Dispose, Throws.Nothing);
+        }
+    }
+
+    private static byte[] Apply(ArkivBuildSession build, Transaction tx) =>
+        build.Apply(Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping), tx.SenderAddress!.Bytes);
+
+    /// <summary>
     /// A database that records, for every WAL sync, the block the pending marker named as it ran, and can fail the sync
     /// of one block's intent: a stop between the intent and the native adoption.
     /// </summary>
@@ -173,6 +382,15 @@ public class ArkivChainHoldTests
 
         public Hash256? FailSyncAfterIntentFor { get; set; }
 
+        /// <summary>The WAL sync of this block's intent waits, inside the execution lock, until <see cref="ReleaseSync"/> is set.</summary>
+        public Hash256? HoldSyncAfterIntentFor { get; set; }
+
+        public ManualResetEventSlim SyncHeld { get; } = new();
+
+        public ManualResetEventSlim ReleaseSync { get; } = new();
+
+        private bool _holdNextSync;
+
         public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
             if (key.SequenceEqual(PendingKey))
@@ -183,6 +401,11 @@ public class ArkivChainHoldTests
                     _failNextSync = true;
                     FailSyncAfterIntentFor = null;
                 }
+                if (value is not null && HoldSyncAfterIntentFor is { } holding && holding.Bytes.SequenceEqual(value.AsSpan(sizeof(ulong), Hash256.Size)))
+                {
+                    _holdNextSync = true;
+                    HoldSyncAfterIntentFor = null;
+                }
             }
             base.Set(key, value, flags);
         }
@@ -191,6 +414,12 @@ public class ArkivChainHoldTests
         {
             if (!onlyWal) return;
             Syncs.Add(_pending);
+            if (_holdNextSync)
+            {
+                _holdNextSync = false;
+                SyncHeld.Set();
+                ReleaseSync.Wait(TimeSpan.FromSeconds(60));
+            }
             if (!_failNextSync) return;
             _failNextSync = false;
             throw new IOException("injected stop after an adoption intent");
