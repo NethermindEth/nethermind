@@ -748,6 +748,8 @@ public static partial class EvmInstructions
         || address == spec.Eip2935ContractAddress
         || address == spec.Eip7002ContractAddress
         || address == spec.Eip7251ContractAddress
+        || address == spec.Eip8483ValidatorContractAddress
+        || address == spec.Eip8483BuilderContractAddress
         || (spec.IsEip8282Enabled
             && (address == Eip8282Constants.BuilderDepositRequestPredeployAddress
                 || address == Eip8282Constants.BuilderExitRequestPredeployAddress));
