@@ -179,6 +179,41 @@ namespace Nethermind.Network.Test.P2P
         }
 
         [Test]
+        public async Task Delayed_sends_keep_enqueue_order()
+        {
+            (IChannelHandlerContext context, IMessageSerializationService serializer, TestMessage testMessage) = SetupChannel(isActive: true);
+            List<(IByteBuffer Buffer, long Tick)> writes = [];
+            context.WriteAndFlushAsync(Arg.Do<object>(message =>
+            {
+                writes.Add(((IByteBuffer)message, Environment.TickCount64));
+            })).Returns(Task.CompletedTask);
+
+            TimeSpan delay = TimeSpan.FromMilliseconds(40);
+            PacketSender packetSender = new(serializer, LimboLogs.Instance, delay);
+            packetSender.HandlerAdded(context);
+
+            packetSender.Enqueue(testMessage);
+            packetSender.Enqueue(testMessage);
+            packetSender.Enqueue(testMessage);
+
+            await Task.Delay(delay * 8);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(writes, Has.Count.EqualTo(3));
+                // Chained delays serialize writes: each starts after the previous delay, so
+                // independent Task.Delay continuations cannot flush out of order.
+                Assert.That(writes[1].Tick - writes[0].Tick, Is.GreaterThanOrEqualTo(delay.TotalMilliseconds * 0.5));
+                Assert.That(writes[2].Tick - writes[1].Tick, Is.GreaterThanOrEqualTo(delay.TotalMilliseconds * 0.5));
+            }
+
+            foreach ((IByteBuffer buffer, _) in writes)
+            {
+                buffer.SafeRelease();
+            }
+        }
+
+        [Test]
         public void Returns_buffer_when_delay_cannot_complete([Values(-2, 60000)] int delayMilliseconds)
         {
             (IChannelHandlerContext context, IMessageSerializationService serializer, TestMessage testMessage) =
