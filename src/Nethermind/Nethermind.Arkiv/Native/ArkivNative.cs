@@ -201,10 +201,31 @@ internal static unsafe partial class ArkivNative
             {
                 string library = _libraryPath is { } path ? $"'{path}'" : $"the loader's search for {LibraryFileName}";
                 throw new InvalidConfigurationException(
-                    $"Arkiv is enabled, but its native library could not be loaded from {library}: {exception.Message} Build src/native/arkiv-ffi first (for example with -p:BuildArkivNative=true), or set Arkiv.NativeLibrary to a usable library path.",
+                    $"Arkiv is enabled, but its native library could not be loaded from {library}: {LoaderReason(exception)} Build src/native/arkiv-ffi first (for example with -p:BuildArkivNative=true), or set Arkiv.NativeLibrary to a usable library path.",
                     ExitCodes.ConflictingConfigurations);
             }
         }
+    }
+
+    /// <summary>The loader's account of why the library did not load.</summary>
+    /// <remarks>
+    /// On Linux the runtime leaves the loader's reason (<c>dlerror</c>) out of the first failed load in a process, which
+    /// on a node is this one; asked once more, the loader gives it for the resolved library.
+    /// </remarks>
+    private static string LoaderReason(Exception exception)
+    {
+        if (exception is DllNotFoundException && _libraryPath is { } path)
+        {
+            try
+            {
+                NativeLibrary.Free(NativeLibrary.Load(path));
+            }
+            catch (DllNotFoundException again)
+            {
+                return again.Message.TrimEnd();
+            }
+        }
+        return exception.Message.TrimEnd();
     }
 
     /// <summary>

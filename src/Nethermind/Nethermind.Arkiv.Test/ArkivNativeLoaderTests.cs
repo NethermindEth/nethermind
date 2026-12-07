@@ -114,7 +114,9 @@ public sealed class ArkivNativeLoaderTests
     /// <summary>
     /// A configured library the loader cannot load fails with its path and the loader's reason before a store opens, and
     /// the runtime's own search is not tried in its place, though it would find a compatible copy (the one beside this
-    /// test binary): a file that is no library, and one gone after the plugin was configured.
+    /// test binary): a file that is no library, and one gone after the plugin was configured. The reason is there also
+    /// for the first failed load in the process, from which the runtime leaves it out (on a node that one is the only one):
+    /// run alone or first, the first case is such a load.
     /// </summary>
     [TestCase(false, "file too short")]
     [TestCase(true, "No such file or directory")]
