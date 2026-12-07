@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Environments;
@@ -43,7 +44,7 @@ public class StackSlabCallDepthBenchmarks
             // BenchmarkDotNet 0.15.8 doesn't recognize .NET 11, so the job claims .NET 10 and the toolchain builds for net11.0.
             .WithRuntime(CoreRuntime.Core10_0)
             .WithToolchain(CsProjCoreToolchain.From(new NetCoreAppSettings("net11.0", null, ".NET 11.0")))
-            .WithEnvironmentVariable("DOTNET_GCServer", "1")
+            .WithGcServer(true)
             .WithEnvironmentVariable("DOTNET_GCDynamicAdaptationMode", "0")
             .WithLaunchCount(2));
     }
@@ -69,6 +70,11 @@ public class StackSlabCallDepthBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
+        if (!GCSettings.IsServerGC)
+        {
+            throw new InvalidOperationException("The benchmark must run under Server GC, as the node does.");
+        }
+
         _state = TestWorldStateFactory.CreateForTest(logManager: NullLogManager.Instance);
         _stateScope = _state.BeginScope(IWorldState.PreGenesis);
         _state.CreateAccount(TestItem.AddressA, 1000.Ether);
@@ -92,7 +98,9 @@ public class StackSlabCallDepthBenchmarks
         }
 
         ExecuteTransaction();
-        if (_vm.FrameCache[Math.Min(Depth, _vm.FrameCache.Length - 1)] is null)
+        // Every case runs the same bytecode, so an exact depth at the shallow cases pins it at the deep ones.
+        int lastCached = _vm.FrameCache.Length - 1;
+        if (_vm.FrameCache[Math.Min(Depth, lastCached)] is null || (Depth < lastCached && _vm.FrameCache[Depth + 1] is not null))
         {
             throw new InvalidOperationException($"The recursion did not reach depth {Depth}.");
         }
