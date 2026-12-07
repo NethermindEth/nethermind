@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
@@ -140,7 +141,9 @@ public static partial class EvmInstructions
         Address codeSource = vm.AddressCache.GetOrCreate(in Operand(ref deepest, operands, 1));
 
         // EIP-8141 pure context: a proof frame's verifier may call nothing but an active precompile.
-        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.TxExecutionContext.IsPureContext && !vm.Spec.IsPrecompile(codeSource))
+        // A precompile that reads state halts too: under EIP-8151, ECRECOVER reads the code of the recovered account.
+        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.TxExecutionContext.IsPureContext
+            && (!vm.Spec.IsPrecompile(codeSource) || (vm.Spec.IsEip8151Enabled && codeSource.Equals(PrecompiledAddresses.ECRecover))))
         {
             return EvmExceptionType.BadInstruction;
         }
