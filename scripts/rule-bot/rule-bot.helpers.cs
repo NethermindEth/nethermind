@@ -104,7 +104,7 @@ static partial class RuleBot
     {
         ["[*.cs]"] = "warning",
         ["[src/Nethermind/{*Test*,*Benchmark*}/**.cs]"] = "none",
-        ["[tools/*/{*Test*,*Benchmark*}/**.cs]"] = "none",
+        ["[tools/*/{*.Test,*Benchmark*}/**.cs]"] = "none",
         ["[{scripts,.github}/**.cs]"] = "none"
     };
     private static readonly string[] GuardedPrefixes = [".github/", ".agents/", "scripts/"];
@@ -594,7 +594,7 @@ static partial class RuleBot
         var output = new StringBuilder("\n[*.cs]\n");
         foreach (var id in list) output.Append($"dotnet_diagnostic.{id}.severity = warning\n");
         if (excludeTests)
-            foreach (var section in new[] { "src/Nethermind/{*Test*,*Benchmark*}/**.cs", "tools/*/{*Test*,*Benchmark*}/**.cs", "{scripts,.github}/**.cs" })
+            foreach (var section in new[] { "src/Nethermind/{*Test*,*Benchmark*}/**.cs", "tools/*/{*.Test,*Benchmark*}/**.cs", "{scripts,.github}/**.cs" })
             {
                 output.Append($"\n[{section}]\n");
                 foreach (var id in list) output.Append($"dotnet_diagnostic.{id}.severity = none\n");
@@ -614,7 +614,8 @@ static partial class RuleBot
         var parts = relative.Split('/');
         if (parts.Contains("obj") || parts.Contains("artifacts")) return "generated";
         var project = parts[0] is "src" or "tools" && parts.Length > 3 ? parts[2] : "";
-        return project.Contains("Test", StringComparison.Ordinal) || project.Contains("Benchmark", StringComparison.Ordinal) ? "test" : "prod";
+        var isTest = parts[0] is "tools" ? project.EndsWith(".Test", StringComparison.Ordinal) : project.Contains("Test", StringComparison.Ordinal);
+        return isTest || project.Contains("Benchmark", StringComparison.Ordinal) ? "test" : "prod";
     }
 
     private static List<Hit> SortHits(IEnumerable<Hit> hits) => hits.OrderBy(h => h.Id, StringComparer.Ordinal).ThenBy(h => h.File, StringComparer.Ordinal).ThenBy(h => h.Line).ThenBy(h => h.Col).ToList();
