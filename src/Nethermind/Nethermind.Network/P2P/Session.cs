@@ -149,15 +149,6 @@ namespace Nethermind.Network.P2P
             void TraceEnablingSnappy() => _logger.Trace($"Enabling Snappy compression and disabling framing in {this:hide}");
         }
 
-        public bool HasAvailableCapability(Capability capability)
-            => _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
-               && protocol is IP2PProtocolHandler p2PProtocol
-               && p2PProtocol.HasAvailableCapability(capability);
-
-        public bool HasAgreedCapability(Capability capability)
-            => _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
-               && protocol is IP2PProtocolHandler p2PProtocol
-               && p2PProtocol.HasAgreedCapability(capability);
 
         public IPingSender PingSender { get; set; }
 
@@ -477,7 +468,11 @@ namespace Nethermind.Network.P2P
             {
                 // TooManyPeers is a benign disconnect that we should not be worried about - many peers are running at their limit
                 // also any disconnects before the handshake and init do not have to be logged as they are most likely just rejecting any connections
-                if (_logger.IsTrace && HasAgreedCapability(new Capability(Protocol.Eth, 66)) && IsNetworkIdMatched)
+                if (_logger.IsTrace
+                    && _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
+                    && protocol is IP2PProtocolHandler p2PProtocol
+                    && p2PProtocol.AgreedCapabilities.Contains(new Capability(Protocol.Eth, 66))
+                    && IsNetworkIdMatched)
                 {
                     if (_logger.IsError) ErrorDisconnectingEvent(disconnectReason, disconnectType, details);
                 }

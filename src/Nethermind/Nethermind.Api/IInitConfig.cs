@@ -113,6 +113,12 @@ public interface IInitConfig : IConfig
         HiddenFromDocs = true)]
     bool EvmWarmupEnabled { get; set; }
 
+    [ConfigItem(
+        Description = "[TECHNICAL] Whether EVM startup warmup also warms the detailed instruction-tracing opcode tables.",
+        DefaultValue = "false",
+        HiddenFromDocs = true)]
+    bool EvmWarmupTracedHandlers { get; set; }
+
     [ConfigItem(Description = "Whether to warm the block processing pipeline before RPC and Engine API startup. Cancellation is requested after 30 seconds, then startup waits for cleanup. Skipped when JSON-RPC is disabled, without the standard Merge plugin, or with custom spec providers, custom processing pipelines, or database diagnostic modes.", DefaultValue = "true")]
     bool PipelineWarmupEnabled { get; set; }
 

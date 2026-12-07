@@ -570,6 +570,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             Send(msg);
         }
 
-        protected override void OnDisposed() => ClearProtocolEvents();
+        protected override void OnDisposed() { }
     }
 }

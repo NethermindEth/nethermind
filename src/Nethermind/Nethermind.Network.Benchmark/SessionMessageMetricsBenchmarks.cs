@@ -9,7 +9,6 @@ using Nethermind.Logging;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65;
@@ -101,8 +100,5 @@ public class SessionMessageMetricsBenchmarks
         public void HandleMessage(ZeroPacket message) { }
         public void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
         public void Dispose() { }
-
-        public event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized { add { } remove { } }
-        public event EventHandler<ProtocolEventArgs> SubprotocolRequested { add { } remove { } }
     }
 }

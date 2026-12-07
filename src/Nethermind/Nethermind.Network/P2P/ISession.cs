@@ -42,8 +42,6 @@ namespace Nethermind.Network.P2P
         void ReceiveMessage(ZeroPacket zeroPacket);
         int DeliverMessage<T>(T message) where T : P2PMessage;
         void EnableSnappy();
-        bool HasAvailableCapability(Capability capability);
-        bool HasAgreedCapability(Capability capability);
 
         IPingSender PingSender { get; set; }
 

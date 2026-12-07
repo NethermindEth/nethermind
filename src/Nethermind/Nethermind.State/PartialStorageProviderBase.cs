@@ -12,6 +12,11 @@ using Nethermind.Core.Resettables;
 using Nethermind.Evm.Tracing.State;
 using Nethermind.Int256;
 using Nethermind.Logging;
+#if ZK_EVM
+using JournalPosition = nint;
+#else
+using JournalPosition = byte;
+#endif
 
 namespace Nethermind.State
 {
@@ -20,11 +25,54 @@ namespace Nethermind.State
     /// </summary>
     internal abstract class PartialStorageProviderBase(ILogManager logManager)
     {
-        protected readonly OptimizedDictionary<StorageCell, HeadChange> _intraBlockCache = [];
+        protected readonly OptimizedDictionary<StorageCell, nint> _intraBlockCache = [];
         protected readonly ILogger _logger = logManager.GetClassLogger<PartialStorageProviderBase>();
         protected readonly List<Change> _changes = [with(Resettable.StartCapacity)];
         private int _protectedPosition = Resettable.EmptyPosition;
         private int _intraBlockCacheHighWater;
+
+        private const int CachedPositions = 128;
+
+        [InlineArray(CachedPositions)]
+        private struct JournalPositions
+        {
+            private JournalPosition _first;
+        }
+
+        private JournalPositions _positions;
+        private nuint _largeSlot;
+        private nint _largePosition = -1;
+
+        // The last cell found absent from the journal, and the journal length then. Only an append can add the cell,
+        // so the absence holds while the length is the same; a restore or reset forgets it.
+        private StorageCell _journalMissCell;
+        private int _journalMissCount = -1;
+
+        // In a large journal, cache the last write or dictionary hit. The slot's low word rejects
+        // misses before touching the journal. The full cell check handles collisions and position reuse.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private ref Change FindRememberedChange(in StorageCell cell, nint after, out nint position)
+        {
+            if (_changes.Count <= CachedPositions) position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
+            else
+            {
+                position = _largePosition;
+                if ((nuint)cell.Index.u0 != _largeSlot) return ref Unsafe.NullRef<Change>();
+            }
+            Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
+            if (position > after && (nuint)position < (uint)changes.Length)
+            {
+                ref Change change = ref Unsafe.Add(ref MemoryMarshal.GetReference(changes), position);
+                ref readonly StorageCell candidate = ref change.StorageCell;
+                if (candidate.Address == cell.Address && candidate.Index.Equals(in cell.Index))
+                {
+                    Debug.Assert(_intraBlockCache.TryGetValue(cell, out nint head) && head == position);
+                    return ref change;
+                }
+            }
+
+            return ref Unsafe.NullRef<Change>();
+        }
 
         // stack of snapshot indexes on changes for start of each transaction
         // this is needed for OriginalValues for new transactions
@@ -42,7 +90,7 @@ namespace Nethermind.State
         /// </summary>
         /// <param name="storageCell">Storage location</param>
         /// <param name="newValue">Value to store</param>
-        public virtual void Set(in StorageCell storageCell, in UInt256 newValue) => PushUpdate(in storageCell, newValue);
+        public abstract void Set(in StorageCell storageCell, in UInt256 newValue);
 
         /// <summary>
         /// Creates a restartable snapshot.
@@ -78,8 +126,17 @@ namespace Nethermind.State
             }
 
             _protectedPosition = snapshot;
+            _largePosition = -1;
+            _journalMissCount = -1;
             if (snapshot == currentPosition)
             {
+                return;
+            }
+
+            if (snapshot == Resettable.EmptyPosition)
+            {
+                RestoreStorageClears();
+                ResetJournal(trim: false);
                 return;
             }
 
@@ -96,25 +153,18 @@ namespace Nethermind.State
                     continue;
                 }
 
-                ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
-                if (Unsafe.IsNullRef(ref head))
+                if (change.PrevIdx == -1)
                 {
-                    throw new InvalidOperationException($"Missing head entry for {change.StorageCell} at position {position}");
-                }
-
-                if (head.CurrentIdx != position)
-                {
-                    throw new InvalidOperationException($"Expected checked value {head.CurrentIdx} to be equal to {currentPosition} - {i}");
-                }
-
-                if (change.PrevIdx != -1)
-                {
-                    ref readonly Change previous = ref changes[change.PrevIdx];
-                    head = new HeadChange(previous.Value, change.PrevIdx, previous.OriginalIdx);
+                    if (!_intraBlockCache.Remove(change.StorageCell, out nint removed) || removed != position)
+                        ThrowInvalidHead(in change.StorageCell, position);
                 }
                 else
                 {
-                    _intraBlockCache.Remove(change.StorageCell);
+                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
+                    if (Unsafe.IsNullRef(ref head) || head != position)
+                        ThrowInvalidHead(in change.StorageCell, position);
+
+                    head = (nint)(uint)change.PrevIdx;
                 }
             }
 
@@ -124,8 +174,10 @@ namespace Nethermind.State
             {
                 _transactionChangesSnapshots.Pop();
             }
-
         }
+
+        private static void ThrowInvalidHead(in StorageCell cell, int position) =>
+            throw new InvalidOperationException($"Expected the journal head for {cell} at position {position}.");
 
         /// <summary>
         /// Commit persistent storage
@@ -148,33 +200,35 @@ namespace Nethermind.State
         /// Used for storage-specific logic
         /// </summary>
         /// <param name="tracer">Storage tracer</param>
-        protected virtual void CommitCore(IStorageTracer tracer) => Reset();
+        protected virtual void CommitCore(IStorageTracer tracer) => ResetJournal(trim: true);
 
         /// <summary>
         /// Reset the storage state
         /// </summary>
-        public virtual void Reset(bool resetBlockChanges = true) => Reset();
+        public virtual void Reset(bool resetBlockChanges = true) => ResetJournal(trim: true);
 
-        private void Reset()
+        private void ResetJournal(bool trim)
         {
             if (_logger.IsTrace) _logger.Trace("Resetting storage");
 
-            ClearIntraBlockCache();
+            ClearIntraBlockCache(trim);
             _changes.Clear();
+            _largePosition = -1;
+            _journalMissCount = -1;
             _protectedPosition = Resettable.EmptyPosition;
             _transactionChangesSnapshots.Clear();
         }
 
-        private void ClearIntraBlockCache()
+        private void ClearIntraBlockCache(bool trim)
         {
             int highWater = Math.Max(_intraBlockCacheHighWater, _intraBlockCache.Count);
+            _intraBlockCacheHighWater = highWater;
             if (!Core.Collections.CollectionExtensions.IsSparseForRemoval(highWater, _intraBlockCache.Capacity))
             {
-                FullyClearIntraBlockCache();
+                FullyClearIntraBlockCache(trim);
                 return;
             }
 
-            _intraBlockCacheHighWater = highWater;
             ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
             for (int i = changes.Length - 1; i >= 0; i--)
             {
@@ -183,13 +237,20 @@ namespace Nethermind.State
             }
 
             Debug.Assert(_intraBlockCache.Count == 0, "Every cached cell has an update without a previous one.");
-            if (_intraBlockCache.Count != 0) FullyClearIntraBlockCache();
+            if (_intraBlockCache.Count != 0) FullyClearIntraBlockCache(trim);
         }
 
-        private void FullyClearIntraBlockCache()
+        private void FullyClearIntraBlockCache(bool trim)
         {
-            _intraBlockCache.ClearAndTrim();
-            _intraBlockCacheHighWater = 0;
+            if (trim)
+            {
+                _intraBlockCache.ClearAndTrim();
+                _intraBlockCacheHighWater = 0;
+            }
+            else
+            {
+                _intraBlockCache.Clear();
+            }
         }
 
         /// <summary>
@@ -200,21 +261,55 @@ namespace Nethermind.State
         /// <returns>True if value has been set</returns>
         protected bool TryGetCachedValue(in StorageCell storageCell, out UInt256 value)
         {
-            // If the cache is completely empty (no writes or reads yet this transaction),
-            // skip hashing the 52-byte cell.
-            if (_intraBlockCache.Count != 0)
+            ref Change head = ref FindJournalHead(in storageCell, out _);
+            if (!Unsafe.IsNullRef(ref head))
             {
-                ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
-                if (!Unsafe.IsNullRef(ref head))
-                {
-                    value = head.Value;
-                    return true;
-                }
+                value = head.Value;
+                return true;
             }
 
             value = default;
             return false;
         }
+
+        protected ref Change FindJournalHead(in StorageCell storageCell, out nint position)
+        {
+            if (_changes.Count != 0)
+            {
+                ref Change remembered = ref FindRememberedChange(in storageCell, -1, out position);
+                if (!Unsafe.IsNullRef(ref remembered)) return ref remembered;
+
+                ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+                if (!Unsafe.IsNullRef(ref head))
+                {
+                    position = head;
+                    RememberPosition(in storageCell, position);
+                    return ref CollectionsMarshal.AsSpan(_changes)[(int)(uint)position];
+                }
+            }
+
+            RememberJournalMiss(in storageCell);
+            position = -1;
+            return ref Unsafe.NullRef<Change>();
+        }
+
+        /// <summary>Records that the journal holds no entry for <paramref name="storageCell"/>.</summary>
+        /// <remarks>
+        /// Only a journal that spans transactions, as in block building, has a transaction snapshot; without one the
+        /// original never reads the journal, so nothing is recorded.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected void RememberJournalMiss(in StorageCell storageCell)
+        {
+            if (_transactionChangesSnapshots.Count == 0) return;
+            _journalMissCell = storageCell;
+            _journalMissCount = _changes.Count;
+        }
+
+        /// <summary>Whether the journal is known to hold no entry for <paramref name="storageCell"/>.</summary>
+        protected bool IsKnownJournalMiss(in StorageCell storageCell) =>
+            _journalMissCount == _changes.Count && _journalMissCell.Index.Equals(in storageCell.Index)
+            && _journalMissCell.Address == storageCell.Address;
 
         /// <summary>
         /// Get the current value at the specified location
@@ -223,41 +318,49 @@ namespace Nethermind.State
         /// <param name="value">Value at location</param>
         protected abstract void GetCurrentValue(in StorageCell storageCell, out UInt256 value);
 
-        /// <summary>
-        /// Update the storage cell with provided value
-        /// </summary>
-        /// <param name="cell">Storage location</param>
-        /// <param name="value">Value to set</param>
-        private void PushUpdate(in StorageCell cell, in UInt256 value)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected bool TryCoalesceUpdate(in StorageCell cell, in UInt256 value)
         {
-            // Overwrites the head in place, never removes+re-adds — ClearStorage relies on this
-            // to legally clear slots while enumerating _intraBlockCache.
-            ref HeadChange head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
-            PushUpdate(in cell, value, ref head, exists);
+            ref Change remembered = ref FindRememberedChange(in cell, _protectedPosition, out _);
+            if (Unsafe.IsNullRef(ref remembered)) return false;
+            remembered.Value = value;
+            return true;
         }
 
-        protected void PushUpdate(in StorageCell cell, in UInt256 value, ref HeadChange head, bool exists)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void RememberPosition(in StorageCell cell, nint position)
         {
-            int prevIdx = exists ? head.CurrentIdx : -1;
+            if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (JournalPosition)position;
+            else
+            {
+                _largePosition = position;
+                _largeSlot = (nuint)cell.Index.u0;
+            }
+        }
+
+        protected void PushUpdate(in StorageCell cell, in UInt256 value, ref nint head, bool exists)
+        {
+            int prevIdx = exists ? (int)(uint)head : -1;
 
             if (prevIdx > _protectedPosition)
             {
                 // No snapshot can observe the intermediate value of this entry.
+                RememberPosition(in cell, (nint)(uint)prevIdx);
                 CollectionsMarshal.AsSpan(_changes)[prevIdx].Value = value;
-                head.Value = value;
                 return;
             }
 
             // The first write to a cell in a tx (head at or before the tx boundary) captures the
             // overwritten value as the tx original; later writes carry it forward.
             int currentSnapshot = _transactionChangesSnapshots.TryPeek(out int s) ? s : Resettable.EmptyPosition;
-            bool firstWriteThisTx = !exists || head.CurrentIdx <= currentSnapshot;
-            int originalIdx = firstWriteThisTx ? prevIdx : head.OriginalIdx;
+            bool firstWriteThisTx = !exists || head <= currentSnapshot;
+            int originalIdx = firstWriteThisTx ? prevIdx : CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].OriginalIdx;
 
             int index = _changes.Count;
-            head.Set(value, index, originalIdx);
+            head = (nint)(uint)index;
             CollectionsMarshal.SetCount(_changes, index + 1);
             CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
+            RememberPosition(in cell, (nint)(uint)index);
         }
 
         protected void PushStorageClear(int journalIndex)
@@ -266,6 +369,8 @@ namespace Nethermind.State
             _changes.Add(new Change(in marker, UInt256.Zero, StorageChangeType.StorageClear, journalIndex, -1));
             _protectedPosition = _changes.Count - 1;
         }
+
+        protected virtual void RestoreStorageClears() { }
 
         protected virtual void RestoreStorageClear(int journalIndex) =>
             throw new InvalidOperationException($"{GetType().Name} cannot restore storage clear journal entry {journalIndex}");
@@ -283,13 +388,13 @@ namespace Nethermind.State
             {
                 if (cell.Address == address)
                 {
-                    ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
                     ClearSlot(in cell, ref head, exists: true);
                 }
             }
         }
 
-        protected virtual void ClearSlot(in StorageCell cell, ref HeadChange head, bool exists) =>
+        protected virtual void ClearSlot(in StorageCell cell, ref nint head, bool exists) =>
             PushUpdate(in cell, UInt256.Zero, ref head, exists);
 
         /// <summary>
@@ -317,7 +422,6 @@ namespace Nethermind.State
             public readonly bool IsNull => ChangeType == StorageChangeType.Null;
 
             /// <summary>Overwrites this entry in place with an update of <paramref name="storageCell"/> to <paramref name="value"/>.</summary>
-            /// <remarks><inheritdoc cref="HeadChange.Set" path="/remarks"/></remarks>
             public void SetUpdate(in StorageCell storageCell, in UInt256 value, int prevIdx, int originalIdx)
             {
                 StorageCell = storageCell;
@@ -333,29 +437,6 @@ namespace Nethermind.State
             Null,
             Update,
             StorageClear,
-        }
-
-        /// <summary>
-        /// Head of a cell's change chain, with the newest value and original-index inlined so reads
-        /// and <see cref="PersistentStorageProvider.GetOriginal"/> resolve with a single lookup.
-        /// </summary>
-        protected struct HeadChange(in UInt256 value, int currentIdx, int originalIdx)
-        {
-            public UInt256 Value = value;
-            public int CurrentIdx { readonly get; private set; } = currentIdx;
-            public int OriginalIdx { readonly get; private set; } = originalIdx;
-
-            /// <summary>Overwrites the head in place.</summary>
-            /// <remarks>
-            /// Assigning a new head through a ref builds it in a temporary and block-copies it, which the guest
-            /// does through corelib's out-of-line <c>Memmove</c>; field stores move the words directly.
-            /// </remarks>
-            public void Set(in UInt256 value, int currentIdx, int originalIdx)
-            {
-                Value = value;
-                CurrentIdx = currentIdx;
-                OriginalIdx = originalIdx;
-            }
         }
     }
 }
