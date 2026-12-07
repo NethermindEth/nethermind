@@ -31,6 +31,17 @@ static partial class ScriptVersion
         return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
     }
 
+    private static string? NonLfLineEnding(string file, Encoding encoding)
+    {
+        using var reader = new StreamReader(file, encoding);
+        for (int character; (character = reader.Read()) >= 0;)
+        {
+            if (character == '\n') break;
+            if (character == '\r') return reader.Peek() == '\n' ? "\r\n" : "\r";
+        }
+        return null;
+    }
+
     private static IEnumerable<XElement> Properties(XDocument document, string name)
     {
         if (document.Root is not { } project || project.Name.LocalName != "Project" ||
@@ -92,9 +103,15 @@ static partial class ScriptVersion
         }))
             document.Save(writer);
 
+        // The reader normalizes physical line endings. Restore the file's style after
+        // serialization so character references stay escaped and retain their meaning.
+        ReadOnlySpan<byte> content = output.GetBuffer().AsSpan(encoding.Preamble.Length, (int)output.Length - encoding.Preamble.Length);
+        if (NonLfLineEnding(file, encoding) is { } lineEnding)
+            content = encoding.GetBytes(encoding.GetString(content).Replace("\n", lineEnding, StringComparison.Ordinal));
+
         using var stream = File.Create(file);
-        var bytes = output.GetBuffer().AsSpan(0, (int)output.Length);
-        stream.Write(hasBom ? bytes : bytes[encoding.Preamble.Length..]);
+        if (hasBom) stream.Write(encoding.Preamble);
+        stream.Write(content);
         return current;
     }
 

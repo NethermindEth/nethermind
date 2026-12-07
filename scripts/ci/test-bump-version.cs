@@ -66,13 +66,18 @@ try
     const string note = "<Notes Value=\"line&#xA;break\">carriage&#xD;return</Notes>";
     await Bump("unrelated XML keeps meaningful escaped whitespace", "release/2.3.0",
         Project(note + element), "2.3.0", Project(note + bumped), "2.4.0");
-    foreach (var encoding in new Encoding[] { new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode })
+    foreach (var lineEnding in new[] { "\r\n", "\r" })
+        await Bump($"line endings with escaped whitespace ({lineEnding.Length}-char separator)", "release/2.3.0",
+            Project(note + element).Replace("\n", lineEnding), "2.3.0",
+            Project(note + bumped).Replace("\n", lineEnding), "2.4.0");
+    foreach (var encoding in new Encoding[] { new UTF8Encoding(false), new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode })
     {
         string Encoded(string property) => $"<?xml version=\"1.0\" encoding=\"{encoding.WebName}\"?>\n{Project(property + trailingComment)}";
-        await Bump($"{encoding.WebName} with BOM", "release/2.3.0",
-            Encoded(element).Replace("\n", "\r\n"), "2.3.0", Encoded(bumped), "2.4.0", encoding);
+        var format = $"{encoding.WebName} {(encoding.Preamble.IsEmpty ? "without" : "with")} BOM";
+        await Bump($"{format}, CRLF update", "release/2.3.0",
+            Encoded(element).Replace("\n", "\r\n"), "2.3.0", Encoded(bumped).Replace("\n", "\r\n"), "2.4.0", encoding);
         var noOp = Encoded(bumped).Replace("\n", "\r\n");
-        await Bump($"{encoding.WebName} no-op preserves bytes", "release/2.3.0", noOp, "2.4.0", noOp, "2.4.0", encoding);
+        await Bump($"{format}, no-op preserves bytes", "release/2.3.0", noOp, "2.4.0", noOp, "2.4.0", encoding);
     }
 
     var props = Path.Combine(temporary.FullName, "Directory.Build.props");
