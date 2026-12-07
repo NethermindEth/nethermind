@@ -1530,6 +1530,10 @@ public sealed class ArkivChain : IDisposable
 
         string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
         string stagingParent = Path.GetDirectoryName(staging)!;
+        // Refused before any copy is checked or staged: a backup is an earlier restore's, which only the operator
+        // removes, and is never this restore's predecessor (RestoreCheckpoint checks again just before the journal).
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
         // A staging directory left by a stopped restore takes the space the copies below are checked against.
         if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
 
@@ -1654,9 +1658,30 @@ public sealed class ArkivChain : IDisposable
         catch
         {
             // Failures before publication leave the live handle usable. Swap failures are recovered above; a process
-            // stop after a rename leaves the journal for the next process start.
-            if (_handle != 0) DeleteStaging(staging);
+            // stop after a rename leaves the journal for the next process start. A journal written by a write that
+            // then failed is undone by its own phase, as the next start would, together with the staging.
+            if (_handle != 0) DiscardUnpublishedRestore(staging, backup);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Removes what a restore that failed before any rename left, the live handle still open: its staging and, when
+    /// its journal was written although writing it failed, that journal, by the journal's own pending phase
+    /// (<see cref="RecoverRestore"/>, which removes the staging too). Any other journal is left, with the staging, to
+    /// the next start. A failure here is logged and never replaces the error that ended the restore.
+    /// </summary>
+    private void DiscardUnpublishedRestore(string staging, string backup)
+    {
+        try
+        {
+            byte[]? journal = _db.Get(RestoreKey);
+            if (journal is null) DeleteStaging(staging);
+            else if (journal is [RestoreJournalPending] && !Directory.Exists(backup)) RecoverRestore();
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not undo the unpublished restore; the node finishes it when it next starts: {e.Message}");
         }
     }
 

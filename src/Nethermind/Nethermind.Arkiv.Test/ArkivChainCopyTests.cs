@@ -14,6 +14,7 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
+using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -21,13 +22,15 @@ namespace Nethermind.Arkiv.Test;
 
 /// <summary>
 /// <see cref="ArkivChain"/>'s copies of the store and its swaps, on real Rabdi blocks: the copies served to peers and
-/// the chain they must be on, and what a peer install records.
+/// the chain they must be on, the checkpoint copies kept for reorgs, and the restores and peer installs that swap a copy
+/// in, with their journal and backup.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
 public sealed class ArkivChainCopyTests
 {
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
+    private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
 
     private string _directory = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -165,6 +168,123 @@ public sealed class ArkivChainCopyTests
         {
             Assert.That(chain.Head, Is.EqualTo((35UL, fork.Hash!)), "restored from the copy at 30");
             Assert.That(db[InstallKey], Is.Null);
+        }
+    }
+
+    [Test]
+    public void A_leftover_restore_backup_refuses_a_restore_before_any_copy_is_staged()
+    {
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(new MemDb(), probe);
+        using (chain)
+        {
+            string backup = chain.StoreDirectory + ".restore-backup";
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(backup).FullName, "kept"), "operator");
+            (int calls, Hash256 nativeTag) = (probe.Calls, NativeTag(chain));
+
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.Contains("restore backup already exists"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(probe.Calls, Is.EqualTo(calls), "no copy was checked, staged or validated");
+                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), nativeTag)));
+                Assert.That(File.ReadAllText(Path.Combine(backup, "kept")), Is.EqualTo("operator"));
+                Assert.That(Directory.Exists(chain.StoreDirectory + ".restore-staging"), Is.False);
+            }
+        }
+    }
+
+    [Test]
+    public void A_restore_that_fails_while_staging_leaves_no_staging_and_a_peer_install_proceeds()
+    {
+        ArkivStoreCopy served = ServedCopyAt(20);
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(new MemDb(), probe);
+        using (chain)
+        {
+            // Just before the copy starts, a directory takes the place of the store's data file: staging it fails.
+            string staging = chain.StoreDirectory + ".restore-staging";
+            probe.OnProbe = () => Directory.CreateDirectory(Path.Combine(staging, "mdbx.dat"));
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.Contains("while staging the checkpoint store"));
+            probe.OnProbe = null;
+            Assert.That(Directory.Exists(staging), Is.False);
+
+            ArkivChain.CopyDirectory(served.Directory, chain.IncomingStoreDirectory);
+            chain.InstallStore(B(20).Header, _ => Keccak.Compute("trie root"));
+            Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((20UL, B(20).Hash!), B(20).Hash!)));
+        }
+    }
+
+    [Test]
+    public void A_restore_whose_journal_write_fails_is_undone_by_its_journal_and_can_be_retried()
+    {
+        WalFaultingDb db = new();
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, probe);
+        using (chain)
+        {
+            // The first WAL sync after the copy's space check is the journal's: written, but not known to be durable.
+            probe.OnProbe = () => db.FailNextWal = true;
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected WAL failure"));
+            probe.OnProbe = null;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(db[RestoreJournalKey], Is.Null);
+                Assert.That(Directory.Exists(chain.StoreDirectory + ".restore-staging"), Is.False);
+                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+            }
+            Assert.That(chain.Execute(fork, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!), "retried in the same process");
+        }
+    }
+
+    /// <summary>
+    /// Opens a node over <paramref name="db"/> with the store in <c>store</c>, copies every 50 blocks and
+    /// <paramref name="probe"/> as its free-space probe.
+    /// </summary>
+    private ArkivChain OpenNode(IDb db, SpaceProbe? probe = null, ILogManager? logs = null) =>
+        RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 50), new InitConfig { BaseDbPath = _directory }, db,
+            RabdiFixture.BlockTreeOver(_tree), logs, (probe ?? new SpaceProbe()).Probe);
+
+    /// <summary>Imports blocks 1-120 (copies at 50 and 100) and adds a sibling of 101, whose import restores the copy at 100.</summary>
+    private (ArkivChain Chain, Block Fork) ImportWithCopies(IDb db, SpaceProbe? probe = null, ILogManager? logs = null)
+    {
+        ArkivChain chain = OpenNode(db, probe, logs);
+        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        Block fork = RabdiFixture.Sibling(B(101));
+        _tree[fork.Hash!] = fork;
+        return (chain, fork);
+    }
+
+    /// <summary>The free-space probe a copy consults just before it starts: counts its calls and can run a step there.</summary>
+    private sealed class SpaceProbe
+    {
+        private int _calls;
+        public Action? OnProbe { get; set; }
+        public int Calls => Volatile.Read(ref _calls);
+
+        public long? Probe(string directory)
+        {
+            Interlocked.Increment(ref _calls);
+            OnProbe?.Invoke();
+            return long.MaxValue;
+        }
+    }
+
+    /// <summary>
+    /// A database whose batches write each change at once, as MemDb's do, that runs a step at each WAL sync, and whose
+    /// next WAL sync fails when asked, after the writes before it have landed.
+    /// </summary>
+    private sealed class WalFaultingDb : MemDb
+    {
+        public bool FailNextWal { get; set; }
+        public Action? OnWalSync { get; set; }
+
+        public override void Flush(bool onlyWal = false)
+        {
+            if (!onlyWal) return;
+            OnWalSync?.Invoke();
+            if (!FailNextWal) return;
+            FailNextWal = false;
+            throw new IOException("injected WAL failure");
         }
     }
 
