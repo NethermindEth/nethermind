@@ -459,8 +459,10 @@ public sealed class ArkivProducerTests
     /// <summary>
     /// A forkchoice update naming a new head, safe and finalized block whose payload attributes carry a withdrawal, which
     /// an Arkiv chain cannot take, moves all three markers and is then refused as invalid attributes (-38003), with no
-    /// payload started. With an empty withdrawal list the same update starts a payload that imports. The handler is the
-    /// one the Arkiv plugin puts over the stock one.
+    /// payload started. With an empty withdrawal list the same update starts a payload that imports. The test puts an
+    /// <see cref="ArkivForkchoiceUpdatedHandler"/> over the handler the node has registered and checks the refusal it
+    /// adds and the markers the inner handler moves; that the plugin registers this handler is checked at startup
+    /// (<c>ArkivStartupTests</c>).
     /// </summary>
     [TestCase(1, false)]
     [TestCase(0, true)]
