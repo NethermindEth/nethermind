@@ -10,8 +10,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
     {
         public IReadOnlyList<Capability> AgreedCapabilities { get; }
         public IReadOnlyList<Capability> AvailableCapabilities { get; }
-        bool HasAvailableCapability(Capability capability);
-        bool HasAgreedCapability(Capability capability);
         void AddSupportedCapability(Capability capability);
         IReadOnlyList<Capability> GetCapabilities();
     }

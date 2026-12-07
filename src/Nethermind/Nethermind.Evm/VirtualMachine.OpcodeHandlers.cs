@@ -44,10 +44,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         static virtual int StackInputs => 0;
         /// <summary>The words a tracer's pre-execution check expects on the stack; null to use <see cref="StackInputs"/>.</summary>
         /// <remarks>
-        /// Only traced dispatch reads it. An unchecked body sets it instead of <see cref="StackInputs"/> to keep
-        /// untraced dispatch free of the action-tracing underflow check that a nonzero <see cref="StackInputs"/> arms.
+        /// Traced and action-tracing dispatch read it. An unchecked body sets it instead of <see cref="StackInputs"/>
+        /// so its action-tracing handler reads the depth on failure instead of capturing it before every run.
         /// </remarks>
         static virtual int? TraceStackInputs => null;
+        /// <summary>Whether Execute reports stack-underflow action-trace details itself, so dispatch skips its own underflow reporter.</summary>
+        static virtual bool ReportsOwnUnderflow => false;
         /// <summary>The net change in stack height a checked Execute makes; dispatch tests a positive one against the limit.</summary>
         static virtual int StackGrowth => 0;
         /// <summary>Whether a checked Execute does nothing but move the head by <see cref="StackGrowth"/>, so guest dispatch skips it.</summary>
@@ -88,28 +90,44 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         return (nint)lookup[(byte)opcode] != (nint)lookup[NeverAssigned];
     }
 
-    /// <summary>Where an untraced table's plain handlers begin, one per opcode, for its fast paths to fall back on.</summary>
-    /// <remarks>
-    /// The entries below it dispatch; the entry at this offset plus an opcode runs that opcode without its fast path
-    /// (<see cref="IOpcodeBody.HasUntracedFastPath"/>). Traced tables have no fast paths and end at this offset.
-    /// </remarks>
-    internal const int FallbackHandlersOffset = byte.MaxValue + 1;
+    /// <summary>Number of entries in a dispatch table, one per opcode byte.</summary>
+    internal const int OpcodeTableSize = byte.MaxValue + 1;
 
     /// <summary>
-    /// Whether the dispatch tables for <typeparamref name="TTracingInst"/> hold fast paths and so carry the fallback half:
+    /// Whether the dispatch tables for <typeparamref name="TTracingInst"/> install untraced fast-path handlers:
     /// untraced tables under <see cref="GasPolicy.EthereumGasPolicy"/>, where <see cref="IOpcodeBody.HasUntracedFastPath"/> can be true.
     /// </summary>
     private static bool TablesHaveFastPaths<TTracingInst>() where TTracingInst : struct, IFlag =>
         !TTracingInst.IsActive && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
-        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec)
+        GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false)
         where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag =>
+        TTracingInst.IsActive
+            ? GenerateOpcodeHandlersCore<TTracingInst, OnFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true)
+            : GenerateOpcodeHandlersCore<TTracingInst, OffFlag, TCancelable>(spec, opcodeHooks, useFastPaths: true);
+
+    /// <summary>Builds the untraced dispatch table without fast paths, for differential tests comparing fast and plain handlers.</summary>
+    internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
+        GeneratePlainOpcodeHandlers<TCancelable>(IReleaseSpec spec)
+        where TCancelable : struct, IFlag =>
+        GenerateOpcodeHandlersCore<OffFlag, OffFlag, TCancelable>(spec, opcodeHooks: false, useFastPaths: false);
+
+    /// <typeparam name="TBodyTracing">
+    /// Normalized instruction-tracing flag (<see cref="OffFlag"/> or <see cref="OnFlag"/>) passed to opcode bodies so
+    /// <see cref="ActionTracingFlag"/> shares body and handler instantiations with <see cref="OffFlag"/> (and
+    /// <see cref="SilentInstructionFlag"/> shares body instantiations with <see cref="OnFlag"/>).
+    /// </typeparam>
+    private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
+        GenerateOpcodeHandlersCore<TTracingInst, TBodyTracing, TCancelable>(IReleaseSpec spec, bool opcodeHooks, bool useFastPaths)
+        where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
     {
-        bool fastPaths = TablesHaveFastPaths<TTracingInst>();
+        bool fastPaths = useFastPaths && TablesHaveFastPaths<TTracingInst>();
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup =
-            new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[fastPaths ? 2 * FallbackHandlersOffset : FallbackHandlersOffset];
+            new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[OpcodeTableSize];
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> badInstruction =
             TerminatingOpcodeHandler<BadInstructionOpcode, TTracingInst, TCancelable>();
 
@@ -118,202 +136,212 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         lookup[(int)Instruction.STOP] = TerminatingOpcodeHandler<StopOpcode, TTracingInst, TCancelable>();
         if (SpecFlags.Eip2929(spec))
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, OnFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, OnFlag>(lookup, spec, opcodeHooks);
         else
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, OffFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, OffFlag>(lookup, spec, opcodeHooks);
 
-        lookup[(int)Instruction.ADD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpAdd, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MUL] = OpcodeHandler<Math2Opcode<EvmInstructions.OpMul, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SUB] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSub, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DIV] = OpcodeHandler<Math2Opcode<EvmInstructions.OpDiv, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SDIV] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSDiv, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MOD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpMod, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SMOD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSMod, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.ADDMOD] = OpcodeHandler<Math3Opcode<EvmInstructions.OpAddMod, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MULMOD] = OpcodeHandler<Math3Opcode<EvmInstructions.OpMulMod, TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.ADD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpAdd, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MUL] = OpcodeHandler<Math2Opcode<EvmInstructions.OpMul, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SUB] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSub, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DIV] = OpcodeHandler<Math2Opcode<EvmInstructions.OpDiv, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SDIV] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSDiv, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MOD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpMod, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SMOD] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSMod, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.ADDMOD] = OpcodeHandler<Math3Opcode<EvmInstructions.OpAddMod, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MULMOD] = OpcodeHandler<Math3Opcode<EvmInstructions.OpMulMod, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.EXP] = SpecFlags.Eip160(spec)
-            ? OpcodeHandler<ExpOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>()
-            : OpcodeHandler<ExpOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SIGNEXTEND] = OpcodeHandler<SignExtendOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            ? OpcodeHandler<ExpOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<ExpOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SIGNEXTEND] = OpcodeHandler<SignExtendOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.LT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpLt, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.GT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpGt, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SLT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSLt, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SGT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSGt, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.EQ] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseEq, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.ISZERO] = OpcodeHandler<Math1Opcode<EvmInstructions.OpIsZero, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.AND] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseAnd, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.OR] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseOr, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.XOR] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseXor, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.NOT] = OpcodeHandler<Math1Opcode<EvmInstructions.OpNot, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.BYTE] = OpcodeHandler<ByteOpcode<TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.LT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpLt, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.GT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpGt, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SLT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSLt, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SGT] = OpcodeHandler<Math2Opcode<EvmInstructions.OpSGt, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.EQ] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseEq, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.ISZERO] = OpcodeHandler<Math1Opcode<EvmInstructions.OpIsZero, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.AND] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseAnd, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.OR] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseOr, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.XOR] = OpcodeHandler<BitwiseOpcode<EvmInstructions.OpBitwiseXor, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.NOT] = OpcodeHandler<Math1Opcode<EvmInstructions.OpNot, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.BYTE] = OpcodeHandler<ByteOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
         if (spec.ShiftOpcodesEnabled)
         {
-            lookup[(int)Instruction.SHL] = OpcodeHandler<ShiftOpcode<EvmInstructions.OpShl, TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.SHR] = OpcodeHandler<ShiftOpcode<EvmInstructions.OpShr, TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.SAR] = OpcodeHandler<SarOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SHL] = OpcodeHandler<ShiftOpcode<EvmInstructions.OpShl, TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SHR] = OpcodeHandler<ShiftOpcode<EvmInstructions.OpShr, TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SAR] = OpcodeHandler<SarOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
 
         if (spec.CLZEnabled)
-            lookup[(int)Instruction.CLZ] = OpcodeHandler<CountLeadingZerosOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.CLZ] = OpcodeHandler<CountLeadingZerosOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.KECCAK256] = OpcodeHandler<KeccakOpcode<TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.KECCAK256] = OpcodeHandler<KeccakOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.ADDRESS] = OpcodeHandler<EnvAddressOpcode<EvmInstructions.OpAddress<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.ADDRESS] = OpcodeHandler<EnvAddressOpcode<EvmInstructions.OpAddress<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.ORIGIN] = OpcodeHandler<Env32BytesOpcode<EvmInstructions.OpOrigin<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CALLER] = OpcodeHandler<EnvAddressOpcode<EvmInstructions.OpCaller<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CALLVALUE] = OpcodeHandler<EnvUInt256Opcode<EvmInstructions.OpCallValue<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CALLDATALOAD] = OpcodeHandler<CallDataLoadOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CALLDATASIZE] = OpcodeHandler<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CALLDATACOPY] = OpcodeHandler<CallDataCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CODESIZE] = OpcodeHandler<CodeSizeOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.CODECOPY] = OpcodeHandler<CodeCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.GASPRICE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpGasPrice<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.ORIGIN] = OpcodeHandler<Env32BytesOpcode<EvmInstructions.OpOrigin<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CALLER] = OpcodeHandler<EnvAddressOpcode<EvmInstructions.OpCaller<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CALLVALUE] = OpcodeHandler<EnvUInt256Opcode<EvmInstructions.OpCallValue<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CALLDATALOAD] = fastPaths
+            ? OpcodeHandler<CallDataLoadOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<CallDataLoadOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CALLDATASIZE] = OpcodeHandler<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CALLDATACOPY] = OpcodeHandler<CallDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CODESIZE] = OpcodeHandler<CodeSizeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.CODECOPY] = OpcodeHandler<CodeCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.GASPRICE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpGasPrice<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
 
         if (spec.ReturnDataOpcodesEnabled)
         {
-            lookup[(int)Instruction.RETURNDATASIZE] = OpcodeHandler<ReturnDataSizeOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.RETURNDATACOPY] = OpcodeHandler<ReturnDataCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.RETURNDATASIZE] = OpcodeHandler<ReturnDataSizeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.RETURNDATACOPY] = OpcodeHandler<ReturnDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
 
         lookup[(int)Instruction.BLOCKHASH] = spec.IsEip7709Enabled
-            ? OpcodeHandler<BlockHashFromStateOpcode<TTracingInst>, TTracingInst, TCancelable>()
-            : OpcodeHandler<BlockHashOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.COINBASE] = OpcodeHandler<BlkAddressOpcode<EvmInstructions.OpCoinbase<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.TIMESTAMP] = OpcodeHandler<BlkUInt64Opcode<EvmInstructions.OpTimestamp<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.NUMBER] = OpcodeHandler<BlkUInt64Opcode<EvmInstructions.OpNumber<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PREVRANDAO] = OpcodeHandler<PrevRandaoOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.GASLIMIT] = OpcodeHandler<BlkUInt64Opcode<EvmInstructions.OpGasLimit<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
+            ? OpcodeHandler<BlockHashFromStateOpcode<TBodyTracing>, TTracingInst, TCancelable>()
+            : OpcodeHandler<BlockHashOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.COINBASE] = OpcodeHandler<BlkAddressOpcode<EvmInstructions.OpCoinbase<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.TIMESTAMP] = OpcodeHandler<BlkUInt64Opcode<EvmInstructions.OpTimestamp<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.NUMBER] = OpcodeHandler<BlkUInt64Opcode<EvmInstructions.OpNumber<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PREVRANDAO] = OpcodeHandler<PrevRandaoOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.GASLIMIT] = OpcodeHandler<BlkUInt64Opcode<EvmInstructions.OpGasLimit<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
 
         if (spec.ChainIdOpcodeEnabled)
-            lookup[(int)Instruction.CHAINID] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpChainId<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.CHAINID] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpChainId<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.SelfBalanceOpcodeEnabled)
-            lookup[(int)Instruction.SELFBALANCE] = OpcodeHandler<SelfBalanceOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SELFBALANCE] = OpcodeHandler<SelfBalanceOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.BaseFeeEnabled)
-            lookup[(int)Instruction.BASEFEE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpBaseFee<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.BASEFEE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpBaseFee<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.IsEip4844Enabled)
-            lookup[(int)Instruction.BLOBHASH] = OpcodeHandler<BlobHashOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.BLOBHASH] = OpcodeHandler<BlobHashOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.IsEip8141Enabled)
         {
             // APPROVE ends the frame on every path, so it never continues the dispatch chain.
             lookup[(int)Instruction.APPROVE] = TerminatingOpcodeHandler<ApproveOpcode, TTracingInst, TCancelable>();
             lookup[(int)Instruction.TXPARAM] = spec.IsEip8250Enabled
-                ? OpcodeHandler<TxParamOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>()
-                : OpcodeHandler<TxParamOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.FRAMEDATALOAD] = OpcodeHandler<FrameDataLoadOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.FRAMEDATACOPY] = OpcodeHandler<FrameDataCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.FRAMEPARAM] = OpcodeHandler<FrameParamOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.SIGPARAM] = OpcodeHandler<SigParamOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.SIGDATACOPY] = OpcodeHandler<SigDataCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
+                ? OpcodeHandler<TxParamOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+                : OpcodeHandler<TxParamOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.FRAMEDATALOAD] = OpcodeHandler<FrameDataLoadOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.FRAMEDATACOPY] = OpcodeHandler<FrameDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.FRAMEPARAM] = OpcodeHandler<FrameParamOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SIGPARAM] = OpcodeHandler<SigParamOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SIGDATACOPY] = OpcodeHandler<SigDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
         if (spec.IsEip7906Enabled)
         {
-            lookup[(int)Instruction.TXTRACE] = OpcodeHandler<TxTraceOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.EVENTDATACOPY] = OpcodeHandler<EventDataCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.TXTRACE] = OpcodeHandler<TxTraceOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.EVENTDATACOPY] = OpcodeHandler<EventDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
         if (spec.BlobBaseFeeEnabled)
-            lookup[(int)Instruction.BLOBBASEFEE] = OpcodeHandler<BlobBaseFeeOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.BLOBBASEFEE] = OpcodeHandler<BlobBaseFeeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.IsEip7843Enabled)
-            lookup[(int)Instruction.SLOTNUM] = OpcodeHandler<SlotNumOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SLOTNUM] = OpcodeHandler<SlotNumOpcode<TBodyTracing>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.POP] = OpcodeHandler<PopOpcode, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MLOAD] = fastPaths
+            ? OpcodeHandler<MLoadOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<MLoadOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MSTORE] = fastPaths
+            ? OpcodeHandler<MStoreOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<MStoreOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MSTORE8] = fastPaths
+            ? OpcodeHandler<MStore8Opcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<MStore8Opcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.JUMP] = OpcodeHandler<JumpOpcode<TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.JUMP] = OpcodeHandler<JumpOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.JUMPI] = JumpIfOpcodeHandler<TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PC] = OpcodeHandler<ProgramCounterOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MSIZE] = OpcodeHandler<EnvUInt64Opcode<EvmInstructions.OpMSize<TGasPolicy>, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.GAS] = OpcodeHandler<GasOpcode<TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PC] = OpcodeHandler<ProgramCounterOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MSIZE] = OpcodeHandler<EnvUInt64Opcode<EvmInstructions.OpMSize<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.GAS] = OpcodeHandler<GasOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.JUMPDEST] = OpcodeHandler<JumpDestOpcode, TTracingInst, TCancelable>();
         if (spec.IsEip7979Enabled)
         {
-            lookup[(int)Instruction.CALLSUB] = OpcodeHandler<CallSubOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.CALLSUB] = OpcodeHandler<CallSubOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.CALLDEST] = OpcodeHandler<CallDestOpcode, TTracingInst, TCancelable>();
             lookup[(int)Instruction.RETURNSUB] = OpcodeHandler<ReturnSubOpcode, TTracingInst, TCancelable>();
         }
 
         if (spec.TransientStorageEnabled)
         {
-            lookup[(int)Instruction.TLOAD] = OpcodeHandler<TLoadOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.TSTORE] = OpcodeHandler<TStoreOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.TLOAD] = OpcodeHandler<TLoadOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.TSTORE] = OpcodeHandler<TStoreOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
         if (spec.MCopyIncluded)
-            lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.MCOPY] = fastPaths
+                ? OpcodeHandler<MCopyOpcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+                : OpcodeHandler<MCopyOpcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         if (spec.IncludePush0Instruction)
-            lookup[(int)Instruction.PUSH0] = OpcodeHandler<Push0Opcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.PUSH0] = OpcodeHandler<Push0Opcode<TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.PUSH1] = OpcodeHandler<PushOpcode<EvmInstructions.Op1, TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH1] = OpcodeHandler<PushOpcode<EvmInstructions.Op1, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.PUSH2] = !TTracingInst.IsActive && spec.IsEip7979Enabled
-            ? OpcodeHandler<Push2Opcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>()
-            : OpcodeHandler<Push2Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH3] = OpcodeHandler<PushOpcode<EvmInstructions.Op3, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH4] = OpcodeHandler<PushOpcode<EvmInstructions.Op4, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH5] = OpcodeHandler<PushOpcode<EvmInstructions.Op5, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH6] = OpcodeHandler<PushOpcode<EvmInstructions.Op6, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH7] = OpcodeHandler<PushOpcode<EvmInstructions.Op7, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH8] = OpcodeHandler<PushOpcode<EvmInstructions.Op8, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH9] = OpcodeHandler<PushOpcode<EvmInstructions.Op9, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH10] = OpcodeHandler<PushOpcode<EvmInstructions.Op10, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH11] = OpcodeHandler<PushOpcode<EvmInstructions.Op11, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH12] = OpcodeHandler<PushOpcode<EvmInstructions.Op12, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH13] = OpcodeHandler<PushOpcode<EvmInstructions.Op13, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH14] = OpcodeHandler<PushOpcode<EvmInstructions.Op14, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH15] = OpcodeHandler<PushOpcode<EvmInstructions.Op15, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH16] = OpcodeHandler<PushOpcode<EvmInstructions.Op16, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH17] = OpcodeHandler<PushOpcode<EvmInstructions.Op17, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH18] = OpcodeHandler<PushOpcode<EvmInstructions.Op18, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH19] = OpcodeHandler<PushOpcode<EvmInstructions.Op19, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH20] = OpcodeHandler<PushOpcode<EvmInstructions.Op20, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH21] = OpcodeHandler<PushOpcode<EvmInstructions.Op21, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH22] = OpcodeHandler<PushOpcode<EvmInstructions.Op22, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH23] = OpcodeHandler<PushOpcode<EvmInstructions.Op23, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH24] = OpcodeHandler<PushOpcode<EvmInstructions.Op24, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH25] = OpcodeHandler<PushOpcode<EvmInstructions.Op25, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH26] = OpcodeHandler<PushOpcode<EvmInstructions.Op26, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH27] = OpcodeHandler<PushOpcode<EvmInstructions.Op27, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH28] = OpcodeHandler<PushOpcode<EvmInstructions.Op28, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH29] = OpcodeHandler<PushOpcode<EvmInstructions.Op29, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH30] = OpcodeHandler<PushOpcode<EvmInstructions.Op30, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH31] = OpcodeHandler<PushOpcode<EvmInstructions.Op31, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH32] = OpcodeHandler<PushOpcode<EvmInstructions.Op32, TTracingInst>, TTracingInst, TCancelable>();
+            ? OpcodeHandler<Push2Opcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<Push2Opcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH3] = OpcodeHandler<PushOpcode<EvmInstructions.Op3, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH4] = OpcodeHandler<PushOpcode<EvmInstructions.Op4, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH5] = OpcodeHandler<PushOpcode<EvmInstructions.Op5, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH6] = OpcodeHandler<PushOpcode<EvmInstructions.Op6, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH7] = OpcodeHandler<PushOpcode<EvmInstructions.Op7, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH8] = OpcodeHandler<PushOpcode<EvmInstructions.Op8, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH9] = OpcodeHandler<PushOpcode<EvmInstructions.Op9, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH10] = OpcodeHandler<PushOpcode<EvmInstructions.Op10, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH11] = OpcodeHandler<PushOpcode<EvmInstructions.Op11, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH12] = OpcodeHandler<PushOpcode<EvmInstructions.Op12, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH13] = OpcodeHandler<PushOpcode<EvmInstructions.Op13, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH14] = OpcodeHandler<PushOpcode<EvmInstructions.Op14, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH15] = OpcodeHandler<PushOpcode<EvmInstructions.Op15, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH16] = OpcodeHandler<PushOpcode<EvmInstructions.Op16, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH17] = OpcodeHandler<PushOpcode<EvmInstructions.Op17, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH18] = OpcodeHandler<PushOpcode<EvmInstructions.Op18, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH19] = OpcodeHandler<PushOpcode<EvmInstructions.Op19, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH20] = OpcodeHandler<PushOpcode<EvmInstructions.Op20, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH21] = OpcodeHandler<PushOpcode<EvmInstructions.Op21, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH22] = OpcodeHandler<PushOpcode<EvmInstructions.Op22, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH23] = OpcodeHandler<PushOpcode<EvmInstructions.Op23, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH24] = OpcodeHandler<PushOpcode<EvmInstructions.Op24, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH25] = OpcodeHandler<PushOpcode<EvmInstructions.Op25, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH26] = OpcodeHandler<PushOpcode<EvmInstructions.Op26, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH27] = OpcodeHandler<PushOpcode<EvmInstructions.Op27, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH28] = OpcodeHandler<PushOpcode<EvmInstructions.Op28, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH29] = OpcodeHandler<PushOpcode<EvmInstructions.Op29, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH30] = OpcodeHandler<PushOpcode<EvmInstructions.Op30, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH31] = OpcodeHandler<PushOpcode<EvmInstructions.Op31, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.PUSH32] = OpcodeHandler<PushOpcode<EvmInstructions.Op32, TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.DUP1] = OpcodeHandler<DupOpcode<EvmInstructions.Op1, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP2] = OpcodeHandler<DupOpcode<EvmInstructions.Op2, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP3] = OpcodeHandler<DupOpcode<EvmInstructions.Op3, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP4] = OpcodeHandler<DupOpcode<EvmInstructions.Op4, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP5] = OpcodeHandler<DupOpcode<EvmInstructions.Op5, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP6] = OpcodeHandler<DupOpcode<EvmInstructions.Op6, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP7] = OpcodeHandler<DupOpcode<EvmInstructions.Op7, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP8] = OpcodeHandler<DupOpcode<EvmInstructions.Op8, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP9] = OpcodeHandler<DupOpcode<EvmInstructions.Op9, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP10] = OpcodeHandler<DupOpcode<EvmInstructions.Op10, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP11] = OpcodeHandler<DupOpcode<EvmInstructions.Op11, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP12] = OpcodeHandler<DupOpcode<EvmInstructions.Op12, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP13] = OpcodeHandler<DupOpcode<EvmInstructions.Op13, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP14] = OpcodeHandler<DupOpcode<EvmInstructions.Op14, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP15] = OpcodeHandler<DupOpcode<EvmInstructions.Op15, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.DUP16] = OpcodeHandler<DupOpcode<EvmInstructions.Op16, TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP1] = OpcodeHandler<DupOpcode<EvmInstructions.Op1, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP2] = OpcodeHandler<DupOpcode<EvmInstructions.Op2, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP3] = OpcodeHandler<DupOpcode<EvmInstructions.Op3, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP4] = OpcodeHandler<DupOpcode<EvmInstructions.Op4, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP5] = OpcodeHandler<DupOpcode<EvmInstructions.Op5, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP6] = OpcodeHandler<DupOpcode<EvmInstructions.Op6, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP7] = OpcodeHandler<DupOpcode<EvmInstructions.Op7, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP8] = OpcodeHandler<DupOpcode<EvmInstructions.Op8, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP9] = OpcodeHandler<DupOpcode<EvmInstructions.Op9, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP10] = OpcodeHandler<DupOpcode<EvmInstructions.Op10, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP11] = OpcodeHandler<DupOpcode<EvmInstructions.Op11, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP12] = OpcodeHandler<DupOpcode<EvmInstructions.Op12, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP13] = OpcodeHandler<DupOpcode<EvmInstructions.Op13, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP14] = OpcodeHandler<DupOpcode<EvmInstructions.Op14, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP15] = OpcodeHandler<DupOpcode<EvmInstructions.Op15, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.DUP16] = OpcodeHandler<DupOpcode<EvmInstructions.Op16, TBodyTracing>, TTracingInst, TCancelable>();
 
-        lookup[(int)Instruction.SWAP1] = OpcodeHandler<SwapOpcode<EvmInstructions.Op1, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP2] = OpcodeHandler<SwapOpcode<EvmInstructions.Op2, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP3] = OpcodeHandler<SwapOpcode<EvmInstructions.Op3, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP4] = OpcodeHandler<SwapOpcode<EvmInstructions.Op4, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP5] = OpcodeHandler<SwapOpcode<EvmInstructions.Op5, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP6] = OpcodeHandler<SwapOpcode<EvmInstructions.Op6, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP7] = OpcodeHandler<SwapOpcode<EvmInstructions.Op7, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP8] = OpcodeHandler<SwapOpcode<EvmInstructions.Op8, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP9] = OpcodeHandler<SwapOpcode<EvmInstructions.Op9, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP10] = OpcodeHandler<SwapOpcode<EvmInstructions.Op10, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP11] = OpcodeHandler<SwapOpcode<EvmInstructions.Op11, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP12] = OpcodeHandler<SwapOpcode<EvmInstructions.Op12, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP13] = OpcodeHandler<SwapOpcode<EvmInstructions.Op13, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP14] = OpcodeHandler<SwapOpcode<EvmInstructions.Op14, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP15] = OpcodeHandler<SwapOpcode<EvmInstructions.Op15, TTracingInst>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.SWAP16] = OpcodeHandler<SwapOpcode<EvmInstructions.Op16, TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP1] = OpcodeHandler<SwapOpcode<EvmInstructions.Op1, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP2] = OpcodeHandler<SwapOpcode<EvmInstructions.Op2, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP3] = OpcodeHandler<SwapOpcode<EvmInstructions.Op3, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP4] = OpcodeHandler<SwapOpcode<EvmInstructions.Op4, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP5] = OpcodeHandler<SwapOpcode<EvmInstructions.Op5, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP6] = OpcodeHandler<SwapOpcode<EvmInstructions.Op6, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP7] = OpcodeHandler<SwapOpcode<EvmInstructions.Op7, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP8] = OpcodeHandler<SwapOpcode<EvmInstructions.Op8, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP9] = OpcodeHandler<SwapOpcode<EvmInstructions.Op9, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP10] = OpcodeHandler<SwapOpcode<EvmInstructions.Op10, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP11] = OpcodeHandler<SwapOpcode<EvmInstructions.Op11, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP12] = OpcodeHandler<SwapOpcode<EvmInstructions.Op12, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP13] = OpcodeHandler<SwapOpcode<EvmInstructions.Op13, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP14] = OpcodeHandler<SwapOpcode<EvmInstructions.Op14, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP15] = OpcodeHandler<SwapOpcode<EvmInstructions.Op15, TBodyTracing>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.SWAP16] = OpcodeHandler<SwapOpcode<EvmInstructions.Op16, TBodyTracing>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.LOG0] = OpcodeHandler<LogOpcode<EvmInstructions.Op0>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.LOG1] = OpcodeHandler<LogOpcode<EvmInstructions.Op1>, TTracingInst, TCancelable>();
@@ -323,41 +351,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         if (spec.IsEip8024Enabled)
         {
-            lookup[(int)Instruction.DUPN] = OpcodeHandler<DupNOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.SWAPN] = OpcodeHandler<SwapNOpcode<TTracingInst>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.EXCHANGE] = OpcodeHandler<ExchangeOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.DUPN] = OpcodeHandler<DupNOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SWAPN] = OpcodeHandler<SwapNOpcode<TBodyTracing>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.EXCHANGE] = OpcodeHandler<ExchangeOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
 
-        lookup[(int)Instruction.CREATE] = GetCreateHandler<EvmInstructions.OpCreate, TTracingInst, TCancelable>(spec);
-        lookup[(int)Instruction.CALL] = GetCallHandler<EvmInstructions.OpCall, TTracingInst, TCancelable>(spec);
-        lookup[(int)Instruction.CALLCODE] = GetCallHandler<EvmInstructions.OpCallCode, TTracingInst, TCancelable>(spec);
-        lookup[(int)Instruction.RETURN] = TerminatingOpcodeHandler<ReturnOpcode<TTracingInst>, TTracingInst, TCancelable>();
-        if (spec.DelegateCallEnabled)
-            lookup[(int)Instruction.DELEGATECALL] = GetCallHandler<EvmInstructions.OpDelegateCall, TTracingInst, TCancelable>(spec);
-        if (spec.Create2OpcodeEnabled)
-        {
-            lookup[(int)Instruction.CREATE2] = GetCreateHandler<EvmInstructions.OpCreate2, TTracingInst, TCancelable>(spec);
-        }
-        if (SpecFlags.Eip8360(spec))
-            lookup[(int)Instruction.TCREATE] = GetCreateHandler<EvmInstructions.OpTCreate, TTracingInst, TCancelable>(spec);
-        if (spec.StaticCallEnabled)
-            lookup[(int)Instruction.STATICCALL] = GetCallHandler<EvmInstructions.OpStaticCall, TTracingInst, TCancelable>(spec);
+#if !ZK_EVM
+        if (opcodeHooks)
+            ConfigureCallAndCreateOpcodes<TTracingInst, TBodyTracing, TCancelable, OnFlag>(lookup, spec);
+        else
+#endif
+            ConfigureCallAndCreateOpcodes<TTracingInst, TBodyTracing, TCancelable, OffFlag>(lookup, spec);
+        lookup[(int)Instruction.RETURN] = TerminatingOpcodeHandler<ReturnOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.RevertOpcodeEnabled)
-            lookup[(int)Instruction.REVERT] = TerminatingOpcodeHandler<RevertOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.REVERT] = TerminatingOpcodeHandler<RevertOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.IsEip5920Enabled)
-            lookup[(int)Instruction.PAY] = GetPayHandler<TTracingInst, TCancelable>(spec);
+            lookup[(int)Instruction.PAY] = GetPayHandler<TTracingInst, TBodyTracing, TCancelable>(spec);
 
         lookup[(int)Instruction.INVALID] = TerminatingOpcodeHandler<InvalidOpcode, TTracingInst, TCancelable>();
-
-        if (fastPaths)
-        {
-            // The plain table is copied into the fallback half before the fast paths replace its entries.
-            for (int i = 0; i < FallbackHandlersOffset; i++)
-                lookup[FallbackHandlersOffset + i] = lookup[i];
-
-            lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
-            lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
-        }
 
         ConfigureBuildHandlers<TTracingInst, TCancelable>(lookup, spec);
 
@@ -398,64 +409,70 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag =>
         SpecFlags.Eip2929(spec)
-            ? GetCallHandler<TOpCall, TTracingInst, TCancelable, OnFlag>(spec)
-            : GetCallHandler<TOpCall, TTracingInst, TCancelable, OffFlag>(spec);
+            ? GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, OnFlag>(spec)
+            : GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag =>
         SpecFlags.Eip150(spec)
-            ? GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, OnFlag>(spec)
-            : GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, OffFlag>(spec);
+            ? GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, OnFlag>(spec)
+            : GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag =>
         SpecFlags.Eip158(spec)
-            ? GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, OnFlag>(spec)
-            : GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, OffFlag>(spec);
+            ? GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, OnFlag>(spec)
+            : GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
         where Eip158 : struct, IFlag =>
         SpecFlags.Eip8038(spec)
-            ? GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038On>(spec)
-            : GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038Off>(spec);
+            ? GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038On>(spec)
+            : GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038Off>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
         where Eip158 : struct, IFlag
         where Eip8038 : struct, IEip8038Flag =>
         SpecFlags.Eip2780<Eip8038>(spec)
-            ? GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, OnFlag>(spec)
-            : GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, OffFlag>(spec);
+            ? GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, OnFlag>(spec)
+            : GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
@@ -463,13 +480,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8038 : struct, IEip8038Flag
         where Eip2780 : struct, IFlag =>
         SpecFlags.Eip8279(spec)
-            ? GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, OnFlag>(spec)
-            : GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, OffFlag>(spec);
+            ? GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, OnFlag>(spec)
+            : GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
@@ -478,13 +496,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip2780 : struct, IFlag
         where Eip8279 : struct, IFlag =>
         SpecFlags.Eip8360(spec)
-            ? GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279, OnFlag>(spec)
-            : GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279, OffFlag>(spec);
+            ? GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279, OnFlag>(spec)
+            : GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCallHandler<TOpCall, TTracingInst, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279, Eip8360>(IReleaseSpec spec)
+        GetCallHandler<TOpCall, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip158, Eip8038, Eip2780, Eip8279, Eip8360>(IReleaseSpec spec)
         where TOpCall : struct, EvmInstructions.IOpCall
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
@@ -495,55 +514,60 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8360 : struct, IFlag =>
         (SpecFlags.Eip8037<Eip8038>(spec), SpecFlags.Eip7708<Eip8038>(spec)) switch
         {
-            (true, true) => OpcodeHandler<CallOpcode<TOpCall, TTracingInst, OnFlag, OnFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
-            (true, false) => OpcodeHandler<CallOpcode<TOpCall, TTracingInst, OnFlag, OffFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, true) => OpcodeHandler<CallOpcode<TOpCall, TTracingInst, OffFlag, OnFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, false) => OpcodeHandler<CallOpcode<TOpCall, TTracingInst, OffFlag, OffFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (true, true) => OpcodeHandler<CallOpcode<TOpCall, TBodyTracing, OnFlag, OnFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (true, false) => OpcodeHandler<CallOpcode<TOpCall, TBodyTracing, OnFlag, OffFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (false, true) => OpcodeHandler<CallOpcode<TOpCall, TBodyTracing, OffFlag, OnFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (false, false) => OpcodeHandler<CallOpcode<TOpCall, TBodyTracing, OffFlag, OffFlag, EvmInstructions.CallSpec<Eip2929, Eip150, Eip158, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
         };
 
     // EIP-5920 requires EIP-2929 and EIP-7523, so the access and empty-account rules are fixed on; the
     // value and new-account surcharges follow the same fork rules as CALL's.
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetPayHandler<TTracingInst, TCancelable>(IReleaseSpec spec)
+        GetPayHandler<TTracingInst, TBodyTracing, TCancelable>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag =>
         SpecFlags.Eip8038(spec)
-            ? GetPayHandler<TTracingInst, TCancelable, Eip8038On>(spec)
-            : GetPayHandler<TTracingInst, TCancelable, Eip8038Off>(spec);
+            ? GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038On>(spec)
+            : GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038Off>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetPayHandler<TTracingInst, TCancelable, Eip8038>(IReleaseSpec spec)
+        GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip8038 : struct, IEip8038Flag =>
         SpecFlags.Eip2780<Eip8038>(spec)
-            ? GetPayHandler<TTracingInst, TCancelable, Eip8038, OnFlag>(spec)
-            : GetPayHandler<TTracingInst, TCancelable, Eip8038, OffFlag>(spec);
+            ? GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, OnFlag>(spec)
+            : GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetPayHandler<TTracingInst, TCancelable, Eip8038, Eip2780>(IReleaseSpec spec)
+        GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2780>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip8038 : struct, IEip8038Flag
         where Eip2780 : struct, IFlag =>
         SpecFlags.Eip8279(spec)
-            ? GetPayHandler<TTracingInst, TCancelable, Eip8038, Eip2780, OnFlag>(spec)
-            : GetPayHandler<TTracingInst, TCancelable, Eip8038, Eip2780, OffFlag>(spec);
+            ? GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2780, OnFlag>(spec)
+            : GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2780, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetPayHandler<TTracingInst, TCancelable, Eip8038, Eip2780, Eip8279>(IReleaseSpec spec)
+        GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2780, Eip8279>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip8038 : struct, IEip8038Flag
         where Eip2780 : struct, IFlag
         where Eip8279 : struct, IFlag =>
         SpecFlags.Eip8360(spec)
-            ? GetPayHandler<TTracingInst, TCancelable, Eip8038, Eip2780, Eip8279, OnFlag>(spec)
-            : GetPayHandler<TTracingInst, TCancelable, Eip8038, Eip2780, Eip8279, OffFlag>(spec);
+            ? GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2780, Eip8279, OnFlag>(spec)
+            : GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2780, Eip8279, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetPayHandler<TTracingInst, TCancelable, Eip8038, Eip2780, Eip8279, Eip8360>(IReleaseSpec spec)
+        GetPayHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2780, Eip8279, Eip8360>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip8038 : struct, IEip8038Flag
         where Eip2780 : struct, IFlag
@@ -551,71 +575,77 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8360 : struct, IFlag =>
         (SpecFlags.Eip8037<Eip8038>(spec), SpecFlags.Eip7708<Eip8038>(spec)) switch
         {
-            (true, true) => OpcodeHandler<PayOpcode<TTracingInst, OnFlag, OnFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
-            (true, false) => OpcodeHandler<PayOpcode<TTracingInst, OnFlag, OffFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, true) => OpcodeHandler<PayOpcode<TTracingInst, OffFlag, OnFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, false) => OpcodeHandler<PayOpcode<TTracingInst, OffFlag, OffFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (true, true) => OpcodeHandler<PayOpcode<TBodyTracing, OnFlag, OnFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (true, false) => OpcodeHandler<PayOpcode<TBodyTracing, OnFlag, OffFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (false, true) => OpcodeHandler<PayOpcode<TBodyTracing, OffFlag, OnFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
+            (false, false) => OpcodeHandler<PayOpcode<TBodyTracing, OffFlag, OffFlag, EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, Eip2780, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>(),
         };
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCreateHandler<TOpCreate, TTracingInst, TCancelable>(IReleaseSpec spec)
+        GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable>(IReleaseSpec spec)
         where TOpCreate : struct, EvmInstructions.IOpCreate
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag =>
         SpecFlags.Eip2929(spec)
-            ? GetCreateHandler<TOpCreate, TTracingInst, TCancelable, OnFlag>(spec)
-            : GetCreateHandler<TOpCreate, TTracingInst, TCancelable, OffFlag>(spec);
+            ? GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, OnFlag>(spec)
+            : GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929>(IReleaseSpec spec)
+        GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929>(IReleaseSpec spec)
         where TOpCreate : struct, EvmInstructions.IOpCreate
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag =>
         SpecFlags.Eip150(spec)
-            ? GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, OnFlag>(spec)
-            : GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, OffFlag>(spec);
+            ? GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, OnFlag>(spec)
+            : GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150>(IReleaseSpec spec)
+        GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150>(IReleaseSpec spec)
         where TOpCreate : struct, EvmInstructions.IOpCreate
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag =>
         SpecFlags.Eip3860(spec)
-            ? GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, OnFlag>(spec)
-            : GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, OffFlag>(spec);
+            ? GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, OnFlag>(spec)
+            : GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860>(IReleaseSpec spec)
+        GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860>(IReleaseSpec spec)
         where TOpCreate : struct, EvmInstructions.IOpCreate
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
         where Eip3860 : struct, IFlag =>
         SpecFlags.Eip8038(spec)
-            ? GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038On>(spec)
-            : GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038Off>(spec);
+            ? GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038On>(spec)
+            : GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038Off>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038>(IReleaseSpec spec)
+        GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038>(IReleaseSpec spec)
         where TOpCreate : struct, EvmInstructions.IOpCreate
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
         where Eip3860 : struct, IFlag
         where Eip8038 : struct, IEip8038Flag =>
         SpecFlags.Eip8279(spec)
-            ? GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, OnFlag>(spec)
-            : GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, OffFlag>(spec);
+            ? GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, OnFlag>(spec)
+            : GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279>(IReleaseSpec spec)
+        GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279>(IReleaseSpec spec)
         where TOpCreate : struct, EvmInstructions.IOpCreate
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
@@ -623,13 +653,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8038 : struct, IEip8038Flag
         where Eip8279 : struct, IFlag =>
         SpecFlags.Eip8360(spec)
-            ? GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279, OnFlag>(spec)
-            : GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279, OffFlag>(spec);
+            ? GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279, OnFlag>(spec)
+            : GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetCreateHandler<TOpCreate, TTracingInst, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>(IReleaseSpec spec)
+        GetCreateHandler<TOpCreate, TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>(IReleaseSpec spec)
         where TOpCreate : struct, EvmInstructions.IOpCreate
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip150 : struct, IFlag
@@ -638,107 +669,167 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8279 : struct, IFlag
         where Eip8360 : struct, IFlag =>
         SpecFlags.Eip8037<Eip8038>(spec)
-            ? OpcodeHandler<CreateOpcode<TOpCreate, TTracingInst, OnFlag, EvmInstructions.CreateSpec<Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>()
-            : OpcodeHandler<CreateOpcode<TOpCreate, TTracingInst, OffFlag, EvmInstructions.CreateSpec<Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>();
+            ? OpcodeHandler<CreateOpcode<TOpCreate, TBodyTracing, OnFlag, EvmInstructions.CreateSpec<Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>()
+            : OpcodeHandler<CreateOpcode<TOpCreate, TBodyTracing, OffFlag, EvmInstructions.CreateSpec<Eip2929, Eip150, Eip3860, Eip8038, Eip8279, Eip8360>>, TTracingInst, TCancelable>();
 
-    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
+    /// <summary>Sets the CALL and creation handlers, consulting the machine's opcode hooks when <typeparamref name="TOpcodeHooks"/> is on.</summary>
+    private static void ConfigureCallAndCreateOpcodes<TTracingInst, TBodyTracing, TCancelable, TOpcodeHooks>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
+        where TCancelable : struct, IFlag
+        where TOpcodeHooks : struct, IFlag
+    {
+        lookup[(int)Instruction.CREATE] = TOpcodeHooks.IsActive
+            ? GetCreateHandler<EvmInstructions.CreateWithOpcodeHooks<EvmInstructions.OpCreate>, TTracingInst, TBodyTracing, TCancelable>(spec)
+            : GetCreateHandler<EvmInstructions.OpCreate, TTracingInst, TBodyTracing, TCancelable>(spec);
+        lookup[(int)Instruction.CALL] = TOpcodeHooks.IsActive
+            ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpCall>, TTracingInst, TBodyTracing, TCancelable>(spec)
+            : GetCallHandler<EvmInstructions.OpCall, TTracingInst, TBodyTracing, TCancelable>(spec);
+        lookup[(int)Instruction.CALLCODE] = TOpcodeHooks.IsActive
+            ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpCallCode>, TTracingInst, TBodyTracing, TCancelable>(spec)
+            : GetCallHandler<EvmInstructions.OpCallCode, TTracingInst, TBodyTracing, TCancelable>(spec);
+        if (spec.DelegateCallEnabled)
+        {
+            lookup[(int)Instruction.DELEGATECALL] = TOpcodeHooks.IsActive
+                ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpDelegateCall>, TTracingInst, TBodyTracing, TCancelable>(spec)
+                : GetCallHandler<EvmInstructions.OpDelegateCall, TTracingInst, TBodyTracing, TCancelable>(spec);
+        }
+        if (spec.Create2OpcodeEnabled)
+        {
+            lookup[(int)Instruction.CREATE2] = TOpcodeHooks.IsActive
+                ? GetCreateHandler<EvmInstructions.CreateWithOpcodeHooks<EvmInstructions.OpCreate2>, TTracingInst, TBodyTracing, TCancelable>(spec)
+                : GetCreateHandler<EvmInstructions.OpCreate2, TTracingInst, TBodyTracing, TCancelable>(spec);
+        }
+        if (SpecFlags.Eip8360(spec))
+        {
+            lookup[(int)Instruction.TCREATE] = TOpcodeHooks.IsActive
+                ? GetCreateHandler<EvmInstructions.CreateWithOpcodeHooks<EvmInstructions.OpTCreate>, TTracingInst, TBodyTracing, TCancelable>(spec)
+                : GetCreateHandler<EvmInstructions.OpTCreate, TTracingInst, TBodyTracing, TCancelable>(spec);
+        }
+        if (spec.StaticCallEnabled)
+        {
+            lookup[(int)Instruction.STATICCALL] = TOpcodeHooks.IsActive
+                ? GetCallHandler<EvmInstructions.CallWithOpcodeHooks<EvmInstructions.OpStaticCall>, TTracingInst, TBodyTracing, TCancelable>(spec)
+                : GetCallHandler<EvmInstructions.OpStaticCall, TTracingInst, TBodyTracing, TCancelable>(spec);
+        }
+    }
+
+    private static void ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, Eip2929>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec, bool opcodeHooks)
+        where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
     {
         if (SpecFlags.Eip8038(spec))
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038On>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip8038On>(lookup, spec, opcodeHooks);
         else
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038Off>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip8038Off>(lookup, spec, opcodeHooks);
     }
 
-    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
+    private static void ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip8038>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec, bool opcodeHooks)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IEip8038Flag
     {
         if (SpecFlags.Eip8279(spec))
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, OnFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip8038, OnFlag>(lookup, spec, opcodeHooks);
         else
-            ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, OffFlag>(lookup, spec);
+            ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip8038, OffFlag>(lookup, spec, opcodeHooks);
     }
 
-    private static void ConfigureAccessOpcodes<TTracingInst, TCancelable, Eip2929, Eip8038, Eip8279>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec)
+    private static void ConfigureAccessOpcodes<TTracingInst, TBodyTracing, TCancelable, Eip2929, Eip8038, Eip8279>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup, IReleaseSpec spec, bool opcodeHooks)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IEip8038Flag
         where Eip8279 : struct, IFlag
     {
-        lookup[(int)Instruction.BALANCE] = OpcodeHandler<BalanceOpcode<TTracingInst, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.EXTCODESIZE] = OpcodeHandler<ExtCodeSizeOpcode<TTracingInst, Eip8038, Eip2929, Eip8279>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.EXTCODECOPY] = OpcodeHandler<ExtCodeCopyOpcode<TTracingInst, Eip8038, Eip2929, Eip8279>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.BALANCE] = OpcodeHandler<BalanceOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.EXTCODESIZE] = OpcodeHandler<ExtCodeSizeOpcode<TBodyTracing, Eip8038, Eip2929, Eip8279>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.EXTCODECOPY] = OpcodeHandler<ExtCodeCopyOpcode<TBodyTracing, Eip8038, Eip2929, Eip8279>, TTracingInst, TCancelable>();
         if (spec.ExtCodeHashOpcodeEnabled)
-            lookup[(int)Instruction.EXTCODEHASH] = OpcodeHandler<ExtCodeHashOpcode<TTracingInst, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.EXTCODEHASH] = OpcodeHandler<ExtCodeHashOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
         // EIP-8360 storage redirection is compiled only into tables for specs that enable it.
         lookup[(int)Instruction.SLOAD] = SpecFlags.Eip8360(spec)
-            ? OpcodeHandler<SLoadOpcode<TTracingInst, Eip8038, Eip2929, Eip8279, OnFlag>, TTracingInst, TCancelable>()
-            : OpcodeHandler<SLoadOpcode<TTracingInst, Eip8038, Eip2929, Eip8279, OffFlag>, TTracingInst, TCancelable>();
+            ? OpcodeHandler<SLoadOpcode<TBodyTracing, Eip8038, Eip2929, Eip8279, OnFlag>, TTracingInst, TCancelable>()
+            : OpcodeHandler<SLoadOpcode<TBodyTracing, Eip8038, Eip2929, Eip8279, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.SSTORE] = SpecFlags.Eip8360(spec)
-            ? SStoreOpcodeHandler<TTracingInst, TCancelable, Eip8038, Eip2929, Eip8279, OnFlag>(spec)
-            : SStoreOpcodeHandler<TTracingInst, TCancelable, Eip8038, Eip2929, Eip8279, OffFlag>(spec);
+            ? SStoreOpcodeHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2929, Eip8279, OnFlag>(spec)
+            : SStoreOpcodeHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2929, Eip8279, OffFlag>(spec);
         lookup[(int)Instruction.SELFDESTRUCT] =
-            GetSelfDestructHandler<TTracingInst, TCancelable, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec);
+#if !ZK_EVM
+            opcodeHooks
+                ? GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, OnFlag, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec)
+                :
+#endif
+            GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, OffFlag, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec);
         if (spec.IsEip8298Enabled)
-            lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TTracingInst, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
     }
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag =>
         SpecFlags.Eip150(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag =>
         SpecFlags.Eip158(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
         where Eip158 : struct, IFlag =>
         SpecFlags.Eip6780(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
         where Eip158 : struct, IFlag
         where Eip6780 : struct, IFlag =>
         SpecFlags.Eip8246<Eip8038>(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
@@ -746,13 +837,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip6780 : struct, IFlag
         where Eip8246 : struct, IFlag =>
         SpecFlags.Eip4758(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
@@ -761,13 +854,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8246 : struct, IFlag
         where Eip4758 : struct, IFlag =>
         SpecFlags.Eip8360(spec)
-            ? GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OnFlag>(spec)
-            : GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OffFlag>(spec);
+            ? GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OnFlag>(spec)
+            : GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, OffFlag>(spec);
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        GetSelfDestructHandler<TTracingInst, TCancelable, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8360>(IReleaseSpec spec)
+        GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, THooks, TAccess, Eip8038, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8360>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
+        where THooks : struct, IFlag
         where TAccess : struct, EvmInstructions.IAccessSpec
         where Eip8038 : struct, IEip8038Flag
         where Eip150 : struct, IFlag
@@ -778,10 +873,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8360 : struct, IFlag =>
         (SpecFlags.Eip8037<Eip8038>(spec), SpecFlags.Eip7708<Eip8038>(spec)) switch
         {
-            (true, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OnFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
-            (true, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OnFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OffFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
-            (false, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TTracingInst, OffFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>>, TTracingInst, TCancelable>(),
+            (true, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TBodyTracing, OnFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
+            (true, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TBodyTracing, OnFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
+            (false, true) => TerminatingOpcodeHandler<SelfDestructOpcode<TBodyTracing, OffFlag, OnFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
+            (false, false) => TerminatingOpcodeHandler<SelfDestructOpcode<TBodyTracing, OffFlag, OffFlag, EvmInstructions.SelfDestructSpec<TAccess, Eip150, Eip158, Eip6780, Eip8246, Eip4758, Eip8038, Eip8360>, THooks>, TTracingInst, TCancelable>(),
         };
 
     private readonly struct BadInstructionOpcode : IOpcodeBody
@@ -1205,16 +1300,61 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionBalance<TGasPolicy, TTracingInst, TSpec>(ref stack, ref gas, vm);
     }
 
+    /// <summary>CALLDATALOAD; with <typeparamref name="TFast"/>, untraced non-swizzled dispatch handles whole-word and out-of-bounds reads inline without a frame.</summary>
+    /// <remarks>
+    /// Partial-word reads (and stack underflow / out-of-gas) fall back via a direct tail call to the plain handler,
+    /// keeping the out-of-line zero-padding call off the common path so RyuJIT compiles a frameless leaf handler with
+    /// fewer callee-saved registers and no stack frame or security cookie on every load.
+    /// </remarks>
     [SkipLocalsInit]
-    private readonly struct CallDataLoadOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct CallDataLoadOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static bool CallsOutOfLine => true;
         public static bool HasCheckedBody => true;
-        public static bool UsesVm => true;
+        public static bool UsesVm => TTracingInst.IsActive;
         public static int StackInputs => 1;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (stack.Head < 1 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+                return false;
+
+            ref byte slot = ref stack.PeekBytesByRefUnchecked();
+            ref ulong offsetSlot = ref Unsafe.As<byte, ulong>(ref slot);
+            ulong offset = offsetSlot;
+            ulong upper = Unsafe.Add(ref offsetSlot, 1) | Unsafe.Add(ref offsetSlot, 2) | Unsafe.Add(ref offsetSlot, 3);
+            nuint inputLength = (nuint)stack.InputDataLength;
+            if (upper != 0 || offset >= inputLength)
+            {
+                Unsafe.InitBlockUnaligned(ref slot, 0, EvmStack.WordSize);
+                gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+                return true;
+            }
+
+            if (inputLength - (nuint)offset < EvmStack.WordSize)
+                return false;
+
+            EvmStack.WriteWordFromBigEndianBytes(
+                ref Unsafe.As<byte, EvmWord>(ref slot),
+                ref Unsafe.Add(ref Unsafe.AsRef(in stack.InputData), (nuint)offset),
+                EvmStack.WordSize);
+            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+            return true;
+        }
+
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.CallDataLoadCore<TGasPolicy, TTracingInst>(ref stack, vm);
     }
@@ -1228,6 +1368,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionCallDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
+
+    /// <summary>Pushes a non-negative native-width value.</summary>
+    /// <remarks>
+    /// A 64-bit target pushes the full limb: narrowing to <see cref="uint"/> costs a sign extension and a zero
+    /// extension on RISC-V. A 32-bit target pushes a <see cref="uint"/>, whose upper limb half is stored from the
+    /// zero register; any 64-bit conversion there spends an instruction building that half.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EvmExceptionType PushNativeUInt<TTracingInst>(ref EvmStack stack, nint value)
+        where TTracingInst : struct, IFlag =>
+        IntPtr.Size == sizeof(ulong)
+            ? stack.PushUInt64<TTracingInst, OffFlag>((ulong)value)
+            : stack.PushUInt32<TTracingInst, OffFlag>((uint)value);
 
     [SkipLocalsInit]
     private readonly struct CodeSizeOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
@@ -1243,7 +1396,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)stack.CodeLength)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, stack.CodeLength)
                 : EvmInstructions.InstructionCodeSize<TGasPolicy, TTracingInst>(ref stack, ref gas);
     }
 
@@ -1304,7 +1457,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)vm.ReturnDataBuffer.Length)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, vm.ReturnDataBuffer.Length)
                 : EvmInstructions.InstructionReturnDataSize<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
@@ -1609,11 +1762,47 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionMStore<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
+    /// <summary>MSTORE8; with <typeparamref name="TFast"/>, untraced dispatch first tries a byte inside the active, initialized memory.</summary>
+    /// <remarks>
+    /// Every other case - short gas or stack, a byte that grows memory or lies past the initialized memory, an offset
+    /// of 2^32 or more - runs the plain handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s
+    /// constant directly, so no other policy gets it.
+    /// </remarks>
     [SkipLocalsInit]
-    private readonly struct MStore8Opcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct MStore8Opcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 2;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (stack.Head < 2 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+                return false;
+
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
+            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+                return false;
+
+            ref byte target = ref state.Vm.VmState.Memory.GetActiveInitializedByte(offset);
+            if (Unsafe.IsNullRef(ref target))
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            byte value = Unsafe.Subtract(ref top, EvmStack.WordSize);
+            (EvmPooledMemory.IsSwizzled ? ref SwizzledMemory.ByteAt(ref target) : ref target) = value;
+            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+            stack.Head -= 2;
+            return true;
+        }
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionMStore8<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -1621,8 +1810,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     [SkipLocalsInit]
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
-        SStoreOpcodeHandler<TTracingInst, TCancelable, Eip8038, Eip2929, Eip8279, Eip8360>(IReleaseSpec spec)
+        SStoreOpcodeHandler<TTracingInst, TBodyTracing, TCancelable, Eip8038, Eip2929, Eip8279, Eip8360>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
+        where TBodyTracing : struct, IFlag
         where TCancelable : struct, IFlag
         where Eip8038 : struct, IEip8038Flag
         where Eip2929 : struct, IFlag
@@ -1631,12 +1821,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         SpecFlags.NetGasMetering(spec)
             ? SpecFlags.Eip2200(spec)
                 ? SpecFlags.Eip8037<Eip8038>(spec)
-                    ? OpcodeHandler<SStoreMeteredOpcode<TTracingInst, OnFlag, OnFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
-                    : OpcodeHandler<SStoreMeteredOpcode<TTracingInst, OnFlag, OffFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
+                    ? OpcodeHandler<SStoreMeteredOpcode<TBodyTracing, OnFlag, OnFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
+                    : OpcodeHandler<SStoreMeteredOpcode<TBodyTracing, OnFlag, OffFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
                 : SpecFlags.Eip8037<Eip8038>(spec)
-                    ? OpcodeHandler<SStoreMeteredOpcode<TTracingInst, OffFlag, OnFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
-                    : OpcodeHandler<SStoreMeteredOpcode<TTracingInst, OffFlag, OffFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
-            : OpcodeHandler<SStoreUnmeteredOpcode<TTracingInst, Eip8038, Eip2929, Eip8360>, TTracingInst, TCancelable>();
+                    ? OpcodeHandler<SStoreMeteredOpcode<TBodyTracing, OffFlag, OnFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
+                    : OpcodeHandler<SStoreMeteredOpcode<TBodyTracing, OffFlag, OffFlag, Eip8038, Eip2929, Eip8279, Eip8360>, TTracingInst, TCancelable>()
+            : OpcodeHandler<SStoreUnmeteredOpcode<TBodyTracing, Eip8038, Eip2929, Eip8360>, TTracingInst, TCancelable>();
 
     // EIP-8360: in the context of a TCREATE account, SLOAD and SSTORE behave as TLOAD and TSTORE.
     [SkipLocalsInit]
@@ -1723,7 +1913,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)(programCounter - 1))
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, programCounter - 1)
                 : EvmInstructions.InstructionProgramCounter<TGasPolicy, TTracingInst>(ref stack, ref gas, vm, programCounter);
     }
 
@@ -1811,10 +2001,55 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct MCopyOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct MCopyOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int? TraceStackInputs => 3;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        private const ulong MaxFastLength = 1024;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyInPlace(ref stack, ref gas, ref state.Vm.VmState.Memory);
+
+        /// <summary>A copy of <see cref="MaxFastLength"/> bytes at most, within memory already active and initialized, so it needs no expansion.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryCopyInPlace(ref EvmStack stack, ref TGasPolicy gas, ref EvmPooledMemory memory)
+        {
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (stack.Head < 3)
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            ref ulong destination = ref Unsafe.As<byte, ulong>(ref top);
+            ref ulong source = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, EvmStack.WordSize));
+            ref ulong length = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, 2 * EvmStack.WordSize));
+            ulong high = Unsafe.Add(ref destination, 1) | Unsafe.Add(ref destination, 2) | Unsafe.Add(ref destination, 3) | (destination >> 32)
+                | Unsafe.Add(ref source, 1) | Unsafe.Add(ref source, 2) | Unsafe.Add(ref source, 3) | (source >> 32)
+                | Unsafe.Add(ref length, 1) | Unsafe.Add(ref length, 2) | Unsafe.Add(ref length, 3);
+            ulong count = length;
+            ulong cost = GasCostOf.VeryLow + GasCostOf.VeryLow * ((count + 31) / 32);
+            if (high != 0 || count - 1 >= MaxFastLength || gasLeft < cost)
+                return false;
+
+            ref byte from = ref memory.GetActiveInitializedRange(source, count);
+            ref byte to = ref memory.GetActiveInitializedRange(destination, count);
+            if (Unsafe.IsNullRef(ref from) || Unsafe.IsNullRef(ref to))
+                return false;
+
+            // Overlapping ranges copy as MCOPY specifies: as if through an intermediate buffer.
+            MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
+            gasLeft -= cost;
+            stack.Head -= 3;
+            return true;
+        }
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionMCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -1862,7 +2097,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
             nint fusedOpCodeCount = 0;
-            return EvmInstructions.InstructionPush2Core<TGasPolicy, TTracingInst, OnFlag, TCallSub>(ref stack, ref gas, ref vm, ref programCounter, ref fusedOpCodeCount);
+            return EvmInstructions.InstructionPush2Core<TGasPolicy, TTracingInst, OnFlag, TCallSub, OffFlag>(ref stack, ref gas, ref vm, ref programCounter, ref fusedOpCodeCount);
         }
     }
 
@@ -1996,6 +2231,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         public static ulong? GetSpecTraceGasCost(IReleaseSpec spec) => spec.UseHotAndColdStorage ? GasCostOf.WarmStateRead : spec.GasCosts.CallCost;
         public static int StackInputs => TOpCall.ExecutionType is ExecutionType.CALL or ExecutionType.CALLCODE ? 7 : 6;
+        public static bool ReportsOwnUnderflow => true;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionCall<TGasPolicy, TOpCall, TTracingInst, TEip8037, TEip7708, TSpec>(ref stack, ref gas, vm);
     }
@@ -2048,16 +2284,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct SelfDestructOpcode<TTracingInst, TEip8037, TEip7708, TSpec> : IOpcodeBody
+    private readonly struct SelfDestructOpcode<TTracingInst, TEip8037, TEip7708, TSpec, TOpcodeHooks> : IOpcodeBody
         where TTracingInst : struct, IFlag
         where TEip8037 : struct, IFlag
         where TEip7708 : struct, IFlag
         where TSpec : struct, EvmInstructions.ISelfDestructSpec
+        where TOpcodeHooks : struct, IFlag
     {
         public static ulong? TraceGasCost => EvmInstructions.SelfDestructConstantGas<TSpec>();
         public static int? TraceStackInputs => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            EvmInstructions.InstructionSelfDestruct<TGasPolicy, TTracingInst, TEip8037, TEip7708, TSpec>(ref stack, ref gas, vm);
+            EvmInstructions.InstructionSelfDestruct<TGasPolicy, TTracingInst, TEip8037, TEip7708, TSpec, TOpcodeHooks>(ref stack, ref gas, vm);
     }
 }

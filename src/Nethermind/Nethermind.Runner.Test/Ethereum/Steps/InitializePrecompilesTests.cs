@@ -31,6 +31,7 @@ public class InitializePrecompilesTests
         ["secp256k1"] = "000000000000000000000000ceaccac640adf55b2028469bd36ba501f28b699d",
         ["GMP"] = "04",
         ["MCL"] = "0a6678fd675aa4d8f0d03a1feb921a27f38ebdcb860cc083653519655acd6d79172fd5b3b2bfdd44e43bcec3eace9347608f9f0a16f1e184cb3f52e6f259cbeb",
+        ["blst (blst_sha256)"] = "98ce42deef51d40269d542f5314bef2c7468d401ad5d85168bfab4c0108f75f7",
         ["blst"] = "000000000000000000000000000000000a40300ce2dec9888b60690e9a41d3004fda4886854573974fab73b046d3147ba5b7a5bde85279ffede1b45b3918d82d" +
             "0000000000000000000000000000000006d3d887e9f53b9ec4eb6cedf5607226754b07c01ace7834f57f3e7315faefb739e59018e22c492006190fba4a870025",
         ["secp256r1"] = "0000000000000000000000000000000000000000000000000000000000000001",
@@ -54,7 +55,7 @@ public class InitializePrecompilesTests
     }
 
     [Test]
-    public void Default_table_has_one_probe_per_library() =>
+    public void Default_table_covers_expected_native_probes() =>
         Assert.That(DefaultProbeLibraries, Is.EquivalentTo(ExpectedProbeOutputs.Keys));
 
     // For each library, the last fork that does not need it and the first that does; blst also with BLS12-381 alone.
@@ -68,6 +69,7 @@ public class InitializePrecompilesTests
         yield return Case("GMP", Byzantium.Instance, true);
         yield return Case("MCL", SpuriousDragon.Instance, false);
         yield return Case("MCL", Byzantium.Instance, true);
+        yield return Case("blst (blst_sha256)", Frontier.Instance, true);
         yield return Case("blst", Shanghai.Instance, false);
         yield return Case("blst", Cancun.Instance, true);
         yield return Case("blst", new ReleaseSpec { Name = "BLS12-381 without point evaluation", IsEip2537Enabled = true }, true);

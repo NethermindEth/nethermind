@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -16,6 +17,7 @@ using Microsoft.Extensions.ObjectPool;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -65,6 +67,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     private readonly bool _readAhead;
     private readonly int _readAheadColdReads;
     private BlockFootprints? _footprints;
+    private ISenderRecoveryProgress? _recovery;
 
     private const int MaxDiscoveryCandidates = 16;
     private const int MaxDiscoveryRounds = 6;
@@ -170,6 +173,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default)
     {
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _recovery, null);
         // Join ahead of the gate: the session's spec comes from a synthetic next-block header, so it can enable warming
         // for a spec this block disables (a fork boundary), and no pass may run into execution.
         if (_preBlockCaches is null)
@@ -228,6 +232,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             (BlockState blockState, ParallelOptions parallelOptions, AddressWarmer addressWarmer) = PrepareWarm(
                 suggestedBlock, spec, footprints is null ? speculativelyWarmed : null, recovery, _concurrencyLevel, token, warmSystemAccessLists: true,
                 warmCalldataAddresses: true, handColdChainsToDiscovery: true, readAhead: _readAhead);
+            Volatile.Write(ref _recovery, recovery);
             if (footprints is not null)
             {
                 blockState.Footprints = footprints;
@@ -1323,8 +1328,14 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     // For tests: true once a session has published its handoff marker.
     internal bool SpeculativeMarkerPublished => Volatile.Read(ref _warmMarker) is not null;
 
+    internal PreBlockCaches? GetWarmedProducerAccounts(Hash256? parentHash) =>
+        Volatile.Read(ref _warmMarker) is { } marker && marker.ParentHash == parentHash ? _preBlockCaches : null;
+
     // For tests: the recovery tracker the container wired in.
     internal ISenderRecoveryTracker? SenderRecovery => _senderRecovery;
+
+    // For tests: how many late-wave regroups the last warm pass ran.
+    internal int LateRegroupCount => _warmupQueue.LateRegroupCount;
 
     // For tests: whether the session is in a pass, and whether a stopped session is still left to end on its own rather
     // than joined.
@@ -1428,6 +1439,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// <remarks>Only the single main execution thread writes, in ascending tx order, so a plain release store publishes progress to the polling warmup workers — no interlocked read-modify-write is needed.</remarks>
     public void OnBeforeTxExecution() => Volatile.Write(ref _mainThreadTxIndex, _mainThreadTxIndex + 1);
 
+    /// <summary>Has the main thread help the block's sender recovery until <paramref name="tx"/> has its sender.</summary>
+    internal void HelpRecoverSender(Transaction tx) => Volatile.Read(ref _recovery)?.HelpUntilRecovered(tx);
+
     /// <summary>The footprint of <paramref name="tx"/>, the transaction the main thread just reported starting.</summary>
     /// <param name="eligible">Whether the transaction can have one at all.</param>
     internal TransactionFootprint? FindFootprint(Transaction tx, BlockHeader header, out bool eligible)
@@ -1441,6 +1455,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     {
         if (_logger.IsDebug) _logger.Debug("Clearing caches");
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _recovery, null);
         CancelAndJoinSpeculative();
         ClearWarmMarker();
         // The account and storage caches carry over: the block's commit writes its final values into them, and PrepareFor
@@ -1513,11 +1528,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         // Senders may still be arriving while the block is already being processed (recovery runs in
         // ascending index order, see RecoverSignatures.StartRecovery). One fan-out serves the whole block:
-        // workers drain the jobs grouped up front, then claim late-recovered transactions as their senders
-        // land. Nothing separates the two, so a worker inside a heavy job holds nobody back, and no pass
-        // regroups the block or re-rents an env for what arrived since the last one.
-        int[] claimed = ArrayPool<int>.Shared.Rent(txCount);
-        Array.Clear(claimed, 0, txCount);
+        // workers drain the jobs grouped up front, then when the queue runs dry and recovery advances, a
+        // single elected worker sweeps newly recovered transactions into another batch of grouped jobs.
         // The queue, its workers and the grouping scratch live with the prewarmer; a block only loads them, so past
         // the first block nothing is allocated for them. Warms of one prewarmer never overlap - the speculative
         // session is joined before a consumer opens - and if one ever did, it would get a queue of its own rather
@@ -1532,7 +1544,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             // grouping left unclaimed is still waiting for its sender; with the jobs, that is every unit of work a
             // worker could ever pick up, so no more workers than that are started: a block that groups into two
             // jobs must not queue a dozen pool items that each rent an env, find nothing and leave.
-            int pending = queue.Load(blockState, claimed, txCount, parallelOptions);
+            int pending = queue.Load(blockState, txCount, parallelOptions);
             if (pending > 0)
             {
                 // Each iteration is one worker that runs until the block has nothing left for it; the range only
@@ -1557,8 +1569,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             queue.Unload();
             if (queue != _warmupQueue) queue.Dispose();
         }
-
-        ArrayPool<int>.Shared.Return(claimed);
     }
 
     /// <summary>
@@ -1572,7 +1582,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             long current = Volatile.Read(ref taken);
             int front = (int)current;
             int back = (int)(current >> 32);
-            // Once the jobs are gone every worker asks again on its way to the late runs; nothing changes for that.
+            // Once the jobs are gone every worker asks again on its way to the late waves; nothing changes for that.
             if (front + back >= count)
             {
                 index = -1;
@@ -1588,61 +1598,169 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
     }
 
-    private static int CountUnclaimed(ReadOnlySpan<int> claimed)
-    {
-        int unclaimed = 0;
-        foreach (int claim in claimed)
-        {
-            if (claim == 0) unclaimed++;
-        }
+    internal static int UnclaimedWordCount(int txCount) => (txCount + 63) >> 6;
 
-        return unclaimed;
+    internal static void InitUnclaimed(Span<ulong> unclaimed, int txCount)
+    {
+        int fullWords = txCount >> 6;
+        unclaimed[..fullWords].Fill(ulong.MaxValue);
+        int tailBits = txCount & 63;
+        if (tailBits != 0) unclaimed[fullWords] = (1UL << tailBits) - 1;
     }
 
     /// <summary>For tests: the jobs, and with them their transaction lists, are the caller's to dispose; the scratch is released here.</summary>
-    internal static ArrayPoolList<WarmupJob> GroupTransactionsBySender(Block block, int maxWorkers, ISet<Hash256>? speculativelyWarmed = null, int[]? claimed = null)
+    internal static ArrayPoolList<WarmupJob> GroupTransactionsBySender(
+        Block block,
+        int maxWorkers,
+        ISet<Hash256>? speculativelyWarmed = null,
+        ulong[]? unclaimed = null,
+        int mainThreadTxIndex = -1)
     {
+        int txCount = block.Transactions.Length;
+        if (txCount == 0) return ArrayPoolList<WarmupJob>.Empty();
+
+        int wordCount = UnclaimedWordCount(txCount);
+        if (unclaimed is null)
+        {
+            unclaimed = new ulong[wordCount];
+            InitUnclaimed(unclaimed, txCount);
+        }
+
         using GroupingScratch scratch = new();
-        GroupTransactionsBySender(block, maxWorkers, speculativelyWarmed, claimed, scratch);
-        ArrayPoolList<WarmupJob> jobs = [with(scratch.Jobs.AsSpan())];
-        scratch.Jobs.Clear();
+        WarmupJob[] buffer = ArrayPool<WarmupJob>.Shared.Rent(txCount);
+        int firstWord = 0;
+        int jobCount = GroupTransactionsBySender(
+            block,
+            maxWorkers,
+            speculativelyWarmed,
+            seeded: null,
+            mainThreadTxIndex,
+            unclaimed,
+            wordCount,
+            ref firstWord,
+            out _,
+            scratch,
+            buffer.AsSpan(0, txCount));
+        ArrayPoolList<WarmupJob> jobs = [with(buffer.AsSpan(0, jobCount))];
+        Array.Clear(buffer, 0, jobCount);
+        ArrayPool<WarmupJob>.Shared.Return(buffer);
         return jobs;
     }
 
-    /// <summary>Groups into <paramref name="scratch"/>, whose lists and dictionary are reused block after block.</summary>
-    private static void GroupTransactionsBySender(Block block, int maxWorkers, ISet<Hash256>? speculativelyWarmed, int[]? claimed, GroupingScratch scratch)
+    /// <summary>
+    /// Sweeps unclaimed recovered transactions from <paramref name="unclaimed"/> into <paramref name="destination"/>,
+    /// reusing <paramref name="scratch"/>'s lists and dictionary across waves and blocks.
+    /// </summary>
+    /// <remarks>
+    /// Each bit in <paramref name="unclaimed"/> is 1 while its transaction has not been claimed yet and is cleared
+    /// once claimed; already-overtaken transactions (<c>index &lt;= mainThreadTxIndex</c>) are claimed and dropped up
+    /// front so they neither generate jobs nor keep <paramref name="firstUnclaimedWord"/> pinned.
+    /// </remarks>
+    private static int GroupTransactionsBySender(
+        Block block,
+        int maxWorkers,
+        ISet<Hash256>? speculativelyWarmed,
+        BlockFootprints? seeded,
+        int mainThreadTxIndex,
+        ulong[] unclaimed,
+        int wordCount,
+        ref int firstUnclaimedWord,
+        out int claimedCount,
+        GroupingScratch scratch,
+        Span<WarmupJob> destination)
     {
         Dictionary<AddressAsKey, ArrayPoolList<(int Index, Transaction Tx)>> groups = scratch.Groups;
         groups.Clear();
 
-        for (int i = 0; i < block.Transactions.Length; i++)
-        {
-            if (claimed is not null && claimed[i] != 0) continue;
+        Transaction[] txs = block.Transactions;
+        int claimed = 0;
+        int firstWord = firstUnclaimedWord;
 
-            Transaction tx = block.Transactions[i];
-            if (tx.SenderAddress is not Address sender)
+        // Transactions the main thread has already started will never be warmed; claim them up front
+        // so they cannot pin firstUnclaimedWord or keep WaitForArrival scanning past them.
+        int minTxIndex = mainThreadTxIndex + 1;
+        if (minTxIndex > 0)
+        {
+            int overtakenWords = Math.Min(minTxIndex >> 6, wordCount);
+            for (int w = firstWord; w < overtakenWords; w++)
             {
-                // Not recovered yet (a worker claims it once its sender lands) or an invalid signature (the block will be rejected).
-                continue;
+                ulong word = unclaimed[w];
+                if (word != 0)
+                {
+                    claimed += BitOperations.PopCount(word);
+                    Volatile.Write(ref unclaimed[w], 0);
+                }
             }
 
-            if (claimed is not null) claimed[i] = 1;
-            ref ArrayPoolList<(int Index, Transaction Tx)>? list = ref CollectionsMarshal.GetValueRefOrAddDefault(groups, sender, out _);
-            (list ??= scratch.RentList()).Add((i, tx));
+            if (overtakenWords > firstWord) firstWord = overtakenWords;
+
+            int overtakenTailBits = minTxIndex & 63;
+            if (overtakenTailBits != 0 && overtakenWords == firstWord && firstWord < wordCount)
+            {
+                ulong mask = (1UL << overtakenTailBits) - 1;
+                ulong word = unclaimed[firstWord];
+                ulong overtaken = word & mask;
+                if (overtaken != 0)
+                {
+                    claimed += BitOperations.PopCount(overtaken);
+                    Volatile.Write(ref unclaimed[firstWord], word & ~overtaken);
+                }
+            }
         }
 
-        ArrayPoolList<WarmupJob> result = scratch.Jobs;
+        int nextFirstWord = -1;
+        for (int w = firstWord; w < wordCount; w++)
+        {
+            ulong original = unclaimed[w];
+            if (original == 0) continue;
+
+            int baseIndex = w << 6;
+            ulong remaining = original;
+            ulong pending = original;
+            while (pending != 0)
+            {
+                int bit = BitOperations.TrailingZeroCount(pending);
+                pending &= pending - 1;
+                int i = baseIndex + bit;
+                Transaction tx = txs[i];
+                if (tx.SenderAddress is not Address sender)
+                {
+                    // Not recovered yet (a later wave claims it once its sender lands) or an invalid signature (the block will be rejected).
+                    continue;
+                }
+
+                remaining &= ~(1UL << bit);
+                claimed++;
+                ref ArrayPoolList<(int Index, Transaction Tx)>? list = ref CollectionsMarshal.GetValueRefOrAddDefault(groups, sender, out _);
+                (list ??= scratch.RentList()).Add((i, tx));
+            }
+
+            if (remaining != original)
+            {
+                Volatile.Write(ref unclaimed[w], remaining);
+            }
+
+            if (remaining != 0 && nextFirstWord < 0)
+            {
+                nextFirstWord = w;
+            }
+        }
+
+        firstUnclaimedWord = nextFirstWord < 0 ? wordCount : nextFirstWord;
+        claimedCount = claimed;
+
+        if (groups.Count == 0) return 0;
+
+        int jobCount = 0;
         foreach (ArrayPoolList<(int Index, Transaction Tx)> group in groups.Values)
         {
             // The sender counters stay per original sender group; splitting below must not inflate them.
-            if (speculativelyWarmed is not null)
+            if ((speculativelyWarmed is not null && AllSpeculativelyWarmed(group, speculativelyWarmed))
+                || (seeded is not null && AllSeeded(group, seeded)))
             {
-                // Whole group already warmed speculatively — emit no jobs; leave the rest to the reactive pass.
-                if (AllSpeculativelyWarmed(group, speculativelyWarmed))
-                {
-                    scratch.ReturnList(group);
-                    continue;
-                }
+                // Whole group already warmed speculatively or seeded from mempool runs — emit no jobs.
+                scratch.ReturnList(group);
+                continue;
             }
 
             ulong groupGas = TotalGasLimit(group);
@@ -1655,41 +1773,49 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 // A heavy chain warms slower than the main loop executes it; warm each tx in parallel from parent state instead.
                 foreach ((int Index, Transaction Tx) item in group.AsSpan())
                 {
-                    if (item.Tx.Hash is Hash256 hash && speculativelyWarmed?.Contains(hash) == true)
+                    if ((item.Tx.Hash is Hash256 hash && speculativelyWarmed?.Contains(hash) == true)
+                        || (seeded is not null && seeded.Get(item.Index) is not null))
                     {
-                        // Already warmed speculatively — a singleton job for it would do no work.
+                        // Already warmed speculatively or seeded — a singleton job for it would do no work.
                         continue;
                     }
                     ArrayPoolList<(int Index, Transaction Tx)> single = scratch.RentList();
                     single.Add(item);
-                    result.Add(new WarmupJob(single, item.Tx.GasLimit));
+                    destination[jobCount++] = new WarmupJob(single, item.Tx.GasLimit);
                 }
                 scratch.ReturnList(group);
             }
             else
             {
-                result.Add(new WarmupJob(group, groupGas));
+                destination[jobCount++] = new WarmupJob(group, groupGas);
             }
         }
+
+        groups.Clear();
 
         // Hoist heavy jobs to the front (heaviest first): they take the longest to warm and gain
         // the most from lead time. The rest keep block order, which streams just ahead of the main
         // thread on transaction-dense blocks. First-index tie-breaks keep equal-estimate ordering
         // deterministic under the unstable span sort.
-        result.AsSpan().Sort(static (a, b) =>
+        if (jobCount > 1)
         {
-            if (a.IsHoisted != b.IsHoisted) return a.IsHoisted ? -1 : 1;
-            if (a.IsHoisted)
+            destination[..jobCount].Sort(static (a, b) =>
             {
-                int byGas = b.GasEstimate.CompareTo(a.GasEstimate);
-                if (byGas != 0) return byGas;
-            }
-            return a.FirstIndex.CompareTo(b.FirstIndex);
-        });
+                if (a.IsHoisted != b.IsHoisted) return a.IsHoisted ? -1 : 1;
+                if (a.IsHoisted)
+                {
+                    int byGas = b.GasEstimate.CompareTo(a.GasEstimate);
+                    if (byGas != 0) return byGas;
+                }
+                return a.FirstIndex.CompareTo(b.FirstIndex);
+            });
+        }
+
+        return jobCount;
     }
 
     /// <summary>
-    /// What grouping a block works in: the sender dictionary, the jobs, and the transaction lists behind them, all
+    /// What grouping a block works in: the sender dictionary and the pooled transaction lists behind the jobs, all
     /// kept from block to block so grouping allocates nothing once warm.
     /// </summary>
     internal sealed class GroupingScratch : IDisposable
@@ -1699,7 +1825,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         private const int MaxRetainedLists = 1024;
 
         public readonly Dictionary<AddressAsKey, ArrayPoolList<(int Index, Transaction Tx)>> Groups = [];
-        public readonly ArrayPoolList<WarmupJob> Jobs = [with(64)];
         private readonly Stack<ArrayPoolList<(int Index, Transaction Tx)>> _lists = new();
 
         public ArrayPoolList<(int Index, Transaction Tx)> RentList() => _lists.TryPop(out ArrayPoolList<(int Index, Transaction Tx)>? list) ? list : [with(4)];
@@ -1716,21 +1841,18 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             _lists.Push(list);
         }
 
-        /// <summary>Takes every job's list back and forgets the jobs.</summary>
-        public void ReturnJobs()
+        /// <summary>Takes every job's list back.</summary>
+        public void ReturnJobs(ReadOnlySpan<WarmupJob> jobs)
         {
-            foreach (WarmupJob job in Jobs.AsSpan())
+            foreach (WarmupJob job in jobs)
             {
                 ReturnList(job.Transactions);
             }
-
-            Jobs.Clear();
         }
 
         public void Dispose()
         {
-            ReturnJobs();
-            Jobs.Dispose();
+            Groups.Clear();
             while (_lists.TryPop(out ArrayPoolList<(int Index, Transaction Tx)>? list))
             {
                 list.Dispose();
@@ -1786,6 +1908,16 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         return true;
     }
 
+    private static bool AllSeeded(ArrayPoolList<(int Index, Transaction Tx)> group, BlockFootprints seeded)
+    {
+        foreach ((int index, Transaction _) in group.AsSpan())
+        {
+            if (seeded.Get(index) is null) return false;
+        }
+
+        return true;
+    }
+
     private static void WarmupSingleTransaction(
         IReadOnlyTxProcessingScope scope,
         Transaction tx,
@@ -1800,7 +1932,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             // Already started by the main thread — warming it now is redundant and contends; skip.
             if (blockState.PreWarmer.MainThreadTxIndex >= txIndex) return;
 
-            // Non-null guaranteed: GroupTransactionsBySender and WarmupQueue.TryClaimLate both skip null-sender txs
+            // Non-null guaranteed: GroupTransactionsBySender skips null-sender txs
             Address senderAddress = tx.SenderAddress!;
             IWorldState worldState = scope.WorldState;
 
@@ -2003,9 +2135,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             running = true;
             TransactionResult result = scope.TransactionProcessor.Process(tx, recorder.Outcome,
                 ExecutionOptions.Warmup | ExecutionOptions.SkipValidation | ExecutionOptions.StrictWarmup);
-            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint)
+            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint && footprints.Store(position, footprint, seededAt))
             {
-                footprints.Store(position, footprint, seededAt);
                 Blockchain.Metrics.PrewarmRefreshesStored++;
             }
             else
@@ -2044,21 +2175,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     internal const int MinCalldataWordsForAddressWarm = 8;
     internal const int MaxCalldataAddressesPerBlock = 4096;
-
-    /// <summary>Sorts <paramref name="items"/> and moves each distinct item to the front once.</summary>
-    /// <returns>The distinct items, a prefix of <paramref name="items"/>.</returns>
-    internal static Span<T> SortUnique<T, TComparer>(Span<T> items, TComparer comparer) where TComparer : IComparer<T>
-    {
-        if (items.Length < 2) return items;
-        items.Sort(comparer);
-        int unique = 1;
-        for (int i = 1; i < items.Length; i++)
-        {
-            if (comparer.Compare(items[i], items[unique - 1]) != 0) items[unique++] = items[i];
-        }
-
-        return items[..unique];
-    }
 
     /// <summary>The distinct addresses the block's large calldata names as ABI words, in calldata order; the caller disposes the list.</summary>
     /// <remarks>
@@ -2179,8 +2295,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             ObjectPool<IPrewarmerEnv> envPool = PreWarmer._envPool;
             try
             {
+                using ArrayPoolList<Address>? senders = CollectInclusionListSenders(block, parallelOptions.CancellationToken);
                 Address? beneficiary = Beneficiary;
-                if (warmSystemAccessLists || beneficiary is not null || WarmWithdrawals)
+                if (warmSystemAccessLists || beneficiary is not null || WarmWithdrawals || senders is { Count: > 0 })
                 {
                     IPrewarmerEnv env = envPool.Get();
                     try
@@ -2193,6 +2310,13 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                         // names a fee recipient, so the guard holds. With a block access list, HintBal prefetches
                         // the whole read set instead.
                         if (Bal is null && scope.WorldState.SupportsPrefetch) PrefetchKnownState(block, scope.WorldState, parallelOptions.CancellationToken);
+
+                        if (senders is { Count: > 0 } && scope.WorldState.SupportsPrefetch)
+                        {
+                            // Prefetch may compact its input. The warm pass still needs every sender.
+                            using ArrayPoolListRef<Address> hints = new(senders.AsSpan());
+                            scope.WorldState.Prefetch(hints.AsSpan(), [], parallelOptions.CancellationToken);
+                        }
 
                         WarmupSender(beneficiary, null, scope.WorldState);
 
@@ -2262,11 +2386,40 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
                     if (warmCalldataAddresses) WarmCalldataAddresses(parallelOptions, block, envPool);
                 }
+                else if (senders is { Count: > 0 })
+                {
+                    WarmAddresses(parallelOptions, block, envPool, senders, WarmInclusionListSender);
+                }
             }
             catch (OperationCanceledException)
             {
                 // Ignore, block completed cancel
             }
+        }
+
+        private void WarmInclusionListSender(IWorldState state, Address sender)
+        {
+            if (state.TryGetAccount(sender, out AccountStruct account) && account.HasCode)
+            {
+                if (PreWarmer._preBlockCaches.CodePrefetcher is { } prefetcher) prefetcher.Enqueue(account.CodeHash);
+                else _ = state.GetCode(account.CodeHash);
+            }
+        }
+
+        private ArrayPoolList<Address>? CollectInclusionListSenders(Block block, CancellationToken token)
+        {
+            if (Bal is null || !InclusionListValidator.HasRoom(block, block.InclusionListTransactions, Spec)) return null;
+            ArrayPoolList<Address>? senders = null;
+            foreach (Transaction tx in block.InclusionListTransactions!)
+            {
+                if (token.IsCancellationRequested) break;
+                // Included senders are already declared in the BAL and warmed by HintBal.
+                if (tx.SenderAddress is { } sender && InclusionListValidator.IsCandidate(tx, block, Spec) && !Bal.HasAccount(sender))
+                    (senders ??= [with(4)]).Add(sender);
+            }
+            if (senders is not null)
+                senders.Truncate(senders.AsSpan().SortUnique(default(AddressComparer)).Length);
+            return senders;
         }
 
         /// <summary>
@@ -2277,8 +2430,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         private void PrefetchKnownState(Block block, IWorldState worldState, CancellationToken token)
         {
             int count = block.Transactions.Length + (block.InclusionListTransactions?.Length ?? 0);
-            int accountCapacity = 2 * count + 1 + (WarmWithdrawals ? block.Withdrawals!.Length : 0);
-            int slotCapacity = 0;
+            PayloadStatePrefetch? hints = PayloadStatePrefetch.For(block, worldState);
+            int accountCapacity = 2 * count + 1 + (WarmWithdrawals ? block.Withdrawals!.Length : 0) + (hints?.Accounts.Length ?? 0);
+            int slotCapacity = hints?.Slots.Length ?? 0;
             for (int i = 0; i < count; i++)
             {
                 if (TransactionAt(block, i).AccessList is { IsEmpty: false } accessList)
@@ -2294,8 +2448,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             StorageCell[] slots = ArrayPool<StorageCell>.Shared.Rent(slotCapacity);
             try
             {
-                int accountCount = 0;
-                int slotCount = 0;
+                hints?.Accounts.CopyTo(accounts, 0);
+                hints?.Slots.CopyTo(slots, 0);
+                int accountCount = hints?.Accounts.Length ?? 0;
+                int slotCount = hints?.Slots.Length ?? 0;
                 for (int i = 0; i < count; i++)
                 {
                     if ((i & 0x3F) == 0 && token.IsCancellationRequested) return;
@@ -2318,9 +2474,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     foreach (Withdrawal withdrawal in block.Withdrawals!) accounts[accountCount++] = withdrawal.Address;
                 }
 
-                Span<Address> uniqueAccounts = SortUnique(accounts.AsSpan(0, accountCount), default(AddressComparer));
+                Span<Address> uniqueAccounts = accounts.AsSpan(0, accountCount).SortUnique(default(AddressComparer));
                 // Sorting by account also keeps each account's slots adjacent, so its hash is computed once.
-                Span<StorageCell> uniqueSlots = SortUnique(slots.AsSpan(0, slotCount), default(StorageCellComparer));
+                Span<StorageCell> uniqueSlots = slots.AsSpan(0, slotCount).SortUnique(default(StorageCellComparer));
                 if (uniqueAccounts.IsEmpty && uniqueSlots.IsEmpty) return;
                 worldState.Prefetch(uniqueAccounts, uniqueSlots, token);
             }
@@ -2394,8 +2550,15 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             using ArrayPoolList<Address>? addresses = CollectCalldataAddresses(block, token);
             if (addresses is null || token.IsCancellationRequested) return;
 
+            WarmAddresses(parallelOptions, block, envPool, addresses, static (state, address) => WarmupSender(address, null, state));
+        }
+
+        private static void WarmAddresses(ParallelOptions parallelOptions, Block block, ObjectPool<IPrewarmerEnv> envPool, ArrayPoolList<Address> addresses,
+            Action<IWorldState, Address> warm)
+        {
+            CancellationToken token = parallelOptions.CancellationToken;
             int rangeSize = Math.Max(8, addresses.Count / (parallelOptions.MaxDegreeOfParallelism * 4));
-            WarmingState<(ArrayPoolList<Address> Addresses, int RangeSize, CancellationToken Token)> baseState = new(envPool, (addresses, rangeSize, token), block.Header);
+            WarmingState<(ArrayPoolList<Address>, int, CancellationToken, Action<IWorldState, Address>)> baseState = new(envPool, (addresses, rangeSize, token, warm), block.Header);
             ParallelUnbalancedWork.For(
                 0,
                 (addresses.Count + rangeSize - 1) / rangeSize,
@@ -2403,12 +2566,11 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 baseState.InitThreadState,
                 static (range, state) =>
                 {
-                    (ArrayPoolList<Address> addresses, int rangeSize, CancellationToken token) = state.Payload;
-                    WarmCalldataRange(addresses, range * rangeSize, Math.Min((range + 1) * rangeSize, addresses.Count), state.Scope!.WorldState,
-                        static (worldState, address) => AddressWarmer.WarmupSender(address, null, worldState), token);
+                    (ArrayPoolList<Address> addresses, int rangeSize, CancellationToken token, Action<IWorldState, Address> warm) = state.Payload;
+                    WarmCalldataRange(addresses, range * rangeSize, Math.Min((range + 1) * rangeSize, addresses.Count), state.Scope!.WorldState, warm, token);
                     return state;
                 },
-                WarmingState<(ArrayPoolList<Address>, int, CancellationToken)>.FinallyAction);
+                WarmingState<(ArrayPoolList<Address>, int, CancellationToken, Action<IWorldState, Address>)>.FinallyAction);
         }
 
         internal static void WarmupSender(Address? sender, Address? to, IWorldState worldState)
@@ -2603,8 +2765,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
     /// <summary>
     /// What the transaction-warming workers share, owned by the prewarmer and loaded with one block at a time: the
-    /// jobs grouped up front, taken in order; the claim table that hands each late-recovered transaction to exactly
-    /// one worker; the parked workers a wave of late senders is warmed with; and the degree that bounds them all.
+    /// jobs grouped up front, taken in order; the unclaimed bitmap that a single elected worker sweeps into late
+    /// waves as senders arrive; the parked workers a wave of late senders is warmed with; and the degree that bounds
+    /// them all.
     /// </summary>
     private sealed class WarmupQueue : IDisposable
     {
@@ -2625,15 +2788,33 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         public CancellationToken Token { get; private set; }
         public CancellationTxTracer Tracer { get; private set; } = null!;
         public int Degree { get; private set; }
+        private int _maxDegree;
         private Transaction[] _txs = [];
         private ISet<Hash256>? _speculativelyWarmed;
         // Where a transaction found with a footprint before it was warmed was seeded one; null when those are warmed.
         private BlockFootprints? _seeded;
-        private int[] _claimed = [];
+        // Pre-sized to _txCount at Load so late waves append in place without resizing under concurrent readers.
+        private WarmupJob[] _jobs = [];
+        // Bit i is 1 while transaction i is unclaimed, 0 once claimed by Load or a late wave regroup.
+        private ulong[] _unclaimed = [];
         private int _txCount;
-        // Jobs taken from the front in the low half, from the back in the high half; see TryClaimJob.
+        private int _wordCount;
+        private int _initialJobCount;
+        // Initial jobs taken from the front in the low half, from the back in the high half; see TryClaimJob.
         private long _jobsTaken;
-        private int _firstUnclaimed;
+        // Late-wave jobs occupy _jobs[_initialJobCount .. _totalJobCount) and are claimed sequentially via _lateJobNext.
+        private int _totalJobCount;
+        private int _lateJobNext;
+        // Single-worker election flag for sweeping newly recovered transactions into the next late wave.
+        private int _regrouping;
+        private int _firstUnclaimedWord;
+        private int _remainingUnclaimed;
+        private int _regroupedAtRecovered;
+        private bool _regroupedAfterCompletion;
+        private int _nearJobsCompleted;
+        // Near initial jobs completed before the last empty untracked sweep, or -1 when none has run dry yet.
+        private int _emptySweepAtCompleted;
+        private int _lateRegroupCount;
         private int _waiter;
         private int _active;
         private int _helpers;
@@ -2649,26 +2830,58 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// <summary><c>true</c> when the caller now owns the queue; it is handed back by <see cref="Unload"/>.</summary>
         public bool TryAcquire() => Interlocked.CompareExchange(ref _inUse, 1, 0) == 0;
 
-        /// <summary>Loads the block and groups its transactions; returns the jobs plus the transactions still unclaimed.</summary>
-        public int Load(BlockState blockState, int[] claimed, int txCount, ParallelOptions parallelOptions)
+        /// <summary>Loads the block and groups its transactions; returns the jobs plus the transactions still awaiting recovery.</summary>
+        public int Load(BlockState blockState, int txCount, ParallelOptions parallelOptions)
         {
             BlockState = blockState;
             Token = parallelOptions.CancellationToken;
             Tracer = new(NullTxTracer.Instance, Token);
             int maxDegree = parallelOptions.MaxDegreeOfParallelism;
+            _maxDegree = maxDegree;
             Degree = maxDegree > 0 ? maxDegree : PreWarmer._concurrencyLevel;
             _txs = blockState.Block.Transactions;
             _speculativelyWarmed = blockState.SpeculativelyWarmed;
             _seeded = blockState.SkipsSeeded ? blockState.Footprints : null;
-            _claimed = claimed;
             _txCount = txCount;
+            _wordCount = UnclaimedWordCount(txCount);
+            _jobs = ArrayPool<WarmupJob>.Shared.Rent(txCount);
+            _unclaimed = ArrayPool<ulong>.Shared.Rent(_wordCount);
+            InitUnclaimed(_unclaimed.AsSpan(0, _wordCount), txCount);
+
+            ISenderRecoveryProgress? recovery = blockState.Recovery;
+            bool completedBefore = recovery?.IsCompleted ?? true;
+            int recoveredBefore = recovery?.Recovered ?? 0;
+
+            int firstWord = 0;
+            int initialJobs = GroupTransactionsBySender(
+                blockState.Block,
+                maxDegree,
+                _speculativelyWarmed,
+                seeded: null,
+                PreWarmer.MainThreadTxIndex,
+                _unclaimed,
+                _wordCount,
+                ref firstWord,
+                out int claimedCount,
+                _scratch,
+                _jobs.AsSpan(0, txCount));
+
+            _initialJobCount = initialJobs;
             _jobsTaken = 0;
-            _firstUnclaimed = 0;
+            _totalJobCount = initialJobs;
+            _lateJobNext = initialJobs;
+            _regrouping = 0;
+            _firstUnclaimedWord = firstWord;
+            _remainingUnclaimed = txCount - claimedCount;
+            _regroupedAtRecovered = recoveredBefore;
+            _regroupedAfterCompletion = completedBefore;
+            _nearJobsCompleted = 0;
+            _emptySweepAtCompleted = -1;
+            _lateRegroupCount = 0;
             _waiter = 0;
             _active = 0;
             _helpers = 0;
-            GroupTransactionsBySender(blockState.Block, maxDegree, _speculativelyWarmed, claimed, _scratch);
-            return _scratch.Jobs.Count + CountUnclaimed(claimed.AsSpan(0, txCount));
+            return initialJobs + (recovery is null ? 0 : _remainingUnclaimed);
         }
 
         public void RunWorkers(int count)
@@ -2732,14 +2945,35 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         public void Unload()
         {
             WaitForHelpers();
-            _scratch.ReturnJobs();
+            int totalJobs = _totalJobCount;
+            WarmupJob[] jobs = _jobs;
+            if (jobs.Length > 0)
+            {
+                _scratch.ReturnJobs(jobs.AsSpan(0, totalJobs));
+                Array.Clear(jobs, 0, totalJobs);
+                ArrayPool<WarmupJob>.Shared.Return(jobs);
+                _jobs = [];
+            }
+
+            ulong[] unclaimed = _unclaimed;
+            if (unclaimed.Length > 0)
+            {
+                ArrayPool<ulong>.Shared.Return(unclaimed);
+                _unclaimed = [];
+            }
+
             BlockState = null!;
             Token = default;
             Tracer = null!;
             _txs = [];
             _speculativelyWarmed = null;
             _seeded = null;
-            _claimed = [];
+            _txCount = 0;
+            _wordCount = 0;
+            _initialJobCount = 0;
+            _totalJobCount = 0;
+            _lateJobNext = 0;
+            _remainingUnclaimed = 0;
             Volatile.Write(ref _inUse, 0);
         }
 
@@ -2747,27 +2981,17 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// Whether a mempool run is seeded for every transaction of <paramref name="job"/>, which the job's own warm would
         /// otherwise be the first to store a footprint for.
         /// </summary>
-        public bool IsSeeded(in WarmupJob job)
-        {
-            if (_seeded is not { } seeded) return false;
-            foreach ((int index, Transaction _) in job.Transactions.AsSpan())
-            {
-                if (seeded.Get(index) is null) return false;
-            }
-
-            return true;
-        }
+        public bool IsSeeded(in WarmupJob job) => _seeded is { } seeded && AllSeeded(job.Transactions, seeded);
 
         /// <summary>
-        /// Takes the next job from the front - the heavy jobs, then block order, which is what the processing thread
-        /// reaches first - or, for a worker on an efficiency core, from the back, which it reaches last.
+        /// Takes the next initial job from the front - the heavy jobs, then block order, which is what the processing
+        /// thread reaches first - or, for a worker on an efficiency core, from the back, which it reaches last.
         /// </summary>
         public bool TryTakeJob(bool fromBack, out WarmupJob job)
         {
-            ArrayPoolList<WarmupJob> jobs = _scratch.Jobs;
-            if (TryClaimJob(ref _jobsTaken, jobs.Count, fromBack, out int index))
+            if (TryClaimJob(ref _jobsTaken, _initialJobCount, fromBack, out int index))
             {
-                job = jobs[index];
+                job = _jobs[index];
                 return true;
             }
 
@@ -2776,59 +3000,169 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         /// <summary>
-        /// Claims the lowest transaction whose sender has landed since the jobs were grouped, then every later ready
-        /// one with the same sender, so a late chain still warms in order in a single scope; <c>false</c> when
-        /// nothing is ready right now. <paramref name="readyElsewhere"/> is how many runs of other senders were ready
-        /// and passed over on the way, which is how many more workers the wave could use. A ready transaction the
-        /// main thread has already started is claimed too, but not returned: warming it would only contend with the
-        /// main thread, and left unclaimed it would read as an arrival on every scan that nothing could ever act on.
+        /// Claims the next job from the late-wave queue, or elects one worker via CAS to sweep newly recovered
+        /// transactions into a new batch of grouped jobs when the queue is dry and recovery has advanced.
         /// </summary>
-        /// <remarks>
-        /// A claim is never released, so plain reads are enough on this scan: a stale zero costs one failed exchange,
-        /// and the exchange is what decides who owns the transaction. <see cref="WaitForArrival"/> reads the table
-        /// volatile instead, because there the read is what ends a spin. The main thread's index is read once: it
-        /// only ever grows, and <see cref="TxWarmupWorker.Warm"/> re-reads it before opening a scope.
-        /// </remarks>
-        public bool TryClaimLate(ArrayPoolList<(int Index, Transaction Tx)> run, out int readyElsewhere)
+        /// <param name="forceRegroup">
+        /// <see langword="true"/> after <see cref="WaitForArrival"/> directly observed a ready unclaimed sender,
+        /// ensuring a sweep runs even when <see cref="ISenderRecoveryProgress.Recovered"/> has not flushed its batch yet.
+        /// </param>
+        /// <param name="job">The claimed late-wave job, when this method returns <see langword="true"/>.</param>
+        /// <param name="remaining">How many late-wave jobs remained in the queue behind <paramref name="job"/>.</param>
+        public bool TryTakeLateJob(bool forceRegroup, out WarmupJob job, out int remaining)
         {
-            Transaction[] txs = _txs;
-            int[] claimed = _claimed;
-            int mainThreadTxIndex = PreWarmer.MainThreadTxIndex;
-            Address? sender = null;
-            Address? passedOver = null;
-            readyElsewhere = 0;
-            for (int i = FirstUnclaimed(); i < _txCount; i++)
+            while (!Token.IsCancellationRequested)
             {
-                if (claimed[i] != 0) continue;
-                Transaction tx = txs[i];
-                Address? txSender = tx.SenderAddress;
-                if (txSender is null) continue;
+                if (TryClaimLateJob(out job, out remaining)) return true;
 
-                bool overtaken = i <= mainThreadTxIndex;
-                if (!overtaken && sender is not null && !txSender.Equals(sender))
+                if (Volatile.Read(ref _regrouping) != 0)
                 {
-                    // Adjacent transactions of one sender are the one run a claim would take.
-                    if (!txSender.Equals(passedOver))
-                    {
-                        passedOver = txSender;
-                        readyElsewhere++;
-                    }
-
+                    WaitForRegroup();
                     continue;
                 }
 
-                if (Interlocked.CompareExchange(ref claimed[i], 1, 0) != 0) continue;
-                if (overtaken) continue;
-                // Already warmed speculatively — a job for it would do no work.
-                if (tx.Hash is Hash256 hash && _speculativelyWarmed?.Contains(hash) == true) continue;
-                // Seeded by now: the transaction is left to the mempool run.
-                if (_seeded?.Get(i) is not null) continue;
+                if (Volatile.Read(ref _remainingUnclaimed) == 0)
+                {
+                    // Re-check once: a concurrent final regroup publishes _totalJobCount before zeroing _remainingUnclaimed.
+                    return TryClaimLateJob(out job, out remaining);
+                }
 
-                sender ??= txSender;
-                run.Add((i, tx));
+                if (!forceRegroup && !ShouldRegroup()) break;
+
+                if (Interlocked.CompareExchange(ref _regrouping, 1, 0) != 0) continue;
+
+                bool published;
+                try
+                {
+                    published = HasPendingLateJobs()
+                        || (Volatile.Read(ref _remainingUnclaimed) != 0
+                            && (forceRegroup || ShouldRegroup())
+                            && RegroupLateWaveLocked() > 0);
+                }
+                finally
+                {
+                    Volatile.Write(ref _regrouping, 0);
+                }
+
+                if (published)
+                {
+                    forceRegroup = false;
+                    continue;
+                }
+
+                break;
             }
 
-            return run.Count > 0;
+            job = default;
+            remaining = 0;
+            return false;
+        }
+
+        private bool TryClaimLateJob(out WarmupJob job, out int remaining)
+        {
+            while (true)
+            {
+                int total = Volatile.Read(ref _totalJobCount);
+                int next = Volatile.Read(ref _lateJobNext);
+                if (next >= total)
+                {
+                    job = default;
+                    remaining = 0;
+                    return false;
+                }
+
+                if (Interlocked.CompareExchange(ref _lateJobNext, next + 1, next) == next)
+                {
+                    job = _jobs[next];
+                    remaining = total - (next + 1);
+                    return true;
+                }
+            }
+        }
+
+        private bool HasPendingLateJobs() => Volatile.Read(ref _lateJobNext) < Volatile.Read(ref _totalJobCount);
+
+        public int LateRegroupCount => Volatile.Read(ref _lateRegroupCount);
+
+        public void CompleteNearInitialJobs(int count) => Interlocked.Add(ref _nearJobsCompleted, count);
+
+        private bool ShouldRegroup()
+        {
+            ISenderRecoveryProgress? recovery = BlockState.Recovery;
+            if (recovery is null)
+            {
+                // Coalesce empty sweeps across draining workers: run once when a worker first runs dry, and at most
+                // once more after all near initial jobs finish in case a displaced recovery landed senders meanwhile.
+                int emptyAt = Volatile.Read(ref _emptySweepAtCompleted);
+                if (emptyAt < 0) return true;
+                int nearJobs = (int)Volatile.Read(ref _jobsTaken);
+                return emptyAt < nearJobs && Volatile.Read(ref _nearJobsCompleted) >= nearJobs;
+            }
+            if (recovery.Recovered != Volatile.Read(ref _regroupedAtRecovered)) return true;
+            return recovery.IsCompleted && !Volatile.Read(ref _regroupedAfterCompletion);
+        }
+
+        private int RegroupLateWaveLocked()
+        {
+            ISenderRecoveryProgress? recovery = BlockState.Recovery;
+            // Read completion and progress before scanning so any sender published mid-scan either joins this wave
+            // or advances Recovered/IsCompleted beyond what we record here.
+            bool completedBefore = recovery?.IsCompleted ?? true;
+            int recoveredBefore = recovery?.Recovered ?? 0;
+            int nearCompletedBefore = recovery is null ? Volatile.Read(ref _nearJobsCompleted) : 0;
+
+            int start = _totalJobCount;
+            int firstWord = _firstUnclaimedWord;
+            int added = GroupTransactionsBySender(
+                BlockState.Block,
+                _maxDegree,
+                _speculativelyWarmed,
+                _seeded,
+                PreWarmer.MainThreadTxIndex,
+                _unclaimed,
+                _wordCount,
+                ref firstWord,
+                out int claimedCount,
+                _scratch,
+                _jobs.AsSpan(start, _txCount - start));
+
+            // Publish _totalJobCount before lowering _remainingUnclaimed so a concurrent reader observing
+            // _remainingUnclaimed == 0 is guaranteed to see the final wave's jobs when it re-checks the queue.
+            if (added > 0)
+            {
+                Volatile.Write(ref _totalJobCount, start + added);
+            }
+
+            if (firstWord != _firstUnclaimedWord)
+            {
+                Volatile.Write(ref _firstUnclaimedWord, firstWord);
+            }
+
+            if (claimedCount > 0)
+            {
+                Volatile.Write(ref _remainingUnclaimed, _remainingUnclaimed - claimedCount);
+            }
+
+            if (recovery is null)
+            {
+                Volatile.Write(ref _emptySweepAtCompleted, added == 0 ? nearCompletedBefore : -1);
+            }
+            else
+            {
+                Volatile.Write(ref _regroupedAtRecovered, recoveredBefore);
+                if (completedBefore) Volatile.Write(ref _regroupedAfterCompletion, true);
+            }
+            Volatile.Write(ref _lateRegroupCount, _lateRegroupCount + 1);
+            return added;
+        }
+
+        private void WaitForRegroup()
+        {
+            SpinWait spinner = default;
+            while (Volatile.Read(ref _regrouping) != 0 && !Token.IsCancellationRequested)
+            {
+                spinner.SpinOnce(sleep1Threshold: -1);
+            }
         }
 
         /// <summary>The one worker that stays behind for stragglers; the rest are parked.</summary>
@@ -2840,7 +3174,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         public void Leave() => Interlocked.Decrement(ref _active);
 
         /// <summary>
-        /// Queues a helper for each run that is ready with no worker free for it, never beyond the degree the fan-out
+        /// Queues a helper for each job that is ready with no worker free for it, never beyond the degree the fan-out
         /// was given. The fan-out's own workers are parked as soon as they run dry and its range is spent once they
         /// have, so this is what gives a wave of late senders its parallelism back. A helper is a parked worker when
         /// there is one, rents its env on its own thread rather than the recruiter's, and is parked again as soon as
@@ -2853,12 +3187,14 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// </remarks>
         public void Recruit(int wanted)
         {
+            if (Volatile.Read(ref _active) >= Degree) return;
+
             while (wanted-- > 0)
             {
                 // A helper queued for a block that is already done would only be dispatched behind the pool's other
                 // work to find its token cancelled, and the block's join would wait for that; the join sits on the
                 // processing thread.
-                if (Token.IsCancellationRequested) return;
+                if (Token.IsCancellationRequested || Volatile.Read(ref _active) >= Degree) return;
 
                 TxWarmupWorker helper = Rent();
                 if (Interlocked.Increment(ref _active) > Degree)
@@ -2936,13 +3272,14 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         /// <summary>
-        /// Waits until a transaction no worker has claimed has its sender; <c>false</c> once nothing more will land,
-        /// the main thread has passed every unclaimed transaction, or the block is done. Every <c>true</c> is followed
-        /// by a claim in <see cref="TryClaimLate"/> - of the transaction, or of the fact that the main thread reached
-        /// it first - so the caller always makes progress before asking again.
+        /// Waits until a late-wave job is available or an unclaimed transaction has its sender; <c>false</c> once
+        /// nothing more will land, the main thread has passed every unclaimed transaction, or the block is done. Every
+        /// <c>true</c> is followed by a claim or forced wave regroup in <see cref="TryTakeLateJob"/> - claiming the
+        /// transaction, or the fact that the main thread reached it first - so the caller always makes progress before
+        /// asking again.
         /// </summary>
         /// <remarks>
-        /// Inside the spin window the table is rescanned only when the recovery's count has moved; past it the wait
+        /// Inside the spin window the bitmap is rescanned only when the recovery's count has moved; past it the wait
         /// is on the recovery's completion, which pulses it awake, and every wake rescans. The speculative caller
         /// has no recovery in flight and never enters the loop; neither does a block whose recovery ended before it
         /// was warmed, where an unclaimed transaction can only be one with an invalid signature.
@@ -2951,36 +3288,72 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         {
             ISenderRecoveryProgress? recovery = BlockState.Recovery;
             if (recovery is null) return false;
+            if (HasPendingLateJobs()) return true;
+            if (Volatile.Read(ref _remainingUnclaimed) == 0 && Volatile.Read(ref _regrouping) == 0)
+            {
+                return HasPendingLateJobs();
+            }
 
             CancellationToken cancellationToken = Token;
             Transaction[] txs = _txs;
-            int[] claimed = _claimed;
+            ulong[] unclaimed = _unclaimed;
+            int wordCount = _wordCount;
             int seen = -1;
             int lastPending = int.MaxValue;
             long start = Stopwatch.GetTimestamp();
             SpinWait spinner = default;
             while (!cancellationToken.IsCancellationRequested)
             {
+                if (HasPendingLateJobs()) return true;
+
                 bool completed = recovery.IsCompleted;
                 int recovered = recovery.Recovered;
                 if (recovered != seen || completed)
                 {
+                    if (Volatile.Read(ref _regrouping) != 0)
+                    {
+                        WaitForRegroup();
+                        if (HasPendingLateJobs()) return true;
+                    }
+
+                    if (Volatile.Read(ref _remainingUnclaimed) == 0)
+                    {
+                        return HasPendingLateJobs();
+                    }
+
                     seen = recovered;
                     lastPending = -1;
-                    for (int i = FirstUnclaimed(); i < _txCount; i++)
+                    int firstWord = Volatile.Read(ref _firstUnclaimedWord);
+                    for (int w = firstWord; w < wordCount; w++)
                     {
-                        if (Volatile.Read(ref claimed[i]) != 0) continue;
-                        if (txs[i].SenderAddress is not null) return true;
-                        lastPending = i;
+                        ulong pending = Volatile.Read(ref unclaimed[w]);
+                        if (pending == 0) continue;
+
+                        int baseIndex = w << 6;
+                        ulong bits = pending;
+                        while (bits != 0)
+                        {
+                            int bit = BitOperations.TrailingZeroCount(bits);
+                            bits &= bits - 1;
+                            int i = baseIndex + bit;
+                            if (txs[i].SenderAddress is not null) return true;
+                            lastPending = i;
+                        }
+                    }
+
+                    if (Volatile.Read(ref _regrouping) != 0)
+                    {
+                        WaitForRegroup();
+                        if (HasPendingLateJobs()) return true;
                     }
 
                     // Nothing is left, or nothing more will land and what is pending has no valid signature.
-                    if (lastPending < 0 || completed) return false;
+                    if (lastPending < 0 || completed) return HasPendingLateJobs();
                 }
 
                 // The main thread has executed everything still pending — warming an account it has already read
                 // only contends with it.
-                if (PreWarmer.MainThreadTxIndex >= lastPending) return false;
+                if (PreWarmer.MainThreadTxIndex >= lastPending) return HasPendingLateJobs();
 
                 // The threshold disables SpinWait's own Sleep(1) backoff, so SenderArrivalWindow is the only bound
                 // on the busy spin; past it the wait is the recovery's, bounded so cancellation is seen within a
@@ -2998,17 +3371,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             }
 
             return false;
-        }
-
-        /// <summary>A claim is never released, so the lower bound of the unclaimed range only moves forward.</summary>
-        private int FirstUnclaimed()
-        {
-            int seen = Volatile.Read(ref _firstUnclaimed);
-            int first = seen;
-            int[] claimed = _claimed;
-            while (first < _txCount && claimed[first] != 0) first++;
-            if (first > seen) Interlocked.CompareExchange(ref _firstUnclaimed, first, seen);
-            return first;
         }
 
         /// <summary>A parked worker, or a new one when none is parked; it has no env yet.</summary>
@@ -3054,11 +3416,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
             using (_parkedLock.EnterScope())
             {
-                for (TxWarmupWorker? worker = _parked; worker is not null; worker = worker.NextParked)
-                {
-                    worker.Dispose();
-                }
-
                 _parked = null;
             }
 
@@ -3067,16 +3424,14 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     }
 
     /// <summary>
-    /// A transaction-warming worker, kept by its queue across blocks with the run list it claims into; it holds an
-    /// env, and the block's scope on it once it has warmed a job, only from rent to park. The fan-out's own workers
-    /// run <see cref="Drain"/> and are parked by its loop finalizer; a helper recruited for a wave of late senders is
-    /// submitted as joinable background work and runs <see cref="Execute"/>.
+    /// A transaction-warming worker, kept by its queue across blocks; it holds an env, and the block's scope on it
+    /// once it has warmed a job, only from rent to park. The fan-out's own workers run <see cref="Drain"/> and are
+    /// parked by its loop finalizer; a helper recruited for a wave of late senders is submitted as joinable
+    /// background work and runs <see cref="Execute"/>.
     /// </summary>
-    private sealed class TxWarmupWorker(WarmupQueue queue) : IThreadPoolWorkItem, IDisposable
+    private sealed class TxWarmupWorker(WarmupQueue queue) : IThreadPoolWorkItem
     {
         private readonly WarmupQueue _queue = queue;
-        // Reused for every late run this worker claims, so claiming allocates nothing per job.
-        private readonly ArrayPoolList<(int Index, Transaction Tx)> _run = [with(4)];
         private IPrewarmerEnv? _env;
         private IReadOnlyTxProcessingScope? _scope;
 
@@ -3122,8 +3477,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             try
             {
                 CancellationToken token = queue.Token;
+                int completed = 0;
                 while (!token.IsCancellationRequested && queue.TryTakeJob(far, out WarmupJob job))
                 {
+                    completed++;
                     // Seeded by now: the job is left to the mempool runs, as grouping leaves a seeded transaction.
                     if (queue.IsSeeded(in job)) continue;
                     Warm(job.Transactions.AsSpan(), job.LastIndex);
@@ -3133,16 +3490,20 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 preWarmer.StartRefreshing(queue.BlockState);
 
                 if (far) return;
+                if (completed > 0) queue.CompleteNearInitialJobs(completed);
 
+                bool noRecovery = queue.BlockState.Recovery is null;
                 bool waiter = false;
+                bool forceRegroup = false;
                 while (!token.IsCancellationRequested)
                 {
-                    if (WarmLate()) continue;
+                    if (WarmLate(ref forceRegroup)) continue;
 
                     // Nothing is ready: one worker stays for stragglers, the rest are parked rather than left waiting
                     // on the pool while the recovery they would wait for needs it.
-                    if (!waiter && !(waiter = queue.TryBecomeWaiter())) return;
+                    if (noRecovery || (!waiter && !(waiter = queue.TryBecomeWaiter()))) return;
                     if (!queue.WaitForArrival()) return;
+                    forceRegroup = true;
                 }
             }
             finally
@@ -3173,7 +3534,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 try
                 {
                     Attach();
-                    while (!token.IsCancellationRequested && WarmLate()) { }
+                    bool forceRegroup = false;
+                    while (!token.IsCancellationRequested && WarmLate(ref forceRegroup)) { }
                 }
                 finally
                 {
@@ -3196,17 +3558,30 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         /// <summary>
-        /// Claims and warms the next late run; <c>false</c> when nothing is ready. Every run of another sender that
-        /// was ready at the same time gets a helper, up to the fan-out's degree.
+        /// Claims and warms the next late-wave job; <c>false</c> when nothing is ready. Remaining jobs in the wave
+        /// recruit parked helpers up to the fan-out's degree.
         /// </summary>
-        private bool WarmLate()
+        private bool WarmLate(ref bool forceRegroup)
         {
-            ArrayPoolList<(int Index, Transaction Tx)> run = _run;
-            run.Clear();
-            if (!_queue.TryClaimLate(run, out int readyElsewhere)) return false;
-            if (readyElsewhere > 0) _queue.Recruit(readyElsewhere);
-            Warm(run.AsSpan(), run[^1].Index);
-            return true;
+            WarmupQueue queue = _queue;
+            CancellationToken token = queue.Token;
+            while (!token.IsCancellationRequested)
+            {
+                if (!queue.TryTakeLateJob(forceRegroup, out WarmupJob job, out int remaining))
+                {
+                    forceRegroup = false;
+                    return false;
+                }
+
+                forceRegroup = false;
+                if (queue.IsSeeded(in job) || queue.PreWarmer.MainThreadTxIndex >= job.LastIndex) continue;
+
+                if (remaining > 0) queue.Recruit(remaining);
+                Warm(job.Transactions.AsSpan(), job.LastIndex);
+                return true;
+            }
+
+            return false;
         }
 
         private void Warm(ReadOnlySpan<(int Index, Transaction Tx)> transactions, int lastIndex)
@@ -3245,8 +3620,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             scope.TransactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(blockState.Block.Header, blockState.Spec));
             return scope;
         }
-
-        public void Dispose() => _run.Dispose();
     }
 
     private sealed record WarmMarker(Hash256 ParentHash, IReleaseSpec Spec, ISet<Hash256> WarmedTxHashes, MempoolFootprints? Footprints);

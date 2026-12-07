@@ -41,7 +41,7 @@ public class LocalBlobTests
         DataColumnSidecarPool pool = new();
         NodeColumnCustody custody = new(discovery.LocalCustody.NodeId, config.CustodyGroupCount);
         BlockImporterFactory factory = new(chain.Spec, store, chain.Pubkeys, TestEngineDriver.Create(EngineTests.CreateDetector(engine, out _), custody: custody),
-            config, LimboLogs.Instance, pool, chain.ClockAtSlot(1), discovery);
+            config, LimboLogs.Instance, pool, chain.ClockAtSlot(1), committees: new(), discovery);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         if (!validSignature) chain.Block.Signature = default;
 
@@ -118,6 +118,49 @@ public class LocalBlobTests
         }
 
         Assert.That(response.Disposed, Is.True);
+    }
+
+    [TestCase(new ulong[] { 0, 1, 31, 63 }, -1, false, TestName = "LocalBlobColumns_multi_blob_systematic_columns_match_expected")]
+    [TestCase(new ulong[] { 0, 1, 31, 63 }, -1, true, TestName = "LocalBlobColumns_multi_blob_systematic_rejects_non_canonical_blob")]
+    [TestCase(new ulong[] { 0, 63, 64, 127 }, -1, false, TestName = "LocalBlobColumns_multi_blob_mixed_columns_match_expected")]
+    [TestCase(new ulong[] { 0, 63, 64, 127 }, 2, false, TestName = "LocalBlobColumns_multi_blob_mixed_rejects_tampered_proof")]
+    public void LocalBlobColumns_multi_blob_handles_systematic_and_extended_columns(ulong[] sampledColumns, int tamperedBlobIndex, bool nonCanonicalBlob)
+    {
+        const int blobCount = 4;
+        ImportableBlobBlock block = ImportableBlobBlock.Create(blobCount: blobCount);
+        BlobAndProofV2[] blobs = new BlobAndProofV2[blobCount];
+        for (int b = 0; b < blobCount; b++)
+        {
+            byte seed = (byte)(0x10 * (b + 1));
+            DataColumnKzgFixture.BlobFixture fixture = DataColumnKzgFixture.BuildBlob(seed);
+            byte[] rawBlob = DataColumnKzgFixture.MakeBlob(seed);
+            byte[][] proofs = [.. Enumerable.Range(0, 128).Select(index => DataColumnKzgFixture.ProofAt(fixture, index).AsSpan().ToArray())];
+            if (b == tamperedBlobIndex)
+            {
+                proofs[sampledColumns[^1]][0] ^= 0xFF;
+            }
+
+            if (nonCanonicalBlob && b == blobCount - 1)
+            {
+                // Non-canonical field element in an unsampled systematic cell (cell 10).
+                rawBlob[10 * CkzgLib.Ckzg.BytesPerCell] = 0xFF;
+            }
+
+            blobs[b] = new BlobAndProofV2(rawBlob, proofs);
+        }
+
+        DataColumnSidecar[] columns = LocalBlobColumns.Create(block.Block, blobs, sampledColumns);
+
+        bool expectValid = tamperedBlobIndex < 0 && !nonCanonicalBlob;
+        using IDisposable assertions = Assert.EnterMultipleScope();
+        Assert.That(columns, Has.Length.EqualTo(expectValid ? sampledColumns.Length : 0));
+        if (expectValid)
+        {
+            for (int i = 0; i < sampledColumns.Length; i++)
+            {
+                Assert.That(DataColumnSidecar.Encode(columns[i]), Is.EqualTo(DataColumnSidecar.Encode(block.Columns[sampledColumns[i]])));
+            }
+        }
     }
 
     private sealed class OwnedResponse : List<BlobAndProofV2?>, IDisposable

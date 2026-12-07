@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Serialization.FluentRlp;
@@ -93,9 +94,15 @@ public sealed class NetworkBlockReceipts(IMemoryOwner<byte> memory, Range[] bloc
     {
         get
         {
-            _decoded ??= new TxReceipt[_blocks.Length][];
-            TxReceipt[]? receipts = _decoded[index];
-            return receipts ?? (_decoded[index] = Decode(index));
+            TxReceipt[]?[] decoded = Volatile.Read(ref _decoded)
+                ?? Interlocked.CompareExchange(ref _decoded, new TxReceipt[_blocks.Length][], null)
+                ?? _decoded!;
+            TxReceipt[]? receipts = Volatile.Read(ref decoded[index]);
+            if (receipts is not null) return receipts;
+
+            receipts = Decode(index);
+            Volatile.Write(ref decoded[index], receipts);
+            return receipts;
         }
     }
 

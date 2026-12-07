@@ -41,9 +41,13 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.6.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.6.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Analyzer.Testing" Version="1.1.4" />
+    <PackageVersion Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />
+    <PackageVersion Include="Microsoft.Diagnostics.Runtime" Version="4.2.751201" />
+    <PackageVersion Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.0" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.FileProviders.Embedded" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.FileSystemGlobbing" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.ObjectPool" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="11.0.0" />
@@ -58,7 +62,7 @@
     <PackageVersion Include="ModelContextProtocol" Version="2.2.0" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
     <PackageVersion Include="Nethermind.Crypto.Bls" Version="0.3.17.15" />
-    <PackageVersion Include="Nethermind.Crypto.SecP256k1" Version="0.8.0.42" />
+    <PackageVersion Include="Nethermind.Crypto.SecP256k1" Version="0.8.0.52" />
     <PackageVersion Include="Nethermind.Crypto.SecP256r1" Version="1.2.1" />
     <PackageVersion Include="Nethermind.DotNetty.Buffers" Version="0.8.0.11" />
     <PackageVersion Include="Nethermind.DotNetty.Handlers" Version="0.8.0.11" />
@@ -72,22 +76,22 @@
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Noise" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Ping" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Pubsub" Version="1.2.0" />
-    <PackageVersion Include="Nethermind.Libp2p.Protocols.PubsubPeerDiscovery" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Quic" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Yamux" Version="1.2.0" />
-    <PackageVersion Include="Nethermind.MclBindings" Version="4.30.0.119" />
+    <PackageVersion Include="Nethermind.MclBindings" Version="4.30.0.124" />
     <PackageVersion Include="Nethermind.Numerics.Int256" Version="1.15.0" />
-    <PackageVersion Include="Nethermind.OpenVM.Runtime" Version="[2.1.0.73]" />
-    <PackageVersion Include="Nethermind.RocksDbBindings" Version="[11.13.2.218]" />
-    <PackageVersion Include="Nethermind.Sp1.Runtime" Version="[6.9.0.87]" />
+    <PackageVersion Include="Nethermind.OpenVM.Runtime" Version="[2.1.0.88]" />
+    <PackageVersion Include="Nethermind.RocksDbBindings" Version="11.14.0.227" />
+    <PackageVersion Include="Nethermind.Sp1.Runtime" Version="[6.9.0.93]" />
     <PackageVersion Include="Nethermind.TurboPForBindings" Version="1.2.0" />
-    <PackageVersion Include="Nethermind.ZiskOS.Runtime" Version="[1.4.0-alpha.156]" />
+    <PackageVersion Include="Nethermind.ZiskOS.Runtime" Version="[1.4.0-alpha.158]" />
     <PackageVersion Include="Nito.Collections.Deque" Version="1.2.1" />
     <PackageVersion Include="NJsonSchema" Version="11.6.1" />
     <PackageVersion Include="NLog" Version="5.5.1" />
     <PackageVersion Include="NLog.Targets.Seq" Version="4.0.2" />
     <PackageVersion Include="NonBlocking" Version="2.1.2" />
     <PackageVersion Include="NSubstitute" Version="6.2.0" />
+    <PackageVersion Include="NuGet.Packaging" Version="8.0.0" />
     <PackageVersion Include="NUnit" Version="5.0.0" />
     <PackageVersion Include="NUnit.Analyzers" Version="4.15.0" />
     <PackageVersion Include="NUnit3TestAdapter" Version="6.3.0" />

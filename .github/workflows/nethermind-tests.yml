@@ -63,12 +63,12 @@ jobs:
           - Nethermind.Merge.Plugin.Test
           - Nethermind.Synchronization.Test
           - Nethermind.Trie.Test
+          - Nethermind.Trie.PruningTrieStore.Test
           - Nethermind.TxPool.Test
           - name: Nethermind tests 1
             list: >-
               Nethermind.BalRecorder.Test
               Nethermind.Mining.Test
-              Nethermind.Optimism.Test
               Nethermind.Sockets.Test
               Nethermind.State.Flat.History.Test
               Nethermind.Taiko.Test
@@ -465,7 +465,7 @@ jobs:
     name: EEST nethtest
     uses: ./.github/workflows/run-nethtest.yml
     with:
-      test_types: engineTest,blockTest,stateTest,syncTest,engineReorgTest,txTest,zkevmTest,focilTest,frameTest,frameBlockTest,frameTxTest
+      test_types: engineTest,engineXTest,blockTest,stateTest,syncTest,engineReorgTest,txTest,zkevmTest,focilTest,frameTest,frameBlockTest,frameTxTest
       setup_group: all
 
   tests-consensus-spec:

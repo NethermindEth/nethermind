@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FastEnumUtility;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
@@ -236,15 +237,11 @@ public class WalletTests
     {
         using TempPath directory = TempPath.GetTempDirectory();
         using SecureString passphrase = "passphrase".Secure();
-        KeyStoreConfig config = new() { KeyStoreDirectory = directory.Path, KdfparamsN = 1024 };
-        FileKeyStore keyStore = new(config, new EthereumJsonSerializer(), new AesEncrypter(config, LimboLogs.Instance),
-            new CryptoRandom(), LimboLogs.Instance, new PrivateKeyStoreIOSettingsProvider(config));
-        keyStore.StoreKey(TestItem.PrivateKeyD, passphrase);
+        FileKeyStore keyStore = CreateKeyStore(directory.Path, TestItem.PrivateKeyD, passphrase);
         File.Move(Directory.GetFiles(directory.Path).Single(), Path.Combine(directory.Path, $"{TestItem.AddressD.ToString(false, false)}.json"));
         IWallet wallet = walletType == WalletType.KeyStore
             ? new DevKeyStoreWallet(keyStore, LimboLogs.Instance, createTestAccounts: false)
-            : new ProtectedKeyStoreWallet(keyStore, new ProtectedPrivateKeyFactory(new CryptoRandom(), Timestamper.Default, directory.Path),
-                Timestamper.Default, LimboLogs.Instance);
+            : CreateProtectedKeyStoreWallet(keyStore, directory.Path);
         Assert.That(wallet.GetAccounts(), Does.Not.Contain(TestItem.AddressD), "precondition: the account list only names UTC key files");
         if (unlocked)
             Assert.That(wallet.UnlockAccount(TestItem.AddressD, passphrase), Is.True, "precondition: unlocking finds the key file");
@@ -269,4 +266,50 @@ public class WalletTests
             Assert.That(((IWallet)NullWallet.Instance).HasKey(TestItem.AddressE), Is.False, "a wallet without accounts holds no key");
         }
     }
+
+    [Test]
+    public void ProtectedKeyStoreWallet_Unlocked_account_lookup_uses_address_value_equality()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using SecureString passphrase = "passphrase".Secure();
+        FileKeyStore keyStore = CreateKeyStore(directory.Path, TestItem.PrivateKeyD, passphrase);
+        ProtectedKeyStoreWallet wallet = CreateProtectedKeyStoreWallet(keyStore, directory.Path);
+
+        Address equalCopy = new(TestItem.AddressD.Bytes);
+
+        bool unlocked = wallet.UnlockAccount(TestItem.AddressD, passphrase, timeSpan: null);
+        // Remove the stored key so HasKey can only succeed via the unlocked-accounts cache.
+        keyStore.DeleteKey(TestItem.AddressD);
+        bool isUnlocked = wallet.IsUnlocked(equalCopy);
+        bool hasKey = wallet.HasKey(equalCopy);
+        bool signed = wallet.TrySign(TestItem.KeccakA.ValueHash256, equalCopy, out Signature signature);
+        bool locked = wallet.LockAccount(equalCopy);
+        bool isUnlockedAfterLock = wallet.IsUnlocked(TestItem.AddressD);
+        bool hasKeyAfterLock = wallet.HasKey(TestItem.AddressD);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unlocked, Is.True);
+            Assert.That(isUnlocked, Is.True);
+            Assert.That(hasKey, Is.True);
+            Assert.That(signed, Is.True);
+            Assert.That(signature, Is.Not.Null);
+            Assert.That(locked, Is.True);
+            Assert.That(isUnlockedAfterLock, Is.False);
+            Assert.That(hasKeyAfterLock, Is.False);
+        }
+    }
+
+    private static FileKeyStore CreateKeyStore(string directory, PrivateKey key, SecureString passphrase)
+    {
+        KeyStoreConfig config = new() { KeyStoreDirectory = directory, KdfparamsN = 1024 };
+        FileKeyStore keyStore = new(config, new EthereumJsonSerializer(), new AesEncrypter(config, LimboLogs.Instance),
+            new CryptoRandom(), LimboLogs.Instance, new PrivateKeyStoreIOSettingsProvider(config));
+        keyStore.StoreKey(key, passphrase);
+        return keyStore;
+    }
+
+    private static ProtectedKeyStoreWallet CreateProtectedKeyStoreWallet(IKeyStore keyStore, string directory) =>
+        new(keyStore, new ProtectedPrivateKeyFactory(new CryptoRandom(), Timestamper.Default, directory),
+            Timestamper.Default, LimboLogs.Instance);
 }

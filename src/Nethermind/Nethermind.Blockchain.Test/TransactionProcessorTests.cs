@@ -862,6 +862,36 @@ public partial class TransactionProcessorTests(bool eip155Enabled)
         }
     }
 
+    [Test]
+    public void Failed_call_keeps_gas_purchase_and_nonce_and_pays_fees([Values] bool reverts, [Values] bool withStateDiff)
+    {
+        Block block = Build.A.Block.WithNumber(MainnetSpecProvider.LondonBlockNumber).WithBeneficiary(TestItem.AddressD).TestObject;
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+        byte[] code = reverts
+            ? Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done
+            : Prepare.EvmCode.Op(Instruction.INVALID).Done;
+        _stateProvider.CreateAccount(TestItem.AddressC, UInt256.Zero);
+        _stateProvider.InsertCode(TestItem.AddressC, code, spec);
+        _stateProvider.Commit(spec);
+        Transaction tx = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA, eip155Enabled)
+            .WithTo(TestItem.AddressC).WithValue(1.GWei).WithGasPrice(1).WithGasLimit(100_000).TestObject;
+        BlockReceiptsTracer tracer = BuildTracer(tx, withStateDiff, trace: false);
+
+        TransactionResult result = Execute(tx, block, tracer);
+
+        UInt256 fee = tracer.TxReceipts[0].GasUsed;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(tracer.TxReceipts[0].StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(fee, reverts ? Is.LessThan((UInt256)tx.GasLimit) : Is.EqualTo((UInt256)tx.GasLimit));
+            Assert.That(_stateProvider.GetNonce(TestItem.AddressA), Is.EqualTo(1));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressA), Is.EqualTo(AccountBalance - fee));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressC), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressD), Is.EqualTo(fee));
+        }
+    }
+
     private sealed class SenderWriteRecorder(IWorldState state, Address sender) : WorldStateDecorator(state)
     {
         public List<string> Writes { get; } = [];

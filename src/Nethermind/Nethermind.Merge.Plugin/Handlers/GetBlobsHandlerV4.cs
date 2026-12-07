@@ -55,7 +55,7 @@ public class GetBlobsHandlerV4(ITxPool txPool, IEthSyncingInfo? ethSyncingInfo) 
         }
 
         Metrics.GetBlobsRequestsTotal += request.BlobVersionedHashes.Length;
-        if (ethSyncingInfo?.IsSyncing() is true)
+        if (GetBlobsSyncGate.IsBehindHead(ethSyncingInfo))
         {
             Metrics.GetBlobsRequestsFailureTotal++;
             return NotAvailable;

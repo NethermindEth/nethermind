@@ -287,10 +287,11 @@ public class CheckpointSyncTests
     }
 
     [Test]
-    public async Task A_gloas_checkpoint_from_another_network_is_refused_before_anything_is_persisted()
+    public async Task A_gloas_checkpoint_from_another_network_is_refused_before_anything_is_persisted([Values] bool sameValidatorsRoot)
     {
         BeaconStateGloas state = ForkCrossingChain.Instance.First.PostState.Clone();
-        state.GenesisValidatorsRoot = GloasTestFixtures.Hash(0x5A);
+        if (sameValidatorsRoot) state.GenesisTime += GloasCheckpointFiles.Spec.SecondsPerSlot;
+        else state.GenesisValidatorsRoot = GloasTestFixtures.Hash(0x5A);
         using GloasCheckpointFiles files = GloasCheckpointFiles.Write(state, null);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointStateFile = files.StateFile }, GloasCheckpointFiles.Spec, store, LimboLogs.Instance);
@@ -417,7 +418,7 @@ public class CheckpointSyncTests
             config,
             BeaconChainSpec.Mainnet,
             store,
-            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, new DataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default)),
+            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, new DataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), new()),
             engine,
             pool,
             new RangeSync(pool, logManager, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
