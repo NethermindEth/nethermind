@@ -531,7 +531,7 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
-    private static void RefuseWithdrawals(Block block)
+    internal static void RefuseWithdrawals(Block block)
     {
         // arkiv-reth refuses any block carrying consensus-layer withdrawals (ArkivPayloadValidator): a withdrawal credits
         // an account outside Arkiv's executor, so GolemDB's balance would never see it. Refused here as there, before

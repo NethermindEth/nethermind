@@ -107,7 +107,8 @@ public class ArkivBlockProcessor(
     /// uncommitted branch. Nothing is committed: the block commits when it comes back for import.
     /// </summary>
     /// <remarks>
-    /// A build processed without <see cref="ProcessingOptions.ReadOnlyChain"/> may be kept without being imported
+    /// A block carrying withdrawals is refused before anything runs, as its import would refuse it. A build processed
+    /// without <see cref="ProcessingOptions.ReadOnlyChain"/> may be kept without being imported
     /// (<c>testing_commitBlockV1</c> makes it canonical as built; a proposal built on the main state is processed so
     /// too): its session reports the accounts the block wrote, so its account trie is the one an import would build,
     /// and its root mapping is staged, as the build's own, until the caller settles the block
@@ -115,6 +116,9 @@ public class ArkivBlockProcessor(
     /// </remarks>
     private (Block Block, TxReceipt[] Receipts) Produce(BlockToProduce block, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
+        // Built anyway, such a block could be kept as built (testing_commitBlockV1): canonical here, refused by every
+        // importer, this node's own included.
+        ArkivChain.RefuseWithdrawals(block);
         ulong number = block.Number;
         // The parent may still be held (IArkivConfig.HoldHeadBlock): a block is built over committed state.
         chain.PrepareBuild(block.Header);

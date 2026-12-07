@@ -35,8 +35,9 @@ namespace Nethermind.Arkiv.Test;
 
 /// <summary>
 /// What the registered producer of <see cref="ArkivHost"/> puts in a block: from its candidates, and from an explicit
-/// list given to <c>testing_buildBlockV1</c> or <c>testing_commitBlockV1</c>. Every block it builds is one its import
-/// takes.
+/// list given to <c>testing_buildBlockV1</c> or <c>testing_commitBlockV1</c>. The tests check that the blocks they build
+/// from payload attributes Arkiv takes are admitted and imported; attributes carrying a withdrawal, which no Arkiv
+/// import takes, get no block.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -54,7 +55,8 @@ public sealed class ArkivProducerTests
 
     /// <summary>
     /// Both testing methods build an explicit list exactly, after the block's own protocol purge: empty, all valid, or
-    /// with that purge listed first; the block built imports. A list the block cannot carry as given is refused as
+    /// with that purge listed first; with these payload attributes (no withdrawal), the block <c>testing_buildBlockV1</c>
+    /// builds imports. A list the block cannot carry as given is refused as
     /// invalid input, and nothing is committed: one holding a transaction the import refuses (a blob hash of another
     /// version), or a copy of the purge out of place. Letters: a and b transfers, p the block's purge, x the refused one.
     /// </summary>
@@ -353,6 +355,37 @@ public sealed class ArkivProducerTests
         // The managed database's key for a block's root mapping: its prefix, then the block hash.
         byte[] key = [0x02, .. blockHash.Bytes];
         return host.Container.ResolveKeyed<IDb>(ArkivModule.DbName).Get(key) is { } root ? new Hash256(root) : null;
+    }
+
+    // Withdrawals------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Payload attributes carrying a consensus-layer withdrawal, which every Arkiv import refuses, get no block from
+    /// either testing method, with an explicit list (empty or not) or from the candidates: nothing is built, committed
+    /// or mapped, and the head stays. With an empty withdrawal list the same calls build and commit the block.
+    /// </summary>
+    [TestCase(1, "", false)]
+    [TestCase(1, "a", false)]
+    [TestCase(1, null, false)]
+    [TestCase(0, "", true)]
+    public async Task A_testing_block_with_a_withdrawal_is_refused_as_its_import_refuses_it(int withdrawals, string? listed, bool accepted)
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        BlockHeader genesis = host.BlockTree.Head!.Header;
+        PayloadAttributes attributes = ArkivHost.NextAttributes(genesis);
+        attributes.Withdrawals = [.. Enumerable.Range(0, withdrawals).Select(static i => new Withdrawal { Index = (ulong)i, ValidatorIndex = 1, Address = Recipient, AmountInGwei = 1 })];
+        byte[][]? list = listed?.Select(_ => Encode(Transfer(Sender, 0, Recipient, 1))).ToArray();
+
+        ResultWrapper<object> built = await host.Testing.testing_buildBlockV1(genesis.Hash!, attributes, list, null);
+        ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(attributes, list, null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(built.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), built.Result.Error);
+            Assert.That(committed.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), committed.Result.Error);
+            Assert.That(host.BlockTree.Head!.Number, Is.EqualTo(accepted ? 1 : 0));
+            if (accepted) Assert.That(host.Chain.TrieRootOf(committed.Data), Is.Not.Null);
+        }
     }
 
     // Forkchoice-------------------------------------------------------------------------------------------------------
