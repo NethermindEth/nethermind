@@ -279,6 +279,8 @@ public class FlatDbManagerTests
         firstReader.CurrentState.Returns(head);
         secondReader.CurrentState.Returns(head);
         _persistenceManager.LeaseReader().Returns(firstReader, secondReader);
+        _config.InMemorySnapshotBloomBitsPerKey = 8;
+        ResourcePool pool = new(_config);
         await using FlatDbManager manager = CreateManager();
         bool publishDuringAssembly = true;
         _snapshotRepository.AssembleSnapshots(head, head, Arg.Any<int>()).Returns(_ =>
@@ -288,7 +290,10 @@ public class FlatDbManagerTests
                 publishDuringAssembly = false;
                 using ReadOnlySnapshotBundle winner = manager.GatherReadOnlySnapshotBundle(head);
             }
-            return new AssembledSnapshotResult(new SnapshotPooledList(0), PersistedSnapshotList.Empty());
+            SnapshotPooledList layers = new(2);
+            layers.Add(pool.CreateSnapshot(CreateStateId(8), CreateStateId(9), ResourcePool.Usage.MainBlockProcessing));
+            layers.Add(pool.CreateSnapshot(CreateStateId(9), head, ResourcePool.Usage.MainBlockProcessing));
+            return new AssembledSnapshotResult(layers, PersistedSnapshotList.Empty());
         });
 
         using ReadOnlySnapshotBundle first = manager.GatherReadOnlySnapshotBundle(head);

@@ -74,6 +74,8 @@ public sealed class ReadOnlySnapshotBundle(
         ? SlotFilterNotBuilt
         : SlotFilterSkipped;
 
+    internal bool CanBuildSlotFilter => _slotFilterState == SlotFilterNotBuilt;
+
     private static readonly StableStringLabel _readAccountSnapshotLabel = StableStringLabel.Get("account_snapshot");
     private static readonly StableStringLabel _readAccountPersistenceLabel = StableStringLabel.Get("account_persistence");
     private static readonly StableStringLabel _readAccountPersistenceNullLabel = StableStringLabel.Get("account_persistence_null");
