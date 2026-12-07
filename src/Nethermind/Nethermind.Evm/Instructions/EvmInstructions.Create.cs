@@ -305,7 +305,10 @@ public static partial class EvmInstructions
             goto OutOfGas;
 
         if (TTracingInst.IsActive)
+        {
+            if (chargeCreateStateGas) vm.TraceOperationStateGasCost(TGasPolicy.GetCreateStateCost());
             vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in gas));
+        }
 
         // EIP-150: forward all remaining gas (capped at 63/64) to the creation frame.
         if (!TSpec.TryReserveChildGas<TGasPolicy>(ref gas, spec, out ulong callGas))
@@ -334,7 +337,10 @@ public static partial class EvmInstructions
             }
 
             if (vm.IsTracingActions)
+            {
+                vm.TraceActionStateGasReservoir(in gas);
                 vm.TxTracer.ReportRejectedAction(callGas, 0, value, env.ExecutingAccount, contractAddress, initCode, TOpCreate.ExecutionType, EvmExceptionType.TransactionCollision);
+            }
 
             vm.ReturnDataBuffer = default;
             EvmExceptionType pushResult = stack.PushZero<TTracingInst, OnFlag>();

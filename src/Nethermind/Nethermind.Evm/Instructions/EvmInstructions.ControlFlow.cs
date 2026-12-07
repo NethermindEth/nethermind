@@ -603,7 +603,11 @@ public static partial class EvmInstructions
             : (TSpec.IsEip8038Enabled ? Eip8038Constants.AccountWrite : 0) + (TEip8037.IsActive ? 0 : GasCostOf.NewAccount);
         ulong gasCost = SelfDestructGas<TSpec>() + accessCost + newAccountCost + transientCreateCost;
         // EIP-8037: as in Geth, a step that runs costs its execution charge; state gas spilled into gas_left shows only in the remaining gas.
-        if (TEip8037.IsActive && error is null) vm.TraceOperationGasCost(gasCost);
+        if (TEip8037.IsActive && error is null)
+        {
+            vm.TraceOperationGasCost(gasCost);
+            if (chargesNewAccount) vm.TraceOperationStateGasCost(TGasPolicy.GetNewAccountStateCost());
+        }
         vm.TraceOperationReady(gasCost, error);
     }
 
