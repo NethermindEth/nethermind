@@ -137,7 +137,8 @@ public class TestingRpcModule(
             }
             catch
             {
-                // The head may have moved before the failure: the block is settled as the chain now has it.
+                // The head may have moved before the failure: the block is settled as the chain now has it, or as kept
+                // when the chain cannot tell.
                 SettleAfterFailure(produced.Data.Settle, produced.Data.Block, askChain: true);
                 throw;
             }
@@ -214,16 +215,32 @@ public class TestingRpcModule(
     }
 
     /// <summary>
-    /// Settles <paramref name="block"/> on an exit by exception: as canonical if <paramref name="askChain"/> and the chain
-    /// has it on its main chain by now, as dropped otherwise. A failure to settle is logged, so the exception that ended
-    /// the call stays the one its caller gets.
+    /// Settles <paramref name="block"/> on an exit by exception. With <paramref name="askChain"/> (a commit that threw),
+    /// as the chain has it by then: kept if it is on the main chain, and kept as well when the chain cannot tell, since
+    /// what was set aside for a block that is canonical cannot be rebuilt once dropped, while keeping it for one that is
+    /// not costs only what was kept. As dropped otherwise. A failure to read the chain or to settle is logged, so the
+    /// exception that ended the call stays the one its caller gets.
     /// </summary>
     private void SettleAfterFailure(Action<Block, bool>? settle, Block block, bool askChain)
     {
         if (settle is null) return;
+        bool kept = false;
+        if (askChain)
+        {
+            try
+            {
+                kept = blockTree.IsMainChain(block.Header);
+            }
+            catch (Exception e)
+            {
+                kept = true;
+                if (_logger.IsError) _logger.Error($"Whether block {block.ToString(Block.Format.Short)} is canonical after a failed commit could not be read; it is settled as kept", e);
+            }
+        }
+
         try
         {
-            settle(block, askChain && blockTree.IsMainChain(block.Header));
+            settle(block, kept);
         }
         catch (Exception e)
         {
