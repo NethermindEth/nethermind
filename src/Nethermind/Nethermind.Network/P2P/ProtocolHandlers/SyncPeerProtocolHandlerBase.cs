@@ -86,6 +86,13 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             _bodiesRequests = new MessageQueue<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
         }
 
+        // Same body as the base, but `this` binds to the SyncPeerProtocolHandlerBase overload of Register at compile time.
+        public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
+        {
+            SetProtocolRegistrar(registrar);
+            registrar.Register(session, this);
+        }
+
         public void Disconnect(DisconnectReason reason, string details)
         {
             if (Logger.IsTrace) Logger.Trace($"Disconnecting {Node?.ToString("c"):hide} because of the {details:hide}");

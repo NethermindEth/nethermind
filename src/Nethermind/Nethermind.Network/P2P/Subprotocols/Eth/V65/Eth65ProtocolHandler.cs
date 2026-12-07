@@ -246,7 +246,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
             return false;
         }
 
-
         /// <summary>Builds the response to a <see cref="GetPooledTransactionsMessage"/>.</summary>
         /// <remarks>Overridden by protocol versions that carry the response on a different message code.</remarks>
         protected virtual PooledTransactionsMessage CreatePooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction> transactions) => new(transactions);
