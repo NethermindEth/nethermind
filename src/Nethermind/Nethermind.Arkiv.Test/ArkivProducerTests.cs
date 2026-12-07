@@ -21,7 +21,10 @@ using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.TxPool;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
@@ -325,6 +328,40 @@ public sealed class ArkivProducerTests
         }
         ResultWrapper<GetPayloadV4Result?> payload = await host.Engine.engine_getPayloadV4(Bytes.FromHexString(result.Data.PayloadId!));
         await host.Import(payload.Data!.ExecutionPayload.TryGetBlock().Data!);
+    }
+
+    /// <summary>
+    /// An update with withdrawals whose forkchoice state does not apply (the stock handler fails it, or answers
+    /// <c>SYNCING</c> or <c>INVALID</c>) is answered as the stock handler answered it, which got the state without the
+    /// attributes: only an update that applied is refused for its withdrawals.
+    /// </summary>
+    [TestCase("failure")]
+    [TestCase("syncing")]
+    [TestCase("invalid")]
+    public async Task A_forkchoice_update_with_withdrawals_that_does_not_apply_is_answered_as_it_came(string outcome)
+    {
+        ResultWrapper<ForkchoiceUpdatedV1Result> answer = outcome switch
+        {
+            "failure" => ForkchoiceUpdatedV1Result.Error("unknown finalized block", MergeErrorCodes.InvalidForkchoiceState),
+            "syncing" => ForkchoiceUpdatedV1Result.Syncing,
+            _ => ForkchoiceUpdatedV1Result.Invalid(Keccak.Zero),
+        };
+        IForkchoiceUpdatedHandler stock = Substitute.For<IForkchoiceUpdatedHandler>();
+        stock.Handle(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>(), Arg.Any<int>()).Returns(answer);
+        ForkchoiceStateV1 state = new(Keccak.Compute("head"), Keccak.Compute("finalized"), Keccak.Compute("safe"));
+        PayloadAttributes attributes = new()
+        {
+            Timestamp = 2,
+            PrevRandao = Keccak.Zero,
+            SuggestedFeeRecipient = Recipient,
+            Withdrawals = [new Withdrawal { Index = 0, ValidatorIndex = 1, Address = Recipient, AmountInGwei = 1 }],
+            ParentBeaconBlockRoot = Keccak.Zero,
+        };
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await new ArkivForkchoiceUpdatedHandler(stock, new TestSpecProvider(Prague.Instance)).Handle(state, attributes, 3);
+
+        Assert.That(result, Is.SameAs(answer));
+        await stock.Received(1).Handle(state, Arg.Is<PayloadAttributes?>(static a => a == null), 3);
     }
 
     // Helpers ---------------------------------------------------------------------------------------------------------
