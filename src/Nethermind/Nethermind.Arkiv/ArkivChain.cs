@@ -2500,7 +2500,8 @@ public sealed class ArkivChain : IDisposable
     private const string ServedLabelSuffix = ".label";
     private readonly object _servedLock = new();
     private ArkivStoreCopy? _served;
-    // The copy before the newest, kept readable for peers still fetching it.
+    // The copy made before the newest, kept readable for peers still fetching it; after a reorg it can be at the higher
+    // block of the two.
     private ArkivStoreCopy? _servedBefore;
     private bool _servedLoaded;
     // Where the last copy attempt is charged: the head it was queued at, then the block it copied or tried to copy, or
@@ -2565,14 +2566,16 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// The newest copy made that a peer asking for <paramref name="minNumber"/> can use: at that block or later, and of
-    /// a block still on the chain this node follows (<see cref="IsCanonical"/>), which a reorg can take a copy off.
+    /// a block still on the chain this node follows (<see cref="IsCanonical"/>), which a reorg can take a copy off. Each
+    /// of the two copies kept is checked on its own: a reorg can have made the newest one at a lower block than the one
+    /// before it, so the newest being too low does not rule out the other. Of two that both qualify, the newest is
+    /// offered, as the one the next copy keeps for peers still fetching it.
     /// </summary>
-    private ArkivStoreCopy? OfferedCopy(ulong minNumber)
-    {
-        if (_served is null || _served.Number < minNumber) return null;
-        if (IsCanonical(_served.Number, _served.Hash)) return _served;
-        return _servedBefore is not null && _servedBefore.Number >= minNumber && IsCanonical(_servedBefore.Number, _servedBefore.Hash) ? _servedBefore : null;
-    }
+    private ArkivStoreCopy? OfferedCopy(ulong minNumber) =>
+        Serves(_served, minNumber) ? _served : Serves(_servedBefore, minNumber) ? _servedBefore : null;
+
+    private bool Serves(ArkivStoreCopy? copy, ulong minNumber) =>
+        copy is not null && copy.Number >= minNumber && IsCanonical(copy.Number, copy.Hash);
 
     private const BlockTreeLookupOptions CanonicalLookup =
         BlockTreeLookupOptions.RequireCanonical | BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing;

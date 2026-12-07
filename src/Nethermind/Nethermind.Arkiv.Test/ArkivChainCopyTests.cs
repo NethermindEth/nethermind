@@ -85,6 +85,44 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [Test]
+    public void A_served_copy_made_before_a_newer_one_at_a_lower_block_is_still_offered()
+    {
+        Block lower = RabdiFixture.Sibling(B(7));
+        _tree[lower.Hash!] = lower;
+        Hash256 tip = B(10).Hash!;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip);
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip));
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        using ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, new MemDb(), tree);
+        for (int n = 1; n <= 10; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy atTen = WaitForCopy(server, 10);
+        for (int n = 11; n <= 12; n++) server.Execute(B(n), commit: true);
+
+        // A copy queued at 12 waits for the execution lock while a reorg to a sibling of 7 lands: it is made at 7, after
+        // the copy at 10.
+        tip = lower.Hash!;
+        lock (ExecutionLock(server))
+        {
+            Assert.That(server.ServedCopy(5), Is.Null, "the copy at 10 is off the followed chain");
+            server.Execute(lower, commit: true);
+        }
+        AwaitWorker(server);
+        ArkivStoreCopy? atSeven = server.ServedCopy(5);
+
+        // The branch of 10 is followed again.
+        tip = B(10).Hash!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(atSeven?.Hash, Is.EqualTo(lower.Hash), "the newest copy, at 7");
+            Assert.That(server.ServedCopy(10), Is.SameAs(atTen), "the copy before it, at the block asked for");
+            Assert.That(server.ServedCopy(8), Is.SameAs(atTen), "and above the newest");
+            Assert.That(server.ServedCopy(5), Is.SameAs(atTen), "the newest is off the followed chain again");
+            Assert.That(Directory.Exists(atTen.Directory) && Directory.Exists(atSeven!.Directory), Is.True, "both kept");
+        }
+    }
+
     private const string BeforeTheInstall = "before the install", WhileItsTrieIsBuilt = "while its trie is built",
         DuringItsPublicationScan = "during its publication scan";
 
@@ -900,6 +938,10 @@ public sealed class ArkivChainCopyTests
         Task worker = (Task)typeof(ArkivChain).GetField("_copying", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
         Assert.That(worker.Wait(TimeSpan.FromMinutes(1)), Is.True, "the copy worker finished");
     }
+
+    /// <summary>The lock every store operation takes; a test holding it keeps a queued copy from starting.</summary>
+    private static object ExecutionLock(ArkivChain chain) =>
+        typeof(ArkivChain).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
 
     private static Hash256 NativeTag(ArkivChain chain) => new(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
 }
