@@ -2039,9 +2039,10 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Copies the live store to <paramref name="target"/> in <paramref name="root"/> through a staging sibling. Where the
-    /// drive reports its free space, a known shortfall stops the copy before it starts; on a failed copy the staging is
-    /// removed, and a failure to remove it is logged. The caller holds the execution lock.
+    /// Copies the live store to <paramref name="target"/> in <paramref name="root"/> through a staging sibling. An
+    /// unfinished copy left under the staging name is removed and <paramref name="root"/> created first; then, where the
+    /// drive reports its free space, a known shortfall stops the copy before any store data is copied. On a failed copy
+    /// the staging is removed, and a failure to remove it is logged. The caller holds the execution lock.
     /// </summary>
     /// <param name="replace">
     /// Whether a copy already at <paramref name="target"/> gives way to this one, once this one is complete. A stop
@@ -2287,7 +2288,9 @@ public sealed class ArkivChain : IDisposable
                 // copy is named after that block and made only when it is at least the one asked for, on the chain
                 // this node follows, at its header's state root, no adoption is unrecorded, and the recorded head is
                 // the canonical tip or the parent of a held canonical tip (as for the registered reads). The staged
-                // copy is opened before it takes the name, to check that its files hold that block too.
+                // copy is opened before it takes the name, to check that its files hold that block too. These checks
+                // admit the copy once, as it starts: a forkchoice change while it is made neither stops nor relabels
+                // it, and it is offered only while its block stays on the chain this node follows (OfferedCopy).
                 byte[] native = ArkivNative.Head(_handle);
                 Hash256 committed = NativeCommittedHash(native);
                 Hash256 root = NativeHeadRoot(native);

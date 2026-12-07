@@ -51,7 +51,8 @@ public static class RabdiFixture
 
     /// <summary>
     /// Makes <paramref name="tree"/>'s canonical tip the block <paramref name="chain"/> records as its head, looked up in
-    /// <paramref name="blocks"/>, as a node's block tree is once it has processed that block.
+    /// <paramref name="blocks"/>: a forkchoice that has caught up and selects the recorded block. A node can also process
+    /// a block before its consensus client selects it, or keep a selected sibling; tests that need that set the tip.
     /// </summary>
     public static ArkivChain FollowedBy(this ArkivChain chain, IBlockTree tree, Dictionary<Hash256, Block> blocks)
     {
