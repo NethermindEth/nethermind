@@ -30,7 +30,7 @@ namespace Nethermind.Evm.Benchmark;
 /// <summary>Untraced transactions that recurse through nested CALLs, with operand stacks on the stack slab or on <c>StackPool</c> arrays.</summary>
 /// <remarks>
 /// Both arms run the same build: the managed arm holds the thread's slab lease, so the machine falls back to
-/// <c>StackPool</c> exactly as it does when a slab is unavailable. Each frame keeps 12 live words across its CALL.
+/// <c>StackPool</c> exactly as it does when a slab is unavailable. Each frame keeps 13 live words across its CALL.
 /// </remarks>
 [MemoryDiagnoser]
 [Config(typeof(NodeGcConfig))]
@@ -92,6 +92,11 @@ public class StackSlabCallDepthBenchmarks
         }
 
         ExecuteTransaction();
+        if (_vm.FrameCache[Math.Min(Depth, _vm.FrameCache.Length - 1)] is null)
+        {
+            throw new InvalidOperationException($"The recursion did not reach depth {Depth}.");
+        }
+
         VmState<EthereumGasPolicy> child = _vm.FrameCache[1];
         bool childOnManagedArray = child?.DataStack is not null;
         if (child is null || childOnManagedArray == Slab)
@@ -164,7 +169,7 @@ public class StackSlabCallDepthBenchmarks
         }
 
         Push(code, 1);
-        code.Add((byte)Instruction.DUP2);
+        code.Add((byte)Instruction.DUP14);
         code.Add((byte)Instruction.SUB);
         Push(code, 0);
         code.Add((byte)Instruction.MSTORE);
