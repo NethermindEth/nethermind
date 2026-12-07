@@ -94,11 +94,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             paired = GC.AllocateUninitializedArray<nint>(length * sizeof(uint) / sizeof(ulong), pinned: true);
             Span<uint> entries = MemoryMarshal.Cast<nint, uint>(paired.AsSpan());
             entries[..FollowerHandlersLength].Fill(CompactEntry(handlers[(int)Instruction.PUSH1]));
-            Span<uint> first = entries.Slice(FollowerHandlersLength, byte.MaxValue + 1);
+            Span<uint> pairs = entries[FollowerHandlersLength..];
             for (int opcode = 0; opcode <= byte.MaxValue; opcode++)
-                first[opcode] = CompactEntry(handlers[opcode]);
-            for (int block = FollowerHandlersLength + byte.MaxValue + 1; block < length; block += byte.MaxValue + 1)
-                first.CopyTo(entries[block..]);
+                pairs[opcode] = CompactEntry(handlers[opcode]);
+            for (int filled = byte.MaxValue + 1; filled < pairs.Length; filled *= 2)
+                pairs[..filled].CopyTo(pairs[filled..]);
         }
         else
         {
