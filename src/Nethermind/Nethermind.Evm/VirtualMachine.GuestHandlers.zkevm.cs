@@ -2900,6 +2900,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
         {
+            Debug.Assert(head > 1 && (nint)gas >= 0);
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
             ref byte destination = ref AlignedMemory(ref state).TryPrepareWordOverwrite(offset, ref gas);
             if (!Unsafe.IsNullRef(ref destination))
