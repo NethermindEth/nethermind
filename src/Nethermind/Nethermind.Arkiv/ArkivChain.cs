@@ -523,8 +523,8 @@ public sealed class ArkivChain : IDisposable
         lock (_lock)
         {
             // An older database's entity history is rebuilt only once the store actually changes (AdoptHeld, or a
-            // restored copy in BringHeadTo): a cached result or a read-only run changes nothing, and must not fix a cutoff
-            // while a header is missing.
+            // restored copy in BringHeadTo): a cached result or a read-only run changes nothing, and must not fix a
+            // cutoff while a header is missing.
             RecoverPending();
             if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return new ArkivImport(this, block, replayed, held: false);
             if (!commit) return new ArkivImport(this, block, DryRun(block), held: false);
@@ -1153,8 +1153,9 @@ public sealed class ArkivChain : IDisposable
     /// index row is enough to pass); it compares consecutive keys of the later snapshot scan, for which it requests an
     /// ordered scan (fewer than two snapshot keys prove no order); and it reads back the unknown height before the stamp
     /// is written. A failed check gives one Warn and refuses past entity reads for this instance, with no stamp written;
-    /// rows written before it can still be visible. The read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>, which keeps every
-    /// write in memory over the rows on disk, is refused that way before any work. The caller holds the execution lock.
+    /// rows written before it can still be visible. The read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>,
+    /// which keeps every write in memory over the rows on disk, is refused that way before any work. The caller holds
+    /// the execution lock.
     /// </para>
     /// </summary>
     private void CheckUnstampedEntityHistory()
@@ -1685,10 +1686,11 @@ public sealed class ArkivChain : IDisposable
     /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it). A call at the exact
     /// canonical child held over the head carries that child's hash and still reads the preserved committed state.
     /// While an adoption is unrecorded the store may hold a block the managed head does not name, so every method is
-    /// refused with <c>-32006</c> until recovery resolves the marker, recording the adoption or withdrawing the intent. For valid parameters of the registered state methods the
-    /// error names the same requested and latest blocks as their refusal: the block the parameters ask for (the managed
-    /// head when no supported block can be read from them) and the managed head as latest. Unlike the registered
-    /// methods, it does not first reject invalid parameters, and it refuses <c>arkiv_getBlockTiming</c> too.
+    /// refused with <c>-32006</c> until recovery resolves the marker, recording the adoption or withdrawing the intent.
+    /// For valid parameters of the registered state methods the error names the same requested and latest blocks as
+    /// their refusal: the block the parameters ask for (the managed head when no supported block can be read from them)
+    /// and the managed head as latest. Unlike the registered methods, it does not first reject invalid parameters, and
+    /// it refuses <c>arkiv_getBlockTiming</c> too.
     /// </remarks>
     public JsonElement Rpc(string method, string parametersJson)
     {
