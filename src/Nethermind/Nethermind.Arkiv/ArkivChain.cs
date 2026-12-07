@@ -2821,8 +2821,10 @@ public sealed class ArkivChain : IDisposable
     /// Replaces the store with the peer copy downloaded to <see cref="IncomingStoreDirectory"/>, as the store at
     /// <paramref name="header"/>'s block, and publishes it with the local trie root <paramref name="prepare"/> builds and
     /// the install record (<see cref="PublishedInstall"/>). The block must be on the chain this node follows
-    /// (<see cref="IsCanonical"/>) as the install starts and again just before publication; otherwise it throws
-    /// <see cref="InvalidOperationException"/>. A copy of another genesis, block or root throws
+    /// (<see cref="IsCanonical"/>) as the install starts and again once every write of the publication is prepared, just
+    /// before its batch opens; otherwise it throws <see cref="InvalidOperationException"/>. Those are the two points
+    /// checked: a forkchoice change after the second is left to the caller (the state-sync runner checks again before
+    /// it finishes the install). A copy of another genesis, block or root throws
     /// <see cref="InvalidDataException"/>. A failure before publication rolls back to the previous store and head, at
     /// the latest when the node next starts.
     /// </summary>
@@ -2877,10 +2879,11 @@ public sealed class ArkivChain : IDisposable
                 Directory.Move(staging, live);
                 OpenNative(recoverStartup: false);
                 Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
-                // Refused here, the swap is rolled back below like any failure before publication.
-                EnsureCanonical(header);
+                // The publication checks the followed chain again once its writes are prepared, after the archive
+                // scan; refused there, the swap is rolled back below like any failure before publication.
                 PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage,
-                    $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips");
+                    $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips",
+                    followed: header);
                 CompletePublishedRestore(reopenedTag);
             }
             catch
@@ -3025,15 +3028,23 @@ public sealed class ArkivChain : IDisposable
         WriteHead(batch, number, hash, clearUnknownHistory: clearUnknownHistory);
     }
 
-    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason)
+    /// <param name="followed">
+    /// A block that must still be on the chain this node follows once every write is prepared, just before the batch
+    /// opens (<see cref="InstallStore"/>'s last check); otherwise nothing is written and this throws
+    /// <see cref="InvalidOperationException"/>.
+    /// </param>
+    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason, BlockHeader? followed = null)
     {
         ulong? unknownBefore = UnknownEntityHistoryFrom();
         // Every read the publication needs (the scan of the entity archive) runs before its batch opens: a batch some
         // databases give (MemDb's, the read-only overlay's) writes each change at once and cannot drop it, so a read
-        // failing inside the batch would leave part of the publication written.
+        // failing inside the batch would leave part of the publication written. A write failing inside the batch on
+        // such a database still leaves the ones before it.
         GatheredWrites writes = new();
         ApplyEntityHistoryRepair(writes, historyRepair);
         WriteHead(writes, number, hash, truncateEntityHistory: false);
+        // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
+        if (followed is not null) EnsureCanonical(followed);
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             try

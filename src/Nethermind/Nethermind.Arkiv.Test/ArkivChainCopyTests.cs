@@ -85,38 +85,53 @@ public sealed class ArkivChainCopyTests
         }
     }
 
-    [TestCase(false, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(before the install)")]
-    [TestCase(true, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(before its publication)")]
-    public void An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(bool duringInstall)
+    private const string BeforeTheInstall = "before the install", WhileItsTrieIsBuilt = "while its trie is built",
+        DuringItsPublicationScan = "during its publication scan";
+
+    [TestCase(BeforeTheInstall, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(before the install)")]
+    [TestCase(WhileItsTrieIsBuilt, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(while its trie is built)")]
+    [TestCase(DuringItsPublicationScan, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(during its publication scan)")]
+    public void An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(string when)
     {
         ArkivStoreCopy copy = ServedCopyAt(20);
         Block sibling = RabdiFixture.Sibling(B(20));
         _tree[sibling.Hash!] = sibling;
         Hash256 tip = B(20).Hash!;
-        MemDb db = new();
+        ScanFaultingDb db = new();
         string node = Path.Combine(_directory, "node");
         using ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip));
         chain.Execute(B(1), commit: true);
         Hash256 nativeTag = NativeTag(chain);
         ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
-        if (!duringInstall) tip = sibling.Hash!;
+        if (when == BeforeTheInstall) tip = sibling.Hash!;
 
-        // During the install, a forkchoice change lands while the local trie is built, after the first check.
+        // During the install, a forkchoice change lands while the local trie is built, after the first check, or as the
+        // publication scans the managed database for the entity history it rewrites, after every other step.
+        bool scanned = false;
         Assert.That(() => chain.InstallStore(B(20).Header, _ =>
         {
-            if (duringInstall) tip = sibling.Hash!;
+            if (when == WhileItsTrieIsBuilt) tip = sibling.Hash!;
+            if (when == DuringItsPublicationScan)
+            {
+                db.OnScan = () =>
+                {
+                    (tip, scanned) = (sibling.Hash!, true);
+                    db.OnScan = null;
+                };
+            }
             return Keccak.Compute("trie root");
         }), Throws.InvalidOperationException.With.Message.Contains("is no longer on the chain this node follows"));
 
         string store = Path.Combine(node, "store");
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(scanned, Is.EqualTo(when == DuringItsPublicationScan), "the change landed during the scan");
             Assert.That(chain.Head, Is.EqualTo((1UL, B(1).Hash!)));
             Assert.That(NativeTag(chain), Is.EqualTo(nativeTag));
             Assert.That(chain.TrieRootOf(B(20).Hash), Is.Null);
             Assert.That(db[InstallKey], Is.Null);
             Assert.That(Directory.Exists(store + ".restore-backup") || Directory.Exists(store + ".restore-staging"), Is.False);
-            Assert.That(Directory.Exists(chain.IncomingStoreDirectory), Is.EqualTo(!duringInstall), "refused before it was moved, or moved and removed with the rolled-back swap");
+            Assert.That(Directory.Exists(chain.IncomingStoreDirectory), Is.EqualTo(when == BeforeTheInstall), "refused before it was moved, or moved and removed with the rolled-back swap");
             Assert.That(chain.Execute(B(2), commit: true).StateRoot, Is.EqualTo(B(2).StateRoot!));
         }
     }
@@ -836,15 +851,17 @@ public sealed class ArkivChainCopyTests
     }
 
     /// <summary>
-    /// A database whose batches write each change at once, as MemDb's do, and whose next scan can fail just after it
-    /// returns one entity's history index.
+    /// A database whose batches write each change at once, as MemDb's do, whose next scan can fail just after it
+    /// returns one entity's history index, and that can run a step as a scan starts.
     /// </summary>
     private sealed class ScanFaultingDb : MemDb, IDb
     {
         public Hash256? FailScanAfterEntityIndex { get; set; }
+        public Action? OnScan { get; set; }
 
         IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
         {
+            OnScan?.Invoke();
             Hash256? entity = FailScanAfterEntityIndex;
             foreach (KeyValuePair<byte[], byte[]> entry in GetAll(ordered))
             {
