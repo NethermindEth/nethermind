@@ -91,7 +91,7 @@ builder.AddSingleton<IWorldState, WorldState>();
 1. Simply registering another implementation via `AddSingleton` or `AddScoped` will replace the implementation entirely.
 2. This applies to child scopes too, which is the mechanism in block processing environments that allows an env to change the world state instance.
 3. In a lot more cases, one needs to intercept the service, in which case use `AddDecorator`.
-4. There can be multiple nested decorators, for example from plugins, therefore do not rely on casting to determine the actual implementation or wrapping. Rather, your decorator should delegate to another concrete class such as a store which you can then interact with safely.
+4. There can be multiple nested decorators, for example from plugins, therefore do not rely on casting to determine the actual implementation or wrapping. Rather, your decorator should delegate to a separate component such as a store, which you can then interact with safely through its own narrow interface.
 5. Never register test-specific stubs or `MemDb` overrides in a production module — put them in `TestEnvironmentModule` or `TestBlockProcessingModule`.
 
 ## Test modules (`Nethermind.Core.Test/Modules/`)
