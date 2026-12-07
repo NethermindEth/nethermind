@@ -21,8 +21,9 @@ internal sealed partial class PersistentStorageProvider
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private partial void CaptureOriginalValue(in StorageCell cell, in UInt256 value)
+    private partial void CaptureOriginalValue(in StorageCell cell, in UInt256 value, ref StorageChangeTrace change, ulong round)
     {
+        change.SetCapturedRound(round);
         OptimizedDictionary<StorageCell, UInt256> originals = _originalValues;
         if (originals.Count == originals.Capacity && originals.Capacity > OriginalsGrowIntoLargeAbove && !originals.ContainsKey(cell))
         {

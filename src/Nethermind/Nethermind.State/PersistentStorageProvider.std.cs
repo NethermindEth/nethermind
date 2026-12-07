@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -19,26 +18,12 @@ namespace Nethermind.State;
 
 internal sealed partial class PersistentStorageProvider
 {
-    private static readonly ArrayPool<KeyValuePair<StorageCell, UInt256>> PendingOriginalsPool =
-        ArrayPool<KeyValuePair<StorageCell, UInt256>>.Create(LargeMapPool<StorageCell, UInt256>.MaxRetainedCapacity, 1);
-    private ArrayPoolList<KeyValuePair<StorageCell, UInt256>>? _pendingOriginalValues;
+    private int _pendingOriginalCount;
     private bool _originalsIndexed;
-    // The pool serves a rent from up to two sizes above the one asked for, so a list this large may never have grown.
-    internal const int RetainedPendingCapacity = PooledDictionaryCapacity * 4;
 
-    public void SetBackendScope(IWorldStateScopeProvider.IScope? scope)
-    {
-        _currentScope = scope;
-        // A list within RetainedPendingCapacity is kept: the pool shared by every provider serves only a few overlapping
-        // scopes, so handing it back makes concurrent ones, the prewarmer's, allocate their own.
-        if (scope is null && _pendingOriginalValues is { Capacity: > RetainedPendingCapacity })
-        {
-            _pendingOriginalValues.Dispose();
-            _pendingOriginalValues = null;
-        }
-    }
+    public void SetBackendScope(IWorldStateScopeProvider.IScope? scope) => _currentScope = scope;
 
-    private partial bool HasCapturedOriginals => _originalValues.Count != 0 || _pendingOriginalValues is { Count: > 0 };
+    private partial bool HasCapturedOriginals => _originalValues.Count != 0 || _pendingOriginalCount != 0;
 
     // The pending originals are indexed lazily, so a slot's round original is read from its block change while the
     // round has no storage clear; the originals map stays the fallback.
@@ -82,26 +67,18 @@ internal sealed partial class PersistentStorageProvider
         return true;
     }
 
-    private partial void CaptureOriginalValue(in StorageCell cell, in UInt256 value)
+    private partial void CaptureOriginalValue(in StorageCell cell, in UInt256 value, ref StorageChangeTrace change, ulong round)
     {
         _lastCapturedCell = cell;
         if (!_originalsIndexed)
         {
-            (_pendingOriginalValues ??= RentPendingOriginals()).Add(new KeyValuePair<StorageCell, UInt256>(cell, value));
+            change.SetCapturedRound(round, _pendingOriginalCount++);
             _lastCapturedOriginal = value;
             return;
         }
 
+        change.SetCapturedRound(round);
         _lastCapturedOriginal = CaptureIndexedOriginalValue(in cell, in value);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static ArrayPoolList<KeyValuePair<StorageCell, UInt256>> RentPendingOriginals()
-    {
-        ArrayPoolList<KeyValuePair<StorageCell, UInt256>> list = new(PendingOriginalsPool, PooledDictionaryCapacity);
-        // A kept list is dropped with its provider rather than disposed, which the debug build would report as a leak.
-        GC.SuppressFinalize(list);
-        return list;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -113,14 +90,22 @@ internal sealed partial class PersistentStorageProvider
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void IndexPendingOriginals()
     {
-        if (_pendingOriginalValues is { } pending)
+        if (_pendingOriginalCount != 0)
         {
-            foreach (KeyValuePair<StorageCell, UInt256> entry in pending)
+            using ArrayPoolSpan<KeyValuePair<StorageCell, UInt256>> ordered = new(_pendingOriginalCount);
+            Span<KeyValuePair<StorageCell, UInt256>> pending = ordered;
+            int copied = 0;
+            foreach (KeyValuePair<AddressAsKey, PerContractState> contract in _storages)
+            {
+                copied += contract.Value.CopyRoundOriginals(_originalsRound, pending);
+            }
+            if (copied != pending.Length) throw new InvalidOperationException("Incomplete storage originals for the current round");
+            foreach (ref readonly KeyValuePair<StorageCell, UInt256> entry in pending)
             {
                 CaptureIndexedOriginalValue(entry.Key, entry.Value);
             }
-
-            ClearPendingOriginals();
+            pending.Clear();
+            _pendingOriginalCount = 0;
         }
 
         _originalsIndexed = true;
@@ -128,22 +113,8 @@ internal sealed partial class PersistentStorageProvider
 
     private partial void EndPendingOriginalsRound()
     {
-        ClearPendingOriginals();
+        _pendingOriginalCount = 0;
         _originalsIndexed = false;
-    }
-
-    private void ClearPendingOriginals()
-    {
-        if (_pendingOriginalValues is not { } pending) return;
-        if (pending.Capacity > Core.Collections.CollectionExtensions.DefaultTrimAboveCapacity)
-        {
-            pending.Dispose();
-            _pendingOriginalValues = null;
-        }
-        else
-        {
-            pending.Clear();
-        }
     }
 
     private UInt256 CaptureIndexedOriginalValue(in StorageCell cell, in UInt256 value)
@@ -218,6 +189,18 @@ internal sealed partial class PersistentStorageProvider
 
     private sealed partial class PerContractState
     {
+        public int CopyRoundOriginals(ulong round, Span<KeyValuePair<StorageCell, UInt256>> ordered)
+        {
+            int copied = 0;
+            foreach (KeyValuePair<StorageSlotKey, StorageChangeTrace> slot in BlockChange)
+            {
+                if (slot.Value.CapturedRound != round) continue;
+                ordered[slot.Value.CaptureOrder] = new(new StorageCell(Address, slot.Key.Index), slot.Value.After);
+                copied++;
+            }
+            return copied;
+        }
+
         [SkipLocalsInit]
         private partial (int writes, int skipped) WriteChanges(IWorldStateScopeProvider.IStorageWriteBatch storageWriteBatch)
         {

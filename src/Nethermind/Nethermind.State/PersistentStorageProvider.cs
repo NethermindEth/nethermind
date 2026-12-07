@@ -306,6 +306,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         Dictionary<StorageCell, StorageChangeTrace>? trace;
         if (tracer.IsTracingStorage)
         {
+            EnsureOriginalsIndexed();
             trace = _commitTrace ??= [];
             trace.ClearAndTrim();
             if (_destroyedThisRound.Count == 0)
@@ -467,6 +468,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         if (_toUpdateRoots.Count == 0)
             return;
 
+        if (HasCapturedOriginals) EnsureOriginalsIndexed();
         UpdateRootHashes(writeBatch);
 
         _toUpdateRoots.Clear();
@@ -534,6 +536,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     internal void ForgetBlockChanges(ReadOnlyBlockAccessList bal)
     {
         if (_intraBlockCache.Count != 0) ThrowJournalNotEmpty();
+        if (HasCapturedOriginals) EnsureOriginalsIndexed();
         foreach (ReadOnlyAccountChanges accountChanges in bal.AccountChanges)
         {
             if (!accountChanges.HasStateChanges || !_storages.Remove(accountChanges.Address, out PerContractState? state)) continue;
@@ -742,7 +745,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     /// no side effects). Only the first-loaded value is captured here, backing
     /// <see cref="GetOriginal"/> and commit-time <see cref="IStorageTracer.ReportStorageRead"/>.
     /// </summary>
-    private partial void CaptureOriginalValue(in StorageCell cell, in UInt256 value);
+    private partial void CaptureOriginalValue(in StorageCell cell, in UInt256 value, ref StorageChangeTrace change, ulong round);
 
     private partial void EnsureOriginalsIndexed();
 
@@ -1318,7 +1321,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             _backend = Provider.CurrentScope.CreateStorageTree(Address);
 
             bool isEmpty = Provider.CurrentScope.StorageRootsAreAuthoritative && _backend.RootHash == Keccak.EmptyTreeHash;
-            if (!_storageRootSeen)
+            bool reopening = _storageRootSeen;
+            if (!reopening)
             {
                 _storageRootSeen = true;
                 _hadStorageBeforeBlock = !isEmpty;
@@ -1326,6 +1330,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
             if (isEmpty && !_wasWritten)
             {
+                if (reopening && Provider.HasCapturedOriginals) Provider.EnsureOriginalsIndexed();
                 // Slight optimization that skips the tree
                 BlockChange.ClearAndSetMissingAsDefault();
                 ForgetLastRead();
@@ -1537,9 +1542,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
             if (valueChange.CapturedRound != round)
             {
-                // Capture updates the provider's separate originals map, leaving this dictionary ref valid.
-                provider.CaptureOriginalValue(storageCell, value);
-                valueChange.SetCapturedRound(round);
+                provider.CaptureOriginalValue(in storageCell, in value, ref valueChange, round);
             }
             else if (storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
             {
@@ -1709,7 +1712,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             _metadata = 1;
         }
 
-        public void SetCapturedRound(ulong round) => _metadata = round | (_metadata & 1);
+        // Rounds occupy bits 1..32. The native provider uses the remaining bits to restore first-read order for tracers.
+        public void SetCapturedRound(ulong round, int order = 0) => _metadata = ((ulong)order << 33) | round | (_metadata & 1);
 
         /// <summary>Overwrites the trace in place, clearing its captured round.</summary>
         /// <remarks>
@@ -1728,6 +1732,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         private ulong _metadata;
         public readonly bool IsInitialValue => (_metadata & 1) != 0;
         public readonly bool IsPendingWrite => Before != After || IsInitialValue;
-        public readonly ulong CapturedRound => _metadata & ~1UL;
+        public readonly ulong CapturedRound => _metadata & ((1UL << 33) - 2);
+        public readonly int CaptureOrder => (int)(_metadata >> 33);
     }
 }

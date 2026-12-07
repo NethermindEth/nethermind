@@ -186,8 +186,7 @@ internal sealed partial class PersistentStorageProvider
             if (trace.CapturedRound != Provider._originalsRound)
             {
                 // Pre-execution may already have committed a new value into this round.
-                Provider.CaptureOriginalValue(in slot.Cell, trace.After);
-                trace.SetCapturedRound(Provider._originalsRound);
+                Provider.CaptureOriginalValue(in slot.Cell, trace.After, ref trace, Provider._originalsRound);
             }
         }
     }
