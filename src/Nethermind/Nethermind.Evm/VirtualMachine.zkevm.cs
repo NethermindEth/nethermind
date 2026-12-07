@@ -291,9 +291,10 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <remarks>
     /// A value-less call changes no state but the touch of its target, which matters only to an existing empty account
     /// (EIP-158), and only once the precompile succeeds: a failed call would revert it. The block access list entry
-    /// comes from the code lookup. The EIP-8151 ecrecover takes the frame path. <see cref="CanExecutePrecompileCallDirectly"/> also excludes every RIPEMD-160
-    /// call, for the touch of an empty account at its address, which outlives a failed call (EIP-161) as the frame path
-    /// replays it; here only a call that touches such an account takes the frame path. This method does not call
+    /// comes from the code lookup. The EIP-8151 ecrecover takes the frame path.
+    /// <see cref="CanExecutePrecompileCallDirectly"/> also excludes every RIPEMD-160 call, for the touch of an empty
+    /// account at its address, which outlives a failed call (EIP-161) as the frame path replays it; here only a call
+    /// that touches such an account takes the frame path. This method does not call
     /// <see cref="CanExecutePrecompileCallDirectly"/>, so an override of it does not apply here.
     /// </remarks>
     [SkipLocalsInit]
@@ -380,7 +381,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// made only once it succeeds. That is the state the frame path leaves, which makes them first and reverts them all
     /// when the precompile fails. A failed call gives back the new-account state gas the call charged for the target
     /// (EIP-8037). A CALLCODE moves the value from the executing account to itself, which the log leaves out as the
-    /// frame path does. The precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes and traced runs take the frame path.
+    /// frame path does. The precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes and traced runs take
+    /// the frame path.
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
