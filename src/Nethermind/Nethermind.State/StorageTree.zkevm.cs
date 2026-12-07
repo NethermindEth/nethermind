@@ -10,6 +10,10 @@ namespace Nethermind.State
     public partial class StorageTree
     {
         /// <summary>Precomputed Keccak-256 trie keys for the 32-byte big-endian slot indices 0 through 15.</summary>
+        /// <remarks>
+        /// Embedded rather than hashed at startup: the guest verifies one block, so hashing the table would cost more
+        /// keccak permutations than it saves. Higher slots go through <see cref="KeccakCache"/>.
+        /// </remarks>
         private static ReadOnlySpan<ulong> LowSlotHashes =>
         [
             0xa8628b54d9ec0d29, 0xc86f3888a94503d6, 0xf608404895bca64b, 0x63e5f30e16932f36,

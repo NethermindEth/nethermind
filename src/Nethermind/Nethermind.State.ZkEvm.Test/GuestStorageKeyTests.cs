@@ -21,9 +21,16 @@ public class GuestStorageKeyTests
         byte[] expected = new byte[Keccak.Size];
         digest.DoFinal(expected);
 
-        ValueHash256 actual = default;
-        StorageTree.ComputeKeyWithLookup(index, ref actual);
+        bool embedded = StorageTree.TryGetCachedKey(index, out ValueHash256 actual, out _);
 
-        Assert.That(actual, Is.EqualTo(new ValueHash256(expected)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(embedded, Is.True);
+            Assert.That(actual, Is.EqualTo(new ValueHash256(expected)));
+        }
     }
+
+    [Test]
+    public void First_slot_past_the_table_is_not_embedded() =>
+        Assert.That(StorageTree.TryGetCachedKey(16, out _, out _), Is.False);
 }
