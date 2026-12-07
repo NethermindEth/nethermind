@@ -636,6 +636,32 @@ public class GethGenesisLoaderTests
         }
     }
 
+    [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": 16", "bogotaTime is 15, but eip8141PrototypeTime is 16")]
+    [TestCase("\"eip8141PrototypeTime\": 16, \"bogotaTime\": 15", "bogotaTime is 15, but eip8141PrototypeTime is 16")]
+    [TestCase("\"bogotaTime\": 15, \"bogotaDevnet2Time\": 16", "bogotaTime is 15, but bogotaDevnet2Time is 16")]
+    [TestCase("\"bogotaDevnet2Time\": 16, \"bogotaTime\": 15", "bogotaTime is 15, but bogotaDevnet2Time is 16")]
+    public void Genesis_bogota_label_rejects_a_conflicting_fork_timestamp(string labels, string expectedError) =>
+        Assert.That(() => LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, {labels}"),
+            Throws.InstanceOf<InvalidDataException>().With.Message.Contains($"Conflicting fork timestamps: {expectedError}"));
+
+    [TestCase("\"bogotaTime\": 15, \"eip8141PrototypeTime\": 15, \"bogotaDevnet2Time\": 15")]
+    [TestCase("\"eip8141PrototypeTime\": 15, \"bogotaDevnet2Time\": 15, \"bogotaTime\": 15")]
+    public void Genesis_bogota_label_accepts_equal_fork_timestamps(string labels)
+    {
+        ChainSpecBasedSpecProvider provider = new(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, {labels}"));
+        IReleaseSpec before = provider.GetSpec(ForkActivation.TimestampOnly(14));
+        IReleaseSpec after = provider.GetSpec(ForkActivation.TimestampOnly(15));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.IsEip8141Enabled, Is.False);
+            Assert.That(before.IsEip8250Enabled, Is.False);
+            Assert.That(after.IsEip8141Enabled, Is.True);
+            Assert.That(after.IsEip8250Enabled, Is.True);
+            Assert.That(after.IsEip7805Enabled, Is.False);
+        }
+    }
+
     [Test]
     public void Bogota_blob_schedule_takes_effect_at_bogotaTime()
     {
