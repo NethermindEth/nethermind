@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime;
+using System.Runtime.CompilerServices;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Environments;
@@ -50,6 +51,7 @@ public class StackSlabCallDepthBenchmarks
     }
 
     private const int LiveWordsPerFrame = 12;
+    private const ulong GasLimit = 30_000_000UL;
     private static readonly Address Contract = TestItem.AddressC;
     private static readonly IReleaseSpec Spec = Cancun.Instance;
 
@@ -86,7 +88,7 @@ public class StackSlabCallDepthBenchmarks
 
         _codeInfoRepository = new EthereumCodeInfoRepository(_state);
         _codeInfo = _codeInfoRepository.GetCachedCodeInfo(Contract, false, Spec, out _);
-        _input = ((UInt256)(ulong)Depth).ToBigEndian();
+        _input = Input(Depth);
         _vm = new EthereumVirtualMachine(new TestBlockhashProvider(), MainnetSpecProvider.Instance, NullLogManager.Instance);
         BlockHeader header = Build.A.BlockHeader.WithNumber(MainnetSpecProvider.ParisBlockNumber).WithTimestamp(MainnetSpecProvider.CancunBlockTimestamp).TestObject;
         _vm.SetBlockExecutionContext(new BlockExecutionContext(header, Spec));
@@ -97,12 +99,17 @@ public class StackSlabCallDepthBenchmarks
             _heldSlab = StackSlab.TryAcquire() ?? throw new InvalidOperationException("No stack slab to hold on this platform.");
         }
 
-        ExecuteTransaction();
-        // Every case runs the same bytecode, so an exact depth at the shallow cases pins it at the deep ones.
-        int lastCached = _vm.FrameCache.Length - 1;
-        if (_vm.FrameCache[Math.Min(Depth, lastCached)] is null || (Depth < lastCached && _vm.FrameCache[Depth + 1] is not null))
+        // A returned frame stays in the frame cache, so the shallow probes run first. Depth 1 skips the
+        // depth-2 probe, whose cached frame would keep a pooled stack through the memory sample.
+        ulong oneLevel = ExecuteToExactDepth(1);
+        if (Depth > 1)
         {
-            throw new InvalidOperationException($"The recursion did not reach depth {Depth}.");
+            ulong twoLevels = ExecuteToExactDepth(2);
+            // Every frame below the first repeats the same warm self-call, so gas grows by one step per extra level.
+            if (Execute(_input) - oneLevel != (ulong)(Depth - 1) * (twoLevels - oneLevel))
+            {
+                throw new InvalidOperationException($"The recursion did not run to depth {Depth}.");
+            }
         }
 
         VmState<EthereumGasPolicy> child = _vm.FrameCache[1];
@@ -131,12 +138,29 @@ public class StackSlabCallDepthBenchmarks
     }
 
     [Benchmark]
-    public void ExecuteTransaction()
+    public void ExecuteTransaction() => Execute(_input);
+
+    private static byte[] Input(int depth) => ((UInt256)(ulong)depth).ToBigEndian();
+
+    private ulong ExecuteToExactDepth(int depth)
+    {
+        ulong gasUsed = Execute(Input(depth));
+        if (_vm.FrameCache[depth] is null || _vm.FrameCache[depth + 1] is not null)
+        {
+            throw new InvalidOperationException($"The recursion did not run to exactly depth {depth}.");
+        }
+
+        return gasUsed;
+    }
+
+    /// <summary>Runs one transaction and returns the gas it used.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ulong Execute(byte[] input)
     {
         StackAccessTracker accessTracker = new();
-        ExecutionEnvironment env = ExecutionEnvironment.Rent(_codeInfo, Contract, TestItem.AddressA, Contract, 0, 0, _input);
+        ExecutionEnvironment env = ExecutionEnvironment.Rent(_codeInfo, Contract, TestItem.AddressA, Contract, 0, 0, input);
         VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(30_000_000UL), ExecutionType.TRANSACTION, env, in accessTracker, _state.TakeSnapshot());
+            EthereumGasPolicy.FromULong(GasLimit), ExecutionType.TRANSACTION, env, in accessTracker, _state.TakeSnapshot());
         try
         {
             top.MarkTopLevelStackEphemeral(_vm);
@@ -145,6 +169,8 @@ public class StackSlabCallDepthBenchmarks
             {
                 throw new InvalidOperationException("Recursive call failed.");
             }
+
+            return GasLimit - EthereumGasPolicy.GetRemainingGas(top.Gas);
         }
         finally
         {
