@@ -9,7 +9,7 @@ using Nethermind.Int256;
 namespace Nethermind.Blockchain.TotalDifficulty;
 
 /// <summary>
-/// Provides the anchors of <see cref="TotalDifficultyIndex"/>: blocks whose total difficulty is set by the chain's rules
+/// Provides the anchors of <see cref="BlockInfoSkipList"/>: blocks whose total difficulty is set by the chain's rules
 /// rather than summed from their ancestors.
 /// </summary>
 public interface ITotalDifficultyStrategy

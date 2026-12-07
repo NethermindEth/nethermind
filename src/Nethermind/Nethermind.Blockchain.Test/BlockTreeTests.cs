@@ -654,7 +654,7 @@ public class BlockTreeTests
         BlockTree overlayTree = new(overlayBuilder.BlockStore, overlayBuilder.HeaderStore, blocksInfosDb, overlayBuilder.MetadataDb,
             overlayBuilder.BadBlockStore, overlayBuilder.BlockAccessListStore, overlayBuilder.ChainLevelInfoRepository, MainnetSpecProvider.Instance,
             overlayBuilder.SyncConfig, overlayBuilder.StateBoundary,
-            new TotalDifficultyIndex(new MemDb(), overlayBuilder.HeaderStore, overlayBuilder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(overlayBuilder.SyncConfig)),
+            new BlockInfoSkipList(new MemDb(), overlayBuilder.HeaderStore, overlayBuilder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(overlayBuilder.SyncConfig)),
             LimboLogs.Instance, new BlockTreeMutationLock())
         {
             ClearStaleMarkersOnForcedHeadUpdate = clearStaleMarkers
@@ -6035,7 +6035,7 @@ public class BlockTreeTests
         MainnetSpecProvider.Instance,
         builder.SyncConfig,
         builder.StateBoundary,
-        new TotalDifficultyIndex(builder.TotalDifficultyDb, builder.HeaderStore, builder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(builder.SyncConfig)),
+        new BlockInfoSkipList(builder.BlockInfoSkipListDb, builder.HeaderStore, builder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(builder.SyncConfig)),
         LimboLogs.Instance,
         new BlockTreeMutationLock())
     {

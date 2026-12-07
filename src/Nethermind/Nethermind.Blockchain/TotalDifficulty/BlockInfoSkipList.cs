@@ -32,8 +32,8 @@ namespace Nethermind.Blockchain.TotalDifficulty;
 /// block and its skip ancestor; then it steps to the parent so that it lands on the anchor.
 /// </para>
 /// </remarks>
-public sealed class TotalDifficultyIndex(
-    [KeyFilter(DbNames.TotalDifficulty)] IDb db,
+public sealed class BlockInfoSkipList(
+    [KeyFilter(DbNames.BlockInfoSkipList)] IDb db,
     IHeaderStore headerStore,
     IChainLevelInfoRepository chainLevelInfoRepository,
     ITotalDifficultyStrategy strategy)
@@ -44,7 +44,7 @@ public sealed class TotalDifficultyIndex(
     /// <summary>The number of blocks, a power of two, whose batch entries one worker builds.</summary>
     private const int PartitionSize = 1024;
 
-    private readonly ClockCache<ValueHash256, TotalDifficultyEntry> _cache = new(CacheSize);
+    private readonly ClockCache<ValueHash256, BlockInfoSkipListEntry> _cache = new(CacheSize);
     private readonly ClockCache<ValueHash256, UInt256> _totalDifficultyCache = new(CacheSize);
 
     /// <summary>Returns <paramref name="number"/> with its lowest set bit cleared: the number of the block's skip ancestor.</summary>
@@ -77,7 +77,7 @@ public sealed class TotalDifficultyIndex(
         BlockHeader? current = header;
         while (true)
         {
-            TotalDifficultyEntry? entry = TryLoad(number, hash);
+            BlockInfoSkipListEntry? entry = TryLoad(number, hash);
             bool legacyChecked = false;
             if (entry is null && current is null)
             {
@@ -141,7 +141,7 @@ public sealed class TotalDifficultyIndex(
         ulong firstNumber = headers[start].Number;
         int count = end - start;
         UInt256[] prefixSums = new UInt256[count];
-        TotalDifficultyEntry?[] entries = new TotalDifficultyEntry?[count];
+        BlockInfoSkipListEntry?[] entries = new BlockInfoSkipListEntry?[count];
 
         int firstPartition = (int)(firstNumber / PartitionSize);
         int lastPartition = (int)((firstNumber + (ulong)count - 1) / PartitionSize);
@@ -164,7 +164,7 @@ public sealed class TotalDifficultyIndex(
                 ValueHash256 skipHash = skipNumber + 1 == partitionStart
                     ? headers[start + (int)(partitionStart - firstNumber)].ParentHash!.ValueHash256
                     : headers[start + (int)(skipNumber - firstNumber)].Hash!.ValueHash256;
-                entries[index] = new TotalDifficultyEntry(header.ParentHash!.ValueHash256, header.Difficulty, skipHash, skipDifficulty);
+                entries[index] = new BlockInfoSkipListEntry(header.ParentHash!.ValueHash256, header.Difficulty, skipHash, skipDifficulty);
             }
         });
 
@@ -186,7 +186,7 @@ public sealed class TotalDifficultyIndex(
     /// <param name="header">The block whose entry to build.</param>
     /// <param name="recursive">Whether to build the missing entries it needs from their stored headers.</param>
     /// <returns>The entry, or <see langword="null"/> when an entry it needs is missing and cannot be built.</returns>
-    private TotalDifficultyEntry? BuildEntry(BlockHeader header, bool recursive)
+    private BlockInfoSkipListEntry? BuildEntry(BlockHeader header, bool recursive)
     {
         ulong skipNumber = GetSkipNumber(header.Number);
         UInt256 skipDifficulty = header.Difficulty;
@@ -194,7 +194,7 @@ public sealed class TotalDifficultyIndex(
         ValueHash256 hash = header.ParentHash!.ValueHash256;
         while (number > skipNumber)
         {
-            TotalDifficultyEntry? entry = TryLoad(number, hash);
+            BlockInfoSkipListEntry? entry = TryLoad(number, hash);
             if (entry is null && TryGetLegacyRange(number, hash, skipNumber, out UInt256 legacyRangeDifficulty, out ValueHash256 skipHash))
             {
                 skipDifficulty += legacyRangeDifficulty;
@@ -213,7 +213,7 @@ public sealed class TotalDifficultyIndex(
             hash = entry.Value.SkipHash;
         }
 
-        TotalDifficultyEntry built = new(header.ParentHash.ValueHash256, header.Difficulty, hash, skipDifficulty);
+        BlockInfoSkipListEntry built = new(header.ParentHash.ValueHash256, header.Difficulty, hash, skipDifficulty);
         Store(db, header, built);
         return built;
     }
@@ -252,21 +252,21 @@ public sealed class TotalDifficultyIndex(
     }
 
     [SkipLocalsInit]
-    private TotalDifficultyEntry? TryLoad(ulong number, in ValueHash256 hash)
+    private BlockInfoSkipListEntry? TryLoad(ulong number, in ValueHash256 hash)
     {
-        if (_cache.TryGet(hash, out TotalDifficultyEntry cached)) return cached;
+        if (_cache.TryGet(hash, out BlockInfoSkipListEntry cached)) return cached;
 
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(number, hash, key);
         if (db.Get(key) is not { } value) return null;
 
-        TotalDifficultyEntry entry = TotalDifficultyEntry.Decode(value);
+        BlockInfoSkipListEntry entry = BlockInfoSkipListEntry.Decode(value);
         _cache.Set(hash, entry);
         return entry;
     }
 
     [SkipLocalsInit]
-    private void Store(IWriteOnlyKeyValueStore store, BlockHeader header, in TotalDifficultyEntry entry)
+    private void Store(IWriteOnlyKeyValueStore store, BlockHeader header, in BlockInfoSkipListEntry entry)
     {
         Span<byte> key = stackalloc byte[KeyLength];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(header.Number, header.Hash!.ValueHash256, key);

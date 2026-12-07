@@ -55,10 +55,10 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
 
         IBlockAccessListStore mainBalStore = new BlockAccessListStore(editableDbProvider.BlockAccessListDb);
 
-        TotalDifficultyIndex tmpTotalDifficultyIndex = new(editableDbProvider.GetDb<IDb>(DbNames.TotalDifficulty), tmpHeaderStore,
+        BlockInfoSkipList tmpBlockInfoSkipList = new(editableDbProvider.GetDb<IDb>(DbNames.BlockInfoSkipList), tmpHeaderStore,
             tmpChainLevelInfoRepository, rootLifetimeScope.Resolve<ITotalDifficultyStrategy>());
         BlockTree tempBlockTree = CreateTempBlockTree(specProvider, logManager, editableDbProvider,
-            tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore, tmpTotalDifficultyIndex);
+            tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore, tmpBlockInfoSkipList);
         BlockTreeOverlay overrideBlockTree = new(baseBlockTree, tempBlockTree);
 
         ILifetimeScope envLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) => builder
@@ -117,7 +117,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         SimulateDictionaryBlockStore tmpBlockStore,
         ChainLevelInfoRepository tmpChainLevelInfoRepository,
         IBlockAccessListStore tmpBalStore,
-        TotalDifficultyIndex tmpTotalDifficultyIndex)
+        BlockInfoSkipList tmpBlockInfoSkipList)
     {
         IHeaderDecoder headerDecoder = (IHeaderDecoder)Rlp.GetDecoderOrThrow<BlockHeader>();
         const int badBlocksStored = 1;
@@ -134,7 +134,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             specProvider,
             new SyncConfig(),
             NullStateBoundary.Instance,
-            tmpTotalDifficultyIndex,
+            tmpBlockInfoSkipList,
             new BlockTreeLogHider(logManager),
             new BlockTreeMutationLock())
         {

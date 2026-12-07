@@ -78,7 +78,7 @@ namespace Nethermind.Core.Test.Builders
                         _specProvider,
                         SyncConfig,
                         StateBoundary,
-                        new TotalDifficultyIndex(TotalDifficultyDb, HeaderStore, ChainLevelInfoRepository, TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig)),
+                        new BlockInfoSkipList(BlockInfoSkipListDb, HeaderStore, ChainLevelInfoRepository, TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig)),
                         _logManager,
                         new BlockTreeMutationLock());
                 }
@@ -145,7 +145,7 @@ namespace Nethermind.Core.Test.Builders
         }
 
         public IDb BlockInfoDb { get; set; } = new TestMemDb();
-        public IDb TotalDifficultyDb { get; set; } = new TestMemDb();
+        public IDb BlockInfoSkipListDb { get; set; } = new TestMemDb();
         public ITotalDifficultyStrategy? TotalDifficultyStrategy { get; set; }
 
         public IDb MetadataDb { get; set; } = new TestMemDb();
@@ -467,7 +467,7 @@ namespace Nethermind.Core.Test.Builders
             BlockStore = otherBuilder.BlockStore;
             HeaderStore = otherBuilder.HeaderStore;
             BlockInfoDb = otherBuilder.BlockInfoDb;
-            TotalDifficultyDb = otherBuilder.TotalDifficultyDb;
+            BlockInfoSkipListDb = otherBuilder.BlockInfoSkipListDb;
             MetadataDb = otherBuilder.MetadataDb;
             StateBoundary = otherBuilder.StateBoundary;
 

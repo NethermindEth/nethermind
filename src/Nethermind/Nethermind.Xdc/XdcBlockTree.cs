@@ -31,10 +31,10 @@ internal class XdcBlockTree(
     ISpecProvider? specProvider,
     ISyncConfig? syncConfig,
     IStateBoundary? stateBoundary,
-    TotalDifficultyIndex totalDifficultyIndex,
+    BlockInfoSkipList blockInfoSkipList,
     ILogManager? logManager,
     BlockTreeMutationLock mutationLock,
-    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, totalDifficultyIndex, logManager, mutationLock, genesisBlockNumber)
+    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, blockInfoSkipList, logManager, mutationLock, genesisBlockNumber)
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
 

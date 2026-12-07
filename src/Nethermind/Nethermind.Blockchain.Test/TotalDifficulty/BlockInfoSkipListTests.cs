@@ -16,7 +16,7 @@ using NUnit.Framework;
 namespace Nethermind.Blockchain.Test.TotalDifficulty;
 
 [Parallelizable(ParallelScope.All)]
-public class TotalDifficultyIndexTests
+public class BlockInfoSkipListTests
 {
     private const int AnchorNumber = 40;
     private static readonly UInt256 AnchorTotalDifficulty = 1_000_000;
@@ -108,7 +108,7 @@ public class TotalDifficultyIndexTests
         });
     }
 
-    private static void AssertTotalDifficulties(TotalDifficultyIndex index, BlockHeader[] headers, Func<ulong, UInt256?> expected)
+    private static void AssertTotalDifficulties(BlockInfoSkipList index, BlockHeader[] headers, Func<ulong, UInt256?> expected)
     {
         using (Assert.EnterMultipleScope())
         {
@@ -150,7 +150,7 @@ public class TotalDifficultyIndexTests
 
         public ChainLevelInfoRepository Levels { get; } = new(new MemDb());
 
-        public TotalDifficultyIndex Index => field ??= new TotalDifficultyIndex(new MemDb(), _headerStore, Levels, strategy);
+        public BlockInfoSkipList Index => field ??= new BlockInfoSkipList(new MemDb(), _headerStore, Levels, strategy);
 
         public void Store(BlockHeader[] headers, Insertion insertion)
         {

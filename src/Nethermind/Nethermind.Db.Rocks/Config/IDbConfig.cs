@@ -84,8 +84,8 @@ public interface IDbConfig : IConfig
     string BlockInfosDbRocksDbOptions { get; set; }
     string? BlockInfosDbAdditionalRocksDbOptions { get; set; }
 
-    string TotalDifficultyDbRocksDbOptions { get; set; }
-    string? TotalDifficultyDbAdditionalRocksDbOptions { get; set; }
+    string BlockInfoSkipListDbRocksDbOptions { get; set; }
+    string? BlockInfoSkipListDbAdditionalRocksDbOptions { get; set; }
 
     string PendingTxsDbRocksDbOptions { get; set; }
     string? PendingTxsDbAdditionalRocksDbOptions { get; set; }

@@ -124,7 +124,7 @@ namespace Nethermind.Blockchain
         private TaskCompletionSource? _taskCompletionSource;
 
         private readonly ulong _genesisBlockNumber;
-        private readonly TotalDifficultyIndex _totalDifficultyIndex;
+        private readonly BlockInfoSkipList _blockInfoSkipList;
 
         public BlockTree(
             IBlockStore? blockStore,
@@ -137,7 +137,7 @@ namespace Nethermind.Blockchain
             ISpecProvider? specProvider,
             ISyncConfig? syncConfig,
             IStateBoundary? stateBoundary,
-            TotalDifficultyIndex totalDifficultyIndex,
+            BlockInfoSkipList blockInfoSkipList,
             ILogManager? logManager,
             BlockTreeMutationLock mutationLock,
             ulong genesisBlockNumber = 0)
@@ -155,7 +155,7 @@ namespace Nethermind.Blockchain
                                         throw new ArgumentNullException(nameof(chainLevelInfoRepository));
             _stateBoundary = stateBoundary ?? throw new ArgumentNullException(nameof(stateBoundary));
             _mutationLock = mutationLock;
-            _totalDifficultyIndex = totalDifficultyIndex;
+            _blockInfoSkipList = blockInfoSkipList;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
             _genesisBlockNumber = genesisBlockNumber;
@@ -309,7 +309,7 @@ namespace Nethermind.Blockchain
                 throw new BlockTreeNotReadyException();
             }
             _headerStore.BulkInsert(headers);
-            _totalDifficultyIndex.BuildEntries(headers);
+            _blockInfoSkipList.BuildEntries(headers);
 
             bool isOnMainChain = (headerOptions & BlockTreeInsertHeaderOptions.NotOnMainChain) == 0;
             bool beaconInsert = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
@@ -2002,9 +2002,9 @@ namespace Nethermind.Blockchain
         protected UInt256? FindTotalDifficulty(BlockHeader? header) => header is null ? null : GetTotalDifficulty(header);
 
         /// <inheritdoc/>
-        /// <remarks>Answers from <see cref="TotalDifficultyIndex"/>, except on chains whose total difficulty is always zero.</remarks>
+        /// <remarks>Answers from <see cref="BlockInfoSkipList"/>, except on chains whose total difficulty is always zero.</remarks>
         public UInt256? GetTotalDifficulty(BlockHeader header) =>
-            IsTotalDifficultyAlwaysZero() ? UInt256.Zero : _totalDifficultyIndex.GetTotalDifficulty(header);
+            IsTotalDifficultyAlwaysZero() ? UInt256.Zero : _blockInfoSkipList.GetTotalDifficulty(header);
 
         /// <summary>Refuses to create a chain level for a header that does not connect to a block of known total difficulty.</summary>
         private void ThrowIfOrphaned(BlockHeader header)

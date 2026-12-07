@@ -220,7 +220,7 @@ internal class XdcBlockTreeTests
             MainnetSpecProvider.Instance,
             builder.SyncConfig,
             builder.StateBoundary,
-            new TotalDifficultyIndex(builder.TotalDifficultyDb, xdcHeaderStore, builder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(builder.SyncConfig)),
+            new BlockInfoSkipList(builder.BlockInfoSkipListDb, xdcHeaderStore, builder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(builder.SyncConfig)),
             LimboLogs.Instance,
             new BlockTreeMutationLock());
 

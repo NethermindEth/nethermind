@@ -164,12 +164,12 @@ public class DbConfig : IDbConfig
         "compaction_pri=kOldestLargestSeqFirst;";
     public string? BlockInfosDbAdditionalRocksDbOptions { get; set; } = "";
 
-    public string TotalDifficultyDbRocksDbOptions { get; set; } =
+    public string BlockInfoSkipListDbRocksDbOptions { get; set; } =
         "write_buffer_size=4000000;" +
         "max_bytes_for_level_base=32000000;" +
         "block_based_table_factory.block_cache=16000000;" +
         "block_based_table_factory.block_size=32000;";
-    public string? TotalDifficultyDbAdditionalRocksDbOptions { get; set; } = "";
+    public string? BlockInfoSkipListDbAdditionalRocksDbOptions { get; set; } = "";
 
     public string PendingTxsDbRocksDbOptions { get; set; } =
         "write_buffer_size=4000000;";

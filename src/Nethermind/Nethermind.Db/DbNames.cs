@@ -16,7 +16,7 @@ namespace Nethermind.Db
         public const string BlockAccessLists = "blockAccessLists";
         public const string Receipts = "receipts";
         public const string BlockInfos = "blockInfos";
-        public const string TotalDifficulty = "totalDifficulty";
+        public const string BlockInfoSkipList = "blockInfoSkipList";
         public const string BadBlocks = "badBlocks";
         public const string Metadata = "metadata";
         public const string BlobTransactions = "blobTransactions";

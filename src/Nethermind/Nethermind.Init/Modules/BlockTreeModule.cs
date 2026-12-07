@@ -56,7 +56,7 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<BlockAccessListServingWindow>()
             .AddSingleton<BlockTreeMutationLock>()
             .AddSingleton<ITotalDifficultyStrategy, CumulativeTotalDifficultyStrategy>()
-            .AddSingleton<TotalDifficultyIndex>()
+            .AddSingleton<BlockInfoSkipList>()
             .AddSingleton<IBlockTree, BlockTree>()
             .AddSingleton<IStateHeaderProvider, ReorgDepthStateHeaderProvider>()
             .Bind<IBlockFinder, IBlockTree>()
