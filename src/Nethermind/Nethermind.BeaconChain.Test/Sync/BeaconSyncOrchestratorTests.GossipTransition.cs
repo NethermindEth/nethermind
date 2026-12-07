@@ -8,6 +8,7 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Test.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
@@ -173,6 +174,8 @@ public partial class BeaconSyncOrchestratorTests
         IContainer container = BeaconChainTestContainer.Builder(chainId).AddSingleton<ITimestamper>(timestamper).AddSingleton<IEngineDriver>(new ScriptedEngine()).Build();
         orchestrator = container.Resolve<BeaconSyncOrchestrator>();
         discovery = container.Resolve<BeaconDiscovery>();
+        // As BeaconChainService stamps the schema before anything is stored.
+        container.Resolve<BeaconChainStore>().EnsureSchemaVersion();
         ulong anchorSlot = startEpoch * spec.SlotsPerEpoch;
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(anchorSlot);
         orchestrator.Initialize(new ScriptedImporter { Head = CreateHead(TestItem.KeccakA, anchorSlot, finalizedEpoch: startEpoch - 1) }, new ForkedSignedBeaconBlock.OfFulu(anchorBlock), anchorRoot);
