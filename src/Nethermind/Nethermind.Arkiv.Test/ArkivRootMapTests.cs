@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
@@ -15,8 +17,8 @@ namespace Nethermind.Arkiv.Test;
 /// The block-to-trie-root map (<see cref="ArkivChain.TrieRootOf"/>): each import or build of a block stages a mapping of
 /// its own, so another owner of the same block, refusing or accepting it, neither drops nor persists that mapping, and
 /// the one staged last is read; a mapping counts as persisted, and leaves the staged ones, only once its write has
-/// succeeded; a mapping owed until settled stays written until the last owner owing it settles it. Real Rabdi blocks
-/// over a GolemDB store on disk.
+/// succeeded, and overlapping writes leave the value read as written; a mapping owed until settled stays written until
+/// the last owner owing it settles it. Real Rabdi blocks over a GolemDB store on disk.
 /// The managed database is in memory and outlives each chain: "reopened" here is a new chain over the same database,
 /// which reads only what was written to it.
 /// </summary>
@@ -208,6 +210,74 @@ public sealed class ArkivRootMapTests
         }
     }
 
+    /// <summary>
+    /// Two writes of one block's mapping that overlap leave the value read live the one written, which a chain reopened
+    /// afterwards reads too: a second owner's acceptance that comes while a first owner's acceptance is writing its
+    /// mapping, or while a lookup is filling the cache from the database, lands after it.
+    /// </summary>
+    [TestCase("acceptance")]
+    [TestCase("lookup")]
+    public async Task Overlapping_writes_of_a_mapping_leave_the_value_read_as_written(string first)
+    {
+        Hash256 hash = B(1).Hash!;
+        Hash256 earlier = Keccak.Compute("the earlier root"), later = Keccak.Compute("the later root");
+        object firstOwner = new(), secondOwner = new();
+        if (first == "lookup")
+        {
+            using ArkivChain writer = Open();
+            writer.MapRoot(hash, earlier);
+        }
+
+        Hash256? live, written;
+        bool firstDone, secondDone;
+        using (ArkivChain chain = Open())
+        {
+            using ManualResetEventSlim paused = new(), resume = new();
+            void Pause()
+            {
+                paused.Set();
+                resume.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            Task<bool> firstCall;
+            if (first == "acceptance")
+            {
+                chain.StageRoot(hash, earlier, firstOwner);
+                _db.InsideNextRootWrite(Pause);
+                firstCall = Task.Run(() => chain.AcceptRoot(hash, firstOwner));
+            }
+            else
+            {
+                _db.InsideNextRootRead(Pause);
+                firstCall = Task.Run(() => chain.TrieRootOf(hash) == earlier);
+            }
+            Assert.That(paused.Wait(TimeSpan.FromSeconds(30)), Is.True, "the first call reached the database");
+
+            Task<bool> second = Task.Run(() =>
+            {
+                chain.StageRoot(hash, later, secondOwner);
+                return chain.AcceptRoot(hash, secondOwner);
+            });
+            // Time for the second acceptance to finish, unless it waits for the first call.
+            second.Wait(TimeSpan.FromSeconds(1));
+            resume.Set();
+            firstDone = await firstCall;
+            secondDone = await second;
+            live = chain.TrieRootOf(hash);
+            written = _db.Get(RootKey(hash)) is { } stored ? new Hash256(stored) : null;
+        }
+
+        using ArkivChain reopened = Open();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstDone, Is.True, "the first call");
+            Assert.That(secondDone, Is.True, "the second acceptance");
+            Assert.That(written, Is.EqualTo(later), "the acceptance that came second wrote last");
+            Assert.That(live, Is.EqualTo(written), "read live as written");
+            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(written));
+        }
+    }
+
     private static byte[] RootKey(Hash256 blockHash) => [RootPrefix, .. blockHash.Bytes];
 
     private Hash256? Stored(byte prefix, Hash256 blockHash)
@@ -216,10 +286,22 @@ public sealed class ArkivRootMapTests
         return _db.Get(key) is { } stored ? new Hash256(stored) : null;
     }
 
-    /// <summary>A database that can fail the next write of a root mapping, as a storage error would.</summary>
+    /// <summary>
+    /// A database that can fail the next write of a root mapping, as a storage error would, or stop inside the next write
+    /// or read of one until a test lets it go on.
+    /// </summary>
     internal sealed class RootWriteFailingDb : MemDb
     {
+        private Action? _insideNextRootWrite;
+        private Action? _insideNextRootRead;
+
         public bool FailNextRootWrite { get; set; }
+
+        /// <summary>Runs <paramref name="action"/> once, inside the next write of a root mapping, after the value is written.</summary>
+        public void InsideNextRootWrite(Action action) => Volatile.Write(ref _insideNextRootWrite, action);
+
+        /// <summary>Runs <paramref name="action"/> once, inside the next read of a root mapping, after the value is read.</summary>
+        public void InsideNextRootRead(Action action) => Volatile.Write(ref _insideNextRootRead, action);
 
         public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
@@ -229,6 +311,14 @@ public sealed class ArkivRootMapTests
                 throw new IOException("injected failure of a root mapping write");
             }
             base.Set(key, value, flags);
+            if (IsRootKey(key)) Interlocked.Exchange(ref _insideNextRootWrite, null)?.Invoke();
+        }
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            byte[]? value = base.Get(key, flags);
+            if (IsRootKey(key)) Interlocked.Exchange(ref _insideNextRootRead, null)?.Invoke();
+            return value;
         }
 
         private static bool IsRootKey(ReadOnlySpan<byte> key) => key.Length == 1 + Hash256.Size && key[0] == RootPrefix;

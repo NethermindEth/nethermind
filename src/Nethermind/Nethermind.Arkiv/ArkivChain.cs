@@ -103,7 +103,9 @@ public sealed class ArkivChain : IDisposable
     // block is canonical), each held by the owner that staged it, in the order they were last staged: read through
     // TrieRootOf, persisted by that owner's AcceptRoot, dropped by that owner's DiscardRoot. Two owners of one block (an
     // import and a build of it, two imports) each keep their own entry, so neither drops or persists the other's. Under
-    // _stagedLock, never the execution lock, so a staging or a lookup does not wait for an import.
+    // _stagedLock, which also covers every write of a mapping with its caching, and every cache fill from the database,
+    // so the cache never keeps a value the database no longer has. Never the execution lock, so a staging or a lookup
+    // does not wait for an import.
     private readonly Dictionary<ValueHash256, List<StagedRoot>> _stagedRoots = [];
     private readonly object _stagedLock = new();
     // The owner of mappings staged through the members that take none.
@@ -1059,9 +1061,14 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Records that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>, persisted
-    /// at once. The mapping is cached only once written, so a failed write leaves nothing that reads as persisted.
+    /// at once. The mapping is cached only once written, so a failed write leaves nothing that reads as persisted; and
+    /// the write and its caching are one step for every other writer of the map and for a lookup filling the cache from
+    /// the database, so two writes of one block's mapping leave the cache with the value written last.
     /// </summary>
-    public void MapRoot(Hash256 blockHash, Hash256 trieRoot) => WriteRoot(blockHash, trieRoot, settles: false);
+    public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
+    {
+        lock (_stagedLock) WriteRoot(blockHash, trieRoot, settles: false);
+    }
 
     /// <summary>
     /// Stages, for <paramref name="owner"/>, that block <paramref name="blockHash"/> has local account trie root
@@ -1115,13 +1122,16 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     public bool AcceptRoot(Hash256 blockHash, object owner)
     {
-        StagedRoot? staged;
-        lock (_stagedLock) staged = StagedBy(blockHash, owner);
-        if (staged is not { } root) return false;
-        // Persisted before the staged entry goes, so the mapping stays readable throughout.
-        WriteRoot(blockHash, root.Root, settles: root.Unsettled);
-        DiscardRoot(blockHash, owner);
-        return true;
+        lock (_stagedLock)
+        {
+            if (!_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) return false;
+            int index = IndexOf(staged, owner);
+            if (index < 0) return false;
+            // Persisted before the staged entry goes, so the mapping stays readable throughout.
+            WriteRoot(blockHash, staged[index].Root, settles: staged[index].Unsettled);
+            Unstage(blockHash, staged, index);
+            return true;
+        }
     }
 
     /// <summary><see cref="AcceptRoot(Hash256, object)"/> for the owner of the overloads without one.</summary>
@@ -1157,11 +1167,6 @@ public sealed class ArkivChain : IDisposable
         lock (_stagedLock) return _stagedRoots.ContainsKey(blockHash);
     }
 
-    private StagedRoot? StagedBy(Hash256 blockHash, object owner) =>
-        _stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged) && IndexOf(staged, owner) is >= 0 and var index
-            ? staged[index]
-            : null;
-
     // Under _stagedLock.
     private void Unstage(Hash256 blockHash, List<StagedRoot> staged, int index)
     {
@@ -1169,7 +1174,7 @@ public sealed class ArkivChain : IDisposable
         if (staged.Count == 0) _stagedRoots.Remove(blockHash);
     }
 
-    // Written, then cached. A mapping that settles an owed one forgets it in the same batch.
+    // Under _stagedLock: written, then cached. A mapping that settles an owed one forgets it in the same batch.
     private void WriteRoot(Hash256 blockHash, Hash256 trieRoot, bool settles)
     {
         if (!settles) _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
@@ -1214,10 +1219,11 @@ public sealed class ArkivChain : IDisposable
         lock (_stagedLock)
         {
             if (_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) return staged[^1].Root;
+            // Read and cached under the lock a mapping is written under, so no write lands between the two.
+            Hash256? root = WrittenRoot(RootPrefix, blockHash) ?? WrittenRoot(UnsettledRootPrefix, blockHash);
+            if (root is not null) _roots.Set(blockHash, root);
+            return root;
         }
-        Hash256? root = WrittenRoot(RootPrefix, blockHash) ?? WrittenRoot(UnsettledRootPrefix, blockHash);
-        if (root is not null) _roots.Set(blockHash, root);
-        return root;
     }
 
     private Hash256? WrittenRoot(byte prefix, Hash256 blockHash) =>
