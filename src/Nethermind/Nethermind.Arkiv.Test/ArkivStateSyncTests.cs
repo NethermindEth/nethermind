@@ -290,6 +290,45 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>
+    /// A transfer given up asks its peer for nothing more: the first peer's copy is two chunks, the first always empty,
+    /// the second served or failing. The copy is given up at its third empty reply, or as the second chunk fails while the
+    /// first waits to be asked again. That re-ask is dropped, and the unchanged copy is not fetched from the peer at the
+    /// next polls (it waits out the retry delay), while both peers are still polled.
+    /// </summary>
+    [TestCase(false, 3, TestName = "A_transfer_given_up_asks_its_peer_for_nothing_more(three empty replies)")]
+    [TestCase(true, 1, TestName = "A_transfer_given_up_asks_its_peer_for_nothing_more(a chunk fails while one waits to be asked again)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_transfer_given_up_asks_its_peer_for_nothing_more(bool secondChunkFails, int firstChunkAsked)
+    {
+        using ArkivChain node = Open("node");
+        int firstChunk = 0;
+        IArkivSyncPeer first = Substitute.For<IArkivSyncPeer>();
+        first.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(new StoreManifestMessage { Number = 20, Hash = B(20).Hash!, Files = [("mdbx.dat", ArkivSyncProtocol.MaxChunk + 1L)] });
+        first.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c =>
+            {
+                if (c.ArgAt<long>(2) != 0)
+                    return secondChunkFails ? Task.FromException<byte[]>(new IOException("the transfer broke off")) : Task.FromResult(new byte[c.ArgAt<int>(3)]);
+                Interlocked.Increment(ref firstChunk);
+                return Task.FromResult(Array.Empty<byte>());
+            });
+        IArkivSyncPeer second = Substitute.For<IArkivSyncPeer>();
+        second.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(new StoreManifestMessage());
+        ArkivStateSyncRunner runner = Runner(node, Joining(),
+            Pool(SyncPeer(TestItem.PublicKeyA, first), SyncPeer(TestItem.PublicKeyB, second)), await Trusting(TestItem.PublicKeyA, TestItem.PublicKeyB));
+
+        // Two polls after the one that gave the copy up: past a pending re-ask (two seconds) and into the next poll.
+        await RunUntil(runner, () => Calls(second, nameof(IArkivSyncPeer.GetStoreManifest)) >= 3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Volatile.Read(ref firstChunk), Is.EqualTo(firstChunkAsked), "the first chunk is asked for only within the transfer that gave it up");
+            Assert.That(Calls(first, nameof(IArkivSyncPeer.GetStoreManifest)), Is.GreaterThanOrEqualTo(3), "the first peer is still polled");
+        }
+    }
+
     [TestCase(0L)]
     [TestCase(-1L)]
     public void A_state_sync_limit_that_admits_no_copy_is_refused_before_any_peer_is_asked(long limit)

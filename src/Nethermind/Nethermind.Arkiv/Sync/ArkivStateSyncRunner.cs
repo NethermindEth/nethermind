@@ -256,7 +256,13 @@ public sealed class ArkivStateSyncRunner(
             try
             {
                 if (Directory.Exists(incoming)) Directory.Delete(incoming, recursive: true);
-                if (!await Download(peer, manifest, incoming, token)) continue;
+                if (!await Download(peer, manifest, incoming, token))
+                {
+                    // An unchanged copy waits out the retry delay as a failed one does; a newer one is fetched at once.
+                    _failedCopies.Record(key, manifest, DateTime.UtcNow);
+                    if (_logger.IsInfo) _logger.Info($"Arkiv state sync: {peer} stopped serving the store copy at block {manifest.Number} ({manifest.Hash}) part-way, and it is not fetched from that peer again for {FailedCopyRetryDelay} unless it changes");
+                    continue;
+                }
                 Stopwatch install = Stopwatch.StartNew();
                 IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = chain.InstallStore(
                     header,
@@ -294,7 +300,14 @@ public sealed class ArkivStateSyncRunner(
         return false;
     }
 
-    /// <returns>False when the peer stopped serving the copy part-way (a newer one replaced it): ask again.</returns>
+    /// <remarks>
+    /// A file's requests end with it: on any way out, the ones still in flight and their pending re-asks are cancelled and
+    /// awaited, so none reaches the peer once the runner has moved on.
+    /// </remarks>
+    /// <returns>
+    /// False when a chunk came back empty <see cref="EmptyChunkAttempts"/> times: the peer no longer serves the copy (a
+    /// newer one replaced it), or each request expired in its queue.
+    /// </returns>
     private async Task<bool> Download(IArkivSyncPeer peer, StoreManifestMessage manifest, string directory, CancellationToken token)
     {
         long total = ValidateManifest(manifest, _maxStateSyncBytes);
@@ -318,35 +331,45 @@ public sealed class ArkivStateSyncRunner(
             await using FileStream stream = new(target, FileMode.Create, FileAccess.Write, FileShare.None);
             stream.SetLength(size);
 
-            long nextOffset = 0;
+            using CancellationTokenSource requests = CancellationTokenSource.CreateLinkedTokenSource(token);
             List<Task<(long Offset, int Attempt, byte[] Data)>> inFlight = [];
-            while (nextOffset < size || inFlight.Count > 0)
+            try
             {
-                while (nextOffset < size && inFlight.Count < ChunksInFlight)
+                long nextOffset = 0;
+                while (nextOffset < size || inFlight.Count > 0)
                 {
-                    long offset = nextOffset;
-                    nextOffset += Math.Min(ChunkSize, size - offset);
-                    inFlight.Add(FetchChunk(peer, manifest.Hash, file, offset, (int)Math.Min(ChunkSize, size - offset), 1, token));
+                    while (nextOffset < size && inFlight.Count < ChunksInFlight)
+                    {
+                        long offset = nextOffset;
+                        nextOffset += Math.Min(ChunkSize, size - offset);
+                        inFlight.Add(FetchChunk(peer, manifest.Hash, file, offset, (int)Math.Min(ChunkSize, size - offset), 1, requests.Token));
+                    }
+                    Task<(long Offset, int Attempt, byte[] Data)> done = await Task.WhenAny(inFlight);
+                    inFlight.Remove(done);
+                    (long at, int attempt, byte[] data) = await done;
+                    int expected = (int)Math.Min(ChunkSize, size - at);
+                    if (data.Length != expected)
+                    {
+                        if (data.Length != 0) throw new InvalidDataException($"chunk at {at} of {path} has {data.Length} bytes, {expected} expected");
+                        if (attempt == EmptyChunkAttempts) return false;
+                        inFlight.Add(FetchChunk(peer, manifest.Hash, file, at, expected, attempt + 1, requests.Token));
+                        continue;
+                    }
+                    stream.Seek(at, SeekOrigin.Begin);
+                    await stream.WriteAsync(data, token);
+                    fetched += data.Length;
+                    if (elapsed.Elapsed - lastLog > TimeSpan.FromSeconds(10) && _logger.IsInfo)
+                    {
+                        lastLog = elapsed.Elapsed;
+                        _logger.Info($"Arkiv state sync: {fetched / (1024 * 1024)} / {total / (1024 * 1024)} MiB ({fetched / Math.Max(1, elapsed.Elapsed.TotalSeconds) / (1024 * 1024):N0} MiB/s)");
+                    }
                 }
-                Task<(long Offset, int Attempt, byte[] Data)> done = await Task.WhenAny(inFlight);
-                inFlight.Remove(done);
-                (long at, int attempt, byte[] data) = await done;
-                int expected = (int)Math.Min(ChunkSize, size - at);
-                if (data.Length != expected)
-                {
-                    if (data.Length != 0) throw new InvalidDataException($"chunk at {at} of {path} has {data.Length} bytes, {expected} expected");
-                    if (attempt == EmptyChunkAttempts) return false;
-                    inFlight.Add(FetchChunk(peer, manifest.Hash, file, at, expected, attempt + 1, token));
-                    continue;
-                }
-                stream.Seek(at, SeekOrigin.Begin);
-                await stream.WriteAsync(data, token);
-                fetched += data.Length;
-                if (elapsed.Elapsed - lastLog > TimeSpan.FromSeconds(10) && _logger.IsInfo)
-                {
-                    lastLog = elapsed.Elapsed;
-                    _logger.Info($"Arkiv state sync: {fetched / (1024 * 1024)} / {total / (1024 * 1024)} MiB ({fetched / Math.Max(1, elapsed.Elapsed.TotalSeconds) / (1024 * 1024):N0} MiB/s)");
-                }
+            }
+            finally
+            {
+                // What the abandoned requests answer, or throw, no longer matters.
+                await requests.CancelAsync();
+                await Task.WhenAll((IEnumerable<Task>)inFlight).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetched {total / (1024 * 1024)} MiB in {elapsed.Elapsed.TotalSeconds:N1} s");
