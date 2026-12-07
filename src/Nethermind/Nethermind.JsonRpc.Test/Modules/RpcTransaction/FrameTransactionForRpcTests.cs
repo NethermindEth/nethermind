@@ -271,7 +271,7 @@ public class FrameTransactionForRpcTests
         }
     }
 
-    private static readonly OverridableReleaseSpec FramesSpec = new(Bogota.Instance) { IsEip8141Enabled = true };
+    private static readonly OverridableReleaseSpec FramesSpec = new(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
 
     // A call priced per gas buys what that price would. Without a fork to price max_gas by, the frame gas sum stands in.
     [Test]

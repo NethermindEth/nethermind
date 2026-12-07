@@ -1975,9 +1975,9 @@ public partial class EthRpcModuleTests
     public async Task Eth_get_proof_and_transaction_count_show_the_eip8253_bump_from_the_fork_block()
     {
         Address target = Eip8253TestData.MainnetAccounts[0];
-        TestSpecProvider specProvider = new(Bogota.Instance)
+        TestSpecProvider specProvider = new(Eip7805Prototype.Instance)
         {
-            NextForkSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8253Enabled = true, Eip8253Accounts = [target] },
+            NextForkSpec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8253Enabled = true, Eip8253Accounts = [target] },
             ForkOnBlockNumber = ulong.MaxValue,
             ChainId = BlockchainIds.Mainnet,
             AllowTestChainOverride = false,
@@ -3340,7 +3340,7 @@ public partial class EthRpcModuleTests
     public async Task Eth_createAccessList_keeps_entries_that_only_raise_the_eip8131_content_floor()
     {
         using Context ctx = await Context.Create(new TestSpecProvider(
-            new OverridableReleaseSpec(Bogota.Instance) { IsEip7981Enabled = false, IsEip8131Enabled = true }));
+            new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7981Enabled = false, IsEip8131Enabled = true }));
         const string contractAddr = "0xc200000000000000000000000000000000000000";
         const string accessedAccount = "0x00000000000000000000000000000000deadbeef";
         const int calldataBytes = 1000;

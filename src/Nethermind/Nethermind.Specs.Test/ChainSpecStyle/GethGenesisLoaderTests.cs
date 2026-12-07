@@ -599,11 +599,8 @@ public class GethGenesisLoaderTests
         }
     }
 
-    // Two devnet fixture lines both call their fork Bogota while meaning different things by it, so a
-    // genesis says which it means by the label it carries: bogotaTime is inclusion lists, and frame
-    // transactions have their own. Neither may drag the other's EIP in — they sit on different
-    // engine_newPayload versions, and the frame-transaction predeploy shifts every EIP-7928 access list.
-    [TestCase("bogotaTime", true, false)]
+    [TestCase("eip7805PrototypeTime", true, false)]
+    [TestCase("bogotaTime", false, true)]
     [TestCase("eip8141PrototypeTime", false, true)]
     public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
     {
@@ -1200,7 +1197,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void LoadParameters_maps_all_fork_eips()
     {
-        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not BogotaDevnet2;
+        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not (BogotaDevnet2 or Bogota);
         List<ForkActivationInfo> forks = [.. DiscoverGethForks().Where(SharesNoEipWithAnotherLabel)];
         Assert.That(forks, Is.Not.Empty);
 

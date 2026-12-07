@@ -39,7 +39,7 @@ public class Eip3298Tests(bool eip3298Enabled) : VirtualMachineTestsBase
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
     protected override ISpecProvider SpecProvider { get; } =
-        new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip3298Enabled = eip3298Enabled });
+        new TestSpecProvider(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip3298Enabled = eip3298Enabled });
 
     private delegate RefundResult RefundInvoker(Transaction tx, BlockHeader header, IReleaseSpec spec, ExecutionOptions opts,
         in TransactionSubstate substate, in EthereumGasPolicy gas, in UInt256 gasPrice, ulong codeInsertRefunds,
@@ -294,7 +294,7 @@ public class Eip3298SpecTests
     [
         (Frontier.Instance, RefundOf.SClearBeforeEip3529, RefundOf.DestroyBeforeEip3529),
         (Cancun.Instance, RefundOf.SClearAfterEip3529, RefundOf.DestroyAfterEip3529),
-        (Bogota.Instance, RefundOf.SClearEip8038, RefundOf.DestroyAfterEip3529),
+        (Eip7805Prototype.Instance, RefundOf.SClearEip8038, RefundOf.DestroyAfterEip3529),
     ];
 
     [Test]

@@ -69,6 +69,7 @@ namespace Nethermind.Specs
                 nameof(Eip7906Prototype) => Eip7906Prototype.Instance,
                 nameof(Eip4758Prototype) => Eip4758Prototype.Instance,
                 nameof(Eip8483Prototype) => Eip8483Prototype.Instance,
+                nameof(Eip7805Prototype) => Eip7805Prototype.Instance,
                 nameof(FramesDevnet1) => FramesDevnet1.Instance,
                 nameof(BogotaDevnet2) => BogotaDevnet2.Instance,
                 _ => throw new NotSupportedException(specName == unambiguousSpecName

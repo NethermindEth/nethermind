@@ -252,8 +252,8 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             DepositContractAddress = config.PragueTime is null ? null : config.DepositContractAddress ?? Address.Zero,
             Eip7002ContractAddress = config.PragueTime is null ? null : Eip7002Constants.WithdrawalRequestPredeployAddress,
             Eip7251ContractAddress = config.PragueTime is null ? null : Eip7251Constants.ConsolidationRequestPredeployAddress,
-            Eip8483ValidatorContractAddress = config.Eip8483PrototypeTime is null ? null : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
-            Eip8483BuilderContractAddress = config.Eip8483PrototypeTime is null ? null : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
+            Eip8483ValidatorContractAddress = (config.Eip8483PrototypeTime ?? config.BogotaTime) is null ? null : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+            Eip8483BuilderContractAddress = (config.Eip8483PrototypeTime ?? config.BogotaTime) is null ? null : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
             Eip7934MaxRlpBlockSize = Eip7934Constants.DefaultMaxRlpBlockSize,
             ZeroNonceStorageAccounts = config.ZeroNonceStorageAccounts,
 

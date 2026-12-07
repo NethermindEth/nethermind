@@ -1626,7 +1626,7 @@ public partial class EthRpcModuleTests
 
     private static readonly OverridableReleaseSpec Eip7976Spec = new(Prague.Instance) { IsEip7976Enabled = true };
     private static readonly OverridableReleaseSpec Eip7981Spec = new(Amsterdam.Instance) { IsEip7976Enabled = true, IsEip7981Enabled = true };
-    private static readonly OverridableReleaseSpec Eip8131Spec = new(Bogota.Instance) { IsEip8131Enabled = true };
+    private static readonly OverridableReleaseSpec Eip8131Spec = new(Eip7805Prototype.Instance) { IsEip8131Enabled = true };
 
     private static IEnumerable<TestCaseData> EstimateGasFloorCostCases()
     {
@@ -1719,7 +1719,7 @@ public partial class EthRpcModuleTests
     [TestCase(false, 0UL, TestName = "EIP-8279 disabled: estimate and simulate use the static content floor")]
     public async Task Eth_estimateGas_and_simulate_runtime_bal_floor(bool eip8279, ulong meteredBytes)
     {
-        OverridableReleaseSpec spec = new(Bogota.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = eip8279 };
+        OverridableReleaseSpec spec = new(Eip7805Prototype.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = eip8279 };
         using Context ctx = await Context.Create(new TestSpecProvider(spec));
 
         // Ten cold SLOADs under a calldata-bound floor: each meters 32 bytes, so only the floor grows.

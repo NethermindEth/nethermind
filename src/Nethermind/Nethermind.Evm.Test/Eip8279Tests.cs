@@ -39,8 +39,8 @@ public class Eip8279Tests : VirtualMachineTestsBase
     private const ulong GasLimit = 2_000_000;
 
     // EIP-8298 is on in both so the SETCODEFROM cases run with and without EIP-8279; likewise EIP-5920 for PAY.
-    private static readonly IReleaseSpec Spec8279 = new OverridableReleaseSpec(Bogota.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = true, IsEip8298Enabled = true, IsEip8151Enabled = true, IsEip5920Enabled = true };
-    private static readonly IReleaseSpec Spec8131Only = new OverridableReleaseSpec(Bogota.Instance) { IsEip8131Enabled = true, IsEip8298Enabled = true, IsEip5920Enabled = true };
+    private static readonly IReleaseSpec Spec8279 = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = true, IsEip8298Enabled = true, IsEip8151Enabled = true, IsEip5920Enabled = true };
+    private static readonly IReleaseSpec Spec8131Only = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8131Enabled = true, IsEip8298Enabled = true, IsEip5920Enabled = true };
     private static readonly Address Executing = TestItem.AddressB;
     private static readonly Address ColdAccount = TestItem.AddressC;
     private static readonly Address Callee = TestItem.AddressE;

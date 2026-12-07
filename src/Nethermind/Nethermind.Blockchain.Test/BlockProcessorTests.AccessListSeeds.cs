@@ -902,8 +902,8 @@ public partial class BlockProcessorTests
     public async Task AccessListSeed_OnTheEip8253ForkBlock_TracesStartFromTheBumpedNonce()
     {
         Address target = Eip8253TestData.MainnetAccounts[0];
-        IReleaseSpec eip8253 = new OverridableReleaseSpec(Bogota.Instance) { IsEip8253Enabled = true, Eip8253Accounts = [target] };
-        TestSpecProvider specProvider = new(Bogota.Instance) { NextForkSpec = eip8253, ForkOnBlockNumber = 2, AllowTestChainOverride = false };
+        IReleaseSpec eip8253 = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8253Enabled = true, Eip8253Accounts = [target] };
+        TestSpecProvider specProvider = new(Eip7805Prototype.Instance) { NextForkSpec = eip8253, ForkOnBlockNumber = 2, AllowTestChainOverride = false };
         using BasicTestBlockchain chain = await CreateAccessListSeedChain(builder => builder
             .AddSingleton<ISpecProvider>(specProvider)
             .WithGenesisPostProcessor((_, state) => state.CreateAccount(target, 1.Ether)));

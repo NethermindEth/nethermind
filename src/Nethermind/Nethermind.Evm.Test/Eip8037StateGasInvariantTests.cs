@@ -46,7 +46,7 @@ public class Eip8037StateGasInvariantTests : VirtualMachineTestsBase
     [TestCaseSource(nameof(RefundGuards))]
     public void Refund_path_flags_state_gas_invariant(string method, EthereumGasPolicy corrupted, object[] tail, bool eip3298)
     {
-        IReleaseSpec spec = eip3298 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip3298Enabled = true } : Spec;
+        IReleaseSpec spec = eip3298 ? new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip3298Enabled = true } : Spec;
         object[] args = [Tx(), spec, ExecutionOptions.Commit, corrupted, UInt256.Zero, default(EthereumGasPolicy), .. tail];
         RefundResult result = Invoke<RefundResult>(method, args);
         Assert.That(result.Result.Error, Is.EqualTo(TransactionResult.ErrorType.StateGasInvariantViolated));

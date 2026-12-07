@@ -77,12 +77,12 @@ public class ReceiptTrieTests
     [Test]
     public void Eip7668_root_encodes_zero_length_blooms([Values] bool eip7668)
     {
-        IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
+        IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true } : Eip7805Prototype.Instance;
         TxReceipt[] receipts = [Build.A.Receipt.WithAllFieldsFilled.TestObject, Build.A.Receipt.WithAllFieldsFilled.TestObject];
         TxReceipt[] zeroLength = [Build.A.Receipt.WithAllFieldsFilled.WithBloom(Bloom.ZeroLength).TestObject, Build.A.Receipt.WithAllFieldsFilled.WithBloom(Bloom.ZeroLength).TestObject];
 
         AssertRootMatches(spec, receipts, _decoder);
-        Assert.That(ReceiptTrie.CalculateRoot(spec, receipts, _decoder) == ReceiptTrie.CalculateRoot(Bogota.Instance, zeroLength, _decoder), Is.EqualTo(eip7668));
+        Assert.That(ReceiptTrie.CalculateRoot(spec, receipts, _decoder) == ReceiptTrie.CalculateRoot(Eip7805Prototype.Instance, zeroLength, _decoder), Is.EqualTo(eip7668));
     }
 
     [Test]

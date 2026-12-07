@@ -915,7 +915,7 @@ public partial class EngineModuleTests
         [Values("headBlockHash", "safeBlockHash", "finalizedBlockHash")] string field,
         [Values] bool omit)
     {
-        IReleaseSpec releaseSpec = version switch { EngineApiVersions.Fcu.V3 => Cancun.Instance, EngineApiVersions.Fcu.V4 => Amsterdam.Instance, _ => Bogota.Instance };
+        IReleaseSpec releaseSpec = version switch { EngineApiVersions.Fcu.V3 => Cancun.Instance, EngineApiVersions.Fcu.V4 => Amsterdam.Instance, _ => Eip7805Prototype.Instance };
         (JsonRpcService jsonRpcService, JsonRpcContext context, EthereumJsonSerializer serializer, _, MergeTestBlockchain chain)
             = await PreparePayloadRequestEnv(releaseSpec);
         using MergeTestBlockchain disposeChain = chain;

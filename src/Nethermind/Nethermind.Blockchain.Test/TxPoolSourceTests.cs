@@ -602,7 +602,7 @@ public class TxPoolSourceTests
         Assert.That(result.Contains(tx.Transaction), Is.EqualTo(coversBudget));
     }
 
-    private static readonly OverridableReleaseSpec BogotaFrames = new(Bogota.Instance) { IsEip8141Enabled = true };
+    private static readonly OverridableReleaseSpec BogotaFrames = new(Eip7805Prototype.Instance) { IsEip8141Enabled = true };
     private static readonly BlockHeader MaxFeeParent = Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).WithBaseFee(1.GWei).TestObject;
 
     /// <summary>A max_fee frame tx one wei short of <c>required_max_fee</c> at <see cref="MaxFeeParent"/>'s child, or exactly at it.</summary>

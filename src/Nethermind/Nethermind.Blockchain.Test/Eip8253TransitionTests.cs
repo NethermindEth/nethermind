@@ -216,8 +216,8 @@ public class Eip8253TransitionTests
 
     private static async Task<BasicTestBlockchain> CreateChain(ulong chainId, Address[] accounts, ulong forkBlockNumber, bool parallelExecution)
     {
-        IReleaseSpec eip8253 = new OverridableReleaseSpec(Bogota.Instance) { IsEip8253Enabled = true, Eip8253Accounts = accounts };
-        TestSpecProvider specProvider = new(forkBlockNumber == 0 ? eip8253 : Bogota.Instance)
+        IReleaseSpec eip8253 = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8253Enabled = true, Eip8253Accounts = accounts };
+        TestSpecProvider specProvider = new(forkBlockNumber == 0 ? eip8253 : Eip7805Prototype.Instance)
         {
             NextForkSpec = eip8253,
             ForkOnBlockNumber = forkBlockNumber == 0 ? null : forkBlockNumber,

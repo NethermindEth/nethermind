@@ -95,7 +95,6 @@ public class ForkTests
             Assert.That(Eip8483Prototype.Instance.IsEip8483Enabled, Is.True);
             Assert.That(Eip8483Prototype.Instance.IsEip8141Enabled, Is.False);
             Assert.That(SpecNameParser.Parse("Eip8483Prototype"), Is.SameAs(Eip8483Prototype.Instance));
-            Assert.That(Bogota.Instance.IsEip8483Enabled, Is.False);
         }
     }
 
@@ -169,13 +168,20 @@ public class ForkTests
     }
 
     [Test]
-    public void Bogota_enables_inclusion_lists_without_frame_transactions()
+    public void Bogota_enables_the_hegota_devnet_0_eips_without_inclusion_lists()
     {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
-            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.True);
-            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip8141Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8298Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8151Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8483Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip8250Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip7906Enabled, Is.False);
+            Assert.That(Bogota.Instance.IsEip8272Enabled, Is.False);
+            Assert.That(Eip7805Prototype.Instance.IsEip7805Enabled, Is.True);
             Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
         }
     }

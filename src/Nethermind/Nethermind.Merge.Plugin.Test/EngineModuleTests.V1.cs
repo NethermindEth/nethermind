@@ -3488,7 +3488,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task Should_return_capabilities()
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance);
+        using MergeTestBlockchain chain = await CreateBlockchain(Eip7805Prototype.Instance);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
         IOrderedEnumerable<string> expected = typeof(IEngineRpcModule).GetMethods()
             .Select(static m => m.Name)
@@ -3558,7 +3558,7 @@ public partial class EngineModuleTests
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV4),
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV5)
         ]).SetName(nameof(WitnessJsonRpcCapabilitiesAreForkGated) + "_for_Amsterdam");
-        yield return new TestCaseData(Bogota.Instance, (string[])
+        yield return new TestCaseData(Eip7805Prototype.Instance, (string[])
         [
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV4),
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV5),
@@ -3584,7 +3584,7 @@ public partial class EngineModuleTests
             .SetName(nameof(WitnessJsonRpcCapabilityDoesNotWarnWhenMissing) + "_for_V4");
         yield return new TestCaseData(Amsterdam.Instance, nameof(IEngineRpcModule.engine_newPayloadWithWitnessV5))
             .SetName(nameof(WitnessJsonRpcCapabilityDoesNotWarnWhenMissing) + "_for_V5");
-        yield return new TestCaseData(Bogota.Instance, nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6))
+        yield return new TestCaseData(Eip7805Prototype.Instance, nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6))
             .SetName(nameof(WitnessJsonRpcCapabilityDoesNotWarnWhenMissing) + "_for_V6");
     }
 

@@ -57,6 +57,7 @@ public class GethGenesisParityTests
         nameof(Eip7906Prototype),
         nameof(Eip4758Prototype),
         nameof(Eip8483Prototype),
+        nameof(Eip7805Prototype),
         nameof(BogotaDevnet2),
     ];
 

@@ -144,8 +144,8 @@ internal class EraReaderTests
     [Test]
     public async Task VerifyContent_resolves_timestamp_activated_receipt_rules([Values] bool eip7668)
     {
-        IReleaseSpec postFork = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true } : Bogota.Instance;
-        CustomSpecProvider specProvider = new(((ForkActivation)0, Bogota.Instance), (new ForkActivation(0, 1), postFork));
+        IReleaseSpec postFork = eip7668 ? new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true } : Eip7805Prototype.Instance;
+        CustomSpecProvider specProvider = new(((ForkActivation)0, Eip7805Prototype.Instance), (new ForkActivation(0, 1), postFork));
         using TestEraFile file = await TestEraFile.Create(preMergeCount: 0, postMergeCount: 2, specProvider);
         using EraReader sut = new(file.FilePath);
 

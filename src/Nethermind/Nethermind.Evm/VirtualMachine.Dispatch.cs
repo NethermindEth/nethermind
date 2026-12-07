@@ -193,18 +193,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         _pureSource = source;
         _pureUnfusedPush2 = unfusePush2;
 
-        // Every undefined opcode holds the one bad-instruction entry, in both halves of a table; 0x0c is never assigned.
+        // Every undefined opcode holds the one bad-instruction entry; 0x0c is never assigned.
         const int NeverAssigned = 0x0c;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> badInstruction = source[NeverAssigned];
         for (int i = 0; i < source.Length; i++)
-            _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)(i % FallbackHandlersOffset)) ? source[i] : badInstruction;
+            _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)i) ? source[i] : badInstruction;
 
         if (unfusePush2)
         {
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> push2 =
                 OpcodeHandler<Push2Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-            for (int i = (int)Instruction.PUSH2; i < source.Length; i += FallbackHandlersOffset)
-                _pureOpcodeHandlers[i] = push2;
+            _pureOpcodeHandlers[(int)Instruction.PUSH2] = push2;
         }
 
         _opcodeHandlers = _pureOpcodeHandlers;

@@ -254,7 +254,7 @@ public class FrameTxValidationPrefixSimulationTests
     public void Simulate_PrefixRunsAnEip7979Subroutine_ResolvesPayerOnlyWhenEnabled([Values] bool eip7979)
     {
         // CALLSUB and RETURNSUB are pure control flow, so the prefix may use them once they are defined.
-        UseSpec(new Bogota { IsEip8141Enabled = true, IsEip7979Enabled = eip7979 });
+        UseSpec(new Eip7805Prototype { IsEip8141Enabled = true, IsEip7979Enabled = eip7979 });
         byte[] approve = ApproveCode(FrameFlags.ApproveExecutionAndPayment);
         byte subroutine = (byte)(3 + approve.Length);
         byte[] code = [(byte)Instruction.PUSH1, subroutine, (byte)Instruction.CALLSUB, .. approve, (byte)Instruction.CALLDEST, (byte)Instruction.RETURNSUB];
@@ -465,7 +465,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void InstructionMask_LeavesOutOnlyOpcodesTheTracerIgnores()
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance)
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance)
         {
             IsEip8141Enabled = true,
             IsEip5920Enabled = true,
@@ -506,7 +506,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_PrefixUsesPay_RecordsViolationOnlyWhenEip5920Enabled([Values] bool enabled)
     {
-        UseSpec(new Bogota { IsEip8141Enabled = true, IsEip5920Enabled = enabled });
+        UseSpec(new Eip7805Prototype { IsEip8141Enabled = true, IsEip5920Enabled = enabled });
         byte[] deployed = Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.PAY)
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
         DeployContract(Sender, deployed, 1.Ether);
@@ -550,7 +550,7 @@ public class FrameTxValidationPrefixSimulationTests
     [Test]
     public void Simulate_PrefixUsesTcreate_BannedOnlyUnderEip8360([Values] bool eip8360)
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8360Enabled = eip8360 });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip8360Enabled = eip8360 });
 
         (TransactionResult result, FrameTxValidationTracer tracer) = SimulateOpcodeBeforeApprove((byte)Instruction.TCREATE);
 
@@ -599,7 +599,7 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     private void UseBogotaWithFrames(bool eip8298) =>
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = eip8298 });
+        UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = eip8298 });
 
     // Under EIP-8298 a helper holding SETCODEFROM as an instruction is refused, and one that can only reach it by
     // delegating (DELEGATECALL, CALLCODE) is admitted but recorded as a code dependency. The same bytes as PUSH

@@ -23,11 +23,11 @@ namespace Nethermind.Blockchain.Test.Validators;
 
 public class InclusionListValidatorTests
 {
-    private static readonly ISpecProvider _specProvider = new CustomSpecProvider(((ForkActivation)0, Bogota.Instance));
+    private static readonly ISpecProvider _specProvider = new CustomSpecProvider(((ForkActivation)0, Eip7805Prototype.Instance));
     // Bogota carries inclusion lists alone; a chain wanting frame transactions too schedules their
     // transition alongside it. That combination is what makes a frame transaction reachable as an entry.
     private static readonly ISpecProvider _frameSpecProvider = new CustomSpecProvider(
-        ((ForkActivation)0, new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true }));
+        ((ForkActivation)0, new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true }));
     private static readonly TxValidator _txValidator = new(TestBlockchainIds.ChainId);
     private static readonly Transaction _validTx = BuildTx();
 
@@ -124,12 +124,12 @@ public class InclusionListValidatorTests
         Transaction tx = BuildTx(gasLimit: gasLimit, nonce: nonce, to: TestItem.AddressB);
         Block block = Build.A.Block.WithGasLimit(34_165_669).WithGasUsed(513_317).WithInclusionListTransactions([tx]).TestObject;
         ITxValidator validator = Substitute.For<ITxValidator>();
-        validator.IsWellFormed(tx, Bogota.Instance, block.GasLimit).Returns(_txValidator.IsWellFormed(tx, Bogota.Instance, block.GasLimit));
+        validator.IsWellFormed(tx, Eip7805Prototype.Instance, block.GasLimit).Returns(_txValidator.IsWellFormed(tx, Eip7805Prototype.Instance, block.GasLimit));
 
-        bool? verdict = InclusionListValidator.EvaluateFromState(block, StateWith(TestItem.AddressA, 10.Ether, 0), Bogota.Instance, validator);
+        bool? verdict = InclusionListValidator.EvaluateFromState(block, StateWith(TestItem.AddressA, 10.Ether, 0), Eip7805Prototype.Instance, validator);
 
         Assert.That(verdict, Is.EqualTo(expected));
-        validator.Received(1).IsWellFormed(tx, Bogota.Instance, block.GasLimit);
+        validator.Received(1).IsWellFormed(tx, Eip7805Prototype.Instance, block.GasLimit);
     }
 
     [Test]
@@ -137,7 +137,7 @@ public class InclusionListValidatorTests
     {
         Block block = Build.A.Block.WithGasLimit(34_165_669).WithGasUsed(513_317)
             .WithInclusionListTransactions([BuildTx(gasLimit: 34_067_749, to: TestItem.AddressB), _validTx]).TestObject;
-        Assert.That(InclusionListValidator.EvaluateFromState(block, StateWith(TestItem.AddressA, 10.Ether, 0), Bogota.Instance, _txValidator), Is.False);
+        Assert.That(InclusionListValidator.EvaluateFromState(block, StateWith(TestItem.AddressA, 10.Ether, 0), Eip7805Prototype.Instance, _txValidator), Is.False);
     }
 
     [Test]
@@ -149,7 +149,7 @@ public class InclusionListValidatorTests
         Block block = Build.A.Block.WithGasLimit(30_000_000).WithInclusionListTransactions(il).TestObject;
         RecordingState state = new(firstAppendable);
 
-        bool verdict = InclusionListValidator.IsSatisfied(block, state, Bogota.Instance, _txValidator);
+        bool verdict = InclusionListValidator.IsSatisfied(block, state, Eip7805Prototype.Instance, _txValidator);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(verdict, Is.EqualTo(!firstAppendable));

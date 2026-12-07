@@ -40,7 +40,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip8298Enabled = _eip8298Enabled });
+    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8298Enabled = _eip8298Enabled });
 
     // Disable access tracing so cold/warm account access is charged per EIP-2929
     // (the default tracer pre-warms accesses, masking the cold cost in gas assertions).
@@ -821,7 +821,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
     {
         protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
         protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-        protected override ISpecProvider SpecProvider => new TestSpecProvider(Bogota.Instance);
+        protected override ISpecProvider SpecProvider => new TestSpecProvider(Eip7805Prototype.Instance);
 
         [Test]
         public void Opcode_WhenDisabled_Fails()

@@ -26,7 +26,6 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
-using Nethermind.Specs.Forks;
 using Autofac;
 
 namespace Nethermind.Consensus.Test;
@@ -116,9 +115,9 @@ public class RecoverSignaturesTest
         Block block = Build.A.Block.WithGasLimit(30_000_000).WithTransactions([Signed(TestItem.PrivateKeyA, 0)])
             .WithInclusionListTransactions(entries).TestObject;
 
-        RecoverSignatures sut = new(new EthereumEcdsa(TestBlockchainIds.ChainId), new TestSpecProvider(Bogota.Instance), LimboLogs.Instance);
+        RecoverSignatures sut = new(new EthereumEcdsa(TestBlockchainIds.ChainId), new TestSpecProvider(Eip7805Prototype.Instance), LimboLogs.Instance);
         sut.RecoverData(block);
-        using ArrayPoolList<int> remaining = InclusionListValidator.SelectCandidates(block, entries, Bogota.Instance, missingSendersOnly: true);
+        using ArrayPoolList<int> remaining = InclusionListValidator.SelectCandidates(block, entries, Eip7805Prototype.Instance, missingSendersOnly: true);
 
         using (Assert.EnterMultipleScope())
         {

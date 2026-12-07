@@ -43,7 +43,7 @@ public class BranchProcessorVerdictTests
     [Test]
     public void Inclusion_list_without_bal_uses_state_before_post_execution_credits([Values] bool fundedBeforeTransactions, [Values] bool withdrawal, [Values(0UL, 1UL)] ulong nonce)
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7928Enabled = false };
+        IReleaseSpec spec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7928Enabled = false };
         Transaction tx = Build.A.Transaction.WithNonce(nonce).WithGasLimit(100_000).WithGasPrice(1).WithValue(0)
             .WithTo(TestItem.AddressB).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         Block block = Build.A.Block.WithNumber(0).WithGasLimit(30_000_000).WithBaseFeePerGas(0)
@@ -116,7 +116,7 @@ public class BranchProcessorVerdictTests
                 return (block, Array.Empty<TxReceipt>());
             });
         using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(Bogota.Instance))
+            .AddModule(new TestNethermindModule(Eip7805Prototype.Instance))
             .AddSingleton(processor)
             .Build();
 
@@ -139,7 +139,7 @@ public class BranchProcessorVerdictTests
                 return (block, Array.Empty<TxReceipt>());
             });
         using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(Bogota.Instance))
+            .AddModule(new TestNethermindModule(Eip7805Prototype.Instance))
             .AddSingleton(processor)
             .AddDecorator<IWorldState>((_, state) => new CountingWorldState(state))
             .Build();
@@ -161,7 +161,7 @@ public class BranchProcessorVerdictTests
         if (hasSuggestedList) block.BlockAccessList = BlockAccessListDecoder.Instance.Decode(block.EncodedBlockAccessList);
         IInclusionListSatisfactionChecker checker = Substitute.For<IInclusionListSatisfactionChecker>();
 
-        CreateBranchProcessor(new TestSpecProvider(Bogota.Instance), checker: checker)
+        CreateBranchProcessor(new TestSpecProvider(Eip7805Prototype.Instance), checker: checker)
             .Process(parent, [block], ProcessingOptions.None, NullBlockTracer.Instance);
 
         checker.Received(1).IsSatisfied(block, block, Arg.Is<InclusionListCommittedState>(
@@ -188,7 +188,7 @@ public class BranchProcessorVerdictTests
                 processor.TransactionsExecuted += Raise.Event<Action<Block>>(block);
                 return (block, Array.Empty<TxReceipt>());
             });
-        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Bogota.Instance))
+        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Eip7805Prototype.Instance))
             .AddSingleton(processor).AddSingleton(checker).Build();
 
         container.Resolve<IMainProcessingContext>().BranchProcessor.Process(null, [block], ProcessingOptions.None, NullBlockTracer.Instance);

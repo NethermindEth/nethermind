@@ -822,7 +822,7 @@ public class GuestDispatchDifferentialTests
     [TestCase("BB6000BA", EvmExceptionType.ReturnStackOverflow, TestName = "EIP-7979 return stack overflow")]
     public void Eip7979_subroutines_match_across_tables(string hex, EvmExceptionType expected)
     {
-        IReleaseSpec spec = new Bogota { IsEip7979Enabled = true };
+        IReleaseSpec spec = new Eip7805Prototype { IsEip7979Enabled = true };
         byte[] code = Convert.FromHexString(hex);
         const ulong gas = 100_000;
         Outcome reference = Run(gas, [], 0, new CodeInfo(code), Table.Traced, spec);

@@ -1,22 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Core;
-
 namespace Nethermind.Specs.Forks;
 
-/// <summary>Fork enabling EIP-7805 inclusion lists on top of Amsterdam.</summary>
-/// <remarks>
-/// EIP-8141 frame transactions are not bundled here. A chain wanting both schedules
-/// <c>eip8141TransitionTimestamp</c> alongside this fork.
-/// </remarks>
+/// <summary>Bogota as scoped for hegota-devnet-0: the post-quantum EIPs 8141, 8298, 8151 and 8483 on top of Amsterdam.</summary>
 public class Bogota() : NamedReleaseSpec<Bogota>(Amsterdam.Instance)
 {
     public override void Apply(NamedReleaseSpec spec)
     {
         spec.Name = "Bogota";
-        spec.IsEip7805Enabled = true;
-        spec.EngineApiNewPayloadVersion = EngineApiVersions.NewPayload.V6;
-        spec.EngineApiForkchoiceVersion = EngineApiVersions.Fcu.V5;
+        spec.IsEip8141Enabled = true;
+        spec.IsEip8298Enabled = true;
+        spec.IsEip8151Enabled = true;
+        spec.IsEip8483Enabled = true;
     }
 }

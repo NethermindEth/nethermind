@@ -30,7 +30,7 @@ public class BlockchainTestDecodingTests : BlockchainTestBase
         BlockchainTest test = new()
         {
             Name = nameof(Decodes_genesis_and_blocks_with_the_eip7668_zero_length_bloom),
-            Network = new OverridableReleaseSpec(Bogota.Instance) { IsEip7668Enabled = true },
+            Network = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip7668Enabled = true },
             GenesisRlp = Rlp.Encode(genesis),
             GenesisBlockHeader = new TestBlockHeaderJson { Hash = genesis.Hash!.ToString() },
             Blocks = [new TestBlockJson { Rlp = Rlp.Encode(block).ToHexString(true), ExpectException = "BlockException.INVALID_BLOCK_TIMESTAMP_OLDER_THAN_PARENT" }],

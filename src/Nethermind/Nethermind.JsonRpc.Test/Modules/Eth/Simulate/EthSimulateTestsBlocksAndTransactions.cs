@@ -1355,7 +1355,7 @@ public class EthSimulateTestsBlocksAndTransactions
     [Test]
     public async Task Test_eth_simulate_log_index_increments_across_transactions([Values] bool eip8116Enabled)
     {
-        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(new OverridableReleaseSpec(Bogota.Instance) { IsEip8116Enabled = eip8116Enabled });
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8116Enabled = eip8116Enabled });
 
         Address contractWith2Logs = new("0xc200000000000000000000000000000000000000");
         Address contractWith1Log = new("0xc300000000000000000000000000000000000000");
@@ -1697,9 +1697,9 @@ public class EthSimulateTestsBlocksAndTransactions
     {
         Address target = Eip8253TestData.MainnetAccounts[5];
         Address creator = new("0x9ca228250f9d8f86c23690074c2b96d5f5479f79");
-        TestSpecProvider specProvider = new(Bogota.Instance)
+        TestSpecProvider specProvider = new(Eip7805Prototype.Instance)
         {
-            NextForkSpec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8253Enabled = true, Eip8253Accounts = [target] },
+            NextForkSpec = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8253Enabled = true, Eip8253Accounts = [target] },
             ForkOnBlockNumber = ulong.MaxValue,
             ChainId = BlockchainIds.Mainnet,
             AllowTestChainOverride = false,

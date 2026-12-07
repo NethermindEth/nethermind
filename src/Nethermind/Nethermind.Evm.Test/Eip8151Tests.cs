@@ -87,7 +87,7 @@ public class Eip8151Tests : VirtualMachineTestsBase
     public override void Setup()
     {
         // Opcode tables are cached per spec instance, so a test that flips a repricing flag needs its own.
-        _spec = new OverridableReleaseSpec(Bogota.Instance);
+        _spec = new OverridableReleaseSpec(Eip7805Prototype.Instance);
         _specProvider = new TestSpecProvider(_spec);
         base.Setup();
         _spec.IsEip8151Enabled = true;
