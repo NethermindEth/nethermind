@@ -3,8 +3,10 @@
 
 using System.Net;
 using Autofac;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
+using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -166,6 +168,35 @@ public partial class BeaconSyncOrchestratorTests
         {
             Assert.That(SubscribedColumnSubnets(topics, digest), Is.EquivalentTo(SampledSubnetNames(discovery)), "the next slot tick starts the column subnets on every live digest");
         }
+    }
+
+    [Test]
+    public async Task Attestation_subnets_are_advertised_only_once_gossip_has_joined_their_topics()
+    {
+        ulong startEpoch = MainnetBpo2Epoch + 3;
+        ulong startSlot = startEpoch * Spec.SlotsPerEpoch + 1;
+        await using IContainer container = BuildGossipContainer(BlockchainIds.Mainnet, Spec, startEpoch, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery);
+        LocalMetadataSource metadata = container.Resolve<LocalMetadataSource>();
+        discovery.CreateDiscv5Services(IPAddress.Loopback);
+        Attnets expected = AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, startEpoch);
+        Dictionary<string, FakeTopic> topics = [];
+
+        await orchestrator.ProcessSlotAsync(startSlot, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(metadata.Current.Attnets, Is.EqualTo(Attnets.None.ToBitArray()), "no subnet is in the metadata before gossip starts");
+            Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.Null, "nor in the ENR");
+        }
+
+        orchestrator.StartGossip(id => topics[id] = new FakeTopic(recordMessages: false));
+        await orchestrator.ProcessSlotAsync(startSlot + 1, CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        byte[] digest = ForkDigest.Compute(Spec, MainnetBpo2Epoch);
+        Assert.That(GossipTopics.BeaconAttestationTopicNames.Where(name => IsSubscribed(topics, digest, name)),
+            Is.EqualTo(GossipTopics.BeaconAttestationTopicNames.Where((_, subnet) => expected.Contains((ulong)subnet))), "the topics of the long-lived subnets are joined");
+        Assert.That(metadata.Current.Attnets, Is.EqualTo(expected.ToBitArray()));
+        Assert.That(discovery.LocalNodeRecord.GetObj<Attnets>("attnets"), Is.EqualTo(expected));
     }
 
     private static IContainer BuildGossipContainer(ulong chainId, BeaconChainSpec spec, ulong startEpoch, out BeaconSyncOrchestrator orchestrator, out BeaconDiscovery discovery)

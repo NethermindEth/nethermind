@@ -716,7 +716,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             static payload => { SingleAttestation.Decode(payload, out SingleAttestation attestation); return attestation; },
             attestation =>
             {
-                AttestationCheck check = validator.Check(attestation, subnet);
+                AttestationCheck check = validator.Check(attestation, subnet, verifySignature: true);
                 vote = check.Vote;
                 return check.Validity switch
                 {

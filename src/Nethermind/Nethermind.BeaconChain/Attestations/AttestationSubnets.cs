@@ -52,11 +52,12 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip
         Attnets wanted = epoch >= spec.GloasForkEpoch ? Attnets.None : ComputeSubscribedSubnets(nodeId, epoch);
         if (wanted == _joined) return;
 
-        _joined = wanted;
         if (!wanted.IsEmpty) headSnapshots.CaptureState = true;
         gossip.SetAttestationSubnets(wanted);
         metadata.SetAttnets(wanted);
         discovery.UpdateLocalAttnets(wanted);
+        // Last, so the next slot tick tries again when one of the updates threw.
+        _joined = wanted;
         if (_logger.IsInfo) _logger.Info($"Joined long-lived attestation subnets {wanted} at epoch {epoch}");
     }
 

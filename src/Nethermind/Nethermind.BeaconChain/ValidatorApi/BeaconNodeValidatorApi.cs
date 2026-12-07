@@ -232,8 +232,9 @@ public sealed class BeaconNodeValidatorApi(
                     continue;
                 }
 
-                if (attestation.Data?.Target is { } target && _acceptedAttestations.Contains((target.Epoch, attestation.AttesterIndex))) continue;
-                AttestationCheck check = attestationValidator.Check(attestation, subnet: null);
+                bool accepted = attestation.Data?.Target is { } target && _acceptedAttestations.Contains((target.Epoch, attestation.AttesterIndex));
+                AttestationCheck check = attestationValidator.Check(attestation, subnet: null, verifySignature: !accepted);
+                if (accepted && check.Refusal is null) continue;
                 string? refusal = check.Refusal
                     ?? (orchestrator.QueueGossipAttestation(check.Vote!) ? Publish(attestation, check.Subnet) : "The local attestation queue is full. Retry later.");
                 if (refusal is null)

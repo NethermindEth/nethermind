@@ -63,7 +63,8 @@ public sealed class SingleAttestationValidator(
     /// The subnet a gossip attestation arrived on, or <c>null</c> for one submitted locally. A local one skips the already-seen IGNORE, so a
     /// validator's own vote is accepted however the node saw it before, and the subnet REJECT: its subnet is computed instead.
     /// </param>
-    internal AttestationCheck Check(SingleAttestation attestation, ulong? subnet)
+    /// <param name="verifySignature"><c>false</c> for a vote whose signature the caller verified before; every other rule still runs.</param>
+    internal AttestationCheck Check(SingleAttestation attestation, ulong? subnet, bool verifySignature)
     {
         if (attestation.Data is not { BeaconBlockRoot: { } blockRoot, Source: not null, Target: { Root: { } targetRoot } target } data)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, "The attestation has no data.");
@@ -114,7 +115,7 @@ public sealed class SingleAttestationValidator(
         if (position < 0)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Validator {attestation.AttesterIndex} is not in committee {attestation.CommitteeIndex} at slot {data.Slot}.");
 
-        if (!IsSignatureValid(state, attestation.AttesterIndex, SszRoots.HashTreeRoot(data), target.Epoch, attestation.Signature))
+        if (verifySignature && !IsSignatureValid(state, attestation.AttesterIndex, SszRoots.HashTreeRoot(data), target.Epoch, attestation.Signature))
             return AttestationCheck.Reject(GossipDropReason.InvalidSignature, "The signature is invalid.");
         if (snapshot.CheckpointBlock(blockRoot, epoch, null) != targetRoot)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Target {targetRoot} is not the checkpoint block of {blockRoot}.");

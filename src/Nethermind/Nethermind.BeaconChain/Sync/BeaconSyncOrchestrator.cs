@@ -3020,9 +3020,9 @@ public sealed class BeaconSyncOrchestrator(
         {
             TryStartColumnGossip();
             ReconcileGossipDigests(epoch);
+            // After the digests are joined, so a subnet is advertised only once its topics are.
+            attestationSubnets?.Update(slot);
         }
-
-        attestationSubnets?.Update(slot);
 
         await DrainPendingRetriesAsync(token);
         RecoverGloasColumns(token);

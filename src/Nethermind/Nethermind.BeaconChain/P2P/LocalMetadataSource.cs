@@ -37,7 +37,9 @@ public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainS
         set;
     }
 
-    /// <summary>Advertises <paramref name="attnets"/> under the next sequence number.</summary>
+    private Attnets _attnets = Attnets.None;
+
+    /// <summary>Advertises <paramref name="attnets"/> under the next sequence number, unless it is already advertised.</summary>
     /// <remarks>
     /// phase0/p2p-interface.md MetaData: a change to any field increments <c>seq_number</c>. The sequence a restart starts from is
     /// persisted first, one past the new one, because a restarted node advertises no subnet under it.
@@ -46,10 +48,13 @@ public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainS
     {
         lock (_updateLock)
         {
+            if (attnets == _attnets) return;
+
             MetaDataV3 current = Current;
             ulong sequence = current.SeqNumber + 1;
             if (store is not null) Persist(store, sequence + 1, current.CustodyGroupCount);
             Current = new MetaDataV3 { SeqNumber = sequence, Attnets = attnets.ToBitArray(), Syncnets = current.Syncnets, CustodyGroupCount = current.CustodyGroupCount };
+            _attnets = attnets;
         }
     }
 

@@ -48,6 +48,7 @@ public class AttestationSubnetsTests
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         subnets.Update(slot);
         subnets.Update(slot + 1);
+        metadata.SetAttnets(gloas ? Attnets.None : AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, epoch));
 
         Attnets expected = gloas ? Attnets.None : AttestationSubnets.ComputeSubscribedSubnets(discovery.LocalCustody.NodeId, epoch);
         using IDisposable scope = Assert.EnterMultipleScope();

@@ -520,12 +520,14 @@ public class BeaconNodeValidatorApiTests
         SingleAttestation otherVote = await SignedAttestation(node, state);
         otherVote.Data!.Source!.Root = Keccak.Compute("different source for the same attester and epoch");
         otherVote.Signature = Sign(state, (int)otherVote.AttesterIndex, otherVote.Data);
+        SingleAttestation malformedVote = await SignedAttestation(node, state);
+        malformedVote.Data!.Index = 1;
 
-        IReadOnlyList<SubmissionFailure> first = await node.Api.SubmitAttestations([attestation, attestation, otherVote], CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> first = await node.Api.SubmitAttestations([attestation, attestation, otherVote, malformedVote], CancellationToken.None);
         IReadOnlyList<SubmissionFailure> retry = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(first, Is.Empty);
+        Assert.That(first.Select(failure => failure.Index), Is.EqualTo((int[])[3]), "an accepted pair does not hide a later malformed vote of the same attester");
         Assert.That(retry, Is.Empty);
         Assert.That(node.Published, Has.Count.EqualTo(1));
         Assert.That(node.Orchestrator.QueuedVoteCount, Is.EqualTo(1));
