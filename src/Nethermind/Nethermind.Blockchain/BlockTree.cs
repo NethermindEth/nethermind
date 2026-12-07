@@ -38,6 +38,9 @@ namespace Nethermind.Blockchain
     {
         bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockTree) && IStackIndependentBlockhashLookup.Declares(_headerStore);
 
+        /// <summary>The store this tree reads and writes headers through.</summary>
+        protected IHeaderStore HeaderStore => _headerStore;
+
         // there is not much logic in the addressing here
         internal static Hash256 DeletePointerAddressInDb = new(new BitArray(32 * 8, true).ToBytes());
         internal static Hash256 HeadAddressInDb = Keccak.Zero;

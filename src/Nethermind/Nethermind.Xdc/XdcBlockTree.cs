@@ -35,9 +35,8 @@ internal class XdcBlockTree(
     ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
-    private readonly IHeaderStore? _headerStore = headerDb;
 
-    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(XdcBlockTree) && IStackIndependentBlockhashLookup.Declares(_headerStore);
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(XdcBlockTree) && IStackIndependentBlockhashLookup.Declares(HeaderStore);
 
     protected override AddBlockResult Suggest(Block? block, BlockHeader header, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess)
     {
