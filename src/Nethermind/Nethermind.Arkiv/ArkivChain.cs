@@ -1336,9 +1336,13 @@ public sealed class ArkivChain : IDisposable
     /// Whether the managed head is the canonical tip, or the parent of a canonical tip that is held over it, with no
     /// adoption pending. The caller holds the execution lock.
     /// </summary>
-    private bool IsCanonicalView(ulong committedNumber, Hash256 committedHash)
+    private bool IsCanonicalView(ulong committedNumber, Hash256 committedHash) => IsCanonicalView(_blockTree.Value.Head, committedNumber, committedHash);
+
+    /// <summary>
+    /// <see cref="IsCanonicalView(ulong, Hash256)"/> against <paramref name="canonical"/>, the canonical tip the caller read.
+    /// </summary>
+    private bool IsCanonicalView(Block? canonical, ulong committedNumber, Hash256 committedHash)
     {
-        Block? canonical = _blockTree.Value.Head;
         bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
             ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
         return matchesCanonical && !AdoptionUnrecorded();
@@ -2166,8 +2170,11 @@ public sealed class ArkivChain : IDisposable
     // The copy before the newest, kept readable for peers still fetching it.
     private ArkivStoreCopy? _servedBefore;
     private bool _servedLoaded;
-    // Where the last copy attempt is charged: the head it was queued at, then the block it copied or tried to copy.
+    // Where the last copy attempt is charged: the head it was queued at, then the block it copied or tried to copy, or
+    // the charge before it again when it was refused off the canonical view.
     private ulong? _lastCopyAttempt;
+    // The recorded head and canonical tip the last attempt was refused at for not being the canonical view, if it was.
+    private (ulong Number, Hash256 Hash, Hash256? Tip)? _refusedView;
     private Task _copying = Task.CompletedTask;
 
     /// <summary>
@@ -2180,11 +2187,14 @@ public sealed class ArkivChain : IDisposable
     /// A copy is several gigabytes, so a new one is started at most once every <see cref="IArkivConfig.ServedCopyAge"/>
     /// blocks, whether the last one succeeded or failed, and only one runs at a time: peers asking for ever newer ones, or
     /// asking again after a failure, cannot keep the node copying. An attempt is charged at the head when it is queued.
-    /// One that passes the head checks is charged instead, as it ends, at the block it copied or tried to copy, which a
-    /// reorg can have taken below the queued head, even when the free-space check then refused it with nothing written;
-    /// one refused by the head checks keeps its queued charge. That gate lives as long as the process: the first serving
-    /// request after a restart rebuilds it from the newest labelled copy on disk alone, so a failed attempt before the
-    /// restart does not delay the next.
+    /// One the head checks admit is charged instead, as it ends, at the block it copied or tried to copy, which a reorg
+    /// can have taken below the queued head, even when the free-space check then refused it: that copies no store data,
+    /// though preparing the target can already have removed an unlabelled or unfinished copy under its name and created
+    /// the copies' directory. One refused because the recorded head is neither the canonical tip nor the parent of a held
+    /// one is not charged, as nothing was tried: the charge before it stays, that recorded head and canonical tip are not
+    /// checked again, and a request once either has changed can start one. Any other refusal by the head checks keeps its
+    /// queued charge. That gate lives as long as the process: the first serving request after a restart rebuilds it from
+    /// the newest labelled copy on disk alone, so a failed attempt before the restart does not delay the next.
     /// </remarks>
     public ArkivStoreCopy? ServedCopy(ulong minNumber)
     {
@@ -2198,18 +2208,27 @@ public sealed class ArkivChain : IDisposable
             }
             if (OfferedCopy(minNumber) is { } offered) return offered;
 
-            ulong head = Head.Number;
+            (ulong head, Hash256 headHash) = Head;
             // A copy is made at the head, so one asked for past it could not serve the asker: neither start nor charge it.
             bool couldServe = head > 0 && minNumber <= head;
             bool intervalPassed = _lastCopyAttempt is not { } last || (head >= last && head - last >= _config.ServedCopyAge);
-            if (couldServe && intervalPassed && _copying.IsCompleted)
+            if (couldServe && intervalPassed && _copying.IsCompleted && !RefusedAtThisView(head, headHash))
             {
+                ulong? charged = _lastCopyAttempt;
                 _lastCopyAttempt = head;
-                _copying = Task.Run(() => CopyForServing(minNumber));
+                _refusedView = null;
+                _copying = Task.Run(() => CopyForServing(minNumber, charged));
             }
             return null;
         }
     }
+
+    /// <summary>
+    /// Whether the last attempt was refused off the canonical view at this recorded head and the canonical tip it saw then,
+    /// which the same check would refuse again.
+    /// </summary>
+    private bool RefusedAtThisView(ulong number, Hash256 hash) =>
+        _refusedView is { } refused && refused.Number == number && refused.Hash == hash && refused.Tip == _blockTree.Value.Head?.Hash;
 
     /// <summary>
     /// The newest copy made that a peer asking for <paramref name="minNumber"/> can use: at that block or later, and of
@@ -2243,9 +2262,12 @@ public sealed class ArkivChain : IDisposable
         return false;
     }
 
-    private void CopyForServing(ulong minNumber)
+    /// <param name="minNumber">The block the request asked for at least.</param>
+    /// <param name="charged">Where the attempt before this one was charged, which a refusal off the canonical view keeps.</param>
+    private void CopyForServing(ulong minNumber, ulong? charged)
     {
         ulong? attempted = null;
+        (ulong, Hash256, Hash256?)? refusedView = null;
         try
         {
             string target;
@@ -2270,8 +2292,11 @@ public sealed class ArkivChain : IDisposable
                 Hash256 committed = NativeCommittedHash(native);
                 Hash256 root = NativeHeadRoot(native);
                 BlockHeader? held = _blockTree.Value.FindHeader(committed, BlockTreeLookupOptions.None);
-                string? refusal = AdoptionUnrecorded() ? "the arkiv database has not recorded the block the store adopted yet"
-                    : !IsCanonicalView(number, hash) ? $"the recorded head {number} ({hash}) is not the canonical tip or the parent of a held canonical tip"
+                Block? tip = _blockTree.Value.Head;
+                bool adoptionUnrecorded = AdoptionUnrecorded();
+                bool offView = !adoptionUnrecorded && !IsCanonicalView(tip, number, hash);
+                string? refusal = adoptionUnrecorded ? "the arkiv database has not recorded the block the store adopted yet"
+                    : offView ? $"the recorded head {number} ({hash}) is not the canonical tip or the parent of a held canonical tip"
                     : committed != hash && (held is null || held.Number < minNumber || held.Number == 0 || !IsCanonical(held.Number, committed))
                         ? $"its files hold block {committed}, not the recorded head {number} ({hash}), and that is no block at or after the requested {minNumber} on the chain this node follows"
                     : held?.StateRoot != root ? $"its state root is not the one block {held?.Number ?? number} ({committed}) names"
@@ -2279,6 +2304,9 @@ public sealed class ArkivChain : IDisposable
                 if (refusal is not null)
                 {
                     if (_logger.IsInfo) _logger.Info($"Arkiv: not copying the store to serve: {refusal}");
+                    // Nothing was tried, and the check refuses again until a block or a forkchoice change moves the
+                    // recorded head or the canonical tip: not charged, and not checked again at that view.
+                    if (offView) refusedView = (number, hash, tip?.Hash);
                     return;
                 }
                 attempted = held!.Number;
@@ -2319,6 +2347,19 @@ public sealed class ArkivChain : IDisposable
                 lock (_servedLock) _lastCopyAttempt = height;
             }
             if (_logger.IsError) _logger.Error($"Arkiv: making a store copy to serve{(attempted is { } at ? $" at block {at}" : string.Empty)} failed", e);
+        }
+        finally
+        {
+            // Outside the execution lock, as the served lock is never taken inside it; before this attempt ends, so no
+            // request in between starts another.
+            if (refusedView is { } view)
+            {
+                lock (_servedLock)
+                {
+                    _lastCopyAttempt = charged;
+                    _refusedView = view;
+                }
+            }
         }
     }
 

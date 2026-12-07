@@ -360,6 +360,89 @@ public sealed class ArkivChainCopyTests
     }
 
     [Test]
+    public void A_copy_refused_off_the_canonical_tip_is_made_once_the_tip_moves_and_that_view_is_checked_once()
+    {
+        Hash256 tip = B(1).Hash!;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip));
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 3;
+        SpaceProbe probe = new();
+        int refusals = 0;
+        HookLogger log = new() { OnInfo = text => { if (text.Contains("is not the canonical tip", StringComparison.Ordinal)) Interlocked.Increment(ref refusals); } };
+        using ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, new MemDb(), tree, log.Manager, probe.Probe);
+        server.Execute(B(1), commit: true);
+        server.Execute(B(2), commit: true);
+
+        // The store records block 2 before the consensus client selects it: the canonical tip is still 1.
+        for (int request = 0; request < 3; request++)
+        {
+            Assert.That(server.ServedCopy(2), Is.Null);
+            AwaitWorker(server);
+        }
+        int refusedWhileBehind = Volatile.Read(ref refusals);
+
+        // Selected now, and the chain stops there: the same request gets its copy, not one ServedCopyAge blocks later.
+        tip = B(2).Hash!;
+        Assert.That(server.ServedCopy(2), Is.Null);
+        AwaitWorker(server);
+        ArkivStoreCopy? copy = server.ServedCopy(2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refusedWhileBehind, Is.EqualTo(1), "one check for the three requests at the same view");
+            Assert.That((copy?.Number, copy?.Hash), Is.EqualTo(((ulong?)2, B(2).Hash)));
+            Assert.That(probe.Calls, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void A_copy_refused_off_the_canonical_tip_leaves_the_charge_of_the_attempt_before_it()
+    {
+        Hash256? tip = null;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 5;
+        using ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, new MemDb(), tree);
+        // The canonical tip is the recorded head unless the test names another.
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip ?? server.Head.Hash));
+        for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
+        WaitForCopy(server, 5);
+        for (int n = 6; n <= 12; n++) server.Execute(B(n), commit: true);
+
+        // The tip is one block behind the recorded head 12: that attempt is refused and charges nothing.
+        tip = B(11).Hash!;
+        Assert.That(server.ServedCopy(12), Is.Null);
+        AwaitWorker(server);
+
+        // A reorg to a sibling of 7, followed by the tip: two blocks past the copy at 5, which still charges the interval.
+        tip = null;
+        Block parent = RabdiFixture.Sibling(B(7));
+        _tree[parent.Hash!] = parent;
+        server.Execute(parent, commit: true);
+        Assert.That(server.ServedCopy(7), Is.Null);
+        AwaitWorker(server);
+        ArkivStoreCopy? atSeven = server.ServedCopy(7);
+
+        // Five blocks past it a copy is made; charged at 12, where the refused attempt was queued, none would before 17.
+        for (int n = 8; n <= 10; n++)
+        {
+            parent = RabdiFixture.OnParent(B(n), parent);
+            _tree[parent.Hash!] = parent;
+            server.Execute(parent, commit: true);
+        }
+        Assert.That(server.ServedCopy(10), Is.Null);
+        AwaitWorker(server);
+        ArkivStoreCopy? atTen = server.ServedCopy(10);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(atSeven, Is.Null, "no copy two blocks past the one at 5");
+            Assert.That((atTen?.Number, atTen?.Hash), Is.EqualTo(((ulong?)10, parent.Hash)));
+        }
+    }
+
+    [Test]
     public void With_serving_off_a_start_removes_the_served_copies_and_nothing_else()
     {
         ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
