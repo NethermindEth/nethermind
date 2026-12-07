@@ -58,6 +58,7 @@ public class GethGenesisParityTests
         nameof(Eip4758Prototype),
         nameof(Eip8483Prototype),
         nameof(BogotaDevnet2),
+        nameof(HegotaDevnet0),
     ];
 
     /// <summary>Parity <c>*TransitionTimestamp</c> fields a geth genesis cannot set, with the reason.</summary>

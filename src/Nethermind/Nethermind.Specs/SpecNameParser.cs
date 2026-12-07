@@ -71,6 +71,7 @@ namespace Nethermind.Specs
                 nameof(Eip8483Prototype) => Eip8483Prototype.Instance,
                 nameof(FramesDevnet1) => FramesDevnet1.Instance,
                 nameof(BogotaDevnet2) => BogotaDevnet2.Instance,
+                nameof(HegotaDevnet0) => HegotaDevnet0.Instance,
                 _ => throw new NotSupportedException(specName == unambiguousSpecName
                     ? $"Unknown fork name '{specName}'"
                     : $"Unknown fork name '{specName}' (resolved to '{unambiguousSpecName}')")

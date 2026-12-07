@@ -166,6 +166,27 @@ public class ForkTests
     }
 
     [Test]
+    public void HegotaDevnet0_adds_its_eips_to_Eip8141Prototype()
+    {
+        IReleaseSpec spec = SpecNameParser.Parse("HegotaDevnet0");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec, Is.SameAs(HegotaDevnet0.Instance));
+            Assert.That(HegotaDevnet0.Instance.Parent, Is.SameAs(Eip8141Prototype.Instance));
+            Assert.That(spec.IsEip8141Enabled, Is.True);
+            Assert.That(spec.IsEip8298Enabled, Is.True);
+            Assert.That(spec.IsEip8151Enabled, Is.True);
+            Assert.That(spec.IsEip8483Enabled, Is.True);
+            Assert.That(spec.IsEip8250Enabled, Is.False);
+            Assert.That(spec.IsEip8272Enabled, Is.False);
+            Assert.That(spec.IsEip7906Enabled, Is.False);
+            Assert.That(spec.IsEip8253Enabled, Is.False);
+            Assert.That(spec.IsEip4758Enabled, Is.False);
+            Assert.That(spec.IsEip7805Enabled, Is.False);
+        }
+    }
+
+    [Test]
     public void Bogota_enables_inclusion_lists_without_frame_transactions()
     {
         using (Assert.EnterMultipleScope())

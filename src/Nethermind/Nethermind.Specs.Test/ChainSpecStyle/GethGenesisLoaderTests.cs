@@ -471,6 +471,8 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"eip8483PrototypeTime\": 10", null)]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"hegotaDevnet0Time\": 10", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 20, \"hegotaDevnet0Time\": 10", "Cancun (EIP-4844) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
     public void Fork_schedule_must_follow_geth_order(string config, string? expectedError)
     {
@@ -575,13 +577,15 @@ public class GethGenesisLoaderTests
     }
 
     [Test]
-    public void Eip8483_contract_addresses_come_from_the_config_or_default_to_the_predeploys([Values] bool configured)
+    public void Eip8483_contract_addresses_come_from_the_config_or_default_to_the_predeploys(
+        [Values("eip8483PrototypeTime", "hegotaDevnet0Time")] string label,
+        [Values] bool configured)
     {
         Address validatorContract = new("0x1000000000000000000000000000000000008483");
         Address builderContract = new("0x2000000000000000000000000000000000008483");
         string addresses = configured ? $", \"eip8483ValidatorContractAddress\": \"{validatorContract}\", \"eip8483BuilderContractAddress\": \"{builderContract}\"" : string.Empty;
 
-        IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"eip8483PrototypeTime\": 0{addresses}", timestamp: 0)).GenesisSpec;
+        IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"{label}\": 0{addresses}", timestamp: 0)).GenesisSpec;
 
         using (Assert.EnterMultipleScope())
         {
@@ -1223,7 +1227,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void LoadParameters_maps_all_fork_eips()
     {
-        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not BogotaDevnet2;
+        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not (BogotaDevnet2 or HegotaDevnet0);
         List<ForkActivationInfo> forks = [.. DiscoverGethForks().Where(SharesNoEipWithAnotherLabel)];
         Assert.That(forks, Is.Not.Empty);
 
@@ -1323,6 +1327,28 @@ public class GethGenesisLoaderTests
             Assert.That(chainSpec.Parameters.Eip8298TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8151TransitionTimestamp, Is.EqualTo(26));
             Assert.That(chainSpec.Parameters.Eip8141TransitionTimestamp, Is.Null);
+        }
+    }
+
+    // A label other than eip8483PrototypeTime that schedules EIP-8483 must also set the predeploy addresses the
+    // end-of-block system calls go to.
+    [Test]
+    public void HegotaDevnet0Time_schedules_the_eips_hegota_devnet_0_adds_with_the_eip8483_predeploys()
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"pragueTime\": 0, \"osakaTime\": 0, \"amsterdamTime\": 0, \"eip8141PrototypeTime\": 26, \"hegotaDevnet0Time\": 26, \"terminalTotalDifficulty\": \"0x0\"");
+        IReleaseSpec before = new ChainSpecBasedSpecProvider(chainSpec).GetSpec(ForkActivation.TimestampOnly(25));
+        IReleaseSpec after = new ChainSpecBasedSpecProvider(chainSpec).GetSpec(ForkActivation.TimestampOnly(26));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chainSpec.Parameters.Eip8298TransitionTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.Parameters.Eip8151TransitionTimestamp, Is.EqualTo(26));
+            Assert.That(chainSpec.Parameters.Eip8483TransitionTimestamp, Is.EqualTo(26));
+            Assert.That(before.IsEip8483Enabled, Is.False);
+            Assert.That(after.IsEip8141Enabled, Is.True);
+            Assert.That(after.IsEip8483Enabled, Is.True);
+            Assert.That(after.Eip8483ValidatorContractAddress, Is.EqualTo(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress));
+            Assert.That(after.Eip8483BuilderContractAddress, Is.EqualTo(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress));
         }
     }
 

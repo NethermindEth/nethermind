@@ -82,6 +82,8 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Eip8483PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for the bogota-devnet-2 EIP set, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? BogotaDevnet2Time { get => GetTime(); set => SetTime(value); }
+    /// <summary>Activation time for the hegota-devnet-0 EIP set, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
+    public ulong? HegotaDevnet0Time { get => GetTime(); set => SetTime(value); }
 
     public UInt256? TerminalTotalDifficulty { get; set; }
     public bool? TerminalTotalDifficultyPassed { get; set; }
