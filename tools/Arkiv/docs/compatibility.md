@@ -2,8 +2,9 @@
 
 Reference: `arkiv-reth` v1.0.0 as Rabdi deployed it when these checks ran (`ghcr.io/arkiv-network/arkiv-reth:v1.0.0`, the public RPC
 `rpc.rabdi.db-chain.testnet.arkiv.network`, `web3_clientVersion` `reth/v2.7.0-a91d851`). The rows outside
-[Block admission](#block-admission) were checked against that RPC or the reference binary built from the same tag. In
-that section each verdict says how it is known: measured on the reference, measured on an analogous transaction,
+[Block admission](#block-admission) were checked against that RPC or the reference binary built from the same tag,
+except where a row says it was not compared, read from the source or not established. In that section each verdict
+says how it is known: measured on the reference, measured on an analogous transaction,
 read from the v1.0.0 source, expected, or not established. The checks are in `tools/differential.py`, the
 [sync report](sync-report.md) (27 474 comparisons, 0 mismatches) and the tests named in [Block admission](#block-admission).
 
@@ -12,7 +13,12 @@ read from the v1.0.0 source, expected, or not established. The checks are in `to
 `src/native/arkiv-ffi/Cargo.toml` and by commit in its `Cargo.lock`. The arkiv-reth verdicts the tests pin are
 v1.0.0's, and they cover admission fixture by fixture, not as a whole: they hold for that release only.
 
-## Consensus: identical by construction, verified on the whole chain
+## Consensus: Arkiv's executor and store, checked against every header of the chain
+
+The state transition is Arkiv's pinned executor and GolemDB; Nethermind supplies transaction admission, the base-fee
+floor, block assembly and the header checks (below). The archive sync of the [sync report](sync-report.md) executed
+every block of the chain and agreed with every header, and arkiv-reth accepted the 20 blocks Nethermind built on the
+devnets of [Block production](#block-production).
 
 | | |
 | --- | --- |
@@ -36,6 +42,7 @@ v1.0.0's, and they cover admission fixture by fixture, not as a whole: they hold
 | `eth_getCode`, `eth_getStorageAt` | `0x` / zero for every address (the reference's state provider holds no code or storage) | user accounts: identical. The six genesis predeploys (deposit contract, EIP-4788/2935/7002/7251 contracts, CREATE2 factory) return their genesis code, and EIP-4788/2935 storage carries the system calls' writes: Nethermind keeps the state system calls run on, reth discards it. Not consensus on Arkiv. On a node that joined by state sync, the slots those calls wrote before its install block still hold their genesis value, 0 (the copy carries balances and nonces, not that storage), so they differ from a node that executed every block, and so does the local account-trie root under the same block hash. A test pins this at one install height (`ArkivPeerInstallTests.An_installed_node_has_the_replayed_accounts_and_genesis_code_but_not_the_system_storage_written_before_it`): there the two system slots written before the install were 0 on the joining node and its local root differed, while the balances and nonces of the funded and touched accounts and the code hashes of the four predeploys checked agreed; the next block imported with matching requests and wrote its own block-history slot, and the older slot still differed. A slot written before the install differs until a later block overwrites it. The test reads no proof over RPC and imports one block past the install. |
 | `eth_sendRawTransaction` | ✓ | a replayed user transaction is refused (`already known`; the reference says `nonce too low`), the protocol purge too (zero balance; the reference: fee cap). New transactions (entity creates, transfers, a contract creation) accepted into the pool on the devnet below |
 | `debug_trace*` | method not available | refused with "Arkiv transactions run no EVM and cannot be traced": a tracer re-runs transactions one at a time, off their block, which an Arkiv transaction is not |
+| Execution witnesses (`engine_newPayloadWithWitness*` and the other methods that build one) | not compared | refused with an error that says witnesses are not supported for Arkiv blocks, and not advertised in `engine_exchangeCapabilities`: a witness proves state against the header's state root, which is GolemDB's commitment, not a trie the node keeps |
 | `arkiv_getEntity` at the head | ✓ | identical (Arkiv's own read code), at the head the node has committed, which can trail the canonical head: see [Reads at the head](#reads-at-the-head) |
 | `arkiv_getEntity` at a past block | `-32006 state for this block is not retained` | answered from the node's entity archive (`Arkiv.EntityHistory`) where it is complete from genesis up to that block (`rabdi_archive` run from genesis); `-32006` elsewhere ([README](../README.md#prototype-limits)). The canonical-head check and the archive lookup run under the execution lock, so the read waits for a block import, store copy or restore in progress |
 | `arkiv_query`, `arkiv_getEntityCount`, `arkiv_debugEntityExists` at the head | ✓ | identical (Arkiv's own query engine, cursors and error codes), at the committed head as `arkiv_getEntity` is. Two error differences: an empty query, `arkiv_query("")`, answers `-32602` (the RPC layer takes an empty required string as missing) where the reference answers `-32001`; and the cursor error, `-32005` in both, comes with HTTP status 503 for a single call over HTTP (200 inside a batch), where the reference sends 200 |
@@ -152,19 +159,23 @@ arkiv-reth has no equivalent: its nodes restore a published snapshot over HTTPS,
 
 Notes:
 - A node stopped after its install was published but before it finished syncing from it no longer downloads the store
-  again, unlike the build these runs used: at its next start, before anything else (whatever synced state it reports
-  and whatever its sync mode), it waits for the block's header, finishes that install once the header is known, and
-  logs `Arkiv state sync finished at block <n>, whose store was installed before the node stopped`. If the block is no
-  longer on the chain it follows, the store stays until a copy of a block on that chain replaces it, fetched once the
-  node is in state-sync mode. A store an earlier version installed has no install record, so its node starts as any
-  other: it downloads again unless it already reports synced state. Shown by tests
-  (`ArkivStateSyncTests.An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download`,
+  again, unlike the build these runs used. When its state sync runs again (`Sync.FastSync` and
+  `Arkiv.AllowUnverifiedStateSync` still on), before it looks for synced state or waits for state-sync mode, it waits
+  for the block's header, finishes that install once the header is known, and logs
+  `Arkiv state sync finished at block <n>, whose store was installed before the node stopped`. If the block is no
+  longer on the chain it follows, the store stays until a copy of a block on that chain replaces it, fetched and
+  installed only while the node is in state-sync mode; if the block returns to that chain first, while the node waits
+  for that mode or during a transfer, the install is finished instead. A store an earlier version installed has no
+  install record, so its node starts as any other: it downloads again unless it already reports synced state. Shown by
+  tests (`ArkivStateSyncTests.An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download`,
   `An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished`), not by a devnet run.
 - A copy is checked against the chain the node follows before its download, as its install starts, just before the
   install publishes its writes, and before the node finishes syncing from it; the chain can move in between. A copy
   that failed, or that its peer stopped serving part-way (an empty chunk, three times), is not fetched from that peer
-  again for 5 minutes unless the peer names another copy, and the requests of a transfer given up end before the node
-  moves on (`ArkivStateSyncTests.A_transfer_given_up_asks_its_peer_for_nothing_more`).
+  again for 5 minutes unless the peer names another copy, while the node tries its other trusted peers; it remembers
+  the last 64 such failures, so many others can end that wait early. However a file's transfer ends, its outstanding
+  requests are cancelled and awaited before the node moves on
+  (`ArkivStateSyncTests.A_transfer_given_up_asks_its_peer_for_nothing_more`).
 - After the install, Nethermind's sync takes about a minute to start executing blocks. It looks for synced state only
   up to its best header, which reaches the synced block only after its forward header sync has run.
 - On one host every devnet peer is 127.0.0.1, so `Network.FilterPeersByRecentIp=false` is needed for a peer to come
@@ -179,7 +190,7 @@ Notes:
 | --- | --- | --- |
 | Joining | published snapshot (or `FROM_GENESIS=1`) | from genesis, every block executed; or, opt-in, state sync from the store of a peer the operator trusts (`arkiv/1`): only the copy's head commit is checked against the header, so that peer is trusted for the records and for files safe to parse ([Joining by state sync](../README.md#joining-by-state-sync)) |
 | Reorg below the committed head | cannot rewind: the node stops ("the arkiv store cannot rewind") | restores a periodic GolemDB copy on the new branch and replays forward |
-| Restart after a crash | store is the only record | store and Nethermind reconciled: blocks the store already holds are replayed from their recorded results; a stop in any step that changes the store is resolved at the next start, a published state-sync install once its block's header is known, and a few states the steps name need the operator ([the steps](architecture.md#when-the-process-stops-part-way)) |
+| Restart after a crash | store is the only record | store and Nethermind reconciled: blocks the store already holds are replayed from their recorded results. The tests stop the process in each named step of an adoption, a restore and a state-sync install, reopening the files and database rows it left, and inject some storage failures; the next start resolves those states, except that a published state-sync install waits for its block's header and for state sync to run again, and a few states the steps name need the operator ([the steps](architecture.md#when-the-process-stops-part-way)) |
 | History | head only | `rabdi_archive`: blocks, receipts, logs, accounts at every block, entities at every block |
 
 ## Not Rabdi: arkiv-op-geth / arkiv-op-reth
