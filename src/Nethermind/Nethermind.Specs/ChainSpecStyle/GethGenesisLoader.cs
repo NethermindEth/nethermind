@@ -74,7 +74,9 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
     /// kind (block or timestamp). Optional forks may be left out without blocking later ones. Geth's <c>blobSchedule</c>
     /// check (every set cancun, prague and bpoN fork needs an entry) is not ported.
     /// Nethermind-only timestamp labels unknown to geth have no defined order, so they only require every
-    /// non-optional fork to be set.
+    /// non-optional fork to be set. The exception is <c>eip8483PrototypeTime</c>, which needs Cancun at or before it:
+    /// the requests hash it turns on comes after the blob-gas fields in the header, so encoding it without Cancun
+    /// adds blob-gas fields the spec rejects.
     /// </remarks>
     private static void ValidateForkOrder(GethGenesisConfigJson config)
     {
@@ -144,6 +146,19 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             if (lastUnsetFork is not null)
             {
                 throw new InvalidDataException($"Unsupported fork ordering: {lastUnsetFork} not enabled, but {char.ToLowerInvariant(forkName[0])}{forkName[1..]}Time enabled at timestamp {timestamp}");
+            }
+        }
+
+        if (config.Eip8483PrototypeTime is { } eip8483Time)
+        {
+            if (config.CancunTime is null)
+            {
+                throw new InvalidDataException($"Unsupported fork ordering: cancunTime not enabled, but eip8483PrototypeTime enabled at timestamp {eip8483Time}");
+            }
+
+            if (config.CancunTime > eip8483Time)
+            {
+                throw new InvalidDataException($"Unsupported fork ordering: cancunTime enabled at timestamp {config.CancunTime}, but eip8483PrototypeTime enabled at timestamp {eip8483Time}");
             }
         }
     }
