@@ -939,6 +939,33 @@ namespace Nethermind.TxPool
             }
         }
 
+        /// <summary>How many blocks' worth of blobs, at the head's maximum, to keep loaded for engine_getBlobs.</summary>
+        private const int BlobWarmUpBlocks = 2;
+        private int _warmingBestBlobs;
+
+        /// <summary>Loads the full forms of the blob transactions the next blocks are likeliest to include, off the head loop.</summary>
+        private void WarmBestBlobsInBackground()
+        {
+            if (_blobTransactions.Count == 0 || Interlocked.Exchange(ref _warmingBestBlobs, 1) == 1) return;
+
+            int maxBlobs = (int)Math.Min(_specProvider.GetCurrentHeadSpec().MaxBlobCount * BlobWarmUpBlocks, int.MaxValue);
+            Task.Run(() =>
+            {
+                try
+                {
+                    _blobTransactions.WarmBestBlobs(maxBlobs);
+                }
+                catch (Exception e)
+                {
+                    if (_logger.IsDebug) _logger.Debug($"Failed to warm the best blob transactions: {e}");
+                }
+                finally
+                {
+                    Volatile.Write(ref _warmingBestBlobs, 0);
+                }
+            });
+        }
+
         private async Task ProcessNewHeadLoop()
         {
             while (await _headBlocksChannel.Reader.WaitToReadAsync(_cts.Token))
@@ -1032,6 +1059,7 @@ namespace Nethermind.TxPool
 
                         // Subscribers can re-enter the pool, so invoke them after releasing _newHeadLock.
                         TxPoolHeadChanged?.Invoke(this, args.Block);
+                        WarmBestBlobsInBackground();
                         Metrics.TransactionCount = _transactions.Count;
                         Metrics.BlobTransactionCount = _blobTransactions.Count;
                     }

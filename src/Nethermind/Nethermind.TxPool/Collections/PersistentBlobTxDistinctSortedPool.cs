@@ -27,6 +27,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     private readonly ITxStorage _blobTxStorage;
     private readonly IBlobTxMetadataStorage? _blobTxMetadataStorage;
     private readonly LruCache<ValueHash256, MempoolTransaction> _blobTxCache;
+    private readonly int _blobTxCacheSize;
     private readonly LruCache<ValueHash256, MempoolTransaction> _blobTxMetadataCache;
     private readonly ILogger _logger;
     private readonly Dictionary<ValueHash256, PendingBlobUpdate> _pendingBlobUpdates = [];
@@ -77,6 +78,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         _blobTxStorage = blobTxStorage ?? throw new ArgumentNullException(nameof(blobTxStorage));
         _blobTxMetadataStorage = blobTxStorage as IBlobTxMetadataStorage;
         _blobTxCache = new(txPoolConfig.BlobCacheSize, txPoolConfig.BlobCacheSize, "blob txs cache");
+        _blobTxCacheSize = Math.Max(txPoolConfig.BlobCacheSize, 1);
         _blobTxMetadataCache = new(txPoolConfig.BlobCacheSize, txPoolConfig.BlobCacheSize, "blob tx metadata cache");
         _maxPendingBlobUpdates = Math.Max(1, txPoolConfig.BlobCacheSize);
         _logger = logManager?.GetClassLogger<PersistentBlobTxDistinctSortedPool>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -406,6 +408,53 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         }
 
         return _blobTxCache.TryGet(hash, out blobTx);
+    }
+
+    /// <remarks>
+    /// The full forms are cached only as they are added or read, so after a restart, or once newer transactions have
+    /// pushed them out of the cache, the transactions a block is about to include are answered from storage when
+    /// engine_getBlobs asks for them. Walking the pool in its own order (each sender's best transaction, then that
+    /// sender's following nonces) and loading the misses outside the lock moves those reads off the request path.
+    /// </remarks>
+    public override int WarmBestBlobs(int maxBlobs)
+    {
+        if (maxBlobs <= 0) return 0;
+
+        // Loading more than the cache holds would evict what was just loaded.
+        using ArrayPoolList<ValueHash256> misses = new(Math.Min(maxBlobs, _blobTxCacheSize));
+        EnhancedSortedSet<MempoolTransaction> firsts = GetFirsts();
+        using (McsLock.Disposable lockRelease = Lock.Acquire())
+        {
+            int blobs = 0;
+            foreach (MempoolTransaction first in firsts)
+            {
+                if (!_buckets.TryGetValue(MapToGroup(first), out EnhancedSortedSet<MempoolTransaction>? bucket)) continue;
+
+                foreach (MempoolTransaction lightTx in bucket)
+                {
+                    if (blobs >= maxBlobs || misses.Count == _blobTxCacheSize) break;
+
+                    blobs += lightTx.Transaction.GetBlobCount();
+                    ValueHash256 hash = lightTx.Hash!.ValueHash256;
+                    if (lightTx.Transaction is LightTransaction { BlobCellMask.IsFull: true }
+                        && !_pendingBlobUpdates.ContainsKey(hash)
+                        && !_blobTxCache.Contains(hash))
+                    {
+                        misses.Add(hash);
+                    }
+                }
+
+                if (blobs >= maxBlobs || misses.Count == _blobTxCacheSize) break;
+            }
+        }
+
+        int loaded = 0;
+        foreach (ValueHash256 hash in misses.AsSpan())
+        {
+            if (TryGetFullBlobTransactionOutsideLock(hash, out _)) loaded++;
+        }
+
+        return loaded;
     }
 
     public override int TryGetBlobsAndProofsV1(
