@@ -4,17 +4,89 @@ name: Stateless fixture tests
 # tests-zkevm release the host tests pin: its failure paths (exception unwinding, decode errors, the failure
 # result) depend on each zkVM's runtime and compiler. Too slow for every pull request, so nightly and before
 # each release, which runs this workflow as its tests.
+#
+# A full run, which the release and a dispatch make, feeds ZisK and OpenVM every unique guest input of the
+# release instead: about 29,000 across blockchain_tests and blockchain_tests_engine, including the invalid
+# blocks. A fixture block executes in milliseconds, so a run costs little more than the emulator's start-up,
+# 1-3 s per block on a hosted runner. Each shard therefore runs all its blocks in one container, one per core,
+# and the shard count sets the wall-clock time. SP1 runs only the invalid blocks either way.
 
 on:
   schedule:
     - cron: '0 4 * * *'
   workflow_call:
+    inputs:
+      full:
+        description: Run ZisK and OpenVM on every fixture block
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run ZisK and OpenVM on every fixture block
+        type: boolean
+        default: true
+      shards:
+        description: Shards per guest in a full run
+        default: '64'
+        type: string
 
 permissions:
   contents: read
 
+env:
+  ZKEVM_CONSTANTS: src/Nethermind/Ethereum.Blockchain.Pyspec.Test/ZkEvmFixtures/Constants.cs
+
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+      release: ${{ steps.plan.outputs.release }}
+      shards: ${{ steps.plan.outputs.shards }}
+      invalid: ${{ steps.plan.outputs.invalid }}
+      fixtures: ${{ steps.plan.outputs.fixtures }}
+    steps:
+      - name: Check out the tests-zkevm pin
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: ${{ env.ZKEVM_CONSTANTS }}
+          sparse-checkout-cone-mode: false
+
+      - name: Plan
+        id: plan
+        env:
+          FULL: ${{ github.event_name != 'schedule' && inputs.full != false }}
+          SHARDS: ${{ inputs.shards || '64' }}
+        run: |
+          set -euo pipefail
+          release=$(sed -n 's/.*ArchiveVersion = "\(.*\)";.*/\1/p' "$ZKEVM_CONSTANTS")
+          [[ "$release" =~ ^tests-zkevm@v[0-9A-Za-z.-]+$ ]] || { echo "::error::Invalid release: $release"; exit 1; }
+          # Two guests share GitHub's 256-job matrix cap.
+          [[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 1 && "$SHARDS" -le 128 ]] || { echo "::error::Shards must be 1-128"; exit 1; }
+          # The SP1 runner builds its prover for every block, about 100 s on a hosted runner, so only SP1 is
+          # sharded. A full run covers the invalid blocks on ZisK and OpenVM.
+          invalid=$(jq -cn --argjson full "$FULL" '
+            [range(1; 13) | {vm: "sp1", project: "Nethermind.Stateless.Sp1Guest", shard: ., shards: 12, minutes: 60}]
+            + if $full then [] else [
+                {vm: "zisk", project: "Nethermind.Stateless.ZiskGuest", shard: 1, shards: 1, minutes: 30},
+                {vm: "openvm", project: "Nethermind.Stateless.OpenVMGuest", shard: 1, shards: 1, minutes: 30}
+              ] end')
+          fixtures=$(jq -cn --argjson n "$SHARDS" '[["zisk", "openvm"][] as $vm | range($n) | {vm: $vm, shard: .}]')
+          {
+            echo "full=$FULL"
+            echo "release=$release"
+            echo "shards=$SHARDS"
+            echo "invalid=$invalid"
+            echo "fixtures=$fixtures"
+          } >> "$GITHUB_OUTPUT"
+          if [[ "$FULL" == true ]]; then
+            echo "$release: every block on ZisK and OpenVM in $SHARDS shards each, the invalid blocks on SP1" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$release: the invalid blocks on every guest" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   guests:
     name: Guests
     uses: ./.github/workflows/stateless-tests.yml
@@ -68,7 +140,7 @@ jobs:
 
   test:
     name: ${{ matrix.vm }} invalid blocks ${{ matrix.shard }}/${{ matrix.shards }}
-    needs: [guests, fixtures]
+    needs: [plan, guests, fixtures]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -77,24 +149,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The SP1 runner builds its prover for every block, about 100 s on a hosted runner, so only SP1 is sharded
-        vm: [sp1]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-        shards: [12]
-        include:
-          - vm: sp1
-            project: Nethermind.Stateless.Sp1Guest
-            minutes: 60
-          - vm: zisk
-            project: Nethermind.Stateless.ZiskGuest
-            shard: 1
-            shards: 1
-            minutes: 30
-          - vm: openvm
-            project: Nethermind.Stateless.OpenVMGuest
-            shard: 1
-            shards: 1
-            minutes: 30
+        include: ${{ fromJSON(needs.plan.outputs.invalid) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -153,3 +208,175 @@ jobs:
             printf -- '- `%s`\n' "${failures[@]}" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
+  all-blocks:
+    name: ${{ matrix.vm }} all blocks ${{ matrix.shard }}
+    needs: [plan, guests]
+    if: needs.plan.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.fixtures) }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VM: ${{ matrix.vm }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ needs.plan.outputs.shards }}
+      RELEASE: ${{ needs.plan.outputs.release }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Download guest binary
+        uses: actions/download-artifact@v8
+        with:
+          name: nethermind-${{ matrix.vm }}
+          path: ${{ runner.temp }}/work
+
+      - name: Prepare inputs
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/fixtures_zkevm.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/ethereum/execution-specs/releases/download/${RELEASE/@/%40}/fixtures_zkevm.tar.gz" -o "$archive"
+          dotnet run --file scripts/zkevm-fixtures/inputs.cs -- --archive "$archive" --shard "$SHARD" --shards "$SHARDS" \
+            --format "$([[ "$VM" == zisk ]] && echo zisk || echo raw)" --out "$RUNNER_TEMP/work/inputs" --manifest "$RUNNER_TEMP/manifest.json"
+          rm "$archive"
+          chmod +x "$RUNNER_TEMP/work/nethermind"
+
+      - name: Check Docker Hub OIDC availability
+        id: dockerhub
+        env:
+          CONNECTION_ID: ${{ vars.DOCKERHUB_READ_OIDC_CONNECTIONID }}
+        run: |
+          if [[ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" && -n "$CONNECTION_ID" ]]; then echo "available=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Log in to Docker Hub
+        if: steps.dockerhub.outputs.available == 'true'
+        continue-on-error: true
+        uses: docker/login-action@v4
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_READ_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: 3600
+        with:
+          username: ${{ vars.DOCKERHUB_READ_ORGANIZATION }}
+
+      - name: Run Nethermind guest
+        run: |
+          set -euo pipefail
+          # OpenVM proves keccak256 of the result rather than the result itself, so it must publish the digest too.
+          case "$VM" in
+            zisk)
+              image=$(sed -n 's/^ZISK_IMAGE ?= //p' src/Nethermind/Nethermind.Stateless.ZiskGuest/Makefile)
+              guest_command='ziskemu -e /n/nethermind -i'
+              check_digest= ;;
+            openvm)
+              image=$(sed -n 's/^OPENVM_IMAGE ?= //p' src/Nethermind/Nethermind.Stateless.OpenVMGuest/Makefile)
+              guest_command='openvm-runelf /n/nethermind'
+              check_digest=1 ;;
+          esac
+          work="$RUNNER_TEMP/work"
+          mkdir -p "$work/logs"
+          jq -r '.inputs[] | "\(.input) \(.output) \(.digest)"' "$RUNNER_TEMP/manifest.json" > "$work/blocks.txt"
+          # Runs inside the runner image, once per block. Each block writes its own verdict, as concurrent appends
+          # to a shared file can be lost on some mounts.
+          cat > "$work/run-block.sh" <<'SH'
+          input=$1 expected=$2 digest=$3 status=0 verdict=ok
+          timeout 5m $GUEST_COMMAND "/n/inputs/$input" > "/n/logs/$input.log" 2>&1 || status=$?
+          if [[ $status -eq 124 ]]; then verdict="timed out"
+          elif [[ $status -ne 0 ]]; then verdict="exited with $status"
+          elif ! grep -Fxq "$expected" "/n/logs/$input.log"; then verdict="output mismatch"
+          elif [[ -n $CHECK_DIGEST ]] && ! grep -Fxq "public_values=$digest" "/n/logs/$input.log"; then verdict="digest mismatch"; fi
+          echo "$verdict" > "/n/logs/$input.verdict"
+          SH
+          start=$(date +%s)
+          docker run --rm --entrypoint bash -e GUEST_COMMAND="$guest_command" -e CHECK_DIGEST="$check_digest" \
+            --mount "type=bind,source=$work,target=/n" "$image" \
+            -c 'xargs -P "$(nproc)" -L 1 bash /n/run-block.sh < /n/blocks.txt'
+          seconds=$(( $(date +%s) - start ))
+          while read -r input _; do
+            printf '%s\t%s\n' "$input" "$(cat "$work/logs/$input.verdict" 2> /dev/null || echo 'no verdict')"
+          done < "$work/blocks.txt" > "$work/results.tsv"
+
+          mkdir -p "$RUNNER_TEMP/results"
+          result="$RUNNER_TEMP/results/$VM-$SHARD.json"
+          jq -n --arg vm "$VM" --argjson shard "$SHARD" --argjson seconds "$seconds" \
+            --slurpfile manifest "$RUNNER_TEMP/manifest.json" --rawfile results "$work/results.tsv" '
+            ($manifest[0].inputs | INDEX(.input)) as $inputs
+            | ($results | split("\n") | map(select(length > 0) | split("\t") | {input: .[0], verdict: .[1]})) as $rows
+            | {
+                vm: $vm, shard: $shard, seconds: $seconds, unique: $manifest[0].unique,
+                expected: ($inputs | length), ran: ([$rows[] | select(.verdict != "no verdict")] | length),
+                failures: [$rows[] | select(.verdict != "ok") | {input, id: $inputs[.input].id, verdict}]
+              }
+          ' > "$result"
+
+          jq -r '.failures[] | .input' "$result" | while read -r input; do
+            echo "::group::$input"
+            cat "$work/logs/$input.log" || true
+            echo "::endgroup::"
+            cp "$work/logs/$input.log" "$RUNNER_TEMP/results/" || true
+            cp "$work/inputs/$input" "$RUNNER_TEMP/results/"
+          done
+          jq -r '"\(.ran) of \(.expected) blocks ran in \(.seconds) s, \(.failures | length) failed"' "$result"
+          jq -r '.failures[] | "::error::\(.id): \(.verdict) (\(.input))"' "$result"
+          jq -e '.ran == .expected and (.failures | length) == 0' "$result" > /dev/null
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: all-blocks-results-${{ matrix.vm }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+          retention-days: 7
+
+  all-blocks-report:
+    name: All blocks report
+    needs: [plan, all-blocks]
+    if: ${{ !cancelled() && needs.plan.outputs.full == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: all-blocks-results-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+
+      - name: Summarize
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+          SHARDS: ${{ needs.plan.outputs.shards }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/results/*.json)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "::error::No shard reported results"
+            exit 1
+          fi
+          jq -s -r --arg release "$RELEASE" --argjson shards "$SHARDS" '
+            "### \($release): every fixture block\n",
+            "| Guest | Shards | Blocks | Unique inputs | Failed | Slowest shard |",
+            "|---|---|---|---|---|---|",
+            (group_by(.vm)[] | . as $g
+              | "| \($g[0].vm) | \($g | length) of \($shards) | \($g | map(.ran) | add) | \($g[0].unique) | \($g | map(.failures | length) | add) | \($g | map(.seconds) | max) s |"),
+            "",
+            ([.[] | .vm as $vm | .failures[] | "- \($vm): `\(.id)` \(.verdict)"] | .[:100][])
+          ' "${files[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          # A guest passes only when all its shards reported, together they ran every unique input of the
+          # release, and nothing failed.
+          jq -s -e --argjson shards "$SHARDS" '
+            (group_by(.vm) | length) == 2
+            and all(group_by(.vm)[];
+              length == $shards
+              and (map(.ran) | add) == .[0].unique
+              and all(.[]; .ran == .expected and (.failures | length) == 0))
+          ' "${files[@]}" > /dev/null
