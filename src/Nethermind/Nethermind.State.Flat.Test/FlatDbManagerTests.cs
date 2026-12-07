@@ -271,6 +271,34 @@ public class FlatDbManagerTests
     }
 
     [Test]
+    public async Task Concurrent_gathers_lease_the_published_bundle_and_release_the_losing_reader()
+    {
+        StateId head = CreateStateId(10);
+        IPersistence.IPersistenceReader firstReader = Substitute.For<IPersistence.IPersistenceReader>();
+        IPersistence.IPersistenceReader secondReader = Substitute.For<IPersistence.IPersistenceReader>();
+        firstReader.CurrentState.Returns(head);
+        secondReader.CurrentState.Returns(head);
+        _persistenceManager.LeaseReader().Returns(firstReader, secondReader);
+        await using FlatDbManager manager = CreateManager();
+        bool publishDuringAssembly = true;
+        _snapshotRepository.AssembleSnapshots(head, head, Arg.Any<int>()).Returns(_ =>
+        {
+            if (publishDuringAssembly)
+            {
+                publishDuringAssembly = false;
+                using ReadOnlySnapshotBundle winner = manager.GatherReadOnlySnapshotBundle(head);
+            }
+            return new AssembledSnapshotResult(new SnapshotPooledList(0), PersistedSnapshotList.Empty());
+        });
+
+        using ReadOnlySnapshotBundle first = manager.GatherReadOnlySnapshotBundle(head);
+        using ReadOnlySnapshotBundle cached = manager.GatherReadOnlySnapshotBundle(head);
+        Assert.That(first, Is.SameAs(cached));
+        firstReader.Received(1).Dispose();
+        secondReader.DidNotReceive().Dispose();
+    }
+
+    [Test]
     public async Task GatherReadOnlySnapshotBundle_CacheClearedPeriodically()
     {
         StateId stateId = CreateStateId(10);
