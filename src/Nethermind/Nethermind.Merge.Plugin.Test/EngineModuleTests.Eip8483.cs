@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Linq;
+using System.Threading.Tasks;
+using Nethermind.Core;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Merge.Plugin.Data;
+using Nethermind.Specs.Forks;
+using Nethermind.TxPool;
+using NUnit.Framework;
+
+namespace Nethermind.Merge.Plugin.Test;
+
+public partial class EngineModuleTests
+{
+    // 1,556-byte leanXMSS proofs of possession for chain 1 from execution-specs#4084 at 61998f149 (leanxmss_pop_chain_1.json, proofs 0 and 1).
+    private static readonly byte[] PqValidatorBlsPubkey = Bytes.FromHexString("0x739e40c752e9f0dcf5771f5725dc63db87b606c4de2a37459c06555419eef17720e5722c178002f0ae7b22a8afe8389f");
+    private static readonly byte[] PqValidatorXmssPubkey = Bytes.FromHexString("0x7fbbb53d266d1d9c81b460dd98761e9dec13f696ac0f218de384bec98c04ae3e");
+    private static readonly byte[] PqValidatorProofOfPossession = Bytes.FromHexString("0x000000009ccfc900b8462bbdcfdf8cdb2449fa24e5bca46dde00923355e1d1190aeec5f71731933f61d0f67023dd7cbe9297e328a19eca930da8ed7319b4e7cf57223a92c40fd93b60dd502f630a2abe04aaaa59415e86ec67bdaecb125dbe08a4c9f664446299c52b1cf2b1af8c2a084cfc454c96fd953cabbcde26d993d3e0c7bde0f3bcce97835c1ed86da809cefd650288417bb10de77c2cecfd87448a54c5a6ad31663c5de6b7f89f2448a7130019c72aafb9d05b30756d92ad1c8fdb8177faf64cc6475bcf0e5a4c2d20ca7e1d18c0e3ca12f810363181e40d85353130ace7626807a2cb6280b1d22795b1a79a0b42fea0260a310fe9cde13a2b5971aaf74755aa469ff28e8a754458d6bde62980161f713dc904c05993cd164ee66e8c0ad3b40b65b34f1ce8a1a1a0fe09715827833368fec22cd5ad4605fec54c80c842921937840e083f23d8ce9c9e15a3d75e5d626ff22a6b22d33db0e613c64a40d6d5db7e52c806a6cf07656b67cf895d16962153abf4a5fb904a4c74f7c3c54f1ab93534e874b741734f119a3032132d81b6379ee1741401e997453119d109f7614f895801fae7d487d5e45586ba4aaa3d54d2eb7a233db87189e689dabf6d95897df6a2fed7abf7d8c1bcd3197266f816d1e784cbf5db2faa5b037afab3e0cc24e90bd46f16f27e9f8c835087c9798401a53be288f089e289a02ad6058d952d08dfadad1e5007d8dc641d261902647ec979e77d079d214c145d118d9e8ddc9569b69e1e9e77d8a5cb0b904e16da90ad99ae1674ebdd331e0e78669bfdcf0f1421149e8a05bc94bd4ce14c2e0cc07a49a95b72e0fd5e3274975ab20b2bbb269da5266a9a1f65d54581650c39eaa9de59b1ca449611a102d4811da41fc056255ad4e3c1bba74a97962223475d3a6ca5351aee1f0233e31af6f59c0b1fcce212dae0fdbd5bba7d9b5096eaef466918c36d8c9b97dfb8438c8e0bbae2b70ea53247a9149a9d0588941246394f08587e6f4e60590d7ba7f77d7d8ff62e8fdb5fcc4baaf313cc6df2f265efd006b0048bc91f5baad144c53418110fc2c0eba5b6217e51c179a4a37d2c871485d07dc4a9ce6c888a30ee11be1da73b4034b2ef6670c30bf58c4cc9450d56bb60a199183dd0ac5da48dea79b3929da9651a4de1675658b6916563d71909833b7ac88c2225c2c19247dc41ac94ffaadcf99f042a41eff14b9d9e0c9ca4e20e2e51118f883fa6b9611c9ada0cb2b66c051bf9650cf5403e37585a1046d7f6654d5a5e3f25d1a411ea81ffdb263894f683ba90dc45f054ae83c3c59bba1e544b6cb3e292cc374bdf2aa219aaf0a412b509c4f784aee177cbf6779678143705e886ef53ec485db223faba9d2573bb6cfae3e20a27bb2564b6ad72c3f836117b74ea76e43c8d2700e75afc5d6148238d06481b9f837a3d73cd7bc5e86b216d97e73cb0758e0fbac20e27bff5db8b347f23a46614e2413ceba950894c7f80d79fb1414699970b013ebaf70bed66bbee427aa6466dbadd900fe7f4996b2a498c3a33ff7fd7d8387aecfb55b06815ac2ded054d2bfc2988a2008998b23e044162e3a7ce8bda24c1ebd277689527adea325dd2bddaf6d9a2c5abcdf7e2b3f5f9090b15e11ea07f9685f12cf4335cbc97875ca228c947a97029207edf958f57bbc6496ca1b8ff0cf5741aac1356da4eca4bcc9169c6cdb875dd03b0f60772f519e81917cc0b3857d8bd11e366f9d72c8609163e55f897c7588d481ca2dd75583651e1dd280bcad5af02189dc88d7bd5a0eeac0508d6d35b035056fc4e707a37ff7d76058e11b9be60842d1d00ed47ab07e399965b00479ccac60f011a6dfcb268181e8528cb8f1f3cd94b86e14fa63302db1dc745446e48375395cb2c9d55eb174ca7cd4a0f9d65c9f44bcf5b68e861f692d9de73f94f150dd5ab1eae6c1ed530107c2e363990376a141599b49fa90945fd6c1da8fdd4783925a2d1f2a34b0b51b07b8164f2f175a4581c8b5faa63dbf0451ac9dd9abb4e14156b65859a61214a623ef02067e7019366c0f1d005412df028ab81001246b12e0e7cddff2c8f73191866da102d6dac9044034a22cb6fd732f983d5aa154ee85c98ef70f7bedc8481851b0a2f100c4e867b24651b9339578315952911cbf8cb1f6f573464dd085d88dced044cb6a94bd172d45bb8361ab4");
+    private static readonly byte[] PqBuilderBlsPubkey = Bytes.FromHexString("0x0180c692fc32880b5b168fe44eda913c9540685f4743dc79a85a3eebf9d96d86ed09916c9d705c6b06418d4b8c515b6d");
+    private static readonly byte[] PqBuilderXmssPubkey = Bytes.FromHexString("0x5d15adbf80c114fb39049c1a742f0fdebda098ef672794fde1081a49d7200fe6");
+    private static readonly byte[] PqBuilderProofOfPossession = Bytes.FromHexString("0x00000000ac3a034913f4aa5c71afd1ea0718303007e9a3be32b158ad72b39dd009bce8cdb863f584e07822006ae5a06bbeb1a07007dc9ef40b096f3aafb6562b0c60b5ff7233a0fe2b07355373421eceefc48d2d385970b4191823efd210a20ae1aefee7c07591df170cee0da298245d27eeba20de6c266067bd4ef98ed6dc507d0961c5e243577fded5df236360313ce779e0e8a2b91ec079a0ba4fefcb291e263cbbac1e2eb9ce4b944c3444708fe20e0d8bdcf6e263ba10e3c37ec01d54b51f1aa6fa3a3295052d03081d5e5bea05160190c20cd7ec17ac8c2516986085927417fa40d31d51bf2c52191261d3af02346c3d61744859a8d4012f5d9a4f21fdcc9d8f4bf67ce9b832c4bbe17724a569cf55707b627e454d147435072bde7431ccafd1e1fdd9a535bbcf72b9c4aa3e985983a47333d1a8b003a727891c1f1141559ac537189c6a12e37bab11e2311c4a1ff6c45ea55c4bab2351c6fa6c4b2b8b67e7d35a23456c4ddc90c2731be7f63e60c38979a36521fc6df7be8847a7cfcd998e8a19908201aefaf10eeb85438a68ddd4871114ac18f4a9532ec4593de71a1542ede842ec33a1727f6a2a06692a2a1b09041add14823ae522aa23ccd64a969500fb18b1fb5a81864375117506f07e114e78016a0543cd843e9be19289e63a24e184f3f8254401c3815f71cb7e8602515c61b041b4bde429a74faf77cb67b5bf6502d20842916bafb023d64b6f2d55919d378d081775364690f756ae95260e4947292ce1f48d7b02e172c08ce89933afe7d8a607332ba397d7d6ccf67b474ecf7861232583aabec2e104f59271b4ab577b953839cc45b27e947efebde6140b17ef0d848f42605745769c3f63955d853741ce3e2370555824d717b4a4429028e4b2d88581b7175fbfe7aac26d8a7fbf1624a9b31c0a692d4d59b9f4ff7a470d8b96d322142700e96a8e49ea31b25935674005fadbc3a5cdcf1b48825d8e1412c85f15a7facc54719be262a25616e359b33e3ebb8cd22936c392d02e844e722dfa4c8b3135e594901d3dbefd84aa398e7b6fd7700b4afc61bf705cb1f7423e73290a1957d36851299233daa18e28a38aed27dd370f8721313410fde408d8a3a2bc380495b08e79034633fa6519efb91911cfdeaf292f473eb72a14f1f8167e4cede7d51f6e86322602dc569459d2b6b33ea15e562d0de431fde8657ea4ce7f9a9132c7b86d721b0863259770ab529dfab931df7b438408d566034293f79696054c6b1f3bdeef6ea662af4cb5787b8dbd45ab0e26c2a34d8a093e9027024da15a24836c9478c1ac8125af7fa8dd3812a8ac4c385a63c4741fc8be0fc4a78a5e75620f1d49a77e28ca733434f80e4da354f8e850e399e9f76ff9589894f8bfffee95128651a1305708d86e08c0a3516a9dce360c34106d9767278de6e8b4cb2388991b1b29fa333f915410e8027f8d9601a0534d3e01ecb34eacb3fb862aab85bdbd89addb436169ec8385abe2595e03689fbfb2bbc36a7d30e8b1ee12417bf6e4f511496f6a23757add29a8139cccb3f93ebd5d80214c40dac8d50f7c4b3d94763059357695314f9dfaa547f1bf6d03d37c801b52ade46db484706ebe503312ecf6a2c79eeeb9ba9f0873b1c3f9febe28292033e338440bc73b106cb4925d45d2fca388a04ee3bc537b2db9a7163bdfb211e6d3705d4d20a3348586779dafb3b5cedb22f4d8c11466f0116b75825796600a9407a80b9ae681f24b6f81f79ca540a1b155d81bb78b0961899383314a8ae0aeb9763b48aac259e540afb51cbd7001883cebefbc55ebf6debbadb683b25ba8252867fcd04cb2911ddfa72077d5d1f1447ad6b9ddc7b328b8b6a3f43c422e89e3ac389dd79dece9f739c56c04364dbc908bd55cd554cac7967f4edec98ccfcbe03ecfe62a3cb51884a7da62be74e9f012e9a744e5adfea7729434eb66922eea91f480963f6ad1be17c2de1b290c1d913c9d4f5669de7e3353b79c38f957baaa918f764c451bcdce954f8bfd452a6422f7a39ed97ce049df454ee66cbe539a5373676ef3fd1d7f510b64f93685750f5ef4875cfedb5e61a0f8fa463a534dcc6f57f9d875ed224ef87d3c77d903a23bcc4f0bebafdca623ed233d450f7b0763fa6947a3535b8634e1eee1f4605fb1c3633d7c5cbae8a46aac6ba2791e692ce10a2ee72720");
+
+    [Test]
+    public async Task GetPayloadV6_returns_pq_registration_requests_from_the_predeploys()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Eip8483Prototype.Instance);
+        byte[] validatorPqData = [.. PqValidatorXmssPubkey, .. Enumerable.Repeat((byte)0x11, 32)];
+        Transaction[] registrations =
+        [
+            PqRegistrationTx(TestItem.PrivateKeyA, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, [.. PqValidatorBlsPubkey, .. validatorPqData, .. PqValidatorProofOfPossession]),
+            PqRegistrationTx(TestItem.PrivateKeyB, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, [.. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey, .. PqBuilderProofOfPossession]),
+        ];
+        foreach (Transaction tx in registrations)
+        {
+            Assert.That(chain.TxPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        }
+
+        GetPayloadV6Result result = await BuildPayloadV6(chain, registrations.Length);
+
+        byte[][] expected =
+        [
+            [0x05, .. TestItem.AddressA.Bytes, .. PqValidatorBlsPubkey, .. validatorPqData],
+            [0x06, .. TestItem.AddressB.Bytes, .. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey],
+        ];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ExecutionPayload.Transactions, Has.Length.EqualTo(registrations.Length));
+            Assert.That(result.ExecutionRequests, Is.EqualTo(expected));
+        }
+
+        await AssertProducedPayloadValidates(chain, result);
+    }
+
+    private static Transaction PqRegistrationTx(PrivateKey key, Address predeploy, byte[] data) =>
+        Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithTo(predeploy)
+            .WithData(data)
+            .WithValue(1)
+            .WithMaxFeePerGas(9.GWei)
+            .WithMaxPriorityFeePerGas(1.GWei)
+            .WithGasLimit(2_000_000)
+            .SignedAndResolved(key)
+            .TestObject;
+}

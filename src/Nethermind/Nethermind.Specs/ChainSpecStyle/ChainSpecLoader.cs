@@ -253,6 +253,9 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             Eip7805TransitionTimestamp = parameters.Eip7805TransitionTimestamp,
             Eip8298TransitionTimestamp = parameters.Eip8298TransitionTimestamp,
             Eip4758TransitionTimestamp = parameters.Eip4758TransitionTimestamp,
+            Eip8483TransitionTimestamp = parameters.Eip8483TransitionTimestamp,
+            Eip8483ValidatorContractAddress = parameters.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+            Eip8483BuilderContractAddress = parameters.Eip8483BuilderContractAddress ?? Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
         };
 
         chainSpec.Parameters.ExpandAll(parameters);
@@ -436,6 +439,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         bool withdrawalRequestsEnabled = parameters.Eip7002TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip7002TransitionTimestamp;
         bool consolidationRequestsEnabled = parameters.Eip7251TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip7251TransitionTimestamp;
         bool builderRequestsEnabled = parameters.Eip8282TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip8282TransitionTimestamp;
+        bool pqRegistrationRequestsEnabled = parameters.Eip8483TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip8483TransitionTimestamp;
         bool blockAccessListsEnabled = parameters.Eip7928TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip7928TransitionTimestamp;
         bool slotNumberEnabled = parameters.Eip7843TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip7843TransitionTimestamp;
 
@@ -444,7 +448,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             genesisHeader.WithdrawalsRoot = Keccak.EmptyTreeHash;
         }
 
-        bool requestsEnabled = depositsEnabled || withdrawalRequestsEnabled || consolidationRequestsEnabled || builderRequestsEnabled;
+        bool requestsEnabled = depositsEnabled || withdrawalRequestsEnabled || consolidationRequestsEnabled || builderRequestsEnabled || pqRegistrationRequestsEnabled;
         if (requestsEnabled)
         {
             genesisHeader.RequestsHash = ExecutionRequestExtensions.EmptyRequestsHash;

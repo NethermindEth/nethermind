@@ -56,10 +56,10 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             UnsetPreMergeForksNeverActivate = true
         };
 
+        LoadParameters(config, chainSpec);
         LoadGenesis(gethGenesisJson, config, chainSpec);
         LoadEngine(config, chainSpec);
         LoadAllocations(gethGenesisJson, chainSpec);
-        LoadParameters(config, chainSpec);
         LoadTransitions(chainSpec);
 
         return chainSpec;
@@ -252,6 +252,8 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             DepositContractAddress = config.PragueTime is null ? null : config.DepositContractAddress ?? Address.Zero,
             Eip7002ContractAddress = config.PragueTime is null ? null : Eip7002Constants.WithdrawalRequestPredeployAddress,
             Eip7251ContractAddress = config.PragueTime is null ? null : Eip7251Constants.ConsolidationRequestPredeployAddress,
+            Eip8483ValidatorContractAddress = config.Eip8483PrototypeTime is null ? null : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+            Eip8483BuilderContractAddress = config.Eip8483PrototypeTime is null ? null : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
             Eip7934MaxRlpBlockSize = Eip7934Constants.DefaultMaxRlpBlockSize,
             ZeroNonceStorageAccounts = config.ZeroNonceStorageAccounts,
 
@@ -330,15 +332,23 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
 
         bool isShanghaiActive = IsForkActive(config.ShanghaiTime, genesisHeader.Timestamp);
         bool isCancunActive = IsForkActive(config.CancunTime, genesisHeader.Timestamp);
-        bool isPragueActive = IsForkActive(config.PragueTime, genesisHeader.Timestamp);
         bool isAmsterdamActive = IsForkActive(config.AmsterdamTime, genesisHeader.Timestamp);
+
+        // Request EIPs can be scheduled without Prague (EIP-8282 with Amsterdam, EIP-8483 on its own), so follow
+        // the resolved transitions, as the chainspec loader does.
+        ChainParameters parameters = chainSpec.Parameters;
+        bool requestsEnabled = IsForkActive(parameters.Eip6110TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip7002TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip7251TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip8282TransitionTimestamp, genesisHeader.Timestamp)
+            || IsForkActive(parameters.Eip8483TransitionTimestamp, genesisHeader.Timestamp);
 
         if (isShanghaiActive)
         {
             genesisHeader.WithdrawalsRoot = Keccak.EmptyTreeHash;
         }
 
-        if (isPragueActive)
+        if (requestsEnabled)
         {
             genesisHeader.RequestsHash = ExecutionRequestExtensions.EmptyRequestsHash;
         }

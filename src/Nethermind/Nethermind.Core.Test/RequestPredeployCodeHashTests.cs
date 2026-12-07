@@ -20,5 +20,7 @@ public class RequestPredeployCodeHashTests
         yield return new TestCaseData(Eip7251Constants.CodeHash, Eip7251TestConstants.Code).SetName("ConsolidationRequest");
         yield return new TestCaseData(Eip8282Constants.BuilderDepositCodeHash, Eip8282TestConstants.BuilderDeposit.Code).SetName("BuilderDeposit");
         yield return new TestCaseData(Eip8282Constants.BuilderExitCodeHash, Eip8282TestConstants.BuilderExit.Code).SetName("BuilderExit");
+        yield return new TestCaseData(Eip8483Constants.PqValidatorRegistrationCodeHash, Eip8483TestConstants.PqValidatorRegistration.Code).SetName("PqValidatorRegistration");
+        yield return new TestCaseData(Eip8483Constants.PqBuilderRegistrationCodeHash, Eip8483TestConstants.PqBuilderRegistration.Code).SetName("PqBuilderRegistration");
     }
 }

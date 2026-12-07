@@ -259,6 +259,58 @@ public class ChainSpecLoaderTests
     }
 
     [Test]
+    public void Genesis_requests_hash_matches_pq_registration_request_activation([Values(0ul, 1ul)] ulong transitionTimestamp)
+    {
+        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp);
+        bool activeAtGenesis = transitionTimestamp == 0;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GenesisSpec.IsEip8483Enabled, Is.EqualTo(activeAtGenesis));
+            Assert.That(chainSpec.Genesis!.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Eip8483_contract_addresses_come_from_the_chainspec_or_default_to_the_predeploys(bool configured)
+    {
+        const ulong transitionTimestamp = 0x10;
+        const string validatorContract = "0x1000000000000000000000000000000000008483";
+        const string builderContract = "0x2000000000000000000000000000000000008483";
+        string addresses = configured
+            ? $$"""
+                "eip8483ValidatorContractAddress": "{{validatorContract}}", "eip8483BuilderContractAddress": "{{builderContract}}",
+                """
+            : string.Empty;
+        string json = $$"""
+            {
+                "name": "Test",
+                "engine": { "NethDev": {} },
+                "params": { "networkID": "1", {{addresses}} "eip8483TransitionTimestamp": "0x{{transitionTimestamp:x}}" },
+                "genesis": {
+                    "seal": { "ethereum": { "nonce": "0x0", "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000" } },
+                    "difficulty": "0x1",
+                    "gasLimit": "0x1000000",
+                    "timestamp": "0x0"
+                }
+            }
+            """;
+        using MemoryStream stream = new(Encoding.UTF8.GetBytes(json));
+        ChainSpecBasedSpecProvider provider = new(new ChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(stream));
+        Address expectedValidator = configured ? new Address(validatorContract) : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
+        Address expectedBuilder = configured ? new Address(builderContract) : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec((1, transitionTimestamp)).Eip8483ValidatorContractAddress, Is.EqualTo(expectedValidator));
+            Assert.That(provider.GetSpec((1, transitionTimestamp)).Eip8483BuilderContractAddress, Is.EqualTo(expectedBuilder));
+            Assert.That(provider.GetSpec((1, transitionTimestamp - 1)).Eip8483ValidatorContractAddress, Is.Null);
+            Assert.That(provider.GetSpec((1, transitionTimestamp - 1)).Eip8483BuilderContractAddress, Is.Null);
+        }
+    }
+
+    [Test]
     public void Eip8116_activates_at_its_transition_timestamp()
     {
         const ulong transitionTimestamp = 0x10;

@@ -85,6 +85,26 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
         GasPrice = 0,
     };
 
+    private readonly SystemCall _pqValidatorRegistrationTransaction = new()
+    {
+        Value = 0,
+        Data = Array.Empty<byte>(),
+        To = Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+        SenderAddress = Address.SystemUser,
+        GasLimit = GasLimit,
+        GasPrice = 0,
+    };
+
+    private readonly SystemCall _pqBuilderRegistrationTransaction = new()
+    {
+        Value = 0,
+        Data = Array.Empty<byte>(),
+        To = Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
+        SenderAddress = Address.SystemUser,
+        GasLimit = GasLimit,
+        GasPrice = 0,
+    };
+
     public ExecutionRequestsProcessor(ITransactionProcessor transactionProcessor)
     {
         _transactionProcessor = transactionProcessor;
@@ -129,6 +149,13 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
         {
             AddQueueContract(builder, _builderDepositTransaction.To!);
             AddQueueContract(builder, _builderExitTransaction.To!);
+            hasContract = true;
+        }
+
+        if (spec.PqRegistrationRequestsEnabled)
+        {
+            AddQueueContract(builder, spec.Eip8483ValidatorContractAddress!);
+            AddQueueContract(builder, spec.Eip8483BuilderContractAddress!);
             hasContract = true;
         }
 
@@ -179,6 +206,17 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
                 ReadRequests(block, state, Eip8282Constants.BuilderExitRequestPredeployAddress, ref requests, _builderExitTransaction,
                     ExecutionRequestType.BuilderExitRequest,
                     BlockErrorMessages.BuilderExitsContractEmpty, BlockErrorMessages.BuilderExitsContractFailed);
+            }
+
+            if (spec.PqRegistrationRequestsEnabled)
+            {
+                ReadRequests(block, state, spec.Eip8483ValidatorContractAddress!, ref requests, ForContract(_pqValidatorRegistrationTransaction, spec.Eip8483ValidatorContractAddress!),
+                    ExecutionRequestType.PqValidatorRegistrationRequest,
+                    BlockErrorMessages.PqValidatorRegistrationsContractEmpty, BlockErrorMessages.PqValidatorRegistrationsContractFailed);
+
+                ReadRequests(block, state, spec.Eip8483BuilderContractAddress!, ref requests, ForContract(_pqBuilderRegistrationTransaction, spec.Eip8483BuilderContractAddress!),
+                    ExecutionRequestType.PqBuilderRegistrationRequest,
+                    BlockErrorMessages.PqBuilderRegistrationsContractEmpty, BlockErrorMessages.PqBuilderRegistrationsContractFailed);
             }
 
             block.ExecutionRequests = [.. requests];
