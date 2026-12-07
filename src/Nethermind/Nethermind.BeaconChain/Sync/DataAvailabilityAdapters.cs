@@ -20,10 +20,9 @@ internal sealed class DataColumnPoolSource(DataColumnSidecarPool pool) : IDataCo
 /// This node's column custody, read from discovery once it has started. The importer is built before
 /// discovery starts, so the identity cannot be captured up front; it is resolved at check time from
 /// the custody discovery currently advertises and re-derived only when that custody's node id or
-/// group count changes. With no discovery at all (the P2P-less configuration tests run) there is no
-/// identity, and the rule fed from here fails closed.
+/// group count changes.
 /// </summary>
-internal sealed class DiscoveryNodeCustodySource(BeaconDiscovery? discovery) : INodeColumnCustodySource
+internal sealed class DiscoveryNodeCustodySource(BeaconDiscovery discovery) : INodeColumnCustodySource
 {
     private NodeColumnCustody? _current;
 
@@ -32,7 +31,7 @@ internal sealed class DiscoveryNodeCustodySource(BeaconDiscovery? discovery) : I
         get
         {
             // Assigned inside Start; a null custody means discovery has not run yet.
-            if (discovery?.LocalCustody is not { } custody)
+            if (discovery.LocalCustody is not { } custody)
             {
                 return null;
             }

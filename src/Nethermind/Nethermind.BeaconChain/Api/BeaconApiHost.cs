@@ -10,7 +10,6 @@ using Microsoft.Extensions.Logging;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Api.Endpoints;
 using Nethermind.BeaconChain.Engine;
-using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.Spec;
@@ -41,13 +40,12 @@ public sealed class BeaconApiHost(
     ILogManager logManager,
     IBeaconNodeValidatorApi validatorApi,
     CommitteeCacheLru committees,
-    BeaconP2P? p2p,
-    PeerManager? peerManager,
-    BeaconDiscovery? discovery,
-    ForkChoiceSnapshotHolder? forkChoiceSnapshots,
-    HeadSnapshotHolder? headSnapshots,
-    DataColumnSidecarPool? columnPool,
-    BeaconChainService? driver) : IAsyncDisposable
+    BeaconP2P p2p,
+    PeerManager peerManager,
+    BeaconDiscovery discovery,
+    HeadSnapshotHolder headSnapshots,
+    DataColumnSidecarPool columnPool,
+    BeaconChainService driver) : IAsyncDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<BeaconApiHost>();
     private WebApplication? _app;
@@ -68,7 +66,7 @@ public sealed class BeaconApiHost(
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrelCore().UseUrls($"http://{apiConfig.Host}:{apiConfig.Port}");
         builder.Services.AddRoutingCore();
-        BeaconApiEndpoints.AddServices(builder.Services, spec, statusSource, slotClock, store, metadataSource, engine, logManager, validatorApi, committees, p2p, peerManager, discovery, forkChoiceSnapshots, headSnapshots, columnPool);
+        BeaconApiEndpoints.AddServices(builder.Services, spec, statusSource, slotClock, store, metadataSource, engine, logManager, validatorApi, committees, p2p, peerManager, discovery, headSnapshots, columnPool);
 
         WebApplication app = builder.Build();
         if (IsLoopbackHost(apiConfig.Host))
@@ -88,7 +86,7 @@ public sealed class BeaconApiHost(
         // than waiting for whatever step in the shutdown sequence eventually disposes the plugin.
         // The registration is disposed in DisposeAsync so a later exit never re-enters a disposed host.
         _exitRegistration = processExitSource.Token.Register(static state => _ = ((BeaconApiHost)state!).StopAsync(), this);
-        _driverRegistration = driver?.Stopping.Register(static state => _ = ((BeaconApiHost)state!).StopAsync(), this) ?? default;
+        _driverRegistration = driver.Stopping.Register(static state => _ = ((BeaconApiHost)state!).StopAsync(), this);
 
         if (_logger.IsInfo) _logger.Info($"Beacon API listening on http://{apiConfig.Host}:{port}");
     }

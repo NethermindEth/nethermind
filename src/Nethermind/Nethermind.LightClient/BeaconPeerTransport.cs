@@ -13,6 +13,7 @@ using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -64,7 +65,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
     }
 
     internal BeaconPeerTransport(BeaconChainSpec spec, ILogManager logManager, IColumnsDb<BeaconChainDbColumns> db,
-        INetworkStorage? peerStorage = null, int p2pPort = 9050, int discoveryPort = 9050,
+        INetworkStorage peerStorage, int p2pPort = 9050, int discoveryPort = 9050,
         TimeProvider? time = null, int quicPort = 9051)
     {
         _logger = logManager.GetClassLogger<BeaconPeerTransport>();
@@ -102,9 +103,9 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store),
             new DataColumnSidecarPool(store: null, clock: null, status: null, logManager: null, storeWriter: null, config),
             new ExecutionPayloadEnvelopePool(config, store: null, status: null, logManager: null), logManager,
-            messageValidator: null, clock: null, new Lazy<IBeaconSyncPeerPool>(() => _peers!), _gossip);
+            messageValidator: null, new SlotClock(spec, clock), new Lazy<IBeaconSyncPeerPool>(() => _peers!), _gossip);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
-        _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock, store: null, spec: null);
+        _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock, store, spec);
         _gossip.ValidatedUpdate = (source, slot) =>
         {
             _providers.RecordGossip(source, slot);

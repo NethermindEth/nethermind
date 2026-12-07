@@ -469,7 +469,7 @@ public class BlockImporterTests
         NodeColumnCustody custody = new DiscoveryNodeCustodySource(discovery).Current!;
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         Hold(pool, chain, custody.SampledColumns);
-        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, store, chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), discovery);
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, store, chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(discovery));
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);

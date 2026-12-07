@@ -178,7 +178,7 @@ public class ReqRespLimitsTests
         int servedBeforeTheLimit;
         if (blocksByHead)
         {
-            BeaconBlocksByHeadProtocolV1 protocol = new(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), clock: null) { QuotaTime = time };
+            BeaconBlocksByHeadProtocolV1 protocol = new(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), BeaconTestServices.GenesisClock(Spec)) { QuotaTime = time };
             byte[] request = new byte[40];
             BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(32), 128);
             (id, servedBeforeTheLimit) = (protocol.Id, 1);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Sync;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -61,7 +62,8 @@ public class BeaconApiBlobsTests : BeaconApiFixture
                 new ForkChoiceSnapshotNode(GloasSlot, GloasRoot, null, 0, 0, 0, ExecutionStatus.Optimistic, FilledHash(0x02), PayloadValid: true),
             ]),
         };
-        _host = await StartAsync(Spec, forkChoice);
+        _host = await StartAsync(Spec);
+        _host.PublishHead(forkChoice.Current);
         DataColumnKzgFixture.BlobFixture[] blobs = [DataColumnKzgFixture.BuildBlob(FirstSeed), DataColumnKzgFixture.BuildBlob(SecondSeed)];
         _commitments = [.. blobs.Select(DataColumnKzgFixture.CommitmentOf)];
 
@@ -258,7 +260,7 @@ public class BeaconApiBlobsTests : BeaconApiFixture
     [Test]
     public async Task Rebuilds_past_the_bound_are_refused_until_one_response_completes([Values(Json, OctetStream)] string accept)
     {
-        BeaconApiHead view = BeaconApiHead.Capture(_host.StatusHolder);
+        BeaconApiHead view = BeaconApiHead.Capture(_host.StatusHolder, new HeadSnapshotHolder());
         using System.Threading.RateLimiting.ConcurrencyLimiter rebuilds = new(new()
         {
             PermitLimit = BlobsEndpoint.MaxConcurrentRebuilds,
@@ -290,7 +292,7 @@ public class BeaconApiBlobsTests : BeaconApiFixture
             await Task.WhenAll(firstRequest, secondRequest);
         }
 
-        Task GetBlobs(HttpContext context) => new BlobsEndpoint(Spec, _host.Store, view, rebuilds).GetBlobs(SystematicRoot.ToString(), []).ExecuteAsync(context);
+        Task GetBlobs(HttpContext context) => new BlobsEndpoint(Spec, _host.Store, view, rebuilds, _host.ColumnPool).GetBlobs(SystematicRoot.ToString(), []).ExecuteAsync(context);
 
         DefaultHttpContext Request(Stream stream)
         {

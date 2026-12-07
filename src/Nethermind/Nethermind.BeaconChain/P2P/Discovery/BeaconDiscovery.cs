@@ -47,7 +47,7 @@ public sealed class BeaconDiscovery(
     IIPResolver ipResolver,
     ITimestamper timestamper,
     ILogManager logManager,
-    [KeyFilter(BeaconDiscovery.PeerStorageName)] INetworkStorage? peerStorage) : IAsyncDisposable
+    [KeyFilter(BeaconDiscovery.PeerStorageName)] INetworkStorage peerStorage) : IAsyncDisposable
 {
     internal const string PeerStorageName = "beaconPeers";
 
@@ -280,12 +280,12 @@ public sealed class BeaconDiscovery(
     /// Recomputes the <c>eth2</c> fork id from the wall clock and republishes the ENR with a bumped sequence
     /// number when it changed. Call on epoch transitions so EIP-7892 BPO rotations propagate to peers.
     /// </summary>
-    /// <returns><see langword="true"/> when a new ENR was published.</returns>
+    /// <returns><see langword="true"/> when a new ENR was published; <see langword="false"/> before discovery has started.</returns>
     public bool UpdateLocalEnr()
     {
         lock (_enrLock)
         {
-            return UpdateLocalEnrCore();
+            return _localEnr is not null && UpdateLocalEnrCore();
         }
     }
 
@@ -628,7 +628,6 @@ public sealed class BeaconDiscovery(
 
     private async Task PersistPeersPeriodicallyAsync(CancellationToken token)
     {
-        if (peerStorage is null) return;
         using PeriodicTimer timer = new(TableSweepInterval);
         try
         {
@@ -639,7 +638,7 @@ public sealed class BeaconDiscovery(
 
     internal void PersistPeers()
     {
-        if (peerStorage is null || _kademlia is null) return;
+        if (_kademlia is null) return;
         try
         {
             Dictionary<PublicKey, NetworkNode> records = [];
@@ -677,7 +676,6 @@ public sealed class BeaconDiscovery(
 
     private void LoadCachedPeers(PublicKey ownKey)
     {
-        if (peerStorage is null) return;
         try
         {
             List<Node> nodes = [];

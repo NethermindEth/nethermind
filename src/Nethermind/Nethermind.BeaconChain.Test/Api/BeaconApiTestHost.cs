@@ -10,7 +10,9 @@ using System.Text.Json;
 using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
+using Autofac;
 using Nethermind.BeaconChain.P2P;
+using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
@@ -26,12 +28,12 @@ using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.SszRest;
+using IIPResolver = Nethermind.Network.IIPResolver;
 using NSubstitute;
 using Snappier;
 using ExecutionPayload = Nethermind.BeaconChain.Types.ExecutionPayload;
 using Transaction = Nethermind.Merge.Plugin.SszRest.SszTransaction;
 using Withdrawal = Nethermind.Merge.Plugin.SszRest.SszWithdrawal;
-using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.Api;
 
@@ -45,24 +47,36 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
     public BeaconChainStore Store { get; }
     public BeaconApiHost Host { get; }
     public HttpClient Client { get; private set; } = null!;
-    public PeerManager? PeerManager { get; }
+    public BeaconP2P P2P { get; }
+    public PeerManager PeerManager { get; }
+    public BeaconDiscovery Discovery { get; }
+    public HeadSnapshotHolder HeadSnapshots { get; }
+    public DataColumnSidecarPool ColumnPool { get; }
+    public BeaconChainService Driver { get; }
+    private readonly IContainer? _driverContainer;
 
-    private BeaconApiTestHost(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots, IColumnsDb<BeaconChainDbColumns>? db, BeaconApiConfig? apiConfig, ILogManager? logManager, bool withPeerManager, HeadSnapshotHolder? headSnapshots, IEngineDriver? engine, bool forkAwareStore, BeaconChainService? driver, IBeaconNodeValidatorApi? validatorApi)
+    private BeaconApiTestHost(BeaconChainSpec spec, IColumnsDb<BeaconChainDbColumns>? db, BeaconApiConfig? apiConfig, ILogManager? logManager, HeadSnapshotHolder? headSnapshots, IEngineDriver? engine, bool forkAwareStore, BeaconChainService? driver, IBeaconNodeValidatorApi? validatorApi)
     {
         Spec = spec;
         Db = db ?? new MemColumnsDb<BeaconChainDbColumns>();
         Timestamper = new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime);
         StatusHolder = new BeaconChainStatusHolder(spec, Timestamper);
-        Store = new BeaconChainStore(Db, forkAwareStore ? spec : null);
+        Store = new BeaconChainStore(Db, forkAwareStore ? spec : BeaconTestServices.FuluSpec);
         Clock = new SlotClock(spec, Timestamper);
         BeaconChainConfig chainConfig = new();
         LocalMetadataSource metadataSource = BeaconTestServices.CreateLocalMetadataSource();
-        if (withPeerManager)
+        ColumnPool = BeaconTestServices.CreateDataColumnSidecarPool();
+        P2P = BeaconTestServices.CreateBeaconP2P(chainConfig, spec, Store, StatusHolder, LimboLogs.Instance, Clock, ColumnPool);
+        Discovery = BeaconTestServices.CreateBeaconDiscovery(chainConfig, spec, Store, Substitute.For<IIPResolver>(), Nethermind.Core.Timestamper.Default, LimboLogs.Instance);
+        PeerManager = BeaconTestServices.CreatePeerManager(P2P, chainConfig, StatusHolder, LimboLogs.Instance, Discovery, store: Store, spec: spec);
+        HeadSnapshots = headSnapshots ?? new HeadSnapshotHolder();
+        if (driver is null)
         {
-            BeaconP2P p2p = new(chainConfig, spec, Store, StatusHolder, metadataSource, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-                messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
-            PeerManager = BeaconTestServices.CreatePeerManager(p2p, chainConfig, StatusHolder, LimboLogs.Instance);
+            _driverContainer = BeaconChainTestContainer.Builder().Build();
+            driver = _driverContainer.Resolve<BeaconChainService>();
         }
+
+        Driver = driver;
 
         apiConfig ??= new BeaconApiConfig();
         apiConfig.Enabled = true;
@@ -70,14 +84,14 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         apiConfig.Port = 0;
         Host = new BeaconApiHost(apiConfig, spec, StatusHolder, Clock, Store,
             metadataSource, engine ?? new NoOpEngineDriver(), new NoOpProcessExitSource(), logManager ?? LimboLogs.Instance, validatorApi ?? Substitute.For<IBeaconNodeValidatorApi>(), BeaconTestServices.CreateCommitteeCacheLru(),
-            p2p: null, peerManager: PeerManager, discovery: null, forkChoiceSnapshots: forkChoiceSnapshots, headSnapshots: headSnapshots, columnPool: null, driver: driver);
+            P2P, PeerManager, Discovery, HeadSnapshots, ColumnPool, Driver);
     }
 
-    public static async Task<BeaconApiTestHost> StartAsync(BeaconChainSpec spec, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
-        IColumnsDb<BeaconChainDbColumns>? db = null, BeaconApiConfig? apiConfig = null, ILogManager? logManager = null, bool withPeerManager = false, HeadSnapshotHolder? headSnapshots = null,
+    public static async Task<BeaconApiTestHost> StartAsync(BeaconChainSpec spec,
+        IColumnsDb<BeaconChainDbColumns>? db = null, BeaconApiConfig? apiConfig = null, ILogManager? logManager = null, HeadSnapshotHolder? headSnapshots = null,
         IEngineDriver? engine = null, bool forkAwareStore = true, BeaconChainService? driver = null, IBeaconNodeValidatorApi? validatorApi = null)
     {
-        BeaconApiTestHost host = new(spec, forkChoiceSnapshots, db, apiConfig, logManager, withPeerManager, headSnapshots, engine, forkAwareStore, driver, validatorApi);
+        BeaconApiTestHost host = new(spec, db, apiConfig, logManager, headSnapshots, engine, forkAwareStore, driver, validatorApi);
         await host.Host.StartAsync(CancellationToken.None);
         host.Client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{host.Host.Port}"), Timeout = TimeSpan.FromSeconds(30) };
         return host;
@@ -87,7 +101,15 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
     {
         Client.Dispose();
         await Host.DisposeAsync();
+        if (_driverContainer is not null) await _driverContainer.DisposeAsync();
         Db.Dispose();
+    }
+
+    /// <summary>Publishes the current status with <paramref name="forkChoice"/> as the head the API reads, as the importer's head step does.</summary>
+    public void PublishHead(ForkChoiceSnapshot? forkChoice)
+    {
+        (StatusMessageV2 status, Hash256? fullHeadRoot) = StatusHolder.CurrentHead;
+        HeadSnapshots.Current = new HeadSnapshot(status, fullHeadRoot, StatusHolder.JustifiedRoot, StatusHolder.ExecutionInSync) { ForkChoice = forkChoice };
     }
 
     public void SetStatus(Hash256 head, Hash256 finalizedRoot, ulong finalizedEpoch) =>

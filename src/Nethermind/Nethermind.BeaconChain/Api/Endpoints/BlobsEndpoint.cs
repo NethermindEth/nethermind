@@ -23,7 +23,7 @@ namespace Nethermind.BeaconChain.Api.Endpoints;
 /// column must serve blobs, and others may rebuild them; this node rebuilds them from any half of the columns
 /// (fulu/das-core.md recover_matrix), and answers 404 when it holds fewer.
 /// </remarks>
-internal sealed class BlobsEndpoint(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, ConcurrencyLimiter blobRebuilds, DataColumnSidecarPool? columnPool = null)
+internal sealed class BlobsEndpoint(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, ConcurrencyLimiter blobRebuilds, DataColumnSidecarPool columnPool)
 {
     /// <summary>The most blob rebuilds that run at once; each reads up to half of a block's columns and may fan out cell recovery across half the logical cores.</summary>
     internal const int MaxConcurrentRebuilds = 2;
@@ -177,7 +177,7 @@ internal sealed class BlobsEndpoint(BeaconChainSpec spec, BeaconChainStore store
         for (ulong column = 0; column < Eip7594DasConstants.NumberOfColumns && held < Eip7594DasConstants.RequiredColumnsForReconstruction; column++)
         {
             // Read queued columns first: the writer removes them only after persistence completes.
-            SszBlobCell[]? cells = columnPool?.GetUnwrittenCells(root, column, gloas);
+            SszBlobCell[]? cells = columnPool.GetUnwrittenCells(root, column, gloas);
             cells ??= gloas
                 ? store.TryGetDataColumnSidecarGloas(root, column, out DataColumnSidecarGloas? gloasSidecar) ? gloasSidecar.Column ?? [] : null
                 : store.TryGetDataColumnSidecar(root, column, out DataColumnSidecar? sidecar) ? sidecar.Column ?? [] : null;

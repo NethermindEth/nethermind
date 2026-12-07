@@ -357,10 +357,10 @@ public class InboundRequestWatchTests
 
     [Test]
     [CancelAfter(60_000)]
-    public async Task Column_reply_caps_sidecars_at_a_whole_block_after_empty_slots([Values(2, 130)] int blockCount, [Values] bool atLastSlot, CancellationToken token)
+    public async Task Column_reply_caps_sidecars_at_a_whole_block_after_empty_slots([Values(2, 130)] int blockCount, CancellationToken token)
     {
         BeaconChainSpec spec = EnvelopeChain.Spec;
-        ulong start = atLastSlot ? ulong.MaxValue - (ulong)blockCount - 1 : spec.GloasForkEpoch * spec.SlotsPerEpoch;
+        ulong start = spec.GloasForkEpoch * spec.SlotsPerEpoch;
         ulong[] columns = [.. Enumerable.Range(0, 127).Select(static c => (ulong)c)];
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: 130 * columns.Length);

@@ -791,7 +791,7 @@ public class GloasAnchorImportTests
     private static BeaconSyncOrchestrator CreateOrchestrator(SignedGloasChain chain, BeaconChainStore store, IEngineDriver engine, SlotClock clock, ColumnGossipRouter? columnRouter = null)
     {
         IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
-        return new BeaconSyncOrchestrator(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             chain.Spec,
             store,
@@ -803,10 +803,8 @@ public class GloasAnchorImportTests
             BeaconTestServices.CreateGossipRouter(chain.Spec, clock, LimboLogs.Instance),
             new BeaconChainStatusHolder(chain.Spec, Timestamper.Default),
             LimboLogs.Instance,
-            p2p: null, peerManager: null, discovery: null, columnRouter: columnRouter, columnPool: null, envelopePool: null,
-            headSnapshots: null, columnBackfill: null, forkChoiceSnapshots: null)
-        {
-            GossipStarted = true,
-        };
+            columnRouter: columnRouter);
+        orchestrator.GossipStarted = true;
+        return orchestrator;
     }
 }

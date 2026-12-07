@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Diagnostics;
+using Nethermind.BeaconChain.P2P;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
@@ -604,7 +606,7 @@ public class BeaconChainServiceStartupTests
         await using IContainer container = KickContainer(new KickEngine(pubkeyCache), pubkeyCache, config: config).AddSingleton(store).Build();
         using CheckpointSync checkpointSync = new(config, GloasCheckpointFiles.Spec, store, logs);
         using BeaconChainService service = new(config, GloasCheckpointFiles.Spec, store, pubkeyCache, checkpointSync,
-            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), logs, columnPool: null, watchdog: null, columnBackfill: null)
+            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), logs, container.Resolve<DataColumnSidecarPool>(), container.Resolve<ProcessStallWatchdog>(), container.Resolve<ColumnBackfill>())
         {
             StartRetryDelay = TimeSpan.FromMilliseconds(1)
         };
@@ -628,7 +630,7 @@ public class BeaconChainServiceStartupTests
         await using IContainer container = KickContainer(new KickEngine(pubkeyCache), pubkeyCache, config: config).AddSingleton(store).Build();
         using CheckpointSync checkpointSync = new(config, GloasCheckpointFiles.Spec, store, logs) { MaxDownloadAttempts = 1 };
         using BeaconChainService service = new(config, GloasCheckpointFiles.Spec, store, pubkeyCache, checkpointSync,
-            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), logs, columnPool: null, watchdog: null, columnBackfill: null)
+            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), logs, container.Resolve<DataColumnSidecarPool>(), container.Resolve<ProcessStallWatchdog>(), container.Resolve<ColumnBackfill>())
         {
             StartRetryDelay = TimeSpan.FromHours(1)
         };
@@ -658,7 +660,7 @@ public class BeaconChainServiceStartupTests
         await using IContainer container = KickContainer(engine, pubkeyCache, config: config).AddSingleton(store).Build();
         using CheckpointSync checkpointSync = new(config, GloasCheckpointFiles.Spec, store, logs) { MaxDownloadAttempts = 1, ReadStallTimeout = CheckpointSyncRetryTests.ReadStall };
         using BeaconChainService service = new(config, GloasCheckpointFiles.Spec, store, pubkeyCache, checkpointSync,
-            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), logs, columnPool: null, watchdog: null, columnBackfill: null)
+            container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), logs, container.Resolve<DataColumnSidecarPool>(), container.Resolve<ProcessStallWatchdog>(), container.Resolve<ColumnBackfill>())
         {
             StartRetryDelay = startRetryDelay
         };

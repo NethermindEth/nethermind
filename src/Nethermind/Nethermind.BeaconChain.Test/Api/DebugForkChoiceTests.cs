@@ -20,8 +20,7 @@ public class DebugForkChoiceTests
     [Test]
     public async Task Is_503_until_the_importer_publishes_a_snapshot()
     {
-        ForkChoiceSnapshotHolder holder = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, holder);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet);
 
         using HttpResponseMessage response = await host.GetAsync(Path, "application/json");
         using JsonDocument body = await BeaconApiTestHost.ReadJsonAsync(response);
@@ -59,7 +58,8 @@ public class DebugForkChoiceTests
                     new ForkChoiceSnapshotNode(225, invalidSibling, Anchor, 7, 6, 0, ExecutionStatus.Invalid, BeaconApiTestHost.TestRoot(0x06)),
                 ]),
         };
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, holder);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet);
+        host.PublishHead(holder.Current);
 
         using HttpResponseMessage response = await host.GetAsync(Path, "application/json");
         string raw = await BeaconApiTestHost.ReadSuccessfulBodyAsync(response);
@@ -70,11 +70,13 @@ public class DebugForkChoiceTests
     public async Task Serves_the_latest_publication_on_every_request()
     {
         ForkChoiceSnapshotHolder holder = new() { Current = Snapshot(Anchor) };
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, holder);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet);
+        host.PublishHead(holder.Current);
         using HttpResponseMessage firstResponse = await host.GetAsync(Path, "application/json");
         using JsonDocument first = await BeaconApiTestHost.ReadJsonAsync(firstResponse);
 
         holder.Current = Snapshot(Anchor, Child);
+        host.PublishHead(holder.Current);
         using HttpResponseMessage secondResponse = await host.GetAsync(Path, "application/json");
         using JsonDocument second = await BeaconApiTestHost.ReadJsonAsync(secondResponse);
 

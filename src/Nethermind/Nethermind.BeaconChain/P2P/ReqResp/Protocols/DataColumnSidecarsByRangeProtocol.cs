@@ -26,7 +26,7 @@ namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 /// <see cref="DataColumnSidecarPool.EarliestCompletelyServableSlot"/> is answered <c>ResourceUnavailable</c>,
 /// as fulu/p2p-interface.md asks of a peer unable to reply within that range; without one, no range is checked.
 /// </remarks>
-public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, DataColumnSidecarPool pool, BeaconChainStore store, SlotClock? clock) : DataColumnSidecarsProtocolBase(spec),
+public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, DataColumnSidecarPool pool, BeaconChainStore store, SlotClock clock) : DataColumnSidecarsProtocolBase(spec),
     ISessionProtocol<DataColumnSidecarsDial<DataColumnSidecarsByRangeRequest>, ForkedDataColumnSidecars>
 {
     /// <summary>Fixed part (2 x Uint64 + a 4-byte list offset) plus the variable columns list, bounded by NUMBER_OF_COLUMNS: an upper bound for framing, not an exact length (the columns list may be shorter).</summary>
@@ -171,16 +171,12 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
 
             // fulu/p2p-interface.md: sidecars MUST be sent in (slot, column_index) order.
             ulong[] orderedColumns = [.. new SortedSet<ulong>(columns)];
-            ulong count = request.Count;
-            if (clock is not null)
-            {
-                ulong currentSlot = clock.CurrentSlot;
-                count = request.StartSlot > currentSlot ? 0
-                    : currentSlot - request.StartSlot == ulong.MaxValue ? count
-                    : Math.Min(count, currentSlot - request.StartSlot + 1);
-            }
+            ulong currentSlot = clock.CurrentSlot;
+            ulong count = request.StartSlot > currentSlot ? 0
+                : currentSlot - request.StartSlot == ulong.MaxValue ? request.Count
+                : Math.Min(request.Count, currentSlot - request.StartSlot + 1);
 
-            if (count > 0 && clock is not null && StartsBelowCompleteColumns(request.StartSlot, count, clock))
+            if (count > 0 && StartsBelowCompleteColumns(request.StartSlot, count, clock))
             {
                 throw new Eth2ReqRespException("Requested range reaches below the earliest slot whose columns are all held", ReqRespFraming.ResponseCode.ResourceUnavailable);
             }

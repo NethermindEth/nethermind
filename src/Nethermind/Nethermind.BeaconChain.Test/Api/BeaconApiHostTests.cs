@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Sync;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http;
@@ -246,8 +247,8 @@ public class BeaconApiHostTests : BeaconApiFixture
     {
         const string address = "/ip4/1.2.3.4/tcp/9000/p2p/16Uiu2HAmTestPeerShape";
         const string expectedEnr = "enr:-shape-test";
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec, withPeerManager: true);
-        host.PeerManager!.ReserveDialingForTest(address, expectedEnr);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec);
+        host.PeerManager.ReserveDialingForTest(address, expectedEnr);
 
         HttpResponseMessage response = await host.Client.GetAsync("/eth/v1/node/peers");
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
@@ -271,8 +272,8 @@ public class BeaconApiHostTests : BeaconApiFixture
     [TestCase("direction=inbound", 0)]
     public async Task Peers_listing_narrows_by_state_and_direction_query_parameters(string query, int expectedCount)
     {
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec, withPeerManager: true);
-        host.PeerManager!.ReserveDialingForTest("/ip4/1.2.3.4/tcp/9000/p2p/16Uiu2HAmTestPeerFilter", "enr:-filter-test");
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec);
+        host.PeerManager.ReserveDialingForTest("/ip4/1.2.3.4/tcp/9000/p2p/16Uiu2HAmTestPeerFilter", "enr:-filter-test");
 
         HttpResponseMessage response = await host.Client.GetAsync($"/eth/v1/node/peers?{query}");
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
@@ -287,7 +288,7 @@ public class BeaconApiHostTests : BeaconApiFixture
     [Test]
     public async Task Peers_listing_is_400_for_an_unrecognized_state_value()
     {
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec, withPeerManager: true);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec);
         HttpResponseMessage response = await host.Client.GetAsync("/eth/v1/node/peers?state=bogus");
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
     }
@@ -295,8 +296,8 @@ public class BeaconApiHostTests : BeaconApiFixture
     [Test]
     public async Task PeerById_returns_the_matched_peer_and_404_for_an_unknown_one()
     {
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec, withPeerManager: true);
-        host.PeerManager!.ReserveDialingForTest("/ip4/1.2.3.4/tcp/9000/p2p/QmYwAPJzv5CZsnAzt8auVZRnG4QuDTMnU8XcFzQpzPeN7o", "enr:-lookup-test");
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec);
+        host.PeerManager.ReserveDialingForTest("/ip4/1.2.3.4/tcp/9000/p2p/QmYwAPJzv5CZsnAzt8auVZRnG4QuDTMnU8XcFzQpzPeN7o", "enr:-lookup-test");
 
         HttpResponseMessage found = await host.Client.GetAsync("/eth/v1/node/peers/QmYwAPJzv5CZsnAzt8auVZRnG4QuDTMnU8XcFzQpzPeN7o");
         Assert.That(found.StatusCode, Is.EqualTo(HttpStatusCode.OK));
@@ -498,7 +499,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         BeaconApiConfig apiConfig = new() { Enabled = true, Host = "127.0.0.1", Port = 0 };
         BeaconApiHost host = new(apiConfig, Spec, _host.StatusHolder, _host.Clock, _host.Store,
             BeaconTestServices.CreateLocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), BeaconTestServices.CreateCommitteeCacheLru(),
-            p2p: null, peerManager: null, discovery: null, forkChoiceSnapshots: null, headSnapshots: null, columnPool: null, driver: null);
+            _host.P2P, _host.PeerManager, _host.Discovery, new HeadSnapshotHolder(), _host.ColumnPool, _host.Driver);
 
         await host.StartAsync(CancellationToken.None);
         await host.DisposeAsync();

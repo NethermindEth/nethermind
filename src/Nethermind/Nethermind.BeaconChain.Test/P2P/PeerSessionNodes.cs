@@ -55,7 +55,7 @@ internal static class PeerSessionNodes
 
         BeaconP2P p2p = new(config, Spec, store, served ?? statusHolder, BeaconTestServices.CreateLocalMetadataSource(),
             BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance, quicPort,
-            messageValidator: null, clock: null, peerPool, NoGossipRouterConfigurer.Instance)
+            messageValidator: null, BeaconTestServices.GenesisClock(Spec), peerPool, NoGossipRouterConfigurer.Instance)
         {
             IdentifyTime = identifyTime ?? TimeProvider.System,
         };

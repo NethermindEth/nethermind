@@ -36,9 +36,9 @@ public sealed class BeaconChainService(
     BeaconSyncOrchestrator orchestrator,
     ExternalClDetector externalClDetector,
     ILogManager logManager,
-    DataColumnSidecarPool? columnPool,
-    ProcessStallWatchdog? watchdog,
-    ColumnBackfill? columnBackfill) : IDisposable, IStoppableService
+    DataColumnSidecarPool columnPool,
+    ProcessStallWatchdog watchdog,
+    ColumnBackfill columnBackfill) : IDisposable, IStoppableService
 {
     private static readonly TimeSpan DefaultStartRetryDelay = TimeSpan.FromSeconds(30);
 
@@ -67,7 +67,7 @@ public sealed class BeaconChainService(
     /// <exception cref="NotSupportedException">The persisted anchor state is at a slot before Electra, or carries a fork version the configured schedule does not have.</exception>
     public Task Start()
     {
-        watchdog?.Start();
+        watchdog.Start();
         externalClDetector.ExternalClDetected += Stop;
         // Detection may have fired before we subscribed.
         if (config.DisableOnExternalCl && externalClDetector.IsExternalClDetected)
@@ -87,7 +87,7 @@ public sealed class BeaconChainService(
 
     // Stored slots remain conservative until checked for DataColumnSidecarsByRange (fulu/p2p-interface.md).
     private Task SeedColumnFloor() =>
-        columnPool?.SeedCompletelyServableFloor(store.TryGetAnchor(out _, out ulong anchorSlot)
+        columnPool.SeedCompletelyServableFloor(store.TryGetAnchor(out _, out ulong anchorSlot)
             ? Math.Max(anchorSlot, store.GetCanonicalIndexTopSlot() ?? 0)
             : store.GetCanonicalIndexTopSlot(), _cancellationTokenSource.Token) ?? Task.CompletedTask;
 
@@ -113,10 +113,7 @@ public sealed class BeaconChainService(
             {
                 InitializePubkeyCache(validators, token);
                 warmUp = Task.Run(() => WarmSubgroupChecks(warmUpSource.Token));
-                if (columnBackfill is not null)
-                {
-                    backfill = Task.Run(() => columnBackfill.RunAsync(warmUpSource.Token));
-                }
+                backfill = Task.Run(() => columnBackfill.RunAsync(warmUpSource.Token));
             });
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || externalClDetector.HasStoodDown)
@@ -247,7 +244,7 @@ public sealed class BeaconChainService(
             }
 
             _cancellationTokenSource.Cancel();
-            watchdog?.Dispose();
+            watchdog.Dispose();
         }
     }
 
@@ -305,7 +302,7 @@ public sealed class BeaconChainService(
             // instead of surfacing secondary cancellations (e.g. engine internals going away) as errors.
             _cancellationTokenSource.Cancel();
             _disposed = true;
-            watchdog?.Dispose();
+            watchdog.Dispose();
             externalClDetector.ExternalClDetected -= Stop;
             if (_runTask is { IsCompleted: false } pending)
             {

@@ -135,7 +135,7 @@ public partial class ColumnBackfillTests
         public Task Start(CancellationToken token, params IBeaconSyncPeer[] peers)
         {
             StubPool pool = new(peers);
-            RangeSync rangeSync = new(pool, LogManager, Pool, Spec, Clock, Discovery) { VerifyBlockSignature = VerifyBlockSignature ?? (_ => Task.FromResult<bool?>(true)) };
+            RangeSync rangeSync = new(pool, LogManager, Pool, Spec, Clock, new DiscoveryNodeCustodySource(Discovery)) { VerifyBlockSignature = VerifyBlockSignature ?? (_ => Task.FromResult<bool?>(true)) };
             Backfill = new ColumnBackfill(Store, Pool, rangeSync, pool, Clock, Spec, Status, new DiscoveryNodeCustodySource(Discovery), LogManager)
             {
                 RetryDelay = TimeSpan.FromMilliseconds(50),

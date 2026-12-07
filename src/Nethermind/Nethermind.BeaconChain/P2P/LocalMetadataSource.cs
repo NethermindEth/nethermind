@@ -14,8 +14,8 @@ namespace Nethermind.BeaconChain.P2P;
 /// uses the same configuration as <see cref="Discovery.LocalCustody"/>.
 /// </remarks>
 /// <param name="config">Local custody settings, and whether <paramref name="store"/> must hold the full beacon-state schema.</param>
-/// <param name="store">Optional durable metadata storage.</param>
-public class LocalMetadataSource(IBeaconChainConfig config, BeaconChainStore? store)
+/// <param name="store">Durable metadata storage.</param>
+public class LocalMetadataSource(IBeaconChainConfig config, BeaconChainStore store)
 {
     private readonly Lazy<MetaDataV3> _initial = new(() => new()
     {
@@ -31,9 +31,8 @@ public class LocalMetadataSource(IBeaconChainConfig config, BeaconChainStore? st
         set;
     }
 
-    private static ulong Sequence(ulong count, BeaconChainStore? store, bool validateStoreSchema)
+    private static ulong Sequence(ulong count, BeaconChainStore store, bool validateStoreSchema)
     {
-        if (store is null) return 1;
         if (validateStoreSchema) store.EnsureSchemaVersion();
         const string key = "p2pMetadata";
         // Previously every configuration advertised sequence 1, so the first persisted version supersedes it.

@@ -46,7 +46,8 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
             Current = new ForkChoiceSnapshot(new CheckpointRef(0, Parent), new CheckpointRef(0, Parent), Hash256.Zero,
                 [new ForkChoiceSnapshotNode(GloasSlot, Root, Parent, 0, 0, 0, ExecutionStatus.Valid, FilledHash(0x87))]),
         };
-        _host = await StartAsync(Spec, forkChoice);
+        _host = await StartAsync(Spec);
+        _host.PublishHead(forkChoice.Current);
         _block = RichGloasBlock(GloasSlot, Parent);
         _host.Store.PutBlock(Parent, MinimalBlock(GloasSlot - 40));
         _host.Store.PutForkedBlock(Root, new ForkedSignedBeaconBlock.OfGloas(_block));
@@ -179,7 +180,8 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
         {
             Current = new ForkChoiceSnapshot(new CheckpointRef(0, Parent), new CheckpointRef(0, Parent), Hash256.Zero, [node]),
         };
-        await using BeaconApiTestHost host = await StartAsync(Spec, forkChoice);
+        await using BeaconApiTestHost host = await StartAsync(Spec);
+        host.PublishHead(forkChoice.Current);
         host.Store.PutBlock(Parent, MinimalBlock(GloasSlot - 40));
         host.Store.PutForkedBlock(Root, new ForkedSignedBeaconBlock.OfGloas(_block));
         host.Store.PutExecutionPayloadEnvelope(Root, _envelope);
@@ -198,7 +200,7 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
     {
         SignedGloasChain chain = new();
         ForkChoiceSnapshotHolder snapshots = new();
-        await using BeaconApiTestHost host = await StartAsync(chain.Spec, snapshots);
+        await using BeaconApiTestHost host = await StartAsync(chain.Spec);
         BeaconChainStore store = new(host.Db, chain.Spec);
         ExecutionPayloadEnvelopePool pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store: store);
         MemDb envelopes = (MemDb)host.Db.GetColumnDb(BeaconChainDbColumns.ExecutionPayloadEnvelopes);
@@ -227,6 +229,7 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
             importer.OnForkchoiceUpdated(head.HeadRoot, head.HeadExecutionHash!, new PayloadStatusV1 { Status = PayloadStatus.Valid });
         }
         importer.ComputeHead();
+        host.PublishHead(snapshots.Current);
         bool expectedOptimistic = verdict != ExecutionStatus.Valid && !laterValid;
         string path = $"/eth/v1/beacon/execution_payload_envelopes/{parent.Root}";
         Assert.That((await ReadJsonAsync(await host.GetAsync(path, Json))).RootElement.GetProperty("execution_optimistic").GetBoolean(),
@@ -234,10 +237,11 @@ public class BeaconApiGloasBlockTests : BeaconApiFixture
 
         ForkChoiceSnapshot snapshot = snapshots.Current!;
         snapshots.Current = snapshot with { Nodes = snapshot.Nodes.Where(n => n.Root != parent.Root).ToArray() };
+        host.PublishHead(snapshots.Current);
 
         Assert.That((await ReadJsonAsync(await host.GetAsync(path, Json))).RootElement.GetProperty("execution_optimistic").GetBoolean(),
             Is.EqualTo(expectedOptimistic), "the payload verdict must survive removal from fork choice");
-        snapshots.Current = null;
+        host.PublishHead(null);
         Assert.That((await ReadJsonAsync(await host.GetAsync(path, Json))).RootElement.GetProperty("execution_optimistic").GetBoolean(),
             Is.EqualTo(expectedOptimistic), "the persisted verdict also survives the absence of a published fork choice snapshot");
     }

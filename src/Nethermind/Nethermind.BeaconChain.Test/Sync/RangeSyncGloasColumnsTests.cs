@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Test.Engine;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -630,7 +631,8 @@ public class RangeSyncGloasColumnsTests
         await RangeSyncTests.CollectAsync(CreateSync(pool, discovery, clock, peers).Run(chain.AnchorRoot, chain.Anchor, () => targetSlot, token));
 
     private static RangeSync CreateSync(DataColumnSidecarPool pool, BeaconDiscovery? discovery, SlotClock? clock, params IBeaconSyncPeer[] peers) =>
-        new(new RangeSyncTests.StubPool(peers), LimboLogs.Instance, pool, Spec, clock ?? RangeSyncTests.ClockAtGenesis(Spec), discovery);
+        new(new RangeSyncTests.StubPool(peers), LimboLogs.Instance, pool, Spec, clock ?? RangeSyncTests.ClockAtGenesis(Spec),
+            discovery is null ? new TestEngineDriver.FixedCustodySource(null) : new DiscoveryNodeCustodySource(discovery));
 
     private static BeaconDiscovery CreateDiscovery()
     {

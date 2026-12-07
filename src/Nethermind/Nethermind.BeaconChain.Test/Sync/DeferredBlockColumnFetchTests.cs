@@ -1534,7 +1534,7 @@ public class DeferredBlockColumnFetchTests
             fixture.Sampled = [.. new DiscoveryNodeCustodySource(fixture._discovery).Current!.SampledColumns];
             fixture._time = new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)(fixture.Chain.Spec.GenesisTime + fixture.Chain.Spec.SlotsPerEpoch * fixture.Chain.Spec.SecondsPerSlot)).UtcDateTime);
             fixture.Clock = new SlotClock(fixture.Chain.Spec, fixture._time);
-            fixture.Importer = BeaconTestServices.CreateBlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, BeaconTestServices.CreateCommitteeCacheLru(), fixture._discovery)
+            fixture.Importer = BeaconTestServices.CreateBlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(fixture._discovery))
                 .Create(new ForkedBeaconState.OfFulu(fixture.Chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(fixture.Chain.AnchorBlock), fixture.Chain.AnchorRoot);
             return fixture;
         }
@@ -1602,12 +1602,12 @@ public class DeferredBlockColumnFetchTests
         public BeaconSyncOrchestrator CreateOrchestrator(bool routeAdmissions = true, ILogManager? logs = null, HeadSnapshotHolder? headSnapshots = null)
         {
             MutablePool pool = _pool = new(Peers);
-            RangeSync = new RangeSync(pool, LimboLogs.Instance, SidecarPool, Chain.Spec, Clock, _discovery);
-            BeaconSyncOrchestrator orchestrator = new(
+            RangeSync = new RangeSync(pool, LimboLogs.Instance, SidecarPool, Chain.Spec, Clock, new DiscoveryNodeCustodySource(_discovery));
+            BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
                 new BeaconChainConfig(),
                 Chain.Spec,
                 _store,
-                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, BeaconTestServices.CreateCommitteeCacheLru(), _discovery),
+                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(_discovery)),
                 Engine,
                 pool,
                 RangeSync,
@@ -1615,18 +1615,10 @@ public class DeferredBlockColumnFetchTests
                 BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
                 logs ?? LimboLogs.Instance,
-                p2p: null,
-                peerManager: null,
                 discovery: _discovery,
-                columnRouter: null,
                 columnPool: SidecarPool,
-                envelopePool: null,
-                headSnapshots: headSnapshots,
-                columnBackfill: null,
-                forkChoiceSnapshots: null)
-            {
-                GossipStarted = true,
-            };
+                headSnapshots: headSnapshots);
+            orchestrator.GossipStarted = true;
             orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
             if (routeAdmissions)
             {

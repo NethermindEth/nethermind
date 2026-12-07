@@ -10,6 +10,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
@@ -287,7 +288,7 @@ public partial class BeaconSyncOrchestratorTests
         BeaconChainStore store = backingStore ?? BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         RangeSync rangeSync = BeaconTestServices.CreateRangeSync(peers, LimboLogs.Instance, pool, spec, RangeSyncTests.ClockAtGenesis(spec));
         ColumnBackfill? columnBackfill = backfilledFrom is { } from
-            ? new ColumnBackfill(store, pool, rangeSync, peers, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(null), LimboLogs.Instance) { CompleteFrom = from }
+            ? new ColumnBackfill(store, pool, rangeSync, peers, slotClock, spec, statusHolder, new TestEngineDriver.FixedCustodySource(null), LimboLogs.Instance) { CompleteFrom = from }
             : null;
         BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),

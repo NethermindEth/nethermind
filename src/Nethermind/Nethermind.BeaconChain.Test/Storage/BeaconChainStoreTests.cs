@@ -286,24 +286,4 @@ public class BeaconChainStoreTests
             Throws.TypeOf<BeaconStateException>());
         Assert.That(store.HasBlock(BlockRoot), Is.False);
     }
-
-    // Without a spec, no Gloas schedule is known; slots decode as Fulu.
-    [Test]
-    public void Without_a_spec_every_block_is_the_fulu_shape_and_a_gloas_block_is_refused()
-    {
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
-        SignedBeaconBlock fulu = CreateMinimalBlock(FirstGloasSlot);
-
-        store.PutBlock(BlockRoot, fulu);
-
-        Assert.That(store.TryGetForkedBlock(BlockRoot, out ForkedSignedBeaconBlock? forked), Is.True);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(SignedBeaconBlock.Encode(((ForkedSignedBeaconBlock.OfFulu)forked!).Block), Is.EqualTo(SignedBeaconBlock.Encode(fulu)));
-            Assert.That(forked, Is.TypeOf<ForkedSignedBeaconBlock.OfFulu>());
-        }
-
-        Assert.That(() => store.PutForkedBlock(BlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(FirstGloasSlot))),
-            Throws.InvalidOperationException, "a Gloas block stored without a spec would read back as the Fulu shape");
-    }
 }

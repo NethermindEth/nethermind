@@ -94,7 +94,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         ExecutionPayloadEnvelopePool executionPayloadEnvelopePool,
         ILogManager logManager,
         GossipMessageValidator? messageValidator,
-        SlotClock? clock,
+        SlotClock clock,
         Lazy<IBeaconSyncPeerPool>? peerPool,
         IGossipRouterConfigurer gossipConfigurer)
         : this(config, spec, store, statusSource, metadataSource, dataColumnSidecarPool, executionPayloadEnvelopePool, logManager,
@@ -113,7 +113,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         ILogManager logManager,
         int? quicListenPort,
         GossipMessageValidator? messageValidator,
-        SlotClock? clock,
+        SlotClock clock,
         Lazy<IBeaconSyncPeerPool>? peerPool,
         IGossipRouterConfigurer gossipConfigurer)
     {

@@ -162,7 +162,7 @@ public partial class ColumnBackfillTests
             (start, count) => [.. history.Where(b => b.Slot >= start && b.Slot - start < count)],
             blockRootHandler: roots => [.. history.Where(b => roots.Contains(b.ComputeMessageRoot()))]);
         StubPool peers = new(peer);
-        RangeSync rangeSync = new(peers, LimboLogs.Instance, pool, spec, clock, discovery)
+        RangeSync rangeSync = new(peers, LimboLogs.Instance, pool, spec, clock, new DiscoveryNodeCustodySource(discovery))
         {
             VerifyBlockSignature = block => Task.FromResult(importer.VerifyCachedProposerSignature(block)),
         };
@@ -519,7 +519,7 @@ public partial class ColumnBackfillTests
             blockRootHandler: roots => [.. chain.Where(b => roots.Contains(b.ComputeMessageRoot()))]);
         StubPool peers = new(peer);
         BeaconChainStatusHolder status = new(spec, time) { CurrentStatus = new StatusMessageV2 { ForkDigest = new byte[4], FinalizedRoot = childRoot, HeadRoot = childRoot, HeadSlot = child.Message.Slot } };
-        RangeSync rangeSync = new(peers, LimboLogs.Instance, pool, spec, clock, discovery) { VerifyBlockSignature = _ => Task.FromResult<bool?>(true) };
+        RangeSync rangeSync = new(peers, LimboLogs.Instance, pool, spec, clock, new DiscoveryNodeCustodySource(discovery)) { VerifyBlockSignature = _ => Task.FromResult<bool?>(true) };
         ColumnBackfill backfill = new(store, pool, rangeSync, peers, clock, spec, status, new DiscoveryNodeCustodySource(discovery), LimboLogs.Instance)
         {
             RetryDelay = TimeSpan.FromMilliseconds(50),
@@ -708,7 +708,7 @@ public partial class ColumnBackfillTests
         public ColumnBackfill CreateBackfill(TimeSpan retryDelay, params StubPeer[] peers)
         {
             StubPool pool = new(peers);
-            RangeSync rangeSync = new(pool, LogManager, Pool, _chain.Spec, Clock, _discovery)
+            RangeSync rangeSync = new(pool, LogManager, Pool, _chain.Spec, Clock, new DiscoveryNodeCustodySource(_discovery))
             {
                 VerifyBlockSignature = VerifyBlockSignature ?? (block => Task.FromResult<bool?>(
                     block is ForkedSignedBeaconBlock.OfFulu fulu && _blocksByRoot.TryGetValue(block.ComputeMessageRoot(), out ForkedSignedBeaconBlock? expected)

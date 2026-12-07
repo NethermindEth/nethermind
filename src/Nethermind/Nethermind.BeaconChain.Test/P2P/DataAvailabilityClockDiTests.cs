@@ -5,12 +5,14 @@ using Autofac;
 using Autofac.Core;
 using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
+using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core;
@@ -66,8 +68,10 @@ public class DataAvailabilityClockDiTests
     public void Range_sync_and_the_importer_factory_do_not_resolve_without_a_registered_clock([Values] bool registerClock)
     {
         ContainerBuilder builder = new();
-        builder.RegisterType<RangeSync>().WithParameter("discovery", null!);
-        builder.RegisterType<BlockImporterFactory>().WithParameter("discovery", null!).WithParameter("columnRouter", null!);
+        builder.RegisterType<RangeSync>();
+        builder.RegisterType<BlockImporterFactory>();
+        builder.RegisterInstance(new TestEngineDriver.FixedCustodySource(null)).As<INodeColumnCustodySource>();
+        builder.RegisterInstance(BeaconTestServices.CreateColumnGossipRouter(BeaconChainSpec.Mainnet, BeaconTestServices.GenesisClock(BeaconChainSpec.Mainnet), LimboLogs.Instance));
         builder.RegisterInstance(BeaconTestServices.CreateCommitteeCacheLru());
         builder.RegisterInstance(new ForkChoiceSnapshotHolder());
         builder.RegisterInstance(new ProposerLookaheadHolder());

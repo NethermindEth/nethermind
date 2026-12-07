@@ -242,5 +242,5 @@ public class StatusFallbackTests
         new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(),
             BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
+            messageValidator: null, BeaconTestServices.FarFutureClock(BeaconChainSpec.Mainnet), peerPool: null, NoGossipRouterConfigurer.Instance);
 }

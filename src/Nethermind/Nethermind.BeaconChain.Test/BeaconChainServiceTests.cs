@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Diagnostics;
+using Nethermind.BeaconChain.P2P;
 using System.Reflection;
 using Autofac;
 using Nethermind.BeaconChain.Crypto;
@@ -89,7 +91,7 @@ public class BeaconChainServiceTests
         using BeaconChainService service = new(container.Resolve<IBeaconChainConfig>(), container.Resolve<BeaconChainSpec>(),
             container.Resolve<BeaconChainStore>(), container.Resolve<PubkeyCache>(), container.Resolve<CheckpointSync>(),
             container.Resolve<BeaconSyncOrchestrator>(), container.Resolve<ExternalClDetector>(), LimboLogs.Instance,
-            columnPool: null, watchdog: null, columnBackfill: null)
+            container.Resolve<DataColumnSidecarPool>(), container.Resolve<ProcessStallWatchdog>(), container.Resolve<ColumnBackfill>())
         {
             ShutdownTimeout = TimeSpan.FromMilliseconds(20),
         };

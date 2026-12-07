@@ -88,7 +88,7 @@ public class BlocksProtocolForkDecodeTests
     private static BeaconP2P CreateNode(BeaconChainStore store) =>
         new(new BeaconChainConfig { P2PPort = 0 }, Sepolia, store, new BeaconChainStatusHolder(Sepolia, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(),
             BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
+            messageValidator: null, BeaconTestServices.GenesisClock(Sepolia), peerPool: null, NoGossipRouterConfigurer.Instance);
 
     private sealed class TestBlocksProtocol(BeaconChainSpec spec) : BlocksProtocolBase(spec)
     {

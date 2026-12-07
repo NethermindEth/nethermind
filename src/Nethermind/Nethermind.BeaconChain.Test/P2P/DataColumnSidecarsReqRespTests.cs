@@ -233,7 +233,7 @@ public class DataColumnSidecarsReqRespTests
         DataColumnSidecarsByRangeRequest request = new() { StartSlot = 100, Count = 1, Columns = [3, 4, 5] };
         Assert.That(DataColumnSidecarsByRangeProtocol.ResponseBudget(1, 3), Is.EqualTo(TimeSpan.FromSeconds(16)));
         List<DataColumnSidecar> seen = [];
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), clock: null)
+        DataColumnSidecarsByRangeProtocol protocol = new(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), BeaconTestServices.FarFutureClock(Spec))
         {
             TtfbTimeout = TimeSpan.FromMilliseconds(500),
             RespTimeout = TimeSpan.FromSeconds(2),
@@ -304,7 +304,7 @@ public class DataColumnSidecarsReqRespTests
 
     internal static async Task<IReadOnlyList<DataColumnSidecar>> RequestRangeAsync(DataColumnSidecarPool pool, BeaconChainStore store, ulong startSlot, ulong count, ulong[] columns, SlotClock? clock = null)
     {
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, pool, store, clock);
+        DataColumnSidecarsByRangeProtocol protocol = new(Spec, pool, store, clock ?? BeaconTestServices.FarFutureClock(Spec));
         ISessionContext context = ReqRespTestChannel.Context();
 
         Channel channel = new();

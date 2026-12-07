@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Test.Engine;
 using System.Net;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
@@ -165,7 +166,7 @@ public class RangeSyncPeerSelectionTests
         StubPeer first = new("first", 14, (start, _) => start == 11 ? [common, orphan] : canonical);
         StubPeer second = new("second", 14, (_, _) => canonical);
         RangeSync sync = new(new StubPool(first, second), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet),
-            discovery: null)
+            custodySource: new TestEngineDriver.FixedCustodySource(null))
         {
             VerifyBlockSignature = _ => Task.FromResult(signatureValid),
         };
@@ -453,7 +454,7 @@ public class RangeSyncPeerSelectionTests
             (start, _) => start == tipSlot + 1 ? [blocks[^1]] : []))];
         StubPeer honest = new("honest", targetSlot, (start, count) => [.. blocks.Where(block => block.Slot >= start && block.Slot < start + count)]);
         RangeSync sync = new(new OfferingPool([.. liars, honest]), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet),
-            discovery: null)
+            custodySource: new TestEngineDriver.FixedCustodySource(null))
         {
             VerifyBlockSignature = _ => Task.FromResult<bool?>(true),
         };
@@ -481,7 +482,7 @@ public class RangeSyncPeerSelectionTests
         StubPeer honest = new("honest", targetSlot, (start, count) => [.. blocks.Where(b => b.Slot >= start && b.Slot < start + count)]);
         StubPeer liar = new("liar", targetSlot, (_, _) => []);
         RangeSync sync = new(new OfferingPool(honest, liar), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet),
-            discovery: null)
+            custodySource: new TestEngineDriver.FixedCustodySource(null))
         {
             VerifyBlockSignature = _ => Task.FromResult<bool?>(true),
         };
@@ -674,14 +675,14 @@ public class RangeSyncPeerSelectionTests
 
         public async Task RunAsync(CancellationToken token, params IBeaconSyncPeer[] peers)
         {
-            RangeSync sync = new(new StubPool(peers), LimboLogs.Instance, SidecarPool, Chain.Spec, Chain.ClockAtEpoch(1), _discovery);
+            RangeSync sync = new(new StubPool(peers), LimboLogs.Instance, SidecarPool, Chain.Spec, Chain.ClockAtEpoch(1), new DiscoveryNodeCustodySource(_discovery));
             await RangeSyncTests.DrainAsync(sync.Run(Chain.AnchorRoot, Chain.AnchorBlock.Message!.Slot, () => 2, token));
         }
 
         /// <summary>Start from ulong.MaxValue so the next requested slot wraps to zero and includes the anchor.</summary>
         public async Task RunFromBelowTheBlobBlockAsync(CancellationToken token, params IBeaconSyncPeer[] peers)
         {
-            RangeSync sync = new(new StubPool(peers), LimboLogs.Instance, SidecarPool, Chain.Spec, Chain.ClockAtEpoch(1), _discovery);
+            RangeSync sync = new(new StubPool(peers), LimboLogs.Instance, SidecarPool, Chain.Spec, Chain.ClockAtEpoch(1), new DiscoveryNodeCustodySource(_discovery));
             await RangeSyncTests.DrainAsync(sync.Run(Chain.AnchorBlock.Message!.ParentRoot!, ulong.MaxValue, () => 1, token));
         }
 

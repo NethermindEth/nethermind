@@ -656,7 +656,7 @@ public class BeaconP2PLoopbackTests
         LocalMetadataSource metadataSource = BeaconTestServices.CreateLocalMetadataSource();
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         BeaconP2P p2p = new(config, spec, store, statusHolder, metadataSource, pool, BeaconTestServices.CreateExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            messageValidator: null, clock: null, peerPool: null, NoGossipRouterConfigurer.Instance);
+            messageValidator: null, BeaconTestServices.FarFutureClock(spec), peerPool: null, NoGossipRouterConfigurer.Instance);
         return new Node(p2p, store, statusHolder, metadataSource, config, pool);
     }
 }

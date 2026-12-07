@@ -6,7 +6,6 @@ using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
@@ -1683,10 +1682,10 @@ public sealed class BlockImporter : IBlockImporter
 /// for Gloas envelopes, backed by gossip columns and discovery identity. Vector-only <see cref="FullColumnSetAvailability"/> is unreachable here.</remarks>
 /// <param name="pool">Supplies locally held columns.</param>
 /// <param name="clock">Shared with range sync for availability-window and future-slot bounds.</param>
-/// <param name="discovery">Supplies custody identity; null leaves it unknown, so blob blocks remain unavailable.</param>
-/// <param name="forkChoiceSnapshots">Receives fork-choice snapshots; null publishes nothing.</param>
-/// <param name="proposerLookaheads">Receives the head proposer lookahead; null publishes nothing.</param>
-/// <param name="failedBlocks">Receives roots refused for validation failure; null records nothing.</param>
+/// <param name="custody">Supplies custody identity; while it is unknown, blob blocks remain unavailable.</param>
+/// <param name="forkChoiceSnapshots">Receives fork-choice snapshots.</param>
+/// <param name="proposerLookaheads">Receives the head proposer lookahead.</param>
+/// <param name="failedBlocks">Receives roots refused for validation failure.</param>
 public sealed class BlockImporterFactory(
     BeaconChainSpec spec,
     BeaconChainStore store,
@@ -1697,16 +1696,14 @@ public sealed class BlockImporterFactory(
     DataColumnSidecarPool pool,
     SlotClock clock,
     CommitteeCacheLru committees,
-    BeaconDiscovery? discovery,
-    ForkChoiceSnapshotHolder? forkChoiceSnapshots,
-    ProposerLookaheadHolder? proposerLookaheads,
-    FailedBlockRoots? failedBlocks,
-    ColumnGossipRouter? columnRouter) : IBlockImporterFactory
+    INodeColumnCustodySource custody,
+    ForkChoiceSnapshotHolder forkChoiceSnapshots,
+    ProposerLookaheadHolder proposerLookaheads,
+    FailedBlockRoots failedBlocks,
+    ColumnGossipRouter columnRouter) : IBlockImporterFactory
 {
-    public IBlockImporter Create(ForkedBeaconState anchorState, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot)
-    {
-        DiscoveryNodeCustodySource custody = new(discovery);
-        return new BlockImporter(
+    public IBlockImporter Create(ForkedBeaconState anchorState, ForkedSignedBeaconBlock anchorBlock, Hash256 anchorRoot) =>
+        new BlockImporter(
             spec,
             store,
             pubkeys,
@@ -1732,8 +1729,6 @@ public sealed class BlockImporterFactory(
                 foreach (DataColumnSidecar column in columns) pool.Add(root, block.Message!.Slot, column);
                 return columns;
             },
-            PublishLocalColumns = columnRouter is null ? null : columnRouter.PublishLocalColumns,
+            PublishLocalColumns = columnRouter.PublishLocalColumns,
         };
-    }
-
 }
