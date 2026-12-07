@@ -89,6 +89,9 @@ internal sealed unsafe partial class StackSlab : IDisposable
 
         internal int ReservedBytes => _reservedBytes;
         internal long ReportedPressure => Volatile.Read(ref _reportedPressure);
+        private Action<nint>? _onReleased;
+
+        internal void SetOnReleased(Action<nint>? onReleased) => Volatile.Write(ref _onReleased, onReleased);
 
         internal void AddCommittedPressure(int delta)
         {
@@ -111,9 +114,10 @@ internal sealed unsafe partial class StackSlab : IDisposable
                 return true;
             }
 
+            nint releasedHandle = handle;
             bool released = releaseOverride is not null
-                ? releaseOverride(handle, _reservedBytes)
-                : TryReleaseReservationNative(handle, _reservedBytes);
+                ? releaseOverride(releasedHandle, _reservedBytes)
+                : TryReleaseReservationNative(releasedHandle, _reservedBytes);
             if (!released)
             {
                 return false;
@@ -126,6 +130,7 @@ internal sealed unsafe partial class StackSlab : IDisposable
                 GC.RemoveMemoryPressure(remaining);
             }
 
+            Interlocked.Exchange(ref _onReleased, null)?.Invoke(releasedHandle);
             Dispose();
             return true;
         }
@@ -134,7 +139,8 @@ internal sealed unsafe partial class StackSlab : IDisposable
 
         protected override bool ReleaseHandle()
         {
-            bool released = TryReleaseReservationNative(handle, _reservedBytes);
+            nint releasedHandle = handle;
+            bool released = TryReleaseReservationNative(releasedHandle, _reservedBytes);
             if (released)
             {
                 long remaining = Interlocked.Exchange(ref _reportedPressure, 0);
@@ -142,6 +148,8 @@ internal sealed unsafe partial class StackSlab : IDisposable
                 {
                     GC.RemoveMemoryPressure(remaining);
                 }
+
+                Interlocked.Exchange(ref _onReleased, null)?.Invoke(releasedHandle);
             }
             else
             {
@@ -151,6 +159,8 @@ internal sealed unsafe partial class StackSlab : IDisposable
             return released;
         }
     }
+
+    internal void SetOnReleasedForTest(Action<nint>? onReleased) => _handle.SetOnReleased(onReleased);
 
     private readonly SlabHandle _handle;
     private readonly Lock _syncLock = new();

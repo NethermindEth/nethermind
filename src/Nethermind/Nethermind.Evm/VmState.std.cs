@@ -82,10 +82,11 @@ public partial class VmState<TGasPolicy>
         {
             if (_isCached && DataStackHead == 0 && !IsContinuation)
             {
-                // Reclaim a cached child's prior StackPool rental from an earlier traced/fallback run.
+                // Reclaim a cached child's prior StackPool rental from an earlier traced/fallback run into
+                // the shared tier so it does not sit idle in this worker's local pool while running on the slab.
                 byte[] prior = DataStack;
                 DataStack = null;
-                StackPool.ReturnStacks(prior);
+                StackPool.ReturnStacksShared(prior);
             }
             else
             {

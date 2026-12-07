@@ -13,8 +13,10 @@ namespace Nethermind.Evm.Tracing;
 
 /// <summary>Checks cancellation in tracer callbacks, never between an instruction's start and its completion.</summary>
 /// <remarks>Wrap the complete tracer graph so cancellation cannot interrupt delivery to sibling observers.</remarks>
-public class CancellationTxTracer(ITxTracer innerTracer, CancellationToken token = default) : ITxTracer, ITxTracerWrapper, IInstructionTracingFilter, IFrameTxReceiptTracer, ITxOutputTracingFilter
+public class CancellationTxTracer(ITxTracer innerTracer, CancellationToken token = default) : ITxTracer, IStackSlabForwardingTxTracer, IInstructionTracingFilter, IFrameTxReceiptTracer, ITxOutputTracingFilter
 {
+    bool IStackSlabForwardingTxTracer.IsPureForwarder => GetType() == typeof(CancellationTxTracer);
+
     private readonly bool _isTracingReceipt;
     private readonly bool _isTracingActions;
     private readonly bool _isTracingOpLevelStorage;

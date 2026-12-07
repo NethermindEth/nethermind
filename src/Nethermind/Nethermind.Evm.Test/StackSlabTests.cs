@@ -6,7 +6,9 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.CodeAnalysis;
@@ -17,6 +19,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
@@ -347,20 +350,8 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(RecursiveContract, false, Spec, out _);
         byte[] input = ((UInt256)4).ToBigEndian();
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(
-            codeInfo: codeInfo,
-            executingAccount: RecursiveContract,
-            caller: TestItem.AddressA,
-            codeSource: RecursiveContract,
-            callDepth: 0,
-            value: 0,
-            inputData: input);
-        using VmState<EthereumGasPolicy> topLevel = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(10_000_000),
-            ExecutionType.TRANSACTION,
-            env,
-            new StackAccessTracker(),
-            TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topLevelScope = RentTopLevel(codeInfo, RecursiveContract, gas: 10_000_000, input: input);
+        VmState<EthereumGasPolicy> topLevel = topLevelScope.State;
 
         // Pre-allocate fallback DataStack before ExecuteTransaction runs.
         topLevel.InitializeStacks(codeInfo.ExecutionCodeSpan, out _);
@@ -370,20 +361,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         // Verify on stock EthereumVirtualMachine that preinitialized topLevel coexists with slab-backed children
         // without retaining pooled DataStacks on child FrameCache entries.
         PrepareMachineContexts(Machine);
-        using ExecutionEnvironment envStock = ExecutionEnvironment.Rent(
-            codeInfo: codeInfo,
-            executingAccount: RecursiveContract,
-            caller: TestItem.AddressA,
-            codeSource: RecursiveContract,
-            callDepth: 0,
-            value: 0,
-            inputData: input);
-        using VmState<EthereumGasPolicy> topStock = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(10_000_000),
-            ExecutionType.TRANSACTION,
-            envStock,
-            new StackAccessTracker(),
-            TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topStockScope = RentTopLevel(codeInfo, RecursiveContract, gas: 10_000_000, input: input);
+        VmState<EthereumGasPolicy> topStock = topStockScope.State;
         topStock.InitializeStacks(codeInfo.ExecutionCodeSpan, out _);
         byte[] stockInitialDataStack = topStock.DataStack!;
         TransactionSubstate stockSubstate = Machine.ExecuteTransaction<OffFlag>(topStock, TestState, NullTxTracer.Instance);
@@ -457,18 +436,13 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Done);
 
         PrepareMachineContexts(Machine);
-        CodeInfo codeA = CodeInfoRepository.GetCachedCodeInfo(pushThreeA, false, Spec, out _);
-        CodeInfo codeB = CodeInfoRepository.GetCachedCodeInfo(pushThreeB, false, Spec, out _);
-
-        using ExecutionEnvironment envA = ExecutionEnvironment.Rent(codeA, pushThreeA, TestItem.AddressA, pushThreeA, 0, 0, default);
-        using VmState<EthereumGasPolicy> topA = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envA, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> scopeA = RentTopLevel(pushThreeA);
+        VmState<EthereumGasPolicy> topA = scopeA.State;
         TransactionSubstate subA = Machine.ExecuteTransaction<OffFlag>(topA, TestState, NullTxTracer.Instance);
 
         // Keep topA undisposed and run a second transaction on the same thread, overwriting slab offset 0.
-        using ExecutionEnvironment envB = ExecutionEnvironment.Rent(codeB, pushThreeB, TestItem.AddressA, pushThreeB, 0, 0, default);
-        using VmState<EthereumGasPolicy> topB = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envB, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> scopeB = RentTopLevel(pushThreeB);
+        VmState<EthereumGasPolicy> topB = scopeB.State;
         TransactionSubstate subB = Machine.ExecuteTransaction<OffFlag>(topB, TestState, NullTxTracer.Instance);
 
         Memory<byte> memA = topA.MemoryStacks(topA.DataStackHead);
@@ -494,9 +468,8 @@ public class StackSlabTests : VirtualMachineTestsBase
     public void MemoryStacks_invalid_count_throws_without_detaching_active_slab()
     {
         using StackSlab slab = StackSlab.TryCreate(StackSlab.DefaultCommitGranularity * 2, StackSlab.DefaultCommitGranularity, StackSlab.DefaultCommitGranularity)!;
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default);
-        using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> scope = RentTopLevel(CodeInfo.Empty, TestItem.AddressA);
+        VmState<EthereumGasPolicy> frame = scope.State;
 
         frame.AttachStackSlab(slab, 0);
         frame.InitializeExecutionStacks<OffFlag>(null, default, out EvmStack stack);
@@ -764,9 +737,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         CodeInfo codePush = CodeInfoRepository.GetCachedCodeInfo(pushTwo, false, Spec, out _);
         CodeInfo codeOverwrite = CodeInfoRepository.GetCachedCodeInfo(overwrite, false, Spec, out _);
 
-        using ExecutionEnvironment envA = ExecutionEnvironment.Rent(codePush, pushTwo, TestItem.AddressA, pushTwo, 0, 0, default);
-        using VmState<EthereumGasPolicy> topLevel = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envA, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topLevelScope = RentTopLevel(codePush, pushTwo);
+        VmState<EthereumGasPolicy> topLevel = topLevelScope.State;
 
         // Thread A executes topLevel; ReleaseStackSlab materializes live words into DataStack and detaches Thread A's slab.
         using ManualResetEventSlim threadADoneFirst = new(false);
@@ -791,10 +763,8 @@ public class StackSlabTests : VirtualMachineTestsBase
                 allowThreadASecondTx.Wait();
 
                 // Thread A now runs a second transaction, overwriting Thread A's slab offset 0.
-                using ExecutionEnvironment envOver = ExecutionEnvironment.Rent(codeOverwrite, overwrite, TestItem.AddressA, overwrite, 0, 0, default);
-                using VmState<EthereumGasPolicy> other = VmState<EthereumGasPolicy>.RentTopLevel(
-                    EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envOver, new StackAccessTracker(), TestState.TakeSnapshot());
-                TransactionSubstate sub2 = vmA.ExecuteTransaction<OffFlag>(other, TestState, NullTxTracer.Instance);
+                using TopLevelScope<EthereumGasPolicy> otherScope = RentTopLevel(codeOverwrite, overwrite);
+                TransactionSubstate sub2 = vmA.ExecuteTransaction<OffFlag>(otherScope.State, TestState, NullTxTracer.Instance);
                 if (sub2.IsError || sub2.ShouldRevert)
                 {
                     throw new InvalidOperationException("Thread A second transaction failed.");
@@ -932,11 +902,9 @@ public class StackSlabTests : VirtualMachineTestsBase
         parentCode.Add((byte)Instruction.STOP);
 
         DeployContract(parentAddr, parentCode.ToArray());
-        CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
 
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topLevel = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topLevelScope = RentTopLevel(parentAddr);
+        VmState<EthereumGasPolicy> topLevel = topLevelScope.State;
 
         bool isContinuationAfterA = false;
         int headAfterA = -1;
@@ -1075,9 +1043,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         StackPool.ReturnStacks(dirtyPool);
 
         // 1. Direct MemoryStacks(2) on a suspended slab-backed parent must materialize only live slot 0 and zero slot 1.
-        using ExecutionEnvironment envMem = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parentMem = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envMem, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> parentMemScope = RentTopLevel(codeParent, parentAddr);
+        VmState<EthereumGasPolicy> parentMem = parentMemScope.State;
         bool memParentWasSlabBacked = false;
         bool memCaptured = false;
         Memory<byte> parentMemoryStacksWhileSlab = default;
@@ -1094,9 +1061,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         TransactionSubstate subMem = vmMem.ExecuteTransaction<OffFlag>(parentMem, TestState, NullTxTracer.Instance);
 
         // 2. Public InitializeStacks on a suspended slab-backed parent must detach parent off-slab without corrupting child's live 0x9999.
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(codeParent, parentAddr);
+        VmState<EthereumGasPolicy> parent = parentScope.State;
         bool parentWasSlabBacked = false;
         bool childWasSlabBacked = false;
         bool childStillSlabBackedAfterParentWrite = false;
@@ -1148,7 +1114,7 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void MemoryStacks_matches_live_trace_stack_during_instruction_tracing([Values] bool useSlab)
+    public void MemoryStacks_matches_live_trace_stack_during_instruction_tracing()
     {
         Address contractAddr = TestItem.AddressE;
         DeployContract(contractAddr, Prepare.EvmCode
@@ -1158,47 +1124,45 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Done);
 
         PrepareMachineContexts(Machine);
-        CodeInfo code = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(code, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> scope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> frame = scope.State;
 
-        StackSlab? heldBusy = useSlab ? null : StackSlab.TryAcquire();
-        try
+        int observedComparisons = 0;
+        bool everSlabBacked = false;
+        bool allMatched = true;
+        CallbackStackTracer tracer = new(stack =>
         {
-            int observedComparisons = 0;
-            bool allMatched = true;
-            CallbackStackTracer tracer = new(stack =>
+            if (frame.IsSlabBacked)
             {
-                if (stack.Count > 0)
+                everSlabBacked = true;
+            }
+
+            if (stack.Count > 0)
+            {
+                observedComparisons++;
+                Memory<byte> snap = frame.MemoryStacks(stack.Count);
+                for (int i = 0; i < stack.Count; i++)
                 {
-                    observedComparisons++;
-                    Memory<byte> snap = frame.MemoryStacks(stack.Count);
-                    for (int i = 0; i < stack.Count; i++)
+                    // TraceStack.PeekUInt256(0) is top of stack (index stack.Count - 1 in MemoryStacks).
+                    UInt256 fromTrace = stack.PeekUInt256(stack.Count - 1 - i);
+                    UInt256 fromSnapshot = ReadSlabWord(snap.Span, i);
+                    if (fromTrace != fromSnapshot)
                     {
-                        // TraceStack.PeekUInt256(0) is top of stack (index stack.Count - 1 in MemoryStacks).
-                        UInt256 fromTrace = stack.PeekUInt256(stack.Count - 1 - i);
-                        UInt256 fromSnapshot = ReadSlabWord(snap.Span, i);
-                        if (fromTrace != fromSnapshot)
-                        {
-                            allMatched = false;
-                        }
+                        allMatched = false;
                     }
                 }
-            });
-
-            TransactionSubstate sub = Machine.ExecuteTransaction<OnFlag>(frame, TestState, tracer);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(sub.IsError || sub.ShouldRevert, Is.False);
-                Assert.That(observedComparisons, Is.GreaterThanOrEqualTo(2));
-                Assert.That(allMatched, Is.True,
-                    "MemoryStacks during active instruction tracing must match TraceStack live words on both backings");
             }
-        }
-        finally
+        });
+
+        TransactionSubstate sub = Machine.ExecuteTransaction<OnFlag>(frame, TestState, tracer);
+        using (Assert.EnterMultipleScope())
         {
-            heldBusy?.ReleaseTransaction();
+            Assert.That(sub.IsError || sub.ShouldRevert, Is.False);
+            Assert.That(observedComparisons, Is.GreaterThanOrEqualTo(2));
+            Assert.That(everSlabBacked, Is.False,
+                "instruction-traced execution must bypass StackSlab onto managed backing");
+            Assert.That(allMatched, Is.True,
+                "MemoryStacks during active instruction tracing must match TraceStack live words");
         }
     }
 
@@ -1244,10 +1208,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         PrepareMachineContexts(Machine);
         TransactionSubstate untraced = ExecuteContract(parentAddr, [], NullTxTracer.Instance);
 
-        CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(parentAddr);
+        VmState<EthereumGasPolicy> parent = parentScope.State;
 
         StackSlab? heldBusy = holdSlabBusy ? StackSlab.TryAcquire() : null;
         try
@@ -1382,12 +1344,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done);
 
-        CodeInfo codeA = CodeInfoRepository.GetCachedCodeInfo(contractA, false, Spec, out _);
-        CodeInfo codeB = CodeInfoRepository.GetCachedCodeInfo(contractB, false, Spec, out _);
-
-        using ExecutionEnvironment envA = ExecutionEnvironment.Rent(codeA, contractA, TestItem.AddressA, contractA, 0, 0, default);
-        using VmState<EthereumGasPolicy> topA = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envA, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topAScope = RentTopLevel(contractA);
+        VmState<EthereumGasPolicy> topA = topAScope.State;
 
         // Obtain a writable public EvmStack during tx 1, then run tx 2 on the same thread and verify no slab aliasing.
         UInt256 poppedFromHeldBeforeTx2 = default;
@@ -1410,9 +1368,8 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         // Hold an EvmStack from topA across tx 2 overwriting slab offset 0.
         topA.InitializeStacks(default, out EvmStack stackAcrossTx2);
-        using ExecutionEnvironment envB = ExecutionEnvironment.Rent(codeB, contractB, TestItem.AddressA, contractB, 0, 0, default);
-        using VmState<EthereumGasPolicy> topB = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envB, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topBScope = RentTopLevel(contractB);
+        VmState<EthereumGasPolicy> topB = topBScope.State;
         TransactionSubstate subB = vm.ExecuteTransaction<OffFlag>(topB, TestState, NullTxTracer.Instance);
 
         stackAcrossTx2.PopUInt256(out UInt256 poppedFromHeldAfterTx2);
@@ -1463,11 +1420,9 @@ public class StackSlabTests : VirtualMachineTestsBase
             {
                 using FrameInitStagingVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
                 PrepareMachineContexts(vm);
-                using ExecutionEnvironment env = ExecutionEnvironment.Rent(parentCode, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-                using VmState<EthereumGasPolicy> topLevel = VmState<EthereumGasPolicy>.RentTopLevel(
-                    EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+                using TopLevelScope<EthereumGasPolicy> topLevelScope = RentTopLevel(parentCode, parentAddr);
 
-                TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(topLevel, TestState, NullTxTracer.Instance);
+                TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(topLevelScope.State, TestState, NullTxTracer.Instance);
                 if (sub.IsError || sub.ShouldRevert)
                 {
                     throw new InvalidOperationException("Parent execution failed after staged empty child.");
@@ -1511,20 +1466,14 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Done);
 
         PrepareMachineContexts(Machine);
-        CodeInfo code = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        CodeInfo codeOverwrite = CodeInfoRepository.GetCachedCodeInfo(overwriteAddr, false, Spec, out _);
-
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(code, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> frameScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> frame = frameScope.State;
 
         // Run 1 leaves frame retained on slab; Run 2 forces materialization (DataStack != null, _stackSlab == null, _isRetainedOnSlab == true).
         TransactionSubstate sub1 = Machine.ExecuteTransaction<OffFlag>(frame, TestState, NullTxTracer.Instance);
-        using (ExecutionEnvironment envOver = ExecutionEnvironment.Rent(codeOverwrite, overwriteAddr, TestItem.AddressA, overwriteAddr, 0, 0, default))
-        using (VmState<EthereumGasPolicy> other = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envOver, new StackAccessTracker(), TestState.TakeSnapshot()))
+        using (TopLevelScope<EthereumGasPolicy> otherScope = RentTopLevel(overwriteAddr))
         {
-            _ = Machine.ExecuteTransaction<OffFlag>(other, TestState, NullTxTracer.Instance);
+            _ = Machine.ExecuteTransaction<OffFlag>(otherScope.State, TestState, NullTxTracer.Instance);
         }
 
         // Hold the thread slab busy so Run 3 executes on the fallback path without calling AttachStackSlab.
@@ -1569,61 +1518,13 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Handoff_worker_teardown_waits_for_worker_exit_before_disposing_events()
-    {
-        using ManualResetEventSlim ready = new(false);
-        using ManualResetEventSlim release = new(false);
-        bool workerExited = false;
-        Exception? workerError = null;
-
-        Thread worker = new(() =>
-        {
-            try
-            {
-                release.Wait();
-                ready.Set();
-            }
-            catch (Exception ex)
-            {
-                workerError = ex;
-            }
-            finally
-            {
-                Volatile.Write(ref workerExited, true);
-            }
-        })
-        { IsBackground = true };
-
-        bool waitTimedOut;
-        worker.Start();
-        try
-        {
-            // Controlled timeout: ready is not signaled until release is set in finally.
-            waitTimedOut = !ready.Wait(TimeSpan.FromMilliseconds(20));
-        }
-        finally
-        {
-            release.Set();
-            worker.Join();
-        }
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(waitTimedOut, Is.True);
-            Assert.That(Volatile.Read(ref workerExited), Is.True, "worker must exit before ManualResetEventSlim disposal");
-            Assert.That(workerError, Is.Null, "worker must not hit ObjectDisposedException during teardown");
-        }
-    }
-
-    [Test]
     public void MemoryStacks_writes_through_on_managed_and_idle_slab([Values] bool useSlab)
     {
         using StackSlab? slab = useSlab
             ? StackSlab.TryCreate(StackSlab.DefaultCommitGranularity * 2, StackSlab.DefaultCommitGranularity, StackSlab.DefaultCommitGranularity)
             : null;
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(CodeInfo.Empty, TestItem.AddressA, TestItem.AddressA, TestItem.AddressA, 0, 0, default);
-        using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> scope = RentTopLevel(CodeInfo.Empty, TestItem.AddressA);
+        VmState<EthereumGasPolicy> frame = scope.State;
 
         if (slab is not null)
         {
@@ -1680,12 +1581,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done);
 
-        CodeInfo codeA = CodeInfoRepository.GetCachedCodeInfo(pushA, false, Spec, out _);
-        CodeInfo codeB = CodeInfoRepository.GetCachedCodeInfo(pushB, false, Spec, out _);
-
-        using ExecutionEnvironment envA = ExecutionEnvironment.Rent(codeA, pushA, TestItem.AddressA, pushA, 0, 0, default);
-        using VmState<EthereumGasPolicy> topA = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envA, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topAScope = RentTopLevel(pushA);
+        VmState<EthereumGasPolicy> topA = topAScope.State;
 
         Memory<byte> capturedView = default;
         using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
@@ -1699,10 +1596,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         TransactionSubstate subA = vm.ExecuteTransaction<OffFlag>(topA, TestState, NullTxTracer.Instance);
 
         // Run a second transaction on the same thread while topA is still alive, overwriting slab offset 0.
-        using ExecutionEnvironment envB = ExecutionEnvironment.Rent(codeB, pushB, TestItem.AddressA, pushB, 0, 0, default);
-        using VmState<EthereumGasPolicy> topB = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envB, new StackAccessTracker(), TestState.TakeSnapshot());
-        TransactionSubstate subB = vm.ExecuteTransaction<OffFlag>(topB, TestState, NullTxTracer.Instance);
+        using TopLevelScope<EthereumGasPolicy> topBScope = RentTopLevel(pushB);
+        TransactionSubstate subB = vm.ExecuteTransaction<OffFlag>(topBScope.State, TestState, NullTxTracer.Instance);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1719,12 +1614,10 @@ public class StackSlabTests : VirtualMachineTestsBase
     public void Clean_exceptional_unwind_preserves_top_level_saved_stack_words()
     {
         DeployContract(RecursiveContract, BuildRecursiveCheckContract(RecursiveContract, liveWordsPerFrame: 4));
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(RecursiveContract, false, Spec, out _);
         byte[] input = ((UInt256)2).ToBigEndian();
 
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, RecursiveContract, TestItem.AddressA, RecursiveContract, 0, 0, input);
-        using VmState<EthereumGasPolicy> topLevel = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(30_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topLevelScope = RentTopLevel(RecursiveContract, gas: 30_000_000, input: input);
+        VmState<EthereumGasPolicy> topLevel = topLevelScope.State;
 
         // Cancel when depth 1 starts (after depth 0 saved its 5 live words: d=2 plus 2001..2004).
         using CancellationTokenSource cts = new();
@@ -1830,24 +1723,40 @@ public class StackSlabTests : VirtualMachineTestsBase
     [Test]
     public void Exiting_thread_releases_its_stack_slab_for_gc_finalization()
     {
-        (bool acquired, bool committed, WeakReference? slabWeakRef, Exception? workerError) = RunOnShortLivedThreadAndCaptureSlabRef();
+        nint releasedReservation = 0;
+        int releaseCount = 0;
+        (bool acquired, bool committed, nint expectedReservation, WeakReference? slabWeakRef, Exception? workerError) =
+            RunOnShortLivedThreadAndCaptureSlabRef(releasedHandle =>
+            {
+                Volatile.Write(ref releasedReservation, releasedHandle);
+                Interlocked.Increment(ref releaseCount);
+            });
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(workerError, Is.Null);
             Assert.That(acquired, Is.True);
             Assert.That(committed, Is.True);
+            Assert.That(expectedReservation, Is.Not.EqualTo((nint)0));
             Assert.That(slabWeakRef, Is.Not.Null);
         }
 
-        for (int attempt = 0; attempt < 10 && slabWeakRef!.IsAlive; attempt++)
+        for (int attempt = 0; attempt < 10 && (slabWeakRef!.IsAlive || Volatile.Read(ref releaseCount) == 0); attempt++)
         {
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         }
 
-        Assert.That(slabWeakRef!.IsAlive, Is.False, "retired thread's StackSlab should be collected so SlabHandle releases the virtual reservation");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slabWeakRef!.IsAlive, Is.False,
+                "retired thread's StackSlab should be collected so SlabHandle releases the virtual reservation");
+            Assert.That(Volatile.Read(ref releaseCount), Is.EqualTo(1),
+                "SlabHandle.ReleaseHandle must unmap the retired thread's reservation exactly once");
+            Assert.That(Volatile.Read(ref releasedReservation), Is.EqualTo(expectedReservation),
+                "SlabHandle.ReleaseHandle must release the specific reservation owned by the exited thread");
+        }
     }
 
     [Test]
@@ -1878,10 +1787,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         DeployContract(parentAddr, parentCode.ToArray());
 
         PrepareMachineContexts(Machine);
-        CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(parentAddr);
+        VmState<EthereumGasPolicy> parent = parentScope.State;
 
         StackSlab? heldBusy = holdSlabBusy ? StackSlab.TryAcquire() : null;
         try
@@ -1945,9 +1852,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         DeployContract(parentAddr, parentCode.ToArray());
 
         CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(codeParent, parentAddr);
+        VmState<EthereumGasPolicy> parent = parentScope.State;
 
         // Pre-initialize parent onto managed backing before ExecuteTransaction starts.
         parent.InitializeStacks(codeParent.ExecutionCodeSpan, out _);
@@ -2016,9 +1922,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         DeployContract(parentAddr, parentCode.ToArray());
 
         CodeInfo codeParent = CodeInfoRepository.GetCachedCodeInfo(parentAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeParent, parentAddr, TestItem.AddressA, parentAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> parent = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(codeParent, parentAddr);
+        VmState<EthereumGasPolicy> parent = parentScope.State;
 
         bool editedInHook = false;
         bool wasSlabBackedBeforeEdit = false;
@@ -2049,10 +1954,12 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (bool Acquired, bool Committed, WeakReference? WeakRef, Exception? Error) RunOnShortLivedThreadAndCaptureSlabRef()
+    private static (bool Acquired, bool Committed, nint ReservationBase, WeakReference? WeakRef, Exception? Error) RunOnShortLivedThreadAndCaptureSlabRef(
+        Action<nint> onReleased)
     {
         bool acquired = false;
         bool committed = false;
+        nint reservationBase = 0;
         WeakReference? weakRef = null;
         Exception? error = null;
 
@@ -2064,6 +1971,8 @@ public class StackSlabTests : VirtualMachineTestsBase
                 acquired = slab is not null;
                 if (slab is not null)
                 {
+                    reservationBase = slab.ReservationBaseAddress;
+                    slab.SetOnReleasedForTest(onReleased);
                     committed = slab.TryEnsureCommitted(StackPool.StackLength);
                     slab.ReleaseTransaction();
                     weakRef = new WeakReference(slab);
@@ -2078,7 +1987,25 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         worker.Start();
         worker.Join();
-        return (acquired, committed, weakRef, error);
+        return (acquired, committed, reservationBase, weakRef, error);
+    }
+
+    private struct TopLevelScope<TGasPolicy>(
+        VmState<TGasPolicy> state,
+        ExecutionEnvironment env,
+        StackAccessTracker accessTracker) : IDisposable
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+    {
+        private StackAccessTracker _accessTracker = accessTracker;
+
+        public VmState<TGasPolicy> State { get; } = state;
+
+        public void Dispose()
+        {
+            State.Dispose();
+            env.Dispose();
+            _accessTracker.Dispose();
+        }
     }
 
     private static UInt256 ReadSlabWord(ReadOnlySpan<byte> stackBytes, int wordIndex)
@@ -2117,33 +2044,34 @@ public class StackSlabTests : VirtualMachineTestsBase
     private TransactionSubstate ExecuteOnMachine(VirtualMachine<EthereumGasPolicy> vm, Address target, byte[] input, ITxTracer tracer)
     {
         PrepareMachineContexts(vm);
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(target, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(
-            codeInfo: codeInfo,
-            executingAccount: target,
-            caller: TestItem.AddressA,
-            codeSource: target,
-            callDepth: 0,
-            value: 0,
-            inputData: input);
-        using VmState<EthereumGasPolicy> vmState = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(30_000_000),
-            ExecutionType.TRANSACTION,
-            env,
-            new StackAccessTracker(),
-            TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> scope = RentTopLevel(target, gas: 30_000_000, input: input);
 
         return tracer.IsTracingInstructions
-            ? vm.ExecuteTransaction<OnFlag>(vmState, TestState, tracer)
-            : vm.ExecuteTransaction<OffFlag>(vmState, TestState, tracer);
+            ? vm.ExecuteTransaction<OnFlag>(scope.State, TestState, tracer)
+            : vm.ExecuteTransaction<OffFlag>(scope.State, TestState, tracer);
     }
 
-    private VmState<EthereumGasPolicy> RentTopLevel(Address target, out ExecutionEnvironment env, ulong gas = 1_000_000, IReleaseSpec? spec = null)
+    private TopLevelScope<EthereumGasPolicy> RentTopLevel(
+        Address target,
+        ulong gas = 1_000_000,
+        ReadOnlyMemory<byte> input = default,
+        IReleaseSpec? spec = null)
     {
         CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(target, false, spec ?? Spec, out _);
-        env = ExecutionEnvironment.Rent(codeInfo, target, TestItem.AddressA, target, 0, 0, default);
-        return VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(gas), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        return RentTopLevel(codeInfo, target, gas, input);
+    }
+
+    private TopLevelScope<EthereumGasPolicy> RentTopLevel(
+        CodeInfo codeInfo,
+        Address target,
+        ulong gas = 1_000_000,
+        ReadOnlyMemory<byte> input = default)
+    {
+        StackAccessTracker accessTracker = new();
+        ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, target, TestItem.AddressA, target, 0, 0, input);
+        VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(gas), ExecutionType.TRANSACTION, env, in accessTracker, TestState.TakeSnapshot());
+        return new TopLevelScope<EthereumGasPolicy>(state, env, accessTracker);
     }
 
     private static void AppendReturnTopWord(List<byte> code)
@@ -2484,10 +2412,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
 
         PrepareMachineContexts(Machine);
         TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
@@ -2656,8 +2582,8 @@ public class StackSlabTests : VirtualMachineTestsBase
                 break;
         }
 
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env, gas);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr, gas);
+        VmState<EthereumGasPolicy> top = topScope.State;
         topRef = top;
 
         StackSlab? heldSlab = holdSlabBusy ? StackSlab.TryAcquire() : null;
@@ -2681,8 +2607,17 @@ public class StackSlabTests : VirtualMachineTestsBase
         }
     }
 
+    public enum StockSlabTracerKind
+    {
+        CancellationTxTracer,
+        BlockReceiptsTracer,
+        BlockReceiptsTracerWithCancellation,
+        CallOutputTracer,
+        CompositeTxTracer,
+    }
+
     [Test]
-    public void CancellationTxTracer_remains_eligible_for_StackSlab()
+    public void Stock_untraced_tracers_remain_eligible_for_StackSlab([Values] StockSlabTracerKind kind)
     {
         Address contractAddr = TestItem.AddressD;
         DeployContract(contractAddr, Prepare.EvmCode
@@ -2694,22 +2629,151 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.RETURN)
             .Done);
 
-        bool cancelWrapperUsedSlab = false;
+        ITxTracer tracer = kind switch
+        {
+            StockSlabTracerKind.CancellationTxTracer => new CancellationTxTracer(NullTxTracer.Instance, CancellationToken.None),
+            StockSlabTracerKind.BlockReceiptsTracer => CreateBlockReceiptsTracer(NullBlockTracer.Instance),
+            StockSlabTracerKind.BlockReceiptsTracerWithCancellation =>
+                CreateBlockReceiptsTracer(new CancellationBlockTracer(NullBlockTracer.Instance, CancellationToken.None)),
+            StockSlabTracerKind.CallOutputTracer => new CallOutputTracer(),
+            StockSlabTracerKind.CompositeTxTracer => new CompositeTxTracer(new FeesTracer(), new CallOutputTracer()),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+
+        bool usedSlab = false;
         using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (_, state) =>
         {
-            cancelWrapperUsedSlab = state.IsSlabBacked;
+            usedSlab = state.IsSlabBacked;
         });
         PrepareMachineContexts(vm);
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
-        using ExecutionEnvironment envScope = env;
-        TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, new CancellationTxTracer(NullTxTracer.Instance, CancellationToken.None));
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(topScope.State, TestState, tracer);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-            Assert.That(cancelWrapperUsedSlab, Is.True, "standard CancellationTxTracer must remain eligible for StackSlab");
+            Assert.That(usedSlab, Is.True, $"{kind} must remain eligible for StackSlab");
             Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
         }
+    }
+
+    public enum LateBlockHashMode
+    {
+        TxTracerProtectedSetter,
+        TxTracerComputedGetter,
+        TxTracerGetterOnlyOverride,
+        WrappedInBlockReceiptsTracer,
+        DirectITxTracer,
+    }
+
+    [Test]
+    public void Late_enabled_IsTracingBlockHash_tracer_keeps_managed_backing_and_reads_MemoryStacks([Values] LateBlockHashMode mode)
+    {
+        // Push 0x1111, execute BLOCKHASH #1 (where CallbackBlockhashProvider enables block-hash tracing on
+        // setter-backed tracers), execute BLOCKHASH #2 (which observes IsTracingBlockHash == true and invokes
+        // ReportBlockHash), then return stack[0]. The callback reads 0x1111 via MemoryStacks(1) and writes 0x5555.
+        Address contractAddr = TestItem.AddressD;
+        DeployContract(contractAddr, Prepare.EvmCode
+            .PushData((UInt256)0x1111)
+            .PushData((UInt256)0)
+            .Op(Instruction.BLOCKHASH)
+            .Op(Instruction.POP)
+            .PushData((UInt256)0)
+            .Op(Instruction.BLOCKHASH)
+            .Op(Instruction.POP)
+            .PushData((UInt256)0)
+            .Op(Instruction.MSTORE)
+            .PushData((UInt256)32)
+            .PushData((UInt256)0)
+            .Op(Instruction.RETURN)
+            .Done);
+
+        bool callbackInvoked = false;
+        bool wasSlabBackedInCallback = true;
+        UInt256 observedWord0 = default;
+        EthereumVirtualMachine? vmRef = null;
+        Action? enableAfterEntry = null;
+
+        void OnInspectStack()
+        {
+            if (callbackInvoked)
+            {
+                return;
+            }
+
+            callbackInvoked = true;
+            VmState<EthereumGasPolicy> live = vmRef!.VmState;
+            wasSlabBackedInCallback = live.IsSlabBacked;
+            Memory<byte> view = live.MemoryStacks(1);
+            observedWord0 = ReadSlabWord(view.Span, 0);
+            WriteSlabWord(view.Span, 0, (UInt256)0x5555);
+        }
+
+        ITxTracer tracer;
+        switch (mode)
+        {
+            case LateBlockHashMode.TxTracerProtectedSetter:
+                {
+                    LateBlockHashTxTracer inner = new(OnInspectStack);
+                    enableAfterEntry = inner.EnableBlockHash;
+                    tracer = inner;
+                    break;
+                }
+
+            case LateBlockHashMode.TxTracerComputedGetter:
+                tracer = new ComputedBlockHashTxTracer(OnInspectStack);
+                break;
+
+            case LateBlockHashMode.TxTracerGetterOnlyOverride:
+                tracer = new GetterOnlyBlockHashTxTracer(OnInspectStack);
+                break;
+
+            case LateBlockHashMode.WrappedInBlockReceiptsTracer:
+                {
+                    LateBlockHashTxTracer inner = new(OnInspectStack);
+                    enableAfterEntry = inner.EnableBlockHash;
+                    tracer = CreateBlockReceiptsTracer(new SingleTxBlockTracer(inner));
+                    break;
+                }
+
+            case LateBlockHashMode.DirectITxTracer:
+                {
+                    bool enabled = false;
+                    ITxTracer direct = Substitute.For<ITxTracer>();
+                    direct.IsTracingBlockHash.Returns(_ => enabled);
+                    direct.When(t => t.ReportBlockHash(Arg.Any<Hash256>())).Do(_ => OnInspectStack());
+                    enableAfterEntry = () => enabled = true;
+                    tracer = direct;
+                    break;
+                }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mode));
+        }
+
+        using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() => enableAfterEntry?.Invoke()), SpecProvider, LimboLogs.Instance);
+        vmRef = vm;
+        PrepareMachineContexts(vm);
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(topScope.State, TestState, tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
+            Assert.That(callbackInvoked, Is.True, $"{mode} must invoke its dynamic block-hash callback");
+            Assert.That(wasSlabBackedInCallback, Is.False, $"{mode} must stay on managed StackPool backing");
+            Assert.That(observedWord0, Is.EqualTo((UInt256)0x1111));
+            Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x5555),
+                $"{mode} MemoryStacks edits during dynamic block-hash check/report must write through");
+        }
+    }
+
+    private static BlockReceiptsTracer CreateBlockReceiptsTracer(IBlockTracer otherTracer)
+    {
+        BlockReceiptsTracer tracer = new();
+        tracer.SetOtherTracer(otherTracer);
+        tracer.StartNewTxTrace(null);
+        return tracer;
     }
 
     [Test]
@@ -2764,8 +2828,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         {
             Address addr = new($"0x0000000000000000000000000000000000000D{(i + 1):X2}");
             DeployContract(addr, [(byte)underflowOpcodes[i]]);
-            using VmState<EthereumGasPolicy> top = RentTopLevel(addr, out ExecutionEnvironment env, spec: modernSpec);
-            using ExecutionEnvironment envScope = env;
+            using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(addr, spec: modernSpec);
+            VmState<EthereumGasPolicy> top = topScope.State;
             frameWasSlabBacked = false;
             TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, receiptTracer);
             using (Assert.EnterMultipleScope())
@@ -2794,8 +2858,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done);
 
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
 
         PrepareMachineContexts(Machine);
         TransactionSubstate substate = Machine.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
@@ -2823,8 +2887,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Done);
         DeployContract(parentAddr, BuildCallChildCode(childAddr));
 
-        using VmState<EthereumGasPolicy> top = RentTopLevel(parentAddr, out ExecutionEnvironment env);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(parentAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
 
         bool callbackInvoked = false;
         int observedHead = -1;
@@ -2878,10 +2942,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.RETURN)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
 
         // Mark ephemeral for stock VM (as TransactionProcessor does) and verify no StackPool array is rented on completion.
         top.MarkTopLevelStackEphemeral(Machine);
@@ -2891,9 +2953,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         // Non-stock/decorated VM passed to MarkTopLevelStackEphemeral must preserve the completed top-level stack.
         using HookedVirtualMachine customVm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
         PrepareMachineContexts(customVm);
-        using ExecutionEnvironment envCustom = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> topCustom = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, envCustom, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topCustomScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> topCustom = topCustomScope.State;
         topCustom.MarkTopLevelStackEphemeral(customVm);
         TransactionSubstate customSubstate = customVm.ExecuteTransaction<OffFlag>(topCustom, TestState, NullTxTracer.Instance);
 
@@ -2925,10 +2986,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.INVALID)
             .Done);
 
-        CodeInfo codeInfo = CodeInfoRepository.GetCachedCodeInfo(contractAddr, false, Spec, out _);
-        using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
-        using VmState<EthereumGasPolicy> top = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
 
         bool errorReported = false;
         byte[]? observedDataStack = null;
@@ -2964,8 +3023,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         DeployContract(childAddr, [(byte)Instruction.STOP]);
         DeployContract(parentAddr, BuildCallChildCode(childAddr, parentWord: 0x1111, returnParentWord: true));
 
-        using VmState<EthereumGasPolicy> parent = RentTopLevel(parentAddr, out ExecutionEnvironment env);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(parentAddr);
+        VmState<EthereumGasPolicy> parent = parentScope.State;
 
         bool childHookRan = false;
         bool parentDataStackPopulatedDuringChild = false;
@@ -3024,8 +3083,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             : new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
         PrepareMachineContexts(vm);
 
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env, gas: cancel ? 50_000_000UL : 1_000_000UL);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr, gas: cancel ? 50_000_000UL : 1_000_000UL);
+        VmState<EthereumGasPolicy> top = topScope.State;
         if (ephemeral)
         {
             top.MarkTopLevelStackEphemeral(vm);
@@ -3073,8 +3132,8 @@ public class StackSlabTests : VirtualMachineTestsBase
             .Op(Instruction.STOP)
             .Done);
 
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
 
         bool filterInvoked = false;
         byte[]? observedDataStack = null;
@@ -3113,8 +3172,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         using CancellationTokenSource cts = new();
         using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() => cts.Cancel()), SpecProvider, LimboLogs.Instance);
         PrepareMachineContexts(vm);
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env, gas: 50_000_000);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr, gas: 50_000_000);
+        VmState<EthereumGasPolicy> top = topScope.State;
         if (ephemeral)
         {
             top.MarkTopLevelStackEphemeral(vm);
@@ -3166,8 +3225,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         using CancellationTokenSource cts = new();
         using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() => cts.Cancel()), SpecProvider, LimboLogs.Instance);
         PrepareMachineContexts(vm);
-        using VmState<EthereumGasPolicy> top = RentTopLevel(parentAddr, out ExecutionEnvironment env, gas: 50_000_000);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(parentAddr, gas: 50_000_000);
+        VmState<EthereumGasPolicy> top = topScope.State;
 
         UInt256 childWordInFilter = default;
         UInt256 parentWordInFilter = default;
@@ -3272,8 +3331,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         vmRef = vm;
         PrepareMachineContexts(vm);
 
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
         TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
 
         using (Assert.EnterMultipleScope())
@@ -3317,8 +3376,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         vmRef = vm;
         PrepareMachineContexts(vm);
 
-        using VmState<EthereumGasPolicy> top = RentTopLevel(contractAddr, out ExecutionEnvironment env);
-        using ExecutionEnvironment envScope = env;
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+        VmState<EthereumGasPolicy> top = topScope.State;
         TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
 
         using (Assert.EnterMultipleScope())
@@ -3388,9 +3447,10 @@ public class StackSlabTests : VirtualMachineTestsBase
         {
             using VirtualMachine<CustomAccountingGasPolicy> vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance);
             PrepareMachineContexts(vm);
+            using StackAccessTracker accessTracker = new();
             using ExecutionEnvironment env = ExecutionEnvironment.Rent(codeInfo, contractAddr, TestItem.AddressA, contractAddr, 0, 0, default);
             using VmState<CustomAccountingGasPolicy> top = VmState<CustomAccountingGasPolicy>.RentTopLevel(
-                CustomAccountingGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, new StackAccessTracker(), TestState.TakeSnapshot());
+                CustomAccountingGasPolicy.FromULong(1_000_000), ExecutionType.TRANSACTION, env, in accessTracker, TestState.TakeSnapshot());
             TransactionSubstate sub = vm.ExecuteTransaction<OffFlag>(top, TestState, NullTxTracer.Instance);
 
             using (Assert.EnterMultipleScope())
@@ -3715,5 +3775,49 @@ public class StackSlabTests : VirtualMachineTestsBase
             result = default;
             return false;
         }
+    }
+
+    private sealed class LateBlockHashTxTracer(Action onReport) : TxTracer
+    {
+        public void EnableBlockHash() => IsTracingBlockHash = true;
+
+        public override void ReportBlockHash(Hash256 blockHash) => onReport();
+    }
+
+    private sealed class ComputedBlockHashTxTracer(Action onReport) : TxTracer
+    {
+        private int _reads;
+
+        public override bool IsTracingBlockHash => ++_reads > 1;
+
+        public override void ReportBlockHash(Hash256 blockHash) => onReport();
+    }
+
+    private sealed class GetterOnlyBlockHashTxTracer(Action onSecondRead) : TxTracer
+    {
+        private int _reads;
+
+        public override bool IsTracingBlockHash
+        {
+            get
+            {
+                if (++_reads > 1)
+                {
+                    onSecondRead();
+                }
+
+                return false;
+            }
+        }
+    }
+
+    private sealed class SingleTxBlockTracer(ITxTracer inner) : IBlockTracer
+    {
+        public bool IsTracingRewards => false;
+        public void ReportReward(Address author, string rewardType, UInt256 rewardValue) { }
+        public void StartNewBlockTrace(Block block) { }
+        public ITxTracer StartNewTxTrace(Transaction? tx) => inner;
+        public void EndTxTrace() { }
+        public void EndBlockTrace() { }
     }
 }
