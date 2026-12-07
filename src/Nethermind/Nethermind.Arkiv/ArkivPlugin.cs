@@ -24,6 +24,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Init.Modules;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Network;
 using Nethermind.Specs.ChainSpecStyle;
@@ -51,16 +52,31 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
 {
     private readonly ISyncConfig? _syncConfig;
     private readonly IPruningConfig? _pruningConfig;
+    private readonly IBlocksConfig? _blocksConfig;
+    private readonly IMergeConfig? _mergeConfig;
 
     /// <summary>
-    /// The plugin as the plugin loader makes it: <see cref="Module"/> refuses the sync and pruning settings an Arkiv node
-    /// cannot run with (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
+    /// The plugin with the sync and pruning settings: <see cref="Module"/> refuses those an Arkiv node cannot run with
+    /// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
     /// </summary>
     public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig)
         : this(config, chainSpec)
     {
         _syncConfig = syncConfig;
         _pruningConfig = pruningConfig;
+    }
+
+    /// <summary>
+    /// The plugin as the plugin loader makes it, which takes the constructor with the most parameters it can supply:
+    /// <see cref="Module"/> refuses the sync, pruning and block-building settings an Arkiv node cannot run with
+    /// (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
+    /// </summary>
+    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig,
+        IBlocksConfig blocksConfig, IMergeConfig mergeConfig)
+        : this(config, chainSpec, syncConfig, pruningConfig)
+    {
+        _blocksConfig = blocksConfig;
+        _mergeConfig = mergeConfig;
     }
 
     public string Name => "Arkiv";
@@ -72,10 +88,11 @@ public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INet
     {
         get
         {
-            // As the node is composed, before any component exists: the synchronizer chooses its feeds from the raw sync
-            // settings, which ArkivModule's ISyncConfig decorator would otherwise contradict once they are resolved.
+            // During composition, before the synchronizer chooses its feeds from the raw sync settings (which ArkivModule's
+            // ISyncConfig decorator would otherwise contradict once they are resolved). The two-parameter constructor has
+            // none of these settings, and nothing is checked.
             if (_syncConfig is not null && _pruningConfig is not null)
-                ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig);
+                ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig, _blocksConfig, _mergeConfig);
             return new ArkivModule(chainSpec);
         }
     }
@@ -91,12 +108,16 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
     /// of it could succeed; with it off, neither <c>admin_prune</c> nor an automatic trigger has a pruner to start. Fast or
     /// snap sync is how an Arkiv node takes a trusted peer's store (<see cref="ArkivStateSyncRunner"/>), so without
     /// <see cref="IArkivConfig.AllowUnverifiedStateSync"/> it is refused rather than turned off behind the feeds chosen
-    /// for it.
+    /// for it. A block built on the main state that the node never imports leaves its root mapping staged for as long as
+    /// the node runs. Simulated block production builds a payload at every forkchoice update without payload attributes,
+    /// including the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it refuses attributes with withdrawals.
+    /// The block-building settings are checked only when given.
     /// </remarks>
     /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, fast or snap sync is on while
-    /// state sync from peers is not allowed, or it is allowed with no room for a store copy
-    /// (<see cref="ArkivStateSyncRunner.StateSyncLimit"/>).</exception>
-    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning)
+    /// state sync from peers is not allowed, blocks are built on the main state, block production is simulated, or state
+    /// sync from peers is allowed with no room for a store copy (<see cref="ArkivStateSyncRunner.StateSyncLimit"/>).</exception>
+    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning,
+        IBlocksConfig? blocks = null, IMergeConfig? merge = null)
     {
         if (pruning.Mode.IsFull())
         {
@@ -109,6 +130,20 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
         {
             throw new InvalidConfigurationException(
                 $"Arkiv: Sync.FastSync={Lower(sync.FastSync)} and Sync.SnapSync={Lower(sync.SnapSync)} conflict with Arkiv.AllowUnverifiedStateSync=false. An Arkiv node either executes every block from genesis (Sync.FastSync=false and Sync.SnapSync=false, as --config rabdi and --config rabdi_archive set) or takes a trusted peer's state (Arkiv.AllowUnverifiedStateSync=true with Sync.FastSync=true and Sync.SnapSync=true, and the peer's enode in Init.TrustedNodesPath).",
+                ExitCodes.ConflictingConfigurations);
+        }
+
+        if (blocks?.BuildBlocksOnMainState == true)
+        {
+            throw new InvalidConfigurationException(
+                "Arkiv cannot build blocks on the main state, which Blocks.BuildBlocksOnMainState=true asks for: a block built there that the node never imports leaves its root mapping staged for as long as the node runs. Remove the setting; it is off by default, and neither --config rabdi nor --config rabdi_archive sets it.",
+                ExitCodes.ConflictingConfigurations);
+        }
+
+        if (merge?.SimulateBlockProduction == true)
+        {
+            throw new InvalidConfigurationException(
+                "Arkiv cannot simulate block production, which Merge.SimulateBlockProduction=true (a stress-testing setting) asks for: it builds a payload at every forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry withdrawals. Remove the setting; it is off by default.",
                 ExitCodes.ConflictingConfigurations);
         }
 

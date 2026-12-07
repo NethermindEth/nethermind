@@ -47,7 +47,8 @@ namespace Nethermind.Arkiv.Test;
 /// <summary>
 /// What an Arkiv node is composed with, as Nethermind starts one: the configuration read as the runner reads it (the
 /// command line over a preset), the plugin made by the plugin loader, and Nethermind's modules with the plugin's. The
-/// settings an Arkiv node cannot run with are refused before any component exists.
+/// settings an Arkiv node cannot run with are refused during composition, as the plugin's module is taken, before the
+/// synchronizer chooses its feeds.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -131,8 +132,29 @@ public class ArkivStartupTests
     }
 
     /// <summary>
+    /// Two block-building settings an Arkiv node cannot run with are refused during composition: building on the main
+    /// state, where a block never imported leaves its root mapping staged, and simulated block production, which builds a
+    /// payload at the forkchoice update applied before attributes with withdrawals are refused.
+    /// </summary>
+    [TestCase("Blocks.BuildBlocksOnMainState", "Arkiv cannot build blocks on the main state")]
+    [TestCase("Merge.SimulateBlockProduction", "Arkiv cannot simulate block production")]
+    public async Task A_block_building_setting_Arkiv_cannot_run_with_is_refused_as_the_node_is_composed(string setting, string reason)
+    {
+        IConfigProvider config = Preset("rabdi", (setting, "true"));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() => Compose(config, plugin).Dispose())!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
+            Assert.That(refused.Message, Does.StartWith(reason).And.Contain($"{setting}=true"));
+        }
+    }
+
+    /// <summary>
     /// Both shipped presets compose, with fast bodies off, and with no full pruner: <c>admin_prune</c> finds none to
-    /// start and no automatic trigger is made, even with one configured.
+    /// start and no automatic trigger is made, even with one configured. Neither builds blocks on the main state or
+    /// simulates block production.
     /// </summary>
     [TestCase("rabdi", PruningMode.Memory)]
     [TestCase("rabdi_archive", PruningMode.None)]
@@ -146,6 +168,8 @@ public class ArkivStartupTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(config.GetConfig<IPruningConfig>().Mode, Is.EqualTo(mode));
+            Assert.That(config.GetConfig<IBlocksConfig>().BuildBlocksOnMainState, Is.False);
+            Assert.That(config.GetConfig<IMergeConfig>().SimulateBlockProduction, Is.False);
             Assert.That(node.Resolve<ISyncFeed<BodiesSyncBatch>>(), Is.InstanceOf<NoopSyncFeed<BodiesSyncBatch>>());
             Assert.That(pruner, Is.Null, "no full pruner");
             Assert.That(manual, Is.EqualTo(PruningStatus.Disabled), "admin_prune");
