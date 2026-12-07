@@ -469,6 +469,17 @@ jobs:
           else
             image_mode="build"; image_ref="nethermind-rpcbench:${clean_branch}"
           fi
+          if [[ "${preset}" == "corpus-baseline" ]]; then
+            [[ "${docker_image}" != *+* && "${docker_image}" != *#* && "${docker_image}" != *[[:space:]]* ]] \
+              || fail "corpus-baseline docker_image must be a plain image reference without per-arm options or whitespace."
+            canonical_baseline_client="nethermind@${image_ref}"
+            if [[ "${user_clients_type}" == "string" ]]; then
+              normalized_clients="${user_clients#"${user_clients%%[![:space:]]*}"}"
+              normalized_clients="${normalized_clients%"${normalized_clients##*[![:space:]]}"}"
+              [[ "${normalized_clients}" == "${canonical_baseline_client}" ]] \
+                || fail "corpus-baseline tool_config.clients must be one unmodified ${canonical_baseline_client} arm."
+            fi
+          fi
           # A build fills the ARM box's ~19G root disk and takes the runner offline.
           if [[ "${arch}" == "arm64" && "${image_mode}" == "build" ]]; then
             echo "::error::The arm64 runner does not build images (branch '${branch}' has no prebuilt image). Build one first:"
