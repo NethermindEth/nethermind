@@ -19,8 +19,11 @@ namespace Nethermind.Arkiv.Rpc;
 /// <c>arkiv_debugEntityExists</c> at a past block from that archive where it knows the archive is complete up to it.
 /// Every state read (all but <c>arkiv_getBlockTiming</c>, which reads the canonical head's header) needs, once its
 /// parameters are valid, the head the arkiv database records to be the canonical head (or, with
-/// <see cref="IArkivConfig.HoldHeadBlock"/>, its parent) and no unrecorded adoption; otherwise it answers <c>-32006</c>.
-/// That check compares the recorded head, not the store's files.
+/// <see cref="IArkivConfig.HoldHeadBlock"/>, its parent) and no unrecorded adoption, which blocks reads until the
+/// recovery the next import, build or start runs resolves it; otherwise it answers <c>-32006</c>. That check compares
+/// the recorded head, not the store's files: an explicitly selected store can hold another block. A gap in entity
+/// history alone leaves reads at the head available. A read the check admits first runs the one-time rebuild of an
+/// older database's entity history, if one is due, and can still answer with an error.
 /// </summary>
 public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IArkivRpcModule
 {
@@ -63,6 +66,10 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
     public ResultWrapper<JsonElement?> arkiv_getEntityCount(JsonElement? request = null) =>
         ReadAtCanonical(_ => Native("arkiv_getEntityCount", Params(request)), RequestedBlock(request, "block"));
 
+    /// <summary>
+    /// The canonical head's header: its number, timestamp and distance from its parent. It reads no Arkiv state, so
+    /// neither the canonical-head check nor an unrecorded adoption refuses it, as they refuse the state reads.
+    /// </summary>
     public ResultWrapper<JsonElement?> arkiv_getBlockTiming()
     {
         BlockHeader head = blockTree.Head?.Header ?? throw new InvalidOperationException("no head");
@@ -159,8 +166,9 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
                 ? BlockUnavailable(number, committedNumber)
                 : read(committedNumber);
 
-        // Every refusal reports the one committed height the chain captured under its lock as the latest, and an
-        // omitted block is that height too: the state the store holds, not the canonical tip.
+        // Every refusal reports the one recorded managed height the chain captured under its lock as the latest, and an
+        // omitted block is that height too: not the canonical tip, and not always the block the store's files hold (an
+        // explicitly selected store can hold another).
         (bool available, ulong latest, ResultWrapper<JsonElement?> result) = chain.TryReadAtCanonical(Read);
         return available ? result : BlockUnavailable(requested ?? latest, latest);
     }
