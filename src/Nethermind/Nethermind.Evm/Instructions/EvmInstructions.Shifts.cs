@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Evm.GasPolicy;
 using static System.Runtime.CompilerServices.Unsafe;
@@ -158,7 +160,10 @@ public static partial class EvmInstructions
                 return;
             }
 
-            ShiftLeft(b.u0, b.u1, b.u2, b.u3, (int)a.u0, out result);
+            if (Avx2.IsSupported)
+                ShiftLeftVector(in b, (int)a.u0, out result);
+            else
+                ShiftLeft(b.u0, b.u1, b.u2, b.u3, (int)a.u0, out result);
         }
     }
 
@@ -183,7 +188,10 @@ public static partial class EvmInstructions
                 return;
             }
 
-            ShiftRight(b.u0, b.u1, b.u2, b.u3, (int)a.u0, out result);
+            if (Avx2.IsSupported)
+                ShiftRightVector(in b, (int)a.u0, out result);
+            else
+                ShiftRight(b.u0, b.u1, b.u2, b.u3, (int)a.u0, out result);
         }
     }
 
@@ -257,5 +265,41 @@ public static partial class EvmInstructions
         }
 
         result = new UInt256(v0, v1, v2, v3);
+    }
+
+    /// <summary><see cref="ShiftLeft"/> on one 256-bit register.</summary>
+    /// <remarks>
+    /// The four limbs and their carries need more registers than the caller-saved ones, so the scalar form makes a
+    /// handler save and restore callee-saved registers on every run; this form needs none. Lane i of
+    /// <c>words</c> is limb i - shift/64 (zero below limb 0); <c>carries</c> is the same moved up one more limb.
+    /// A count of 64 shifts a lane out entirely, which is what a zero bit count needs of the carries.
+    /// The value is read whole before the result is written, so they may alias.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ShiftLeftVector(in UInt256 value, int shift, out UInt256 result)
+    {
+        Vector256<uint> v = As<UInt256, Vector256<uint>>(ref AsRef(in value));
+        Vector256<int> source = Vector256.Create(0, 1, 2, 3, 4, 5, 6, 7) - Vector256.Create((shift >> 6) << 1);
+        Vector256<ulong> words = (Avx2.PermuteVar8x32(v, source.AsUInt32()) & ~Vector256.LessThan(source, Vector256<int>.Zero).AsUInt32()).AsUInt64();
+        Vector256<ulong> carries = Avx2.Blend(Avx2.Permute4x64(words, 0b10_01_00_00).AsUInt32(), Vector256<uint>.Zero, 0b0000_0011).AsUInt64();
+        int bits = shift & 63;
+        SkipInit(out result);
+        As<UInt256, Vector256<ulong>>(ref result) =
+            Avx2.ShiftLeftLogical(words, Vector128.CreateScalar((ulong)bits)) | Avx2.ShiftRightLogical(carries, Vector128.CreateScalar((ulong)(64 - bits)));
+    }
+
+    /// <summary><see cref="ShiftRight"/> on one 256-bit register; see <see cref="ShiftLeftVector"/>.</summary>
+    /// <remarks>Lane i of <c>words</c> is limb i + shift/64 (zero past limb 3).</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ShiftRightVector(in UInt256 value, int shift, out UInt256 result)
+    {
+        Vector256<uint> v = As<UInt256, Vector256<uint>>(ref AsRef(in value));
+        Vector256<int> source = Vector256.Create(0, 1, 2, 3, 4, 5, 6, 7) + Vector256.Create((shift >> 6) << 1);
+        Vector256<ulong> words = (Avx2.PermuteVar8x32(v, source.AsUInt32()) & Vector256.LessThan(source, Vector256.Create(8)).AsUInt32()).AsUInt64();
+        Vector256<ulong> carries = Avx2.Blend(Avx2.Permute4x64(words, 0b11_11_10_01).AsUInt32(), Vector256<uint>.Zero, 0b1100_0000).AsUInt64();
+        int bits = shift & 63;
+        SkipInit(out result);
+        As<UInt256, Vector256<ulong>>(ref result) =
+            Avx2.ShiftRightLogical(words, Vector128.CreateScalar((ulong)bits)) | Avx2.ShiftLeftLogical(carries, Vector128.CreateScalar((ulong)(64 - bits)));
     }
 }
