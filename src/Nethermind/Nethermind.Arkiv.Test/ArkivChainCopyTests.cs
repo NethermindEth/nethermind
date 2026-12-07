@@ -392,6 +392,37 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [Test]
+    public void A_rotation_removes_an_unfinished_copy_and_keeps_a_label_beside_it_the_node_did_not_write()
+    {
+        string served = Path.Combine(_directory, "store.served");
+        string unfinished = Path.Combine(served, $"{3:D12}-{B(3).Hash}.partial");
+        string label = unfinished + ".label";
+        Directory.CreateDirectory(served);
+        File.WriteAllText(label, "operator");
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, new MemDb(), tree).FollowedBy(tree, _tree);
+        for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
+        WaitForCopy(server, 5);
+
+        // Once the first request has looked at the directory, an unfinished copy appears under the label's name.
+        Directory.CreateDirectory(unfinished);
+        server.Execute(B(6), commit: true);
+        WaitForCopy(server, 6);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.Exists(unfinished), Is.False, "the rotation removes the unfinished copy");
+            Assert.That(File.Exists(label) ? File.ReadAllText(label) : null, Is.EqualTo("operator"), "and keeps the file the node did not write");
+            Assert.That(Directory.GetFileSystemEntries(served).Select(Path.GetFileName), Is.EquivalentTo(new[]
+            {
+                $"{5:D12}-{B(5).Hash}", $"{5:D12}-{B(5).Hash}.label", $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", Path.GetFileName(label),
+            }));
+        }
+    }
+
     [TestCase(false, TestName = "A_swap_whose_archive_scan_fails_writes_none_of_its_publication(restore)")]
     [TestCase(true, TestName = "A_swap_whose_archive_scan_fails_writes_none_of_its_publication(install)")]
     public void A_swap_whose_archive_scan_fails_writes_none_of_its_publication(bool install)

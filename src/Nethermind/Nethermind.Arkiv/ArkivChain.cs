@@ -2284,9 +2284,10 @@ public sealed class ArkivChain : IDisposable
                 _lastCopyAttempt = copy.Number;
                 foreach (string old in Directory.GetDirectories(ServedRoot))
                 {
-                    if (old == _served.Directory || old == _servedBefore?.Directory || !IsCopyGeneration(old, out _)) continue;
+                    if (old == _served.Directory || old == _servedBefore?.Directory || !IsCopyGeneration(old, out bool staging)) continue;
                     Directory.Delete(old, recursive: true);
-                    File.Delete(old + ServedLabelSuffix);
+                    // The node labels finished copies only: a label beside a staging name is not its own.
+                    if (!staging) File.Delete(old + ServedLabelSuffix);
                 }
             }
             if (_logger.IsInfo) _logger.Info($"Arkiv: serving a store copy at block {copy.Number} ({copy.Hash}) to peers that state-sync");
@@ -2334,11 +2335,12 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Offers the copies already on disk, at the first serving request after a start: only those labelled once they were
-    /// shown to hold their block. A staging
-    /// directory, or a copy without its label file (published by an earlier build, which labelled a copy by the live
-    /// head, or left by a process that stopped before labelling it), is removed. Only names a copy or its staging
-    /// directory has are touched: anything else under the directory stays.
+    /// At the first serving request after a start, offers the newest two copies already on disk that have their label
+    /// file, which a copy gets once it was shown to hold its block. A staging directory, or a copy without its label
+    /// file (published by an earlier build, which labelled a copy by the live head, or left by a process that stopped
+    /// before labelling it), is removed, and so is the label of a copy whose directory is gone. Only names
+    /// <see cref="IsCopyGeneration"/> recognizes, and the labels of finished copies, are touched: anything else under the
+    /// directory stays, a label beside a staging name included, which the node never writes.
     /// </summary>
     private void LoadServedCopies()
     {
@@ -2362,10 +2364,16 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Whether <paramref name="path"/> names a store copy, served or checkpoint (<c>{number:D12}-0x{hash}</c>), or its
-    /// staging directory when <paramref name="staging"/> is set: the only entries under the copies' directories this
-    /// node creates or removes.
+    /// Whether <paramref name="path"/> names a store copy, served or checkpoint, or its staging directory when
+    /// <paramref name="staging"/> is set: exactly 12 decimal digits of height, <c>-0x</c>, the 64 lowercase hex digits
+    /// of the block hash, and <c>.partial</c> for the staging directory. With the labels of finished served copies,
+    /// these are the only entries under the copies' directories this node creates or removes.
     /// </summary>
+    /// <remarks>
+    /// A copy is named <c>{number:D12}-{hash}</c>, and 12 digits is that format's minimum width, not its maximum: a copy
+    /// at block 1,000,000,000,000 or above would get a longer name, which this does not recognize: a start would not
+    /// offer it as a served copy, and neither cleanup nor rotation would remove it. No chain is near that height.
+    /// </remarks>
     private static bool IsCopyGeneration(string path, out bool staging)
     {
         ReadOnlySpan<char> name = Path.GetFileName(path.AsSpan());
