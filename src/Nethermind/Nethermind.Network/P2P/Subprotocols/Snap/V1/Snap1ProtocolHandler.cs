@@ -76,7 +76,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
 
         public override void Init() => NotifyProtocolInitialized(new ProtocolInitializedEventArgs(this));
 
-        public override void Dispose() => ClearProtocolEvents();
+        public override void Dispose() { }
 
         protected override bool HandleMessageCore(ZeroPacket message)
         {

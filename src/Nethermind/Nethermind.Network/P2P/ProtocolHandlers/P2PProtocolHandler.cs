@@ -524,7 +524,7 @@ public class P2PProtocolHandler(
             => Logger.Trace($"{Session:hide} sending P2P pong");
     }
 
-    public override void Dispose() => ClearProtocolEvents();
+    public override void Dispose() { }
 
     public IReadOnlyList<Capability> GetCapabilities() =>
         _agreedCapabilities.Count > 0 ? _agreedCapabilities : _supportedCapabilities;
