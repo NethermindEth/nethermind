@@ -1013,6 +1013,11 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    internal void ReportBuildAccounts(ArkivBuildSession build)
+    {
+        lock (_lock) ArkivNative.BuildReportAccounts(LiveSession(build));
+    }
+
     /// <summary>The native session of <paramref name="build"/> while it still runs over the store's handle and head; a local failure otherwise.</summary>
     private ulong LiveSession(ArkivBuildSession build)
     {

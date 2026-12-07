@@ -76,6 +76,26 @@ public sealed class ArkivBuildTests
     }
 
     /// <summary>
+    /// A build overtaken by an adoption refuses a request for its accounts as it refuses an apply: as a build that is
+    /// over (<see cref="ArkivStatus.Internal"/>), answered by the plugin without reaching the store.
+    /// </summary>
+    [Test]
+    public void A_build_overtaken_by_an_adoption_refuses_to_report_its_accounts()
+    {
+        using ArkivChain chain = Open();
+        using ArkivBuild build = new(chain.OpenBuildSession(B(1).Header));
+
+        chain.Execute(B(1), commit: true);
+
+        ArkivNativeException over = Assert.Throws<ArkivNativeException>(build.ReportAccounts)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(over.Status, Is.EqualTo(ArkivStatus.Internal));
+            Assert.That(over.NativeMessage, Does.Contain("is over: its parent is no longer the store head"));
+        }
+    }
+
+    /// <summary>
     /// A build asked for its accounts (a block kept without being imported) reports exactly the accounts, balances and
     /// nonces the block's import reports; a build not asked, the producer's ordinary one, reports none.
     /// </summary>
