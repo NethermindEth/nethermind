@@ -13,13 +13,14 @@ namespace Nethermind.Evm.ZkEvm.Test;
 public class GuestCodeCacheTests
 {
     [Test]
-    public void Read_only_handler_cache_growth_bounds_retained_arrays()
+    public void Read_only_handler_cache_growth_bounds_retained_arrays([Values(0, 12345)] int emptySlot)
     {
-        nint[] previous = CodeInfo.ReadOnlyHandlerCache(0);
+        CodeInfo.HandlerCaches caches = new(emptySlot);
+        nint[] previous = caches.ReadOnly(0);
         long retainedSlots = previous.Length;
         for (int length = 1; length <= 49152; length++)
         {
-            nint[] cache = CodeInfo.ReadOnlyHandlerCache(length);
+            nint[] cache = caches.ReadOnly(length);
             Assert.That(cache.Length, Is.GreaterThan(length));
             if (!ReferenceEquals(cache, previous)) retainedSlots += cache.Length;
             previous = cache;
@@ -28,7 +29,7 @@ public class GuestCodeCacheTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(retainedSlots, Is.LessThan(2L * previous.Length));
-            Assert.That(previous, Is.All.EqualTo((nint)0));
+            Assert.That(previous, Is.All.EqualTo((nint)emptySlot));
         }
     }
 
@@ -41,12 +42,16 @@ public class GuestCodeCacheTests
         nint[] table = new nint[1];
         nint[] otherTable = new nint[1];
 
-        nint[]? cache = codeInfo.GetHandlerCache(table);
+        CodeInfo.HandlerCaches caches = new(12345);
+        nint[]? cache = codeInfo.GetHandlerCache(table, caches);
         Assert.That(cache, Is.Not.Null);
+        Assert.That(cache![^1], Is.EqualTo((nint)12345));
+        cache[0] = 6789;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(codeInfo.GetHandlerCache(otherTable), Is.Null);
-            Assert.That(codeInfo.GetHandlerCache(table), Is.SameAs(cache));
+            Assert.That(codeInfo.GetHandlerCache(otherTable, caches), Is.Null);
+            Assert.That(codeInfo.GetHandlerCache(table, caches), Is.SameAs(cache));
+            Assert.That(caches.ReadOnly(codeInfo.CodeLength)[0], Is.EqualTo((nint)12345));
         }
     }
 

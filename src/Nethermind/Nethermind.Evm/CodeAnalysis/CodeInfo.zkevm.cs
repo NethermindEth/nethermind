@@ -136,7 +136,6 @@ public sealed partial class CodeInfo
     private const long HandlerCacheBudget = 64L << 20;
 
     private static long s_handlerCacheBytes;
-    private static nint[]? s_readOnlyHandlerCache;
 
     private nint[]? _handlerCache;
     private nint[]? _handlerCacheTable;
@@ -147,11 +146,11 @@ public sealed partial class CodeInfo
     /// </summary>
     /// <remarks>Another table, as a traced run uses, starts a new cache; one the budget refuses leaves the previous
     /// table's cache to the runs under that table.</remarks>
-    internal nint[]? GetHandlerCache(nint[] table)
+    internal nint[]? GetHandlerCache(nint[] table, HandlerCaches caches)
     {
         if (!ReferenceEquals(_handlerCacheTable, table))
         {
-            nint[]? cache = TryCreateHandlerCache(CodeLength);
+            nint[]? cache = caches.TryCreate(CodeLength);
             if (cache is null) return null;
             _handlerCache = cache;
             _handlerCacheTable = table;
@@ -160,26 +159,41 @@ public sealed partial class CodeInfo
         return _handlerCache;
     }
 
-    /// <summary>An empty handler cache for <paramref name="codeLength"/> code bytes, or <see langword="null"/> past <see cref="HandlerCacheBudget"/>.</summary>
-    internal static nint[]? TryCreateHandlerCache(int codeLength)
+    /// <summary>Allocates dispatch caches with the resolver of one guest gas policy.</summary>
+    internal sealed class HandlerCaches(nint emptySlot)
     {
-        long bytes = (long)HandlerCacheLength(codeLength) * IntPtr.Size;
-        if (s_handlerCacheBytes + bytes > HandlerCacheBudget) return null;
-        s_handlerCacheBytes += bytes;
-        return GC.AllocateArray<nint>(HandlerCacheLength(codeLength), pinned: true);
-    }
+        private nint[]? _readOnly;
 
-    /// <summary>An empty handler cache for <paramref name="codeLength"/> code bytes that dispatch only reads, shared by every code past <see cref="HandlerCacheBudget"/>.</summary>
-    internal static nint[] ReadOnlyHandlerCache(int codeLength)
-    {
-        nint[]? cache = s_readOnlyHandlerCache;
-        if (cache is null || cache.Length < HandlerCacheLength(codeLength))
+        internal nint[]? TryCreate(int codeLength)
         {
-            // The guest cannot reclaim previous arrays, so geometric growth bounds their total size too.
-            int capacity = (int)BitOperations.RoundUpToPowerOf2((uint)HandlerCacheLength(codeLength));
-            s_readOnlyHandlerCache = cache = GC.AllocateArray<nint>(capacity, pinned: true);
+            int length = HandlerCacheLength(codeLength);
+            long bytes = (long)length * IntPtr.Size;
+            if (s_handlerCacheBytes + bytes > HandlerCacheBudget) return null;
+            s_handlerCacheBytes += bytes;
+            nint[] cache = GC.AllocateArray<nint>(length, pinned: true);
+            if (emptySlot != 0)
+                ReadOnly(codeLength).AsSpan(0, length).CopyTo(cache);
+            return cache;
         }
-        return cache;
+
+        /// <summary>The unmodified slots shared by checked frames and by frames past the memory budget.</summary>
+        internal nint[] ReadOnly(int codeLength)
+        {
+            int length = HandlerCacheLength(codeLength);
+            if (_readOnly is { } existing && existing.Length >= length) return existing;
+
+            // The bump allocator retains earlier arrays. Geometric growth bounds their total size.
+            int capacity = (int)BitOperations.RoundUpToPowerOf2((uint)length);
+            nint[] template = GC.AllocateArray<nint>(capacity, pinned: true);
+            if (emptySlot != 0)
+            {
+                // ZisK moves a whole span by DMA. Double the initialized prefix with non-overlapping copies.
+                template[0] = emptySlot;
+                for (int filled = 1; filled < capacity; filled *= 2)
+                    template.AsSpan(0, filled).CopyTo(template.AsSpan(filled));
+            }
+            return _readOnly = template;
+        }
     }
 
     /// <summary>The slots a handler cache for <paramref name="codeLength"/> code bytes takes.</summary>

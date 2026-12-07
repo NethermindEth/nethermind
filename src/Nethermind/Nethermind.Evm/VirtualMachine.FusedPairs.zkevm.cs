@@ -891,8 +891,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>
-        /// <see cref="ExecuteUncached"/> where an empty slot is tested for rather than jumped through (see
-        /// <see cref="JumpsThroughZero"/>), for a writable cache and the read-only shared one alike.
+        /// Resolves an unfilled ZisK slot. Both writable caches and the read-only template start with this handler.
         /// </summary>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
