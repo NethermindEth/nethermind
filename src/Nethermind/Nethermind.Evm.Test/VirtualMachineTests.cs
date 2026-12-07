@@ -631,20 +631,17 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
     private static byte[] CreateFiniteCancellationCode(int pushSize, bool conditional)
     {
-        const int stopDestination = 5;
-        const int prefixStart = 7;
-        const int prefixLengthBeforeBranch = 1018;
-        // Keep the taken branch at the first 1024-opcode interval and make a missed poll land on STOP.
-        int prefixLength = conditional ? prefixLengthBeforeBranch - 1 : prefixLengthBeforeBranch;
+        const int stopDestination = 3;
+        const int prefixStart = 5;
+        int prefixLength = VirtualMachine<EthereumGasPolicy>.CancellationPollInterval;
+        // Keep one full polling interval of straight-line code before the bounded branch to STOP.
         int branchLength = conditional ? pushSize + 4 : pushSize + 2;
         int branchOffset = prefixStart + prefixLength;
         byte[] code = new byte[branchOffset + branchLength];
 
         code[0] = (byte)Instruction.PUSH1;
-        code[1] = stopDestination;
-        code[2] = (byte)Instruction.PUSH1;
-        code[3] = (byte)prefixStart;
-        code[4] = (byte)Instruction.JUMP;
+        code[1] = prefixStart;
+        code[2] = (byte)Instruction.JUMP;
         code[stopDestination] = (byte)Instruction.JUMPDEST;
         code[stopDestination + 1] = (byte)Instruction.STOP;
         code.AsSpan(prefixStart, prefixLength).Fill((byte)Instruction.JUMPDEST);
