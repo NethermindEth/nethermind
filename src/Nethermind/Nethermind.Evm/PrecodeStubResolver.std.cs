@@ -12,6 +12,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Logging;
 
 namespace Nethermind.Evm;
 
@@ -113,7 +114,7 @@ internal static unsafe class PrecodeStubResolver
     private static int _verifiedVersion;
     private static bool _verificationDisabled;
     private static bool _observingAssemblyLoads;
-    private static readonly ListenerLifetime _lifetime = new(StartListening);
+    private static readonly ListenerLifetime _lifetime = new(StartListening, LogListenerFailure);
 
     internal static int ExpectedPrecodePageStride { get; } =
         OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture == Architecture.X64
@@ -176,17 +177,35 @@ internal static unsafe class PrecodeStubResolver
                     return listener;
             }
         }
-        catch (Exception)
+        catch (Exception startFailure)
         {
             // Assembly loads go unobserved from here, so addresses verified until now must not be used either.
             Volatile.Write(ref _verificationDisabled, true);
             AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
-            listener?.Dispose();
+            try
+            {
+                listener?.Dispose();
+            }
+            catch (Exception disposeFailure)
+            {
+                // Kept together so the report still names why the start failed.
+                throw new AggregateException(startFailure, disposeFailure);
+            }
+
             throw;
         }
 
         AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
-        listener?.Dispose();
+        try
+        {
+            listener?.Dispose();
+        }
+        catch (Exception)
+        {
+            // A collectible load already ended resolution, so this is not the failure that stopped it and is not reported.
+            return null;
+        }
+
         return null;
     }
 
@@ -203,9 +222,9 @@ internal static unsafe class PrecodeStubResolver
     /// running until a later scan or the budget. A table that later shows pending stubs (such as an untraced table for a
     /// new fork) resumes the listener, at most <see cref="MaxListenerResumes"/> times; after that it no longer pauses and
     /// runs to the budget. A start or restart that throws, or whose factory returns null, stops the listener for good
-    /// rather than failing the table build or scan.
+    /// rather than failing the table build or scan. The first start, restart or pause that throws is reported once the stop is final.
     /// </remarks>
-    internal sealed class ListenerLifetime(Func<IDisposable?> startListener)
+    internal sealed class ListenerLifetime(Func<IDisposable?> startListener, Action<Exception>? reportFailure = null)
     {
         private readonly Lock _lock = new();
         private readonly ConditionalWeakTable<object, Func<object, bool>> _tables = [];
@@ -317,13 +336,15 @@ internal static unsafe class PrecodeStubResolver
                 _resumes++;
 
             _starting = true;
+            Exception? failure = null;
             try
             {
                 _listener = startListener();
             }
-            catch (Exception)
+            catch (Exception exception)
             {
                 // Resolution is an optimization; a transaction must not fail because a start did.
+                failure = exception;
                 _listener = null;
             }
             finally
@@ -335,6 +356,8 @@ internal static unsafe class PrecodeStubResolver
             if (_listener is null || Volatile.Read(ref _state) == ListenerStopped)
             {
                 Release(ListenerStopped);
+                if (failure is not null)
+                    reportFailure?.Invoke(failure);
                 return;
             }
 
@@ -356,11 +379,14 @@ internal static unsafe class PrecodeStubResolver
             {
                 listener?.Dispose();
             }
-            catch (Exception)
+            catch (Exception exception)
             {
                 // As with a failed start, a transaction must not fail because the listener did; it is not restarted.
                 Volatile.Write(ref _state, ListenerStopped);
                 _tables.Clear();
+                // A stop that was already intended loses nothing to the failure.
+                if (state != ListenerStopped)
+                    reportFailure?.Invoke(exception);
             }
         }
 
@@ -375,6 +401,15 @@ internal static unsafe class PrecodeStubResolver
                     Release(ListenerStopped);
             }
         }
+    }
+
+    // Dispatch keeps working through stubs after such a failure, so this line is an operator's only sign of it. The process
+    // logger is read at failure time: a VM's own logger can be a warmup sink that drops warnings.
+    private static void LogListenerFailure(Exception failure)
+    {
+        ILogger logger = Static.LogManager.GetClassLogger(typeof(PrecodeStubResolver));
+        if (logger.IsWarn)
+            logger.Warn($"The JIT event listener for EVM precode stub resolution failed and will not restart. Dispatch stays correct but is slower wherever a table entry remains on its precode stub. {failure}");
     }
 
     private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args)

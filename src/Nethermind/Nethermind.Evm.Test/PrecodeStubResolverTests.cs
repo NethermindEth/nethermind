@@ -789,7 +789,8 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     public void Listener_that_fails_to_resume_stops_without_failing_the_scan()
     {
         List<Reactive.AnonymousDisposable> listeners = [];
-        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, maxStarts: 1);
+        List<Exception> failures = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, maxStarts: 1, reportFailure: failures.Add);
         HashSet<object> pending = [];
         object table = new(), forkTable = new();
         PrecodeStubResolver.ResolvedSlot? slot = null;
@@ -803,13 +804,15 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Scan(lifetime, pending, ref forkSlot, forkTable, 1);
         });
         Assert.That(lifetime.IsStopped, Is.True);
+        AssertFailureReported(failures, "EventPipe session unavailable");
     }
 
     [Test]
     public void Listener_that_fails_to_pause_stops_without_failing_the_scan()
     {
         List<Reactive.AnonymousDisposable> listeners = [];
-        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, throwOnDispose: true);
+        List<Exception> failures = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, throwOnDispose: true, reportFailure: failures.Add);
         HashSet<object> pending = [];
         object table = new();
         PrecodeStubResolver.ResolvedSlot? slot = null;
@@ -817,10 +820,58 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
 
         Assert.DoesNotThrow(() => Scan(lifetime, pending, ref slot, table, 1));
         Assert.That(lifetime.IsStopped, Is.True, "a listener whose disposal failed must not be restarted");
+        AssertFailureReported(failures, "EventPipe session stuck");
     }
 
+    [Test]
+    public void Listener_failure_is_reported_only_after_the_stop_is_final([Values] bool failsToStart)
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, maxStarts: failsToStart ? 0 : 1, throwOnDispose: !failsToStart,
+            reportFailure: static _ => throw new InvalidOperationException("logger failed"));
+        HashSet<object> pending = [];
+        object table = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+
+        if (failsToStart)
+            Assert.That(lifetime.EnsureStarted, Throws.InvalidOperationException.With.Message.EqualTo("logger failed"));
+        else
+        {
+            lifetime.EnsureStarted();
+            Assert.That(() => Scan(lifetime, pending, ref slot, table, 1), Throws.InvalidOperationException.With.Message.EqualTo("logger failed"));
+        }
+
+        pending.Add(table);
+        lifetime.EnsureStarted();
+        Scan(lifetime, pending, ref slot, table, 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lifetime.IsStopped, Is.True, "a reporter that throws must not leave the listener restartable");
+            Assert.That(listeners, Has.Count.EqualTo(failsToStart ? 0 : 1));
+        }
+    }
+
+    [Test]
+    public void Dispose_failure_during_a_planned_stop_is_not_reported()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        List<Exception> failures = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners, throwOnDispose: true, reportFailure: failures.Add);
+        lifetime.EnsureStarted();
+
+        lifetime.OnTransactionPrepared(0);
+
+        Assert.That(lifetime.IsStopped, Is.True);
+        AssertFailureReported(failures, null);
+    }
+
+    // Dispatch falls back to stubs silently, so the report is an operator's only reason for the slower path.
+    private static void AssertFailureReported(List<Exception> failures, string? expectedMessage) =>
+        Assert.That(failures.Select(static failure => failure.Message),
+            expectedMessage is null ? Is.Empty : Is.EqualTo(new[] { expectedMessage }));
+
     private static PrecodeStubResolver.ListenerLifetime CreateLifetime(
-        List<Reactive.AnonymousDisposable> listeners, int maxStarts = int.MaxValue, bool throwOnDispose = false) =>
+        List<Reactive.AnonymousDisposable> listeners, int maxStarts = int.MaxValue, bool throwOnDispose = false, Action<Exception>? reportFailure = null) =>
         new(() =>
         {
             if (listeners.Count >= maxStarts)
@@ -829,7 +880,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Reactive.AnonymousDisposable listener = new(throwOnDispose ? static () => throw new InvalidOperationException("EventPipe session stuck") : static () => { });
             listeners.Add(listener);
             return listener;
-        });
+        }, reportFailure);
 
     private static void Scan(
         PrecodeStubResolver.ListenerLifetime lifetime, HashSet<object> pending, ref PrecodeStubResolver.ResolvedSlot? slot, object table, int version) =>
@@ -1025,11 +1076,12 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     public void Listener_whose_first_start_fails_or_is_declined_stops_for_good([Values] bool throws)
     {
         int starts = 0;
+        List<Exception> failures = [];
         PrecodeStubResolver.ListenerLifetime lifetime = new(() =>
         {
             starts++;
             return throws ? throw new InvalidOperationException("EventPipe session unavailable") : (IDisposable?)null;
-        });
+        }, failures.Add);
         object table = new();
         PrecodeStubResolver.ResolvedSlot? slot = null;
 
@@ -1044,6 +1096,8 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Assert.That(starts, Is.EqualTo(1), "later builds and scans must not retry the start");
             Assert.That(lifetime.ObservedTransactions, Is.Zero);
         }
+
+        AssertFailureReported(failures, throws ? "EventPipe session unavailable" : null);
     }
 
     [Test]
