@@ -38,52 +38,56 @@ namespace Nethermind.Core.Test
         }
 
         [Test]
-        [CancelAfter(60_000)]
-        public async Task Native_cache_preserves_hashes_at_each_capacity(CancellationToken token)
+        [Explicit("Run in an isolated process by Native_cache_preserves_hashes_at_each_capacity.")]
+        public void Native_cache_preserves_hashes_in_fresh_process()
         {
             string? mode = Environment.GetEnvironmentVariable(ChildMode);
-            if (mode is "default" or "compact" or "bits17" or "bits20" or "invalid" or "compactOverride" or "late")
+            int expectedCapacity = mode switch
             {
-                bool compact = mode is "compact" or "compactOverride";
-                int expectedCapacity = mode switch
-                {
-                    "compact" or "compactOverride" => 1 << 15,
-                    "bits17" => 1 << 17,
-                    "bits20" => 1 << 20,
-                    "default" or "invalid" or "late" => 1 << 19,
-                    _ => throw new UnreachableException()
-                };
+                "compact" or "compactOverride" => 1 << 15,
+                "bits17" => 1 << 17,
+                "bits20" => 1 << 20,
+                "default" or "invalid" or "late" => 1 << 19,
+                _ => throw new InvalidOperationException($"Unexpected Keccak cache child mode: '{mode}'.")
+            };
 
-                int? configuredBits = mode switch
+            int? configuredBits = mode switch
+            {
+                "bits17" => 17,
+                "bits20" or "compactOverride" => 20,
+                _ => null
+            };
+            if (configuredBits is int bits)
+                Assert.That(KeccakCache.Configuration.TrySetBucketBits(bits), Is.False);
+            else if (mode == "invalid")
+            {
+                using (Assert.EnterMultipleScope())
                 {
-                    "bits17" => 17,
-                    "bits20" or "compactOverride" => 20,
-                    _ => null
-                };
-                if (configuredBits is int bits)
-                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(bits), Is.False);
-                else if (mode == "invalid")
-                {
-                    using (Assert.EnterMultipleScope())
-                    {
-                        Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(15), Throws.TypeOf<ArgumentOutOfRangeException>());
-                        Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(27), Throws.TypeOf<ArgumentOutOfRangeException>());
-                    }
+                    Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(15), Throws.TypeOf<ArgumentOutOfRangeException>());
+                    Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(27), Throws.TypeOf<ArgumentOutOfRangeException>());
                 }
-                else if (mode == "late")
-                {
-                    _ = KeccakCache.Compute(new byte[32]);
-                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(20), Is.False);
-                }
-
-                AssertNativeCache(expectedCapacity);
-                if (configuredBits is int bitsAfterUse)
-                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(bitsAfterUse), Is.False);
-                if (compact) AssertBucketCollisions();
-                return;
+            }
+            else if (mode == "late")
+            {
+                _ = KeccakCache.Compute(new byte[32]);
+                Assert.That(KeccakCache.Configuration.TrySetBucketBits(20), Is.False);
             }
 
-            Assert.That(KeccakCache.Count, Is.EqualTo((nuint)(1 << 19)));
+            AssertNativeCache(expectedCapacity);
+            if (configuredBits is int bitsAfterUse)
+                Assert.That(KeccakCache.Configuration.TrySetBucketBits(bitsAfterUse), Is.False);
+            if (mode is "compact" or "compactOverride") AssertBucketCollisions();
+        }
+
+        [Test]
+        [NonParallelizable]
+        [CancelAfter(60_000)]
+        public async Task Native_cache_preserves_hashes_at_each_capacity(
+            [Values("default", "compact", "bits17", "bits20", "invalid", "compactOverride", "late")] string variant,
+            CancellationToken token)
+        {
+            if (variant == "default")
+                Assert.That(KeccakCache.Count, Is.EqualTo((nuint)(1 << 19)));
 
             ProcessStartInfo start = new(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
             {
@@ -97,42 +101,54 @@ namespace Nethermind.Core.Test
             JsonObject config = JsonNode.Parse(await File.ReadAllTextAsync(Path.ChangeExtension(assembly, ".runtimeconfig.json"), token))!.AsObject();
             JsonNode runtimeOptions = config["runtimeOptions"]!;
             JsonNode properties = runtimeOptions["configProperties"] ??= new JsonObject();
+            properties[KeccakCache.CompactCacheSwitch] = variant is "compact" or "compactOverride";
+            start.Environment[ChildMode] = variant;
             start.ArgumentList.Add("exec");
             start.ArgumentList.Add("--runtimeconfig");
             start.ArgumentList.Add(runtimeConfig);
             start.ArgumentList.Add(assembly);
             start.ArgumentList.Add("--filter");
-            start.ArgumentList.Add($"FullyQualifiedName~{nameof(Native_cache_preserves_hashes_at_each_capacity)}");
+            start.ArgumentList.Add($"FullyQualifiedName={typeof(KeccakCacheTests).FullName}.{nameof(Native_cache_preserves_hashes_in_fresh_process)}");
+            start.ArgumentList.Add("--minimum-expected-tests");
+            start.ArgumentList.Add("1");
             try
             {
-                foreach (string variant in new[] { "default", "compact", "bits17", "bits20", "invalid", "compactOverride", "late" })
+                await File.WriteAllTextAsync(runtimeConfig, config.ToJsonString(), token);
+                using Process child = new() { StartInfo = start };
+                Assert.That(child.Start(), Is.True, variant);
+                Task<string> output = child.StandardOutput.ReadToEndAsync(CancellationToken.None);
+                Task<string> error = child.StandardError.ReadToEndAsync(CancellationToken.None);
+                bool timedOut = false;
+                try
                 {
-                    properties[KeccakCache.CompactCacheSwitch] = variant is "compact" or "compactOverride";
-                    await File.WriteAllTextAsync(runtimeConfig, config.ToJsonString(), token);
-                    start.Environment[ChildMode] = variant;
-                    using Process child = Process.Start(start)!;
-                    Task<string> output = child.StandardOutput.ReadToEndAsync(token);
-                    Task<string> error = child.StandardError.ReadToEndAsync(token);
-                    try { await child.WaitForExitAsync(token); }
-                    finally
-                    {
-                        if (!child.HasExited) child.Kill(entireProcessTree: true);
-                        await child.WaitForExitAsync(CancellationToken.None);
-                    }
-                    string outputText = await output;
-                    string errorText = await error;
-                    Assert.That(child.ExitCode, Is.Zero, $"{variant}: {outputText}\n{errorText}");
-
-                    string? expectedDiagnostic = variant switch
-                    {
-                        "bits17" => "Keccak cache: using 17-bit (16 MiB) native cache.",
-                        "bits20" => "Keccak cache: using 20-bit (128 MiB) native cache.",
-                        "compactOverride" => "Keccak cache: compact mode takes precedence; using 15-bit (4 MiB) native cache.",
-                        _ => null
-                    };
-                    if (expectedDiagnostic is not null)
-                        Assert.That(errorText, Does.Contain(expectedDiagnostic), variant);
+                    await child.WaitForExitAsync(token);
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    timedOut = true;
+                }
+                finally
+                {
+                    if (!child.HasExited) child.Kill(entireProcessTree: true);
+                    await child.WaitForExitAsync(CancellationToken.None);
+                    await Task.WhenAll(output, error);
+                }
+
+                string outputText = await output;
+                string errorText = await error;
+                if (timedOut)
+                    Assert.Fail($"{variant}: Keccak cache child timed out.\n{outputText}\n{errorText}");
+                Assert.That(child.ExitCode, Is.Zero, () => $"{variant}: {outputText}\n{errorText}");
+
+                string? expectedDiagnostic = variant switch
+                {
+                    "bits17" => "Keccak cache: using 17-bit (16 MiB) native cache.",
+                    "bits20" => "Keccak cache: using 20-bit (128 MiB) native cache.",
+                    "compactOverride" => "Keccak cache: compact mode takes precedence; using 15-bit (4 MiB) native cache.",
+                    _ => null
+                };
+                if (expectedDiagnostic is not null)
+                    Assert.That($"{outputText}\n{errorText}", Does.Contain(expectedDiagnostic), variant);
             }
             finally { File.Delete(runtimeConfig); }
         }
