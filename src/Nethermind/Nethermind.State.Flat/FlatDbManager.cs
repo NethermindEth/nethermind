@@ -387,7 +387,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
 
         candidate.Dispose();
         // Cache eviction may already have released the winner's last lease.
-        if (candidate.CanBuildSlotFilter && cache.TryGetValue(state, out ReadOnlySnapshotBundle? published) && published.TryLease())
+        if (cache.TryGetValue(state, out ReadOnlySnapshotBundle? published) && published.TryLease())
         {
             candidate.Dispose();
             return published;
