@@ -344,6 +344,13 @@ public static partial class Merkle
     private static unsafe void CompressSp1Sha256Block(ulong* schedule, ulong* state) =>
         CompressSp1MerklePair(schedule, state, (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sp1Sha256PaddingSchedule)));
 
+    /// <summary>Extends <paramref name="schedule"/> and compresses it, then <paramref name="padding"/>, into <paramref name="state"/>.</summary>
+    /// <remarks>
+    /// Calls SP1's <c>sha256_extend</c> and <c>sha256_compress</c> precompiles from the guest's <c>merkle.S</c>. Unchecked
+    /// for hot paths: <paramref name="schedule"/> is 64 slots, of which the extension overwrites slots 16 to 63;
+    /// <paramref name="state"/> is 8 slots, updated in place; <paramref name="padding"/> is a 64-slot schedule that is
+    /// already extended and is only read. All three are 8-byte aligned and do not overlap.
+    /// </remarks>
     [DllImport("__Internal", EntryPoint = "nethermind_sp1_sha256_merkle_pair", ExactSpelling = true), SuppressGCTransition]
     private static extern unsafe void CompressSp1MerklePair(ulong* schedule, ulong* state, ulong* padding);
 
