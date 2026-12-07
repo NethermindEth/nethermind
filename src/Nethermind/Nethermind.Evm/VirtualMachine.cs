@@ -1128,7 +1128,7 @@ public partial class VirtualMachine<TGasPolicy>(
     protected void HandleRevert(VmState<TGasPolicy> previousState, in CallResult callResult, ref nuint previousCallOutputLength)
     {
         // Restore the world state to the snapshot taken before the execution of the call.
-        _worldState.Restore(previousState.Snapshot);
+        RestoreCallSnapshot(previousState);
         _txExecutionContext.FrameTxContext?.RestoreFrameJournal(previousState.FrameJournalCheckpoint);
         RestoreRipemdTouch(_worldState, BlockExecutionContext.Spec, _shouldRestoreRipemdTouch);
 
@@ -1178,7 +1178,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         // Revert the world state to the snapshot taken at the start of the current state's execution.
-        _worldState.Restore(_currentState.Snapshot);
+        RestoreCallSnapshot(_currentState);
 
         RestoreRipemdTouch(_worldState, BlockExecutionContext.Spec, _shouldRestoreRipemdTouch);
 
@@ -1401,7 +1401,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         // Restore the world state to its snapshot before the current call execution.
-        _worldState.Restore(_currentState.Snapshot);
+        RestoreCallSnapshot(_currentState);
 
         RestoreRipemdTouch(_worldState, BlockExecutionContext.Spec, _shouldRestoreRipemdTouch);
 
@@ -1716,6 +1716,12 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             _txTracer.ReportCodeDepositError("contract creation code storage out of gas");
         }
+    }
+
+    private void RestoreCallSnapshot(VmState<TGasPolicy> state)
+    {
+        if (!state.Snapshot.SkipRestore)
+            _worldState.Restore(state.Snapshot);
     }
 
     private unsafe CallResult RunPrecompile(VmState<TGasPolicy> state) =>

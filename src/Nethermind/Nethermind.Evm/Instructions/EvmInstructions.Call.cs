@@ -730,7 +730,14 @@ public static partial class EvmInstructions
         }
 
         // Take a snapshot of the state for potential rollback.
-        Snapshot snapshot = state.TakeSnapshot();
+        Snapshot snapshot =
+#if !ZK_EVM
+            TOpCall.ExecutionType == ExecutionType.STATICCALL && !TTracingInst.IsActive && !TOpCall.HasOpcodeHooks &&
+            vm is EthereumVirtualMachine && !vm.HasFrameCodeRunner && !vm.TxTracer.IsTracing &&
+            vm.Spec.IsEip158Enabled && !vm.Spec.IsEip7928Enabled && !Eip8360.IsActive &&
+            codeInfo.IsStateIndependentLeaf ? Snapshot.StateIndependent :
+#endif
+            state.TakeSnapshot();
         // Subtract the transfer value from the caller's balance.
         if (TOpCall.ExecutionType != ExecutionType.DELEGATECALL && !callValue.IsZero) state.SubtractFromBalance(caller, in callValue, vm.Spec);
 

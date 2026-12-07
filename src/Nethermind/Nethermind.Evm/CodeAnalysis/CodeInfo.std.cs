@@ -30,6 +30,39 @@ public sealed partial class CodeInfo
     /// <summary>The attached frame code runner's opaque state for this code, shared by every machine that runs it; core never reads it.</summary>
     internal object? FrameCodeRunnerState;
 
+    private byte _leafClassification;
+
+    internal bool IsStateIndependentLeaf
+    {
+        get
+        {
+            byte classification = Volatile.Read(ref _leafClassification);
+            return classification == 0 ? ClassifyLeaf() : classification == 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ClassifyLeaf()
+    {
+        ReadOnlySpan<byte> code = CodeSpan;
+        bool leaf = !code.IsEmpty && code.Length <= 4096;
+        for (int pc = 0; leaf && pc < code.Length; pc++)
+        {
+            Instruction op = (Instruction)code[pc];
+            if (op is >= Instruction.PUSH1 and <= Instruction.PUSH32)
+                pc += op - Instruction.PUSH1 + 1;
+            else
+                leaf = op is <= Instruction.SIGNEXTEND or >= Instruction.LT and <= Instruction.CLZ
+                    or Instruction.KECCAK256 or Instruction.ADDRESS or >= Instruction.ORIGIN and <= Instruction.GASPRICE
+                    or Instruction.RETURNDATASIZE or Instruction.RETURNDATACOPY
+                    or >= Instruction.POP and <= Instruction.MSTORE8 or >= Instruction.JUMP and <= Instruction.JUMPDEST
+                    or Instruction.MCOPY or Instruction.PUSH0 or >= Instruction.DUP1 and <= Instruction.SWAP16
+                    or Instruction.RETURN or Instruction.REVERT or Instruction.INVALID;
+        }
+        Volatile.Write(ref _leafClassification, leaf ? (byte)1 : (byte)2);
+        return leaf;
+    }
+
     partial void InitializeCode(ReadOnlyMemory<byte> code)
     {
         _codeLength = code.Length;

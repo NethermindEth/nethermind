@@ -25,6 +25,15 @@ namespace Nethermind.Evm.Test.CodeAnalysis
     [TestFixture]
     public class CodeInfoTests
     {
+        [TestCase(new byte[] { 0x61, 0xf1, 0x55, 0x00 }, true)]
+        [TestCase(new byte[] { 0x60, 0x54, 0x54 }, false)]
+        [TestCase(new byte[] { 0x60, 0xca, 0x5b, 0x5f, 0x57, 0x00 }, true)]
+        [TestCase(new byte[] { 0x7f, 0xf4 }, true)]
+        [TestCase(new byte[] { 0x5b, 0xfa }, false)]
+        [TestCase(new byte[] { 0xa7 }, false)]
+        public void Leaf_classification_checks_instruction_boundaries(byte[] code, bool expected) =>
+            Assert.That(new CodeInfo(code).IsStateIndependentLeaf, Is.EqualTo(expected));
+
         [Test]
         [Repeat(10)]
         public async Task Concurrent_first_use_publishes_complete_bitmap([Values(64, 66, 32768)] int length)
