@@ -777,8 +777,10 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// The block the store's head commit holds, from the store itself: after a restart it can be behind the recorded
-    /// head, which counts blocks that changed nothing and are known to the store only in memory.
+    /// The block the store's live native head names (<see cref="NativeHeadHash"/>, not the tag of its persisted commit),
+    /// from the store itself. While the store is open it follows blocks that changed nothing, which only its memory
+    /// holds; on reopen it can be behind the recorded managed head, which counts such blocks. A head the block tree
+    /// knows is recorded.
     /// </summary>
     /// <returns>Whether the store's head differed from the recorded one.</returns>
     private bool ReadHeadFromStore()
@@ -1087,8 +1089,9 @@ public sealed class ArkivChain : IDisposable
         if (hasStamp && !missingNonGenesisCoverage) return;
         if (shouldMarkFromGenesis && !hasStamp && !missingNonGenesisCoverage && _config.EntityHistory)
         {
-            // Kept before the stamp existed: what of it each cached block result proves is checked against the
-            // canonical headers, which the block tree has only once the node runs (CheckUnstampedEntityHistory).
+            // Kept before the stamp existed: what of it each cached block result proves is checked against the headers
+            // reached by parent hash from the managed head, which the block tree has only once the node runs
+            // (CheckUnstampedEntityHistory).
             _unstampedHistoryCheck = true;
             return;
         }
@@ -1102,7 +1105,8 @@ public sealed class ArkivChain : IDisposable
         }
         if (markFromGenesis)
         {
-            // A missing managed head is named first: with it, the setting plays no part.
+            // A missing managed head is named first: with it, the setting plays no part. Only a cutoff that startup newly
+            // sets or advances to 1 warns; one already at 1 is kept without a message.
             ReportEntityHistoryCutoff(unknown, 1, missingNonGenesisCoverage
                 ? "the store is past genesis, but the arkiv database records no head beyond it"
                 : $"the arkiv database was written without entity-history tracking (by an earlier version), and with {nameof(IArkivConfig.EntityHistory)} off it is not checked against the cached block results");
@@ -1238,7 +1242,10 @@ public sealed class ArkivChain : IDisposable
 
     private static string DescribeHeight(ulong? height) => height is { } number ? $"block {number}" : "none";
 
-    /// <summary>Removes every entity-history row: the indexes and the snapshots. Returns the first removed key, if any.</summary>
+    /// <summary>
+    /// Issues a null write for every entity-history row its key scan finds, the indexes and the snapshots; whether the
+    /// rows are then gone is up to the database. Returns the first such key, for the caller to read back, if any.
+    /// </summary>
     private byte[]? RemoveEntityHistory()
     {
         byte[]? first = null;
@@ -1290,8 +1297,9 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// The keys whose first byte is from <paramref name="first"/> up to, not including, <paramref name="end"/>, in key
-    /// order: through a range view where the database has one, otherwise by reading all its keys in order.
+    /// The keys whose first byte is from <paramref name="first"/> up to, not including, <paramref name="end"/>: through a
+    /// range view where the database has one, otherwise by requesting all its keys in order. The order is the
+    /// database's; a caller that relies on it checks it.
     /// </summary>
     private IEnumerable<byte[]> KeysInRange(byte first, int end)
     {
