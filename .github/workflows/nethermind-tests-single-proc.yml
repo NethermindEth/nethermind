@@ -9,6 +9,10 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      mulmod_replay:
+        type: boolean
+        default: false
 
 env:
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: 1
@@ -18,7 +22,40 @@ permissions:
   contents: read
 
 jobs:
+  replay:
+    if: github.event_name == 'workflow_dispatch' && inputs.mulmod_replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: alloy-rs/evm2
+          ref: 1f79389deb300aa8b3257ade03c7e773ee865fc3
+          path: evm2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - name: Record MULMOD while checking all transactions against revm
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          dotnet run --file scripts/ci/measure-mulmod-mix.cs -- inject evm2/crates/evm2/src/interpreter/instructions/arithmetic.rs
+          (cd evm2 && cargo test --locked -p evm2-cli --no-default-features --test replay_parity mainnet_replay_matches_revm -- --exact --nocapture) 2>&1 | tee "$RUNNER_TEMP/replay.log" | sed '/^MULMOD_SHAPE /d'
+          dotnet run --file scripts/ci/measure-mulmod-mix.cs -- measure "$RUNNER_TEMP/replay.log" "$RUNNER_TEMP/residual.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: residual-mulmod
+          path: ${{ runner.temp }}/residual.txt
+
   build:
+    if: "!inputs.mulmod_replay"
     uses: ./.github/workflows/build-test-artifacts.yml
     with:
       matrix: >-
