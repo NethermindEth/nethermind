@@ -87,6 +87,11 @@ public sealed class ArkivChain : IDisposable
     private readonly Func<string, long?> _availableSpace;
     private readonly ClockCache<ValueHash256, Hash256> _roots = new(1 << 16);
     private readonly object _lock = new();
+    // The blocks the native store holds over its head (executed with ArkivApply.Hold, not adopted, not dropped): the
+    // only evidence an adoption stages. The native holds live in memory, so this goes with the handle: cleared when the
+    // store is opened again (a restart, a restore, an install) and pruned as an adoption drops the holds at or below
+    // its height. Under the execution lock.
+    private readonly Dictionary<ValueHash256, HeldBlock> _held = [];
     private ulong _handle;
     private bool _publishedRestorePending;
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
@@ -103,6 +108,9 @@ public sealed class ArkivChain : IDisposable
 
     private sealed class CheckpointCandidateException(string path, Exception innerException)
         : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
+
+    /// <summary>A block the native store holds over its head, with the result its execution reported.</summary>
+    private sealed record HeldBlock(ulong Number, byte[] Encoded, ArkivBlockResult Result);
 
     public ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager)
         : this(config, initConfig, arkivDb, blockTree, ecdsa, logManager, AvailableFreeSpace)
@@ -267,6 +275,8 @@ public sealed class ArkivChain : IDisposable
 
     private void OpenNative(bool recoverStartup = true)
     {
+        // A store opened again holds nothing: its holds were in the closed handle's memory.
+        _held.Clear();
         Directory.CreateDirectory(_storeDirectory);
         byte[] opened = ArkivNative.Open(_genesisJson, _storeDirectory);
         _handle = BinaryPrimitives.ReadUInt64LittleEndian(opened);
@@ -477,7 +487,7 @@ public sealed class ArkivChain : IDisposable
         {
             RecoverPending();
             CheckUnstampedEntityHistory();
-            if (TryGetResult(block.Hash!, out ArkivBlockResult? replayed)) return replayed;
+            if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return replayed;
             try
             {
                 return ExecuteForChain(block, commit);
@@ -488,6 +498,20 @@ public sealed class ArkivChain : IDisposable
                 return ExecuteForChain(block, commit);
             }
         }
+    }
+
+    /// <summary>
+    /// The cached result of a block the store has gone past, answered without executing the block again. The block
+    /// right above the recorded head is not adopted, so a result cached for it (an adoption the store never took, an
+    /// earlier branch's) proves nothing about the store: it is executed, or answered from its live hold. A read-only
+    /// run takes any cached result.
+    /// </summary>
+    private bool TryGetReplayed(Block block, bool commit, out ArkivBlockResult result)
+    {
+        result = null!;
+        if (!TryGetResultBytes(block.Hash!, out byte[]? encoded) || (commit && block.ParentHash == Head.Hash)) return false;
+        result = ArkivBlockResult.Decode(encoded);
+        return true;
     }
 
     /// <summary>
@@ -504,7 +528,7 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
-    private ArkivBlockResult ExecuteOnHead(Block block, ArkivApply apply, bool durableIntent = false)
+    private byte[] ExecuteOnHead(Block block, ArkivApply apply)
     {
         byte[] senders = new byte[block.Transactions.Length * Address.Size];
         for (int i = 0; i < block.Transactions.Length; i++)
@@ -528,27 +552,47 @@ public sealed class ArkivChain : IDisposable
         {
             throw new InvalidBlockException(block, $"Arkiv refused the block: {e.NativeMessage}");
         }
+        return encoded;
+    }
 
-        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
-        if (apply != ArkivApply.DryRun)
-        {
-            if (durableIntent) StagePending(block.Header, encoded);
-            else _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), encoded);
-        }
-        return result;
+    /// <summary>Executes <paramref name="block"/> over the store's head and holds it there, uncommitted, for an adoption.</summary>
+    private HeldBlock HoldOnHead(Block block)
+    {
+        byte[] encoded = ExecuteOnHead(block, ArkivApply.Hold);
+        HeldBlock held = new(block.Number, encoded, ArkivBlockResult.Decode(encoded));
+        _held[block.Hash!] = held;
+        return held;
     }
 
     private ArkivBlockResult ExecuteForChain(Block block, bool commit)
     {
-        if (!commit) return ExecuteOnHead(block, ArkivApply.DryRun);
-        return _config.HoldHeadBlock ? ExecuteOnHead(block, ArkivApply.Hold) : ExecuteAndAdopt(block);
+        if (!commit) return ArkivBlockResult.Decode(ExecuteOnHead(block, ArkivApply.DryRun));
+        // A block the store still holds (its adoption failed after the execution) is not executed again.
+        if (!_held.TryGetValue(block.Hash!, out HeldBlock? held))
+        {
+            held = HoldOnHead(block);
+            // Kept beside the store, not durably, until a child adopts the block (TryAdopt stages it then).
+            if (_config.HoldHeadBlock) _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), held.Encoded);
+        }
+        if (!_config.HoldHeadBlock) AdoptHeld(block.Header, held);
+        return held.Result;
     }
 
     private ArkivBlockResult ExecuteAndAdopt(Block block)
     {
-        ArkivBlockResult result = ExecuteOnHead(block, ArkivApply.Hold, durableIntent: true);
-        Adopt(block.Header, result);
-        return result;
+        HeldBlock held = HoldOnHead(block);
+        AdoptHeld(block.Header, held);
+        return held.Result;
+    }
+
+    /// <summary>
+    /// Commits the held block <paramref name="header"/> names: one durable intent (its result and the pending marker,
+    /// synced), then the native adoption, then the managed record of it.
+    /// </summary>
+    private void AdoptHeld(BlockHeader header, HeldBlock held)
+    {
+        StagePending(header, held.Encoded);
+        Adopt(header, held.Result);
     }
 
     /// <summary>Records what the store's head moving to <paramref name="header"/>'s block entails beside it.</summary>
@@ -603,15 +647,17 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
-    /// <summary>Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not.</summary>
+    /// <summary>
+    /// Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not (this
+    /// handle never held it, or an adoption dropped it), with nothing written: the caller executes the block then. A
+    /// cached result alone is not a hold.
+    /// </summary>
     private bool TryAdopt(BlockHeader header)
     {
-        if (!TryGetResultBytes(header.Hash!, out byte[]? encoded)) return false;
-        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
-        StagePending(header, encoded);
+        if (!_held.TryGetValue(header.Hash!, out HeldBlock? held)) return false;
         try
         {
-            Adopt(header, result);
+            AdoptHeld(header, held);
         }
         catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
         {
@@ -628,10 +674,21 @@ public sealed class ArkivChain : IDisposable
         }
         catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
         {
-            ClearPending(header.Hash!);
+            ClearPending();
+            _held.Remove(header.Hash!);
             throw;
         }
+        DropHolds(header.Number);
         Committed(header, result);
+    }
+
+    /// <summary>Forgets the holds an adoption at <paramref name="number"/> dropped natively: every block held at or below it.</summary>
+    private void DropHolds(ulong number)
+    {
+        foreach ((ValueHash256 hash, HeldBlock held) in _held)
+        {
+            if (held.Number <= number) _held.Remove(hash);
+        }
     }
 
     /// <summary>
@@ -733,7 +790,10 @@ public sealed class ArkivChain : IDisposable
         Hash256 actualTag = nativeTag ?? NativeHeadHash(ArkivNative.Head(_handle));
         if (actualTag != hash)
         {
-            ClearPending(hash);
+            // The store never took the block: the intent is withdrawn. Its result row stays, since an earlier adoption
+            // may have archived it (a replay after a restore), and it never answers the block it was staged for (see
+            // TryGetReplayed).
+            ClearPending();
             return;
         }
 
@@ -743,15 +803,15 @@ public sealed class ArkivChain : IDisposable
         }
 
         ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
+        DropHolds(number);
         CommitMetadata(number, hash, result);
         MaybeCheckpoint(number, hash);
     }
 
-    private void ClearPending(Hash256 hash)
+    private void ClearPending()
     {
         using IWriteBatch batch = _db.StartWriteBatch();
         batch.Set(PendingKey, null);
-        batch.Set(Key(ResultPrefix, hash.Bytes), null);
     }
 
     private static Hash256 NativeHeadHash(ReadOnlySpan<byte> head)

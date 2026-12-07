@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Nethermind.Arkiv.Native;
+using Nethermind.Blockchain;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Db;
+using NUnit.Framework;
+
+namespace Nethermind.Arkiv.Test;
+
+/// <summary>
+/// How <see cref="ArkivChain"/> stages and adopts blocks: only a block the store still holds is staged, one durable
+/// intent goes before each native adoption, and an adoption that does not happen leaves every cached result in place
+/// without letting it stand in for the block. Real Rabdi blocks over a GolemDB store on disk.
+/// </summary>
+[TestFixture]
+[NonParallelizable]
+public class ArkivChainHoldTests
+{
+    private static readonly byte[] PendingKey = [0x05, (byte)'P'];
+
+    private string _directory = null!;
+    private IntentDb _db = null!;
+    private Dictionary<Hash256, Block> _tree = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _directory = Path.Combine(Path.GetTempPath(), "arkiv-hold-tests-" + Guid.NewGuid().ToString("N"));
+        _db = new IntentDb();
+        _tree = [];
+        foreach (Block block in RabdiFixture.Blocks) _tree[block.Hash!] = block;
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
+    }
+
+    private ArkivChain Open(ulong checkpointInterval = 0, bool holdHeadBlock = false, IBlockTree? blockTree = null) =>
+        RabdiFixture.OpenChain(_directory, _db, blockTree ?? RabdiFixture.BlockTreeOver(_tree), checkpointInterval, holdHeadBlock);
+
+    private static Block B(int number) => RabdiFixture.Blocks[number - 1];
+
+    private static Hash256 NativeTag(ArkivChain chain) => new(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+
+    /// <summary>
+    /// After a restart nothing is held, so the block that was held is executed again with no attempt to adopt its
+    /// cached result first: one durable intent before its adoption, not one for the failed attempt and one more.
+    /// </summary>
+    [Test]
+    public void A_block_held_before_a_restart_is_staged_once_before_its_adoption()
+    {
+        using (ArkivChain chain = Open(holdHeadBlock: true))
+        {
+            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        }
+
+        using ArkivChain reopened = Open(holdHeadBlock: true);
+        _db.Syncs.Clear();
+        reopened.PrepareBuild(B(21).Header);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 20 }), "WAL syncs, by the block the pending marker named");
+            Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash!)));
+            Assert.That(NativeTag(reopened), Is.EqualTo(B(20).Hash!));
+        }
+    }
+
+    /// <summary>
+    /// A replay after a restore stops between block 51's intent and its adoption. Its result, archived when the block
+    /// was first adopted, survives the restart, so a later restore through it still rebuilds that block's history.
+    /// </summary>
+    [Test]
+    public void An_interrupted_replay_keeps_the_archived_result_for_a_later_restore()
+    {
+        Block fork52 = RabdiFixture.Sibling(B(52)), fork51 = RabdiFixture.Sibling(B(51));
+        _tree[fork52.Hash!] = fork52;
+        _tree[fork51.Hash!] = fork51;
+        using (ArkivChain chain = Open(checkpointInterval: 50))
+        {
+            for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+            // 52' forks off 51: the copy at 50 is restored and 51 replayed, and the process stops at 51's intent.
+            _db.FailSyncAfterIntentFor = B(51).Hash;
+            Assert.Throws<IOException>(() => chain.Execute(fork52, commit: true));
+        }
+
+        using ArkivChain reopened = Open(checkpointInterval: 50);
+        bool kept = reopened.TryGetResult(B(51).Hash!, out ArkivBlockResult result);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(kept, Is.True, "the archived result of 51 survives the withdrawn intent");
+            Assert.That(kept ? result.StateRoot : null, Is.EqualTo(B(51).StateRoot!));
+            Assert.That(reopened.Head, Is.EqualTo((50UL, B(50).Hash!)));
+            Assert.That(NativeTag(reopened), Is.EqualTo(B(50).Hash!));
+            Assert.That(_db[PendingKey], Is.Null);
+        }
+
+        // Onto 51', then back to the original branch at 121: the copy at 100 is restored, and the history of 51-100 is
+        // rebuilt from their cached results.
+        reopened.Execute(fork51, commit: true);
+        Assert.That(reopened.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Head, Is.EqualTo((121UL, B(121).Hash!)));
+            Assert.That(reopened.IsEntityHistoryUnavailable(51), Is.False, "block 51's history is covered");
+            Assert.That(reopened.IsEntityHistoryUnavailable(100), Is.False);
+        }
+    }
+
+    /// <summary>
+    /// With <c>HoldHeadBlock=false</c> the WAL sync of a block's intent fails, and the same block is offered again, at
+    /// once or after a restart, before any child. The retry adopts it once, and its entity rows are recorded; the
+    /// result row the failed intent left does not stand in for the block.
+    /// </summary>
+    [TestCase(false, TestName = "A_block_whose_intent_failed_is_adopted_by_its_own_retry(at once)")]
+    [TestCase(true, TestName = "A_block_whose_intent_failed_is_adopted_by_its_own_retry(after a restart)")]
+    public void A_block_whose_intent_failed_is_adopted_by_its_own_retry(bool restart)
+    {
+        int index = RabdiFixture.EntityBlockIndexes.First();
+        Block block = RabdiFixture.Blocks[index];
+        ArkivChain chain = Open();
+        try
+        {
+            for (int i = 0; i < index; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
+            _db.FailSyncAfterIntentFor = block.Hash;
+            Assert.Throws<IOException>(() => chain.Execute(block, commit: true));
+            if (restart)
+            {
+                chain.Dispose();
+                chain = Open();
+            }
+
+            _db.Syncs.Clear();
+            ArkivBlockResult retried = chain.Execute(block, commit: true);
+            ArkivEntitySnapshot created = retried.Entities.First(e => e.Json is not null);
+            (bool found, JsonElement? entity) = chain.EntityAt(created.Key, block.Number);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(retried.StateRoot, Is.EqualTo(block.StateRoot!));
+                Assert.That(chain.Head, Is.EqualTo((block.Number, block.Hash!)));
+                Assert.That(NativeTag(chain), Is.EqualTo(block.Hash!));
+                Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { block.Number }), "one intent, one adoption");
+                Assert.That(found, Is.True, "the retry recorded the block's entities");
+                Assert.That(entity?.GetRawText(), Is.EqualTo(System.Text.Encoding.UTF8.GetString(created.Json!)));
+            }
+        }
+        finally
+        {
+            chain.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A database that records, for every WAL sync, the block the pending marker named as it ran, and can fail the sync
+    /// of one block's intent: a stop between the intent and the native adoption.
+    /// </summary>
+    private sealed class IntentDb : MemDb
+    {
+        private ulong? _pending;
+        private bool _failNextSync;
+
+        public List<ulong?> Syncs { get; } = [];
+
+        public Hash256? FailSyncAfterIntentFor { get; set; }
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (key.SequenceEqual(PendingKey))
+            {
+                _pending = value is null ? null : BinaryPrimitives.ReadUInt64BigEndian(value);
+                if (value is not null && FailSyncAfterIntentFor is { } failing && failing.Bytes.SequenceEqual(value.AsSpan(sizeof(ulong), Hash256.Size)))
+                {
+                    _failNextSync = true;
+                    FailSyncAfterIntentFor = null;
+                }
+            }
+            base.Set(key, value, flags);
+        }
+
+        public override void Flush(bool onlyWal = false)
+        {
+            if (!onlyWal) return;
+            Syncs.Add(_pending);
+            if (!_failNextSync) return;
+            _failNextSync = false;
+            throw new IOException("injected stop after an adoption intent");
+        }
+    }
+}
