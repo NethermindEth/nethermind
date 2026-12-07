@@ -2951,19 +2951,25 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         nint next = NextHandler(handlers, ref ip);
                         return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
                     }
+
+                    if ((nint)gas >= 0)
+                    {
+                        nint growing = Entry(&ExecuteMStoreGrowing);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, growing);
+                    }
                 }
 
                 gas += (nuint)VeryLowGasCost.GasCost;
             }
 
-            nint growing = Entry(&ExecuteMStoreGrowing);
-            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, growing);
+            nint shared = Entry(&ExecuteOpcode<MStoreOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
         /// <summary><see cref="ExecuteMStoreInsideBacking"/> where the word is outside the active or initialized memory.</summary>
         /// <remarks>
-        /// Every other case - short gas or stack, a word that outgrows the backing, an offset of 2^32 or more, which runs
-        /// out of gas - runs the shared MSTORE handler instead.
+        /// The caller has checked the stack and offset and charged the base gas. If expansion cannot use the backing or
+        /// costs more gas than remains, the shared handler receives its original gas and stack.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2977,28 +2983,20 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
         {
-            if (head > 1 && TryCharge(ref gas, VeryLowGasCost.GasCost))
+            Debug.Assert(head > 1 && (nint)gas >= 0);
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
+            ref byte destination = ref AlignedMemory(ref state).TryPrepareWordOverwrite(offset, ref gas);
+            if (!Unsafe.IsNullRef(ref destination))
             {
-                ref ulong offset = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
-                if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) == 0)
-                {
-                    // Charged in the carried gas: a separate copy would take a callee-saved register.
-                    ref byte destination = ref AlignedMemory(ref state).TryPrepareWordOverwrite(offset, ref gas);
-                    if (!Unsafe.IsNullRef(ref destination))
-                    {
-                        // The value is the word below the offset; memory holds it big-endian.
-                        StoreMemoryWord(ref destination, ref offset);
-                        head -= 2;
-                        sp = ref Moved(ref sp, -2);
-                        ip = ref Unsafe.Add(ref ip, 1);
-                        nint next = NextHandler(handlers, ref ip);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
-                    }
-                }
-
-                gas += (nuint)VeryLowGasCost.GasCost;
+                StoreMemoryWord(ref destination, ref offset);
+                head -= 2;
+                sp = ref Moved(ref sp, -2);
+                ip = ref Unsafe.Add(ref ip, 1);
+                nint next = NextHandler(handlers, ref ip);
+                return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
             }
 
+            gas += (nuint)VeryLowGasCost.GasCost;
             nint shared = Entry(&ExecuteOpcode<MStoreOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
