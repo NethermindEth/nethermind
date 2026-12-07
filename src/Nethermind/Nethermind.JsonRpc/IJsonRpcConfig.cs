@@ -346,4 +346,20 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "[]")]
     string[] TrustedProxyNetworks { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to accept HTTP JSON-RPC request bodies compressed with `gzip`, `deflate`, or `br`, as declared by the `Content-Encoding` header.
+            A per-port size limit or `MaxRequestBodySize` is required and applies to the decompressed body. If neither limit is set, requests with a non-identity `Content-Encoding` get HTTP 415. When disabled, `Content-Encoding` is ignored and request bodies are parsed as received.
+            """,
+        DefaultValue = "false")]
+    bool RequestDecompressionEnabled { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to compress HTTP JSON-RPC responses to clients on loopback, RFC1918, and `AdditionalTrustedNetworks` addresses that accept a compressed response.
+            Enable when a reverse proxy or sidecar on such an address forwards requests from remote clients. Responses on authenticated URLs, such as the Engine API, are never compressed.
+            """,
+        DefaultValue = "false")]
+    bool CompressTrustedResponses { get; set; }
 }

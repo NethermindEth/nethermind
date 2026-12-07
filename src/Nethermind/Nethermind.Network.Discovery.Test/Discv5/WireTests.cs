@@ -762,6 +762,12 @@ public class WireTests
 
     private sealed class BoundedDistanceKademlia(Hash256 currentNodeHash, int capacityPerDistance) : IKademlia<PublicKey, Node>
     {
+        // Refreshes must keep the stored node's ENR and validation state, as the production routing table does.
+        private static readonly Func<Node, Node, Node> MergeOnRefresh = DiscoveryKademliaConfigFactory.Create(
+            new Node(TestItem.PrivateKeyA.PublicKey, IPEndPoint.Parse("127.0.0.1:10000")),
+            [],
+            new DiscoveryConfig()).MergeOnRefresh!;
+
         private readonly object _lock = new();
         private readonly Dictionary<int, List<Node>> _nodesByDistance = [];
         private readonly Dictionary<int, List<Node>> _replacementsByDistance = [];
@@ -780,7 +786,7 @@ public class WireTests
                 {
                     if (nodes[i].Id.Equals(node.Id))
                     {
-                        nodes[i] = node;
+                        nodes[i] = MergeOnRefresh(node, nodes[i]);
                         return;
                     }
                 }

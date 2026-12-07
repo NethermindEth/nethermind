@@ -46,18 +46,59 @@ public class FlatTreeSyncStore(
 
     internal readonly record struct DeletionRange(ValueHash256 From, ValueHash256 To);
 
-    public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => HashStoredNode(address, path) == hash;
+    public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => NodeExists(address, in path, in hash, out _);
+
+    public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode)
+    {
+        ValueHash256? storedHash = HashStoredNode(address, path);
+        mayHaveMismatchedNode = storedHash is not null && storedHash != hash;
+        return storedHash == hash;
+    }
+
+    /// <inheritdoc />
+    public bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
+    {
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
+        ValueHash256? storedHash = HashStoredNode(reader, address, path);
+        if (storedHash is null) return false;
+        if (storedHash == hash) return true;
+
+        // Keep the old removal invariant: a mismatch that still needs cleanup cannot be healed after finalization.
+        if (_wasFinalized) throw new InvalidOperationException("Db was finalized");
+
+        using IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        RemoveMismatchedNode(reader, writeBatch, address, path);
+        return false;
+    }
 
     public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
     {
         if (_wasFinalized) throw new InvalidOperationException("Db was finalized");
-        if (HashStoredNode(address, path) is not { } storedHash || storedHash == hash) return;
+        _ = NodeExistsOrRemoveMismatchedNode(address, in path, in hash);
+    }
 
-        using IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+    /// <summary>Rehashes the node stored at the path, if any.</summary>
+    private ValueHash256? HashStoredNode(Hash256? address, in TreePath path)
+    {
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
+        return HashStoredNode(reader, address, path);
+    }
+
+    private static ValueHash256? HashStoredNode(IPersistence.IPersistenceReader reader, Hash256? address, in TreePath path)
+    {
+        ValueHash256 computedHash = default;
+        bool found = address is null
+            ? reader.TryLoadStateRlp(path, ReadFlags.None, static (data, result) => result[0] = ValueKeccak.Compute(data), new Span<ValueHash256>(ref computedHash))
+            : reader.TryLoadStorageRlp(address, path, ReadFlags.None, static (data, result) => result[0] = ValueKeccak.Compute(data), new Span<ValueHash256>(ref computedHash));
+        return found ? computedHash : (ValueHash256?)null;
+    }
+
+    private void RemoveMismatchedNode(IPersistence.IPersistenceReader reader, IPersistence.IWriteBatch writeBatch,
+        Hash256? address, in TreePath path)
+    {
         // A null span deletes the key.
         if (address is null)
         {
-            using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
             TrieNode? removed = ReadExistingNode(reader, null, path);
             if (removed is { IsLeaf: true }) _removedLeaves[path] = removed;
             else if (removed is not null && path.Length >= RemovedBranchMinLength)
@@ -65,18 +106,6 @@ public class FlatTreeSyncStore(
             writeBatch.SetStateTrieNode(path, default);
         }
         else writeBatch.SetStorageTrieNode(address, path, default);
-    }
-
-    /// <summary>Rehashes the node stored at the path, if any.</summary>
-    private ValueHash256? HashStoredNode(Hash256? address, in TreePath path)
-    {
-        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
-
-        ValueHash256 computedHash = default;
-        bool found = address is null
-            ? reader.TryLoadStateRlp(path, ReadFlags.None, static (data, result) => result[0] = ValueKeccak.Compute(data), new Span<ValueHash256>(ref computedHash))
-            : reader.TryLoadStorageRlp(address, path, ReadFlags.None, static (data, result) => result[0] = ValueKeccak.Compute(data), new Span<ValueHash256>(ref computedHash));
-        return found ? computedHash : null;
     }
 
     public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data)

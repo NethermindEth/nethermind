@@ -2114,9 +2114,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             running = true;
             TransactionResult result = scope.TransactionProcessor.Process(tx, recorder.Outcome,
                 ExecutionOptions.Warmup | ExecutionOptions.SkipValidation | ExecutionOptions.StrictWarmup);
-            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint)
+            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint && footprints.Store(position, footprint, seededAt))
             {
-                footprints.Store(position, footprint, seededAt);
                 Blockchain.Metrics.PrewarmRefreshesStored++;
             }
             else

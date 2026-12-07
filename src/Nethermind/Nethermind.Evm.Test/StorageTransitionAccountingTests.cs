@@ -402,6 +402,34 @@ public sealed class StorageTransitionAccountingTests
         return (block, transaction);
     }
 
+    [Test]
+    public void Action_only_tracing_reports_checked_opcode_underflow_under_custom_gas_policy()
+    {
+        byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.ADD).Done;
+        (Block block, Transaction transaction) = PrepareTransaction(code);
+        ActionUnderflowTracer tracer = new();
+
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ActionError, Is.EqualTo(EvmExceptionType.StackUnderflow));
+            Assert.That(tracer.ActionErrorDetails, Is.EqualTo(new[] { "stack underflow (1 <=> 2)" }));
+        }
+    }
+
+    private sealed class ActionUnderflowTracer : TxTracer
+    {
+        public override bool IsTracingActions => true;
+        public override bool IsTracingInstructions => false;
+
+        public EvmExceptionType? ActionError { get; private set; }
+        public List<string> ActionErrorDetails { get; } = [];
+
+        public override void ReportActionError(EvmExceptionType exceptionType) => ActionError = exceptionType;
+        public override void ReportActionErrorDetails(string error) => ActionErrorDetails.Add(error);
+    }
+
     private sealed class StorageRefundTracer : TxTracer, ITraceOperationStart, ITraceOperationStorage
     {
         public StorageRefundTracer() => IsTracingInstructions = true;

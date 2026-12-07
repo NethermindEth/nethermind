@@ -758,6 +758,32 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         Assert.That(footprints.PendingWakes, Is.GreaterThan(0));
     }
 
+    [Test]
+    public void Footprints_are_not_stored_past_the_gas_budget_of_the_block()
+    {
+        // Warm runs skip the block gas limit check, so runs past it must not keep their footprints and logs.
+        const ulong gasLimit = 1_000_000;
+        const ulong budget = gasLimit * BlockFootprints.GasLimitsPerBlock;
+        Transaction[] txs = new Transaction[4];
+        for (int i = 0; i < txs.Length; i++) txs[i] = Build.A.Transaction.WithNonce((ulong)i).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        BlockFootprints footprints = new(Build.A.Block.WithGasLimit(gasLimit).WithTransactions(txs).TestObject);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprints.Store(0, Spending(txs[0], budget - gasLimit)), Is.True);
+            Assert.That(footprints.Store(1, Spending(txs[1], gasLimit)), Is.True);
+            Assert.That(footprints.Store(2, Spending(txs[2], 1)), Is.False);
+            Assert.That(footprints.TryStoreIfEmpty(2, Spending(txs[2], 1)), Is.False);
+            Assert.That(footprints.Get(2), Is.Null);
+            Assert.That(footprints.Store(1, Spending(txs[1], gasLimit / 2)), Is.True, "a footprint that replaces another is counted in its place");
+            Assert.That(footprints.Store(2, Spending(txs[2], gasLimit / 2)), Is.True);
+            Assert.That(footprints.Store(3, Spending(txs[3], ulong.MaxValue)), Is.False);
+        }
+
+        static TransactionFootprint Spending(Transaction tx, ulong gas) =>
+            new(tx, [], [], [], new FootprintReceipt(true, TestItem.AddressB, gas, [], null), default, default);
+    }
+
     public enum Report { AsPredicted, OtherValue, OtherSlot, Subset, Restored, NoneWithoutFootprint, SomeWithoutFootprint }
 
     [Test]
