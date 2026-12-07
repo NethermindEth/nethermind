@@ -52,15 +52,13 @@ internal static class SecuredTrieNodeValidator
         ref byte node = ref MemoryMarshal.GetReference(rlp);
         if (rlp.Length == FullBranchLength)
         {
-            // Unrolled: a loop costs the guest more than twice the three instructions per prefix. The list header and the first
+            // Unrolling keeps each prefix at a constant offset. The list header and the first
             // child's prefix are read as one word: an array's data is word aligned.
-            nuint mismatch = (Unsafe.ReadUnaligned<uint>(ref node) ^ FullBranchStart) | (nuint)(Unsafe.Add(ref node, FullBranchLength - 1) ^ EmptyString)
-                | NotHash(ref node, 1) | NotHash(ref node, 2) | NotHash(ref node, 3)
-                | NotHash(ref node, 4) | NotHash(ref node, 5) | NotHash(ref node, 6) | NotHash(ref node, 7)
-                | NotHash(ref node, 8) | NotHash(ref node, 9) | NotHash(ref node, 10) | NotHash(ref node, 11)
-                | NotHash(ref node, 12) | NotHash(ref node, 13) | NotHash(ref node, 14) | NotHash(ref node, 15);
-
-            if (mismatch == 0)
+            if (Unsafe.ReadUnaligned<uint>(ref node) == FullBranchStart && Unsafe.Add(ref node, FullBranchLength - 1) == EmptyString
+                && IsHash(ref node, 1) && IsHash(ref node, 2) && IsHash(ref node, 3)
+                && IsHash(ref node, 4) && IsHash(ref node, 5) && IsHash(ref node, 6) && IsHash(ref node, 7)
+                && IsHash(ref node, 8) && IsHash(ref node, 9) && IsHash(ref node, 10) && IsHash(ref node, 11)
+                && IsHash(ref node, 12) && IsHash(ref node, 13) && IsHash(ref node, 14) && IsHash(ref node, 15))
             {
                 if (remaining <= 0) ThrowInvalidNode();
                 return 0;
@@ -183,9 +181,9 @@ internal static class SecuredTrieNodeValidator
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsEmbeddedChild(nint prefix) => (nuint)(prefix - 0xc0) < Hash256.Size - 1;
 
-    /// <summary>Nonzero unless child <paramref name="index"/> of a full branch is a hash.</summary>
+    /// <summary>Whether child <paramref name="index"/> of a full branch has a hash prefix.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nuint NotHash(ref byte fullBranch, int index) => (nuint)(Unsafe.Add(ref fullBranch, 3 + index * (1 + Hash256.Size)) ^ HashString);
+    private static bool IsHash(ref byte fullBranch, int index) => Unsafe.Add(ref fullBranch, 3 + index * (1 + Hash256.Size)) == HashString;
 
     /// <summary>Checks a node of two items, the first of which ends at <paramref name="secondItem"/>.</summary>
     /// <param name="path">The path item, a non-empty short string.</param>
