@@ -28,7 +28,6 @@ using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
-using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
