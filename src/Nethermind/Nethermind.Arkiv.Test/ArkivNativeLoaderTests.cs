@@ -189,6 +189,41 @@ public sealed class ArkivNativeLoaderTests
         }
     }
 
+    /// <summary>
+    /// A configured path relative to the working directory, here a bare file name, names the file found there when the
+    /// plugin is configured, and is kept as that file's absolute path: the library loaded later is that file, though the
+    /// working directory has changed since and the loader would look for a bare name elsewhere.
+    /// </summary>
+    [Test]
+    public void Keeps_a_relative_configured_library_path_as_the_file_it_named()
+    {
+        if (!File.Exists(BuiltLibrary)) Assert.Ignore("libarkiv_ffi.so was not built");
+        const string Name = "libarkiv-relative.so";
+        string genesis = File.ReadAllText(RabdiFixture.GenesisFile);
+        string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"arkiv-loader-{Guid.NewGuid():N}")).FullName;
+        File.CreateSymbolicLink(Path.Combine(root, Name), BuiltLibrary);
+        string workingDirectory = Environment.CurrentDirectory;
+        AssemblyLoadContext context = new($"arkiv-loader-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            Type native = Plugin(context, typeof(ArkivChain).Assembly.Location);
+            Environment.CurrentDirectory = root;
+            string named = Path.Combine(Environment.CurrentDirectory, Name);
+            native.GetMethod(nameof(ArkivNative.Configure))!.Invoke(null, [Name]);
+            Environment.CurrentDirectory = workingDirectory;
+
+            Assert.That(native.GetField("_libraryPath", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null), Is.EqualTo(named));
+            byte[] opened = (byte[])native.GetMethod(nameof(ArkivNative.Open))!.Invoke(null, [genesis, Path.Combine(root, "store")])!;
+            native.GetMethod(nameof(ArkivNative.arkiv_close), BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [BitConverter.ToUInt64(opened)]);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = workingDirectory;
+            context.Unload();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>The plugin's assembly loaded from <paramref name="location"/> into <paramref name="context"/>: its native interop type.</summary>
     private static Type Plugin(AssemblyLoadContext context, string location) =>
         context.LoadFromAssemblyPath(location).GetType(typeof(ArkivNative).FullName!, throwOnError: true)!;

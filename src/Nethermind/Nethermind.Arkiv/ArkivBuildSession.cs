@@ -61,4 +61,10 @@ public sealed class ArkivBuildSession : IDisposable
         Session = 0;
         EndReason = reason;
     }
+
+    /// <summary>
+    /// Asks the session to report, when it finishes, every account the block wrote; under the execution lock, and
+    /// failing as <see cref="Apply"/> does once the build is over.
+    /// </summary>
+    internal void ReportAccounts() => _chain.ReportBuildAccounts(this);
 }

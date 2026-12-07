@@ -53,13 +53,13 @@ public sealed class ArkivBuild : IDisposable
 
     /// <summary>
     /// Asks the build to report, when it finishes, every account the block wrote as the sealed block holds it, for a
-    /// block that is kept without being imported. Call it before the first <see cref="Apply"/>.
+    /// block that is kept without being imported. Call it before the first <see cref="Apply"/>. Over an
+    /// <see cref="ArkivBuildSession"/> that is over, it fails locally as <see cref="Apply"/> does.
     /// </summary>
     internal void ReportAccounts()
     {
-        // A session already over stays so: its next call says why, and nothing is asked of the store.
-        ulong session = _bound is { } bound ? bound.Session : _session;
-        if (session != 0) ArkivNative.BuildReportAccounts(session);
+        if (_bound is { } bound) bound.ReportAccounts();
+        else if (_session != 0) ArkivNative.BuildReportAccounts(_session);
     }
 
     /// <summary>Seals the block: its root, gas and receipts. The build is over after this.</summary>

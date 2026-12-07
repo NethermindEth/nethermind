@@ -64,9 +64,11 @@ internal static unsafe partial class ArkivNative
     /// <summary>Points the loader at <paramref name="path"/>, or, when null, at the library <see cref="ResolveLibraryPath"/> finds.</summary>
     /// <remarks>
     /// The first configuration that succeeds selects the library for this loaded assembly, and a later one does not
-    /// change it; each <paramref name="path"/> given, later ones too, must name a file. One with no file is refused, and a
-    /// configured library that cannot be loaded fails with its path and the loader's reason: the runtime's own search,
-    /// which would load whatever library of that name it finds, is used only when no path is configured.
+    /// change it; each <paramref name="path"/> given, later ones too, must name a file. A relative path, a bare file name
+    /// included, is taken against the working directory at that moment and kept as the absolute path of the file found
+    /// there, so the loader opens that file rather than searching by name. One with no file is refused, and a configured
+    /// library that cannot be loaded fails with its path and the loader's reason: the runtime's own search, which would
+    /// load whatever library of that name it finds, is used only when no path is configured.
     /// </remarks>
     public static void Configure(string? path)
     {
@@ -79,7 +81,8 @@ internal static unsafe partial class ArkivNative
         lock (ConfigureLock)
         {
             if (_configured) return;
-            _libraryPath = ResolveLibraryPath(path, typeof(ArkivNative).Assembly.Location, AppContext.BaseDirectory, Environment.ProcessPath);
+            string? configured = path is null ? null : Path.GetFullPath(path);
+            _libraryPath = ResolveLibraryPath(configured, typeof(ArkivNative).Assembly.Location, AppContext.BaseDirectory, Environment.ProcessPath);
             NativeLibrary.SetDllImportResolver(typeof(ArkivNative).Assembly, Resolve);
             _configured = true;
         }
@@ -87,9 +90,9 @@ internal static unsafe partial class ArkivNative
 
     /// <summary>
     /// The library to load: <paramref name="path"/> when configured; otherwise the first <c>libarkiv_ffi.so</c> beside
-    /// the plugin's assembly, in the application's base directory, or beside the executable (a single-file release
-    /// extracts its assemblies elsewhere, so the first two are the extraction directory there); null when none has one,
-    /// which leaves the search to the runtime's loader.
+    /// the plugin's assembly, in the application's base directory, or beside the executable (a single-file release can
+    /// extract its assemblies elsewhere, as its bundle says, and then the first two are the extraction directory); null
+    /// when none has one, which leaves the search to the runtime's loader.
     /// </summary>
     internal static string? ResolveLibraryPath(string? path, string? assemblyLocation, string applicationBaseDirectory, string? executablePath)
     {
@@ -211,7 +214,9 @@ internal static unsafe partial class ArkivNative
     /// <summary>The loader's account of why the library did not load.</summary>
     /// <remarks>
     /// On Linux the runtime leaves the loader's reason (<c>dlerror</c>) out of the first failed load in a process, which
-    /// on a node is this one; asked once more, the loader gives it for the resolved library.
+    /// on a node is usually this one. For a <see cref="DllNotFoundException"/> over a resolved library the loader is
+    /// asked once more, directly, and gives its reason; any other failure, or one of the runtime's own search, is
+    /// reported as it came.
     /// </remarks>
     private static string LoaderReason(Exception exception)
     {

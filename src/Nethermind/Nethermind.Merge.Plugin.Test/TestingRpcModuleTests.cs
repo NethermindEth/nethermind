@@ -362,6 +362,92 @@ public class TestingRpcModuleTests
         Assert.That(settled, Is.EqualTo(new[] { (processedBlock!.Hash, canonical) }));
     }
 
+    /// <summary>
+    /// A commit that throws still settles the processed block once, as the chain has it by then: dropped when the head
+    /// had not moved, canonical when it had. The call fails with the commit's own exception.
+    /// </summary>
+    [TestCase(false, TestName = "Settle: commit throws before the head moves")]
+    [TestCase(true, TestName = "Settle: commit throws after the head moved")]
+    public async Task Settles_a_block_whose_commit_throws_as_the_chain_has_it(bool headMoved)
+    {
+        List<(Hash256? Hash, bool Canonical)> settled = [];
+        Block? processedBlock = null;
+
+        Block Process(Block block)
+        {
+            ((BlockToProduce)block).Settle = (processed, kept) => settled.Add((processed.Hash, kept));
+            Block processed = new(block.Header, [], [], block.Withdrawals);
+            processed.Header.StateRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.ReceiptsRoot ??= Keccak.EmptyTreeHash;
+            processed.Header.Bloom ??= Bloom.Empty;
+            processed.Header.Hash ??= Keccak.Compute("produced");
+            processedBlock = processed;
+            return processed;
+        }
+
+        InvalidOperationException failure = new("the commit failed");
+        ThrowingCommitBlockTree tree = new(failure, headMoved);
+        (TestingRpcModule commit, _, _, BlockHeader headHeader) = CreateModuleWithMocks(processOverride: Process, blockTree: tree);
+        tree.Head = new Block(headHeader, [], [], []);
+
+        InvalidOperationException? thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => commit.testing_commitBlockV1(CreateDefaultPayloadAttributes(headHeader), [], []));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.That(settled, Is.EqualTo(new[] { (processedBlock!.Hash, headMoved) }));
+        }
+    }
+
+    /// <summary>
+    /// A producer that set something aside before its block's processing failed hears it once, as dropped, from both
+    /// testing methods: when the processing throws (the exception goes on to the caller) and when it ends without a block.
+    /// </summary>
+    [TestCase(true, TestName = "Settle: processing throws")]
+    [TestCase(false, TestName = "Settle: processing gives no block")]
+    public async Task Settles_a_block_whose_processing_fails_as_dropped(bool throws)
+    {
+        List<(Block Block, bool Canonical)> settled = [];
+        Block? suggested = null;
+        InvalidOperationException failure = new("the processing failed");
+
+        Block? Process(Block block)
+        {
+            suggested = block;
+            ((BlockToProduce)block).Settle = (processed, kept) => settled.Add((processed, kept));
+            if (throws) throw failure;
+            return null;
+        }
+
+        (TestingRpcModule build, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule(processOverride: Process);
+        (TestingRpcModule commit, _, BlockHeader headHeader) = CreateCommitTestingModule(processOverride: Process);
+        Func<Task<ResultType>>[] calls =
+        [
+            async () => (await build.testing_buildBlockV1(parentHash, CreateDefaultPayloadAttributes(parentHeader), [], [])).Result.ResultType,
+            async () => (await commit.testing_commitBlockV1(CreateDefaultPayloadAttributes(headHeader), [], [])).Result.ResultType,
+        ];
+
+        foreach (Func<Task<ResultType>> call in calls)
+        {
+            settled.Clear();
+            if (throws)
+            {
+                Assert.That(await Assert.ThrowsAsync<InvalidOperationException>(() => call()), Is.SameAs(failure));
+            }
+            else
+            {
+                Assert.That(await call(), Is.EqualTo(ResultType.Failure));
+            }
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(settled, Has.Count.EqualTo(1));
+                Assert.That(settled.Select(static s => s.Block), Is.All.SameAs(suggested));
+                Assert.That(settled.Select(static s => s.Canonical), Is.All.False);
+            }
+        }
+    }
+
     [Test]
     public async Task Returns_error_for_unknown_parent()
     {
@@ -704,5 +790,25 @@ public class TestingRpcModuleTests
         }
 
         return txRlps;
+    }
+
+    /// <summary>
+    /// A block tree whose main-chain update throws, after making the new head canonical or before; it reports a block
+    /// on the main chain only once that update made it so.
+    /// </summary>
+    private sealed class ThrowingCommitBlockTree(Exception failure, bool moveHeadFirst) : Core.Test.Builders.BlockTreeTestDouble
+    {
+        private Hash256? _canonical;
+
+        public override AddBlockResult SuggestBlock(Block block, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess) =>
+            AddBlockResult.Added;
+
+        public override bool TryUpdateMainChain(BlockHeader newHead, bool wereProcessed, bool forceUpdateHeadBlock = false, params ReadOnlySpan<Block> preloadedBlocks)
+        {
+            if (moveHeadFirst) _canonical = newHead.Hash;
+            throw failure;
+        }
+
+        public override bool IsMainChain(BlockHeader blockHeader) => blockHeader.Hash is { } hash && hash == _canonical;
     }
 }

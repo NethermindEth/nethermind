@@ -4,7 +4,6 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
@@ -97,9 +96,15 @@ public sealed class ArkivChain : IDisposable
     // store is opened again (a restart, a restore, an install) and pruned as an adoption drops the holds at or below
     // its height. Under the execution lock.
     private readonly Dictionary<ValueHash256, HeldBlock> _held = [];
-    // Block-to-trie-root mappings of blocks not accepted yet (an import before its postchecks, a build before its
-    // block is canonical): read through TrieRootOf, persisted by AcceptRoot, dropped by DiscardRoot. Lock-free.
-    private readonly ConcurrentDictionary<ValueHash256, Hash256> _stagedRoots = new();
+    // Block-to-trie-root mappings of blocks not accepted yet (an import before its postchecks, a kept build before its
+    // block is canonical), each held by the owner that staged it: readable through TrieRootOf at once, persisted by
+    // that owner's AcceptRoot, dropped by that owner's DiscardRoot. Two owners of one block (an import and a build of
+    // it, two imports) each keep their own entry, so neither drops or persists the other's. Under _stagedLock, never
+    // the execution lock, so a staging or a lookup does not wait for an import.
+    private readonly Dictionary<ValueHash256, List<StagedRoot>> _stagedRoots = [];
+    private readonly object _stagedLock = new();
+    // The owner of mappings staged through the members that take none.
+    private readonly object _ownerless = new();
     // The native build sessions open over the store's current head. An adoption, a reopen or a close ends them all
     // (aborted natively), so a session never runs over a head or a store other than its own. Under the execution lock.
     private readonly HashSet<ArkivBuildSession> _builds = [];
@@ -532,7 +537,7 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
-    private static void RefuseWithdrawals(Block block)
+    internal static void RefuseWithdrawals(Block block)
     {
         // arkiv-reth refuses any block carrying consensus-layer withdrawals (ArkivPayloadValidator): a withdrawal credits
         // an account outside Arkiv's executor, so GolemDB's balance would never see it. Refused here as there, before
@@ -1016,6 +1021,11 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    internal void ReportBuildAccounts(ArkivBuildSession build)
+    {
+        lock (_lock) ArkivNative.BuildReportAccounts(LiveSession(build));
+    }
+
     /// <summary>The native session of <paramref name="build"/> while it still runs over the store's handle and head; a local failure otherwise.</summary>
     private ulong LiveSession(ArkivBuildSession build)
     {
@@ -1044,35 +1054,105 @@ public sealed class ArkivChain : IDisposable
 
     // ---- state root map -------------------------------------------------------------------------------------------
 
-    /// <summary>Records that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>.</summary>
+    /// <summary>
+    /// Records that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>, persisted
+    /// at once. The mapping is cached only once written, so a failed write leaves nothing that reads as persisted.
+    /// </summary>
     public void MapRoot(Hash256 blockHash, Hash256 trieRoot)
     {
-        _roots.Set(blockHash, trieRoot);
         _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
+        _roots.Set(blockHash, trieRoot);
     }
 
     /// <summary>
-    /// Stages that block <paramref name="blockHash"/> has local account trie root <paramref name="trieRoot"/>: readable
-    /// through <see cref="TrieRootOf"/> at once, persisted only by <see cref="AcceptRoot"/>, dropped by
-    /// <see cref="DiscardRoot"/> and by a restart. For a block not accepted yet.
+    /// Stages, for <paramref name="owner"/>, that block <paramref name="blockHash"/> has local account trie root
+    /// <paramref name="trieRoot"/>: readable through <see cref="TrieRootOf"/> at once, persisted only by
+    /// <see cref="AcceptRoot(Hash256, object)"/> for the same owner, dropped by its
+    /// <see cref="DiscardRoot(Hash256, object)"/> and by a restart. Each owner of a block has its own mapping: another
+    /// owner accepting or discarding the block leaves it. For a block not accepted yet; staging the block again for the
+    /// same owner replaces its mapping.
     /// </summary>
-    public void StageRoot(Hash256 blockHash, Hash256 trieRoot) => _stagedRoots[blockHash] = trieRoot;
-
-    /// <summary>Persists the mapping staged for <paramref name="blockHash"/>, as <see cref="MapRoot"/> does; false when none is staged.</summary>
-    public bool AcceptRoot(Hash256 blockHash)
+    public void StageRoot(Hash256 blockHash, Hash256 trieRoot, object owner)
     {
-        if (!_stagedRoots.TryGetValue(blockHash, out Hash256? trieRoot)) return false;
+        lock (_stagedLock)
+        {
+            if (!_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) _stagedRoots[blockHash] = staged = [];
+            int index = IndexOf(staged, owner);
+            if (index < 0) staged.Add(new StagedRoot(owner, trieRoot));
+            else staged[index] = new StagedRoot(owner, trieRoot);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="StageRoot(Hash256, Hash256, object)"/> for the one owner shared by every caller that names none (it
+    /// and the overloads of <see cref="AcceptRoot(Hash256)"/> and <see cref="DiscardRoot(Hash256)"/> without an owner).
+    /// </summary>
+    public void StageRoot(Hash256 blockHash, Hash256 trieRoot) => StageRoot(blockHash, trieRoot, _ownerless);
+
+    /// <summary>
+    /// Persists the mapping <paramref name="owner"/> staged for <paramref name="blockHash"/>, as <see cref="MapRoot"/>
+    /// does, even when another owner of the block has dropped its own; false when this owner staged none. The mapping
+    /// stays staged until it is written, so after a failed write a later call writes it.
+    /// </summary>
+    public bool AcceptRoot(Hash256 blockHash, object owner)
+    {
+        Hash256? trieRoot;
+        lock (_stagedLock) trieRoot = StagedBy(blockHash, owner);
+        if (trieRoot is null) return false;
         // Persisted before the staged entry goes, so the mapping stays readable throughout.
         MapRoot(blockHash, trieRoot);
-        _stagedRoots.TryRemove(new KeyValuePair<ValueHash256, Hash256>(blockHash, trieRoot));
+        DiscardRoot(blockHash, owner);
         return true;
     }
 
-    /// <summary>Drops the mapping staged for <paramref name="blockHash"/>; a persisted one stays. False when none is staged.</summary>
-    public bool DiscardRoot(Hash256 blockHash) => _stagedRoots.TryRemove(blockHash, out _);
+    /// <summary><see cref="AcceptRoot(Hash256, object)"/> for the owner of the overloads without one.</summary>
+    public bool AcceptRoot(Hash256 blockHash) => AcceptRoot(blockHash, _ownerless);
 
     /// <summary>
-    /// The local account trie root of the block <paramref name="blockHash"/> names, if this node processed that block.
+    /// Drops the mapping <paramref name="owner"/> staged for <paramref name="blockHash"/>; another owner's, and a
+    /// persisted one, stay. False when this owner staged none.
+    /// </summary>
+    public bool DiscardRoot(Hash256 blockHash, object owner)
+    {
+        lock (_stagedLock)
+        {
+            if (!_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) return false;
+            int index = IndexOf(staged, owner);
+            if (index < 0) return false;
+            staged.RemoveAt(index);
+            if (staged.Count == 0) _stagedRoots.Remove(blockHash);
+            return true;
+        }
+    }
+
+    /// <summary><see cref="DiscardRoot(Hash256, object)"/> for the owner of the overloads without one.</summary>
+    public bool DiscardRoot(Hash256 blockHash) => DiscardRoot(blockHash, _ownerless);
+
+    /// <summary>Whether any owner has a mapping staged for <paramref name="blockHash"/>.</summary>
+    internal bool IsRootStaged(Hash256 blockHash)
+    {
+        lock (_stagedLock) return _stagedRoots.ContainsKey(blockHash);
+    }
+
+    private Hash256? StagedBy(Hash256 blockHash, object owner) =>
+        _stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged) && IndexOf(staged, owner) is >= 0 and var index
+            ? staged[index].Root
+            : null;
+
+    private static int IndexOf(List<StagedRoot> staged, object owner)
+    {
+        for (int i = 0; i < staged.Count; i++)
+        {
+            if (ReferenceEquals(staged[i].Owner, owner)) return i;
+        }
+        return -1;
+    }
+
+    private readonly record struct StagedRoot(object Owner, Hash256 Root);
+
+    /// <summary>
+    /// The local account trie root of the block <paramref name="blockHash"/> names, if this node processed that block:
+    /// a persisted mapping this process has cached, else the mapping staged last, else the persisted one.
     /// Keyed by block hash, not by GolemDB root: sibling blocks can share a GolemDB root and still have their own
     /// trie roots.
     /// </summary>
@@ -1080,7 +1160,10 @@ public sealed class ArkivChain : IDisposable
     {
         if (blockHash is null) return null;
         if (_roots.TryGet(blockHash, out Hash256? cached)) return cached;
-        if (_stagedRoots.TryGetValue(blockHash, out Hash256? staged)) return staged;
+        lock (_stagedLock)
+        {
+            if (_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) return staged[^1].Root;
+        }
         byte[]? stored = _db.Get(Key(RootPrefix, blockHash.Bytes));
         if (stored is null) return null;
         Hash256 root = new(stored);
