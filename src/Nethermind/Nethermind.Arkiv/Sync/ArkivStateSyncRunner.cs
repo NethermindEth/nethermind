@@ -32,7 +32,9 @@ namespace Nethermind.Arkiv.Sync;
 /// fetched: a peer's store copy (<c>arkiv/1</c>), taken at a block on this node's header chain past its sync pivot, and
 /// installed only if its head commit is that block's — tagged with its hash, with the root its header carries. The local
 /// account trie is then built from the accounts the store holds, and Nethermind goes on as after any state sync: it
-/// executes the blocks from the next one on.
+/// executes the blocks from the next one on. The installed block is reported as full state however far the node's
+/// headers moved on while the copy was fetched (<see cref="ArkivFullStateFinder"/>); Nethermind's own finder looks only
+/// 128 blocks back from the head and from the best known header.
 /// </summary>
 /// <remarks>
 /// <para>

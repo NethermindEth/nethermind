@@ -10,8 +10,10 @@ using System.Net;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
+using Nethermind.Arkiv.State;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
@@ -20,10 +22,14 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
+using Nethermind.Serialization.Json;
+using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.State;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
@@ -804,6 +810,79 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
+    /// A joining node installs a peer's copy of block 20 while its headers move on. The full-state finder the node is
+    /// composed with, which sync mode selection, the block downloader and the runner ask, reports the installed block
+    /// however far past it the best known header is, so the node leaves state sync and executes from the next block;
+    /// Nethermind's own finder looks only 128 blocks back from the head and the best known header. The block is not
+    /// reported once the node follows another block at its height, or when the node does not hold its local trie.
+    /// </summary>
+    [TestCase(127, true, true, 20UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(127 blocks)")]
+    [TestCase(300, true, true, 20UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(300 blocks)")]
+    [TestCase(300, false, true, 0UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(300 blocks, its block no longer followed)")]
+    [TestCase(300, true, false, 0UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(300 blocks, no local trie)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_installed_store_is_full_state_however_far_past_it_the_headers_are(int distance, bool followed, bool trieHeld, ulong expected)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 tip = B(20 + distance).Hash!;
+        using ArkivChain node = Joiner("node", new MemDb(), () => tip);
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), trustedNodes).Run(timeout.Token);
+        Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "installed");
+        if (!followed) tip = sibling.Hash!;
+
+        using IContainer composed = Composed(node, LocalTrie(node, trieHeld), B(20 + distance));
+        Assert.That(composed.Resolve<IFullStateFinder>().FindBestFullState(), Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// A node that installed a peer's copy of block 20 and finished syncing from it starts again with its best known
+    /// header 300 blocks past that block. The runner, asking the full-state finder the node is composed with, finds the
+    /// store's state and fetches nothing; a finder that does not see the store would have every start fetch the same copy
+    /// again.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_start_far_past_an_installed_store_fetches_no_copy_again()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = new();
+        using (ArkivChain node = Joiner("node", db))
+        {
+            using CancellationTokenSource first = new(TimeSpan.FromMinutes(2));
+            await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes).Run(first.Token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "installed");
+                Assert.That(node.PublishedInstall, Is.Null, "finished");
+            }
+        }
+        int manifests = Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest));
+
+        using ArkivChain restarted = Joiner("node", db);
+        using IContainer composed = Composed(restarted, LocalTrie(restarted, held: true), B(320));
+        IFullStateFinder finder = composed.Resolve<IFullStateFinder>();
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => finder.FindBestFullState());
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, progress).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(manifests), "no peer asked after the start");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing synced again");
+            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)));
+        }
+    }
+
+    /// <summary>
     /// A failure outside the handling of the copy at hand, here a read of the block tree as the copy's header is looked
     /// up, does not end state sync, which nothing would start again before the node restarts: the runner starts over after
     /// a pause, asks the peer again and installs its copy.
@@ -925,6 +1004,52 @@ public class ArkivStateSyncTests
     }
 
     private static ArkivConfig Joining() => new() { Enabled = true, AllowUnverifiedStateSync = true };
+
+    /// <summary>
+    /// A joining node composed as Nethermind composes one with Arkiv's module (the rabdi preset with state sync from peers
+    /// on) over <paramref name="node"/>, with <paramref name="stateReader"/> for its state and a block tree whose head is
+    /// still block 0 and whose best known header is <paramref name="bestKnown"/>'s.
+    /// </summary>
+    private IContainer Composed(ArkivChain node, IStateReader stateReader, Block bestKnown)
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        BlockHeader genesis = tree.FindHeader(RabdiFixture.GenesisHash, BlockTreeLookupOptions.None)!;
+        tree.Head.Returns(new Block(genesis));
+        tree.BestSuggestedHeader.Returns(bestKnown.Header);
+        ConfigProvider config = new();
+        config.AddSource(new ArgsConfigSource(new Dictionary<string, string>
+        {
+            ["Init.BaseDbPath"] = Path.Combine(_directory, "db"),
+            ["Arkiv.GenesisFile"] = RabdiFixture.GenesisFile,
+            ["Arkiv.AllowUnverifiedStateSync"] = "true",
+            ["Sync.FastSync"] = "true",
+            ["Sync.SnapSync"] = "true",
+        }));
+        using (Stream preset = BuiltInConfigs.Open("rabdi") ?? throw new InvalidOperationException("no built-in rabdi configuration"))
+            config.AddSource(new JsonConfigSource(preset));
+        config.Initialize();
+        ChainSpec spec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(RabdiFixture.GenesisFile);
+        return new ContainerBuilder()
+            .AddModule(new PseudoNethermindModule(spec, config, LimboLogs.Instance))
+            .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, _directory))
+            .AddModule(new ArkivModule(spec))
+            .AddSingleton(node)
+            .AddSingleton(tree)
+            .AddSingleton(stateReader)
+            .Build();
+    }
+
+    /// <summary>
+    /// <paramref name="node"/>'s state reader as Arkiv maps it (<see cref="ArkivStateReader"/>), over a local trie that
+    /// holds only the root built as block 20's store was installed, or nothing when <paramref name="held"/> is false.
+    /// </summary>
+    private static IStateReader LocalTrie(ArkivChain node, bool held)
+    {
+        Hash256 installed = node.TrieRootOf(B(20).Hash) ?? throw new InvalidOperationException("no local trie root recorded at the install");
+        IStateReader trie = Substitute.For<IStateReader>();
+        trie.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c => held && c.Arg<BlockHeader?>()?.StateRoot == installed);
+        return new ArkivStateReader(trie, new ArkivRoots(node));
+    }
 
     private ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes) =>
         Runner(node, config, peers, trustedNodes, RabdiFixture.BlockTreeOver(_tree), Substitute.For<ITreeSyncStore>());
