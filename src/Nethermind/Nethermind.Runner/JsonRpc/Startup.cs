@@ -29,6 +29,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
 using Nethermind.Api;
 using Nethermind.Config;
 using Nethermind.Core.Authentication;
@@ -55,12 +56,15 @@ public class Startup : IStartup
     // Kestrel's own 408 names MinRequestBodyDataRate. AddServerHeader is false for the same reason, so the server
     // stack must not be re-advertised through an error this endpoint serves unauthenticated.
     private const string RequestBodyTimeoutMessage = "Request body read timed out.";
+    private const string UnsupportedContentEncodingMessage = "Unsupported request body content encoding. Supported: gzip, deflate, br.";
+    private const string RequestDecompressionSizeLimitRequiredMessage = "Compressed request bodies require a configured size limit.";
 
     private IJsonRpcProcessor _jsonRpcProcessor = null!;
     private IJsonRpcService _jsonRpcService = null!;
     private IJsonRpcLocalStats _jsonRpcLocalStats = null!;
     private EthereumJsonSerializer _jsonSerializer = null!;
     private IJsonRpcConfig _jsonRpcConfig = null!;
+    private RequestDelegate? _jsonRpcRequestPipeline;
     private MinDataRate? _minResponseDataRate;
     private IRpcAuthentication? _rpcAuthentication;
     private ILogger _logger = default;
@@ -136,6 +140,11 @@ public class Startup : IStartup
         });
         Bootstrap.Instance.RegisterJsonRpcServices(services);
 
+        if (jsonRpcConfig.RequestDecompressionEnabled)
+        {
+            AddJsonRpcRequestDecompression(services);
+        }
+
         services.AddSingleton<MatcherPolicy, LocalPortMatcherPolicy>();
 
         services.AddCors(options => options.AddDefaultPolicy(CreateCorsPolicy(jsonRpcConfig)));
@@ -148,6 +157,13 @@ public class Startup : IStartup
             options.EnableForHttps = true;
         });
     }
+
+    internal static void AddJsonRpcRequestDecompression(IServiceCollection services) =>
+        services.AddRequestDecompression(options =>
+        {
+            options.DecompressionProviders.Remove("zstd");
+            options.DecompressionProviders["x-gzip"] = options.DecompressionProviders["gzip"];
+        });
 
     private static ServiceProvider Build(IServiceCollection services) => services.BuildServiceProvider();
 
@@ -208,14 +224,18 @@ public class Startup : IStartup
         _clientAddressResolver = CreateClientAddressResolver(jsonRpcConfig, logger);
         _unsentResponses = new UnsentResponseCounter(_clientAddressResolver);
 
+        ConfigureRequestDecompression(app);
+
         TrustedCidr[] additionalTrustedNetworks = ParseTrustedNetworks(jsonRpcConfig.AdditionalTrustedNetworks, nameof(IJsonRpcConfig.AdditionalTrustedNetworks), logger);
+
+        bool compressTrustedResponses = jsonRpcConfig.CompressTrustedResponses;
 
         // Trusted non-browser JSON-RPC HTTP POSTs dispatch directly, skipping routing,
         // CORS, compression, and WebSocket middleware. Authentication is still enforced
         // inside the handler for authenticated endpoints.
         app.Use((ctx, next) =>
         {
-            if (!TryGetTrustedHttpJsonRpcUrl(ctx, jsonRpcUrlCollection, additionalTrustedNetworks, out JsonRpcUrl? jsonRpcUrl))
+            if (!TryGetTrustedHttpJsonRpcUrl(ctx, jsonRpcUrlCollection, additionalTrustedNetworks, out JsonRpcUrl? jsonRpcUrl, compressTrustedResponses))
             {
                 return next(ctx);
             }
@@ -226,11 +246,8 @@ public class Startup : IStartup
         app.UseRouting();
         app.UseCors();
 
-        // Skip response compression for localhost (low benefit, high allocation cost)
-        // and for Engine API requests (latency-sensitive consensus path)
-        app.UseWhen(ctx =>
-            !IsLocalhost(ctx.Connection.RemoteIpAddress!) &&
-            !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl url) && url.IsAuthenticated),
+        app.UseWhen(
+            ctx => ShouldCompressResponse(ctx, jsonRpcUrlCollection, compressTrustedResponses),
             builder => builder.UseResponseCompression());
 
         app.Use((ctx, next) => HandleJsonRpcHttpRequestAsync(ctx, next, jsonRpcUrlCollection));
@@ -284,6 +301,29 @@ public class Startup : IStartup
         }
     }
 
+    internal void ConfigureRequestDecompression(IApplicationBuilder app)
+    {
+        if (!_jsonRpcConfig.RequestDecompressionEnabled)
+        {
+            return;
+        }
+
+        IApplicationBuilder jsonRpcRequestPipeline = app.New();
+        jsonRpcRequestPipeline.UseRequestDecompression();
+        jsonRpcRequestPipeline.Run(ctx =>
+        {
+            JsonRpcRequestFeature request = ctx.Features.Get<JsonRpcRequestFeature>()
+                ?? throw new InvalidOperationException("JSON-RPC request state was not initialized.");
+            if (!StringValues.IsNullOrEmpty(ctx.Request.Headers.ContentEncoding))
+            {
+                return PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, UnsupportedContentEncodingMessage);
+            }
+
+            return ProcessJsonRpcRequestBodyAsync(ctx, request.JsonRpcUrl, request.StartTime, isDecompressed: true, isBrotli: request.IsBrotli);
+        });
+        _jsonRpcRequestPipeline = jsonRpcRequestPipeline.Build();
+    }
+
     /// <summary>
     /// Serves WebSockets on the ports that enable them. Clients that send an <c>Origin</c> that
     /// <see cref="IJsonRpcConfig.CorsOrigins"/> does not allow are turned away before a socket is accepted.
@@ -306,25 +346,65 @@ public class Startup : IStartup
     private static bool IsLocalhost(IPAddress remoteIp)
         => IPAddress.IsLoopback(remoteIp);
 
+    /// <summary>
+    /// Skips response compression for localhost (low benefit, high allocation cost) unless
+    /// <see cref="IJsonRpcConfig.CompressTrustedResponses"/> is set, and always for authenticated
+    /// URLs such as the Engine API (latency-sensitive consensus path).
+    /// </summary>
+    internal static bool ShouldCompressResponse(HttpContext ctx, IJsonRpcUrlCollection jsonRpcUrlCollection, bool compressTrustedResponses) =>
+        (compressTrustedResponses || !IsLocalhost(ctx.Connection.RemoteIpAddress!)) &&
+        !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl url) && url.IsAuthenticated);
+
     internal static bool TryGetTrustedHttpJsonRpcUrl(
         HttpContext ctx,
         IJsonRpcUrlCollection jsonRpcUrlCollection,
         TrustedCidr[] additionalTrustedNetworks,
-        [NotNullWhen(true)] out JsonRpcUrl? jsonRpcUrl)
+        [NotNullWhen(true)] out JsonRpcUrl? jsonRpcUrl,
+        bool compressTrustedResponses = false)
     {
         // Browser requests carry an Origin header and must take the regular pipeline
         // so the CORS middleware can emit Access-Control-Allow-Origin on the response.
+        // So must a request whose response is to be compressed, as compression is middleware too.
         if (ctx.Request.Method == "POST" &&
             jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out jsonRpcUrl) &&
             jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Http) &&
             StringValues.IsNullOrEmpty(ctx.Request.Headers.Origin) &&
             IsTrustedSource(ctx.Connection.RemoteIpAddress, additionalTrustedNetworks) &&
-            IsJsonContentType(ctx.Request.ContentType))
+            IsJsonContentType(ctx.Request.ContentType) &&
+            !(compressTrustedResponses && !jsonRpcUrl.IsAuthenticated && AcceptsCompressedResponse(ctx.Request.Headers.AcceptEncoding)))
         {
             return true;
         }
 
         jsonRpcUrl = null;
+        return false;
+    }
+
+    /// <summary>Whether <c>Accept-Encoding</c> allows a coding the response compression middleware provides.</summary>
+    internal static bool AcceptsCompressedResponse(StringValues acceptEncoding)
+    {
+        if (StringValues.IsNullOrEmpty(acceptEncoding) ||
+            !StringWithQualityHeaderValue.TryParseList(acceptEncoding, out IList<StringWithQualityHeaderValue>? codings))
+        {
+            return false;
+        }
+
+        foreach (StringWithQualityHeaderValue coding in codings)
+        {
+            if (coding.Quality is 0)
+            {
+                continue;
+            }
+
+            StringSegment value = coding.Value;
+            if (value.Equals("gzip", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("br", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("*", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -462,13 +542,66 @@ public class Startup : IStartup
             }
         }
 
-        long? contentLength = ctx.Request.ContentLength;
+        if (_jsonRpcRequestPipeline is not null)
+        {
+            StringValues contentEncoding = ctx.Request.Headers.ContentEncoding;
+            if (contentEncoding.Count == 1)
+            {
+                ReadOnlySpan<char> originalContentEncoding = contentEncoding[0].AsSpan();
+                ReadOnlySpan<char> trimmedContentEncoding = originalContentEncoding.Trim();
+                if (trimmedContentEncoding.Length != originalContentEncoding.Length)
+                {
+                    string normalizedContentEncoding = trimmedContentEncoding.ToString();
+                    ctx.Request.Headers.ContentEncoding = normalizedContentEncoding;
+                    contentEncoding = normalizedContentEncoding;
+                }
+            }
+
+            if (!IsIdentityContentEncoding(contentEncoding))
+            {
+                if (jsonRpcUrl.MaxRequestBodySize is null && _jsonRpcConfig.MaxRequestBodySize is null)
+                {
+                    await PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, RequestDecompressionSizeLimitRequiredMessage);
+                    return;
+                }
+
+                JsonRpcRequestFeature request = new(jsonRpcUrl, startTime, IsBrotliContentEncoding(contentEncoding));
+                ctx.Features.Set(request);
+                try
+                {
+                    await _jsonRpcRequestPipeline(ctx);
+                }
+                finally
+                {
+                    ctx.Features.Set<JsonRpcRequestFeature>(null!);
+                }
+
+                return;
+            }
+        }
+
+        await ProcessJsonRpcRequestBodyAsync(ctx, jsonRpcUrl, startTime, isDecompressed: false, isBrotli: false);
+    }
+
+    private async Task ProcessJsonRpcRequestBodyAsync(HttpContext ctx, JsonRpcUrl jsonRpcUrl, long startTime, bool isDecompressed, bool isBrotli)
+    {
+        long? contentLength = isDecompressed ? null : ctx.Request.ContentLength;
         long? effectiveMaxRequestBodySize = jsonRpcUrl.MaxRequestBodySize ?? _jsonRpcConfig.MaxRequestBodySize;
         JsonRpcRequestBody collectedBody = new();
         HttpJsonRpcResponseSink? responseSink = null;
         try
         {
-            await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
+            try
+            {
+                await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
+            }
+            catch (Exception e) when (isDecompressed &&
+                                      (e is InvalidDataException ||
+                                       (e is InvalidOperationException && isBrotli)))
+            {
+                throw new Microsoft.AspNetCore.Http.BadHttpRequestException(MalformedRequestBodyMessage, StatusCodes.Status400BadRequest, e);
+            }
+
             JsonRpcContext jsonRpcContext = new(RpcEndpoint.Http, url: jsonRpcUrl)
             {
                 RemoteAddress = ctx.Connection.RemoteIpAddress,
@@ -540,6 +673,22 @@ public class Startup : IStartup
                 collectedBody.Dispose();
             }
         }
+    }
+
+    private static bool IsBrotliContentEncoding(StringValues contentEncoding) =>
+        contentEncoding.Count == 1 && string.Equals(contentEncoding[0], "br", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsIdentityContentEncoding(StringValues contentEncoding) =>
+        contentEncoding.Count == 0 ||
+        (contentEncoding.Count == 1 &&
+         (contentEncoding[0].AsSpan().Trim().IsEmpty ||
+          contentEncoding[0].AsSpan().Trim().Equals("identity", StringComparison.OrdinalIgnoreCase)));
+
+    private sealed class JsonRpcRequestFeature(JsonRpcUrl jsonRpcUrl, long startTime, bool isBrotli)
+    {
+        public JsonRpcUrl JsonRpcUrl { get; } = jsonRpcUrl;
+        public long StartTime { get; } = startTime;
+        public bool IsBrotli { get; } = isBrotli;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

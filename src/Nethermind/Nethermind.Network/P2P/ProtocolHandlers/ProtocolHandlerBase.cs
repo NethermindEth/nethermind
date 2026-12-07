@@ -32,8 +32,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected internal ISession Session { get; }
         protected long Counter;
         private IProtocolRegistrar? _protocolRegistrar;
-        private EventHandler<ProtocolInitializedEventArgs>? _protocolInitialized;
-        private EventHandler<ProtocolEventArgs>? _subprotocolRequested;
 
         private readonly TaskCompletionSource<MessageBase> _initCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -310,23 +308,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected void SetProtocolRegistrar(IProtocolRegistrar registrar) =>
             _protocolRegistrar = registrar ?? throw new ArgumentNullException(nameof(registrar));
 
-        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args)
-        {
-            _protocolInitialized?.Invoke(this, args);
+        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args) =>
             _protocolRegistrar?.OnProtocolInitialized(Session, this, args);
-        }
 
-        protected void NotifySubprotocolRequested(string protocolCode, int version)
-        {
-            _subprotocolRequested?.Invoke(this, new ProtocolEventArgs(protocolCode, version));
+        protected void NotifySubprotocolRequested(string protocolCode, int version) =>
             _protocolRegistrar?.OnSubprotocolRequested(Session, this, protocolCode, version);
-        }
-
-        protected void ClearProtocolEvents()
-        {
-            _protocolInitialized = null;
-            _subprotocolRequested = null;
-        }
 
         public abstract void Dispose();
 
@@ -341,17 +327,5 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public abstract void HandleMessage(Packet message);
 
         public abstract void DisconnectProtocol(DisconnectReason disconnectReason, string details);
-
-        public virtual event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized
-        {
-            add => _protocolInitialized += value;
-            remove => _protocolInitialized -= value;
-        }
-
-        public virtual event EventHandler<ProtocolEventArgs> SubprotocolRequested
-        {
-            add => _subprotocolRequested += value;
-            remove => _subprotocolRequested -= value;
-        }
     }
 }

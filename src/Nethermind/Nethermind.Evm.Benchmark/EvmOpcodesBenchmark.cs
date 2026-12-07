@@ -52,8 +52,6 @@ public unsafe class EvmOpcodesBenchmark
     private const int DynamicStorageKeyCount = InnerCount * 8;
     private const int DynamicCallTargetCount = InnerCount;
     private const int ExtendedStackDepth = 20;
-    /// <summary>The entries of a table that dispatch; an untraced table may carry plain handlers past them.</summary>
-    private const int DispatchEntries = byte.MaxValue + 1;
     private const byte ExtendedStackImmediate = 0x80;
     private const string OpcodeFilterEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_OPCODES";
     private const string InvocationCountEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_INVOCATION_COUNT";
@@ -278,12 +276,9 @@ public unsafe class EvmOpcodesBenchmark
         _opcodeHandlers = _vm.GetOpcodeHandlers<OffFlag, OffFlag>();
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] continuationHandlers =
             new delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[_opcodeHandlers.Length];
-        for (int i = 0; i < DispatchEntries; i++)
+        for (int i = 0; i < continuationHandlers.Length; i++)
             continuationHandlers[i] = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
                 delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CompleteOpcode;
-        // A fast path that falls back runs the plain handler past the dispatch entries, which then completes.
-        for (int i = DispatchEntries; i < continuationHandlers.Length; i++)
-            continuationHandlers[i] = _opcodeHandlers[i];
 
         _continuationHandlersHandle = GCHandle.Alloc(continuationHandlers, GCHandleType.Pinned);
         // Safety: the handle pins the complete table until GlobalCleanup, and every entry has the

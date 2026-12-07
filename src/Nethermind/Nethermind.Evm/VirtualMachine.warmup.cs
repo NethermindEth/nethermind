@@ -27,7 +27,12 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         WarmUpEvmInstructions(state, codeInfoRepository, MainnetSpecProvider.Instance, MainnetSpecProvider.BPO2Activation);
 
     /// <summary>Warms EVM instructions for the chain spec at the supplied activation.</summary>
-    public static void WarmUpEvmInstructions(IWorldState state, ICodeInfoRepository codeInfoRepository, ISpecProvider specProvider, ForkActivation activation)
+    public static void WarmUpEvmInstructions(IWorldState state, ICodeInfoRepository codeInfoRepository, ISpecProvider specProvider, ForkActivation activation) =>
+        WarmUpEvmInstructions(state, codeInfoRepository, specProvider, activation, warmTracedHandlers: false);
+
+    /// <summary>Warms EVM instructions for the chain spec at the supplied activation.</summary>
+    /// <param name="warmTracedHandlers">Whether to also warm detailed instruction-tracing tables for chains whose block processing traces instructions.</param>
+    public static void WarmUpEvmInstructions(IWorldState state, ICodeInfoRepository codeInfoRepository, ISpecProvider specProvider, ForkActivation activation, bool warmTracedHandlers)
     {
         IBlockhashProvider hashProvider = new WarmupBlockhashProvider(specProvider);
         VirtualMachine<TGasPolicy> vm = new(hashProvider, specProvider, LimboLogs.Instance);
@@ -50,8 +55,11 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
         WarmUpOpcodeHandlers<OffFlag, OffFlag>(vm, state, addressOne);
         WarmUpOpcodeHandlers<OffFlag, OnFlag>(vm, state, addressOne);
-        WarmUpOpcodeHandlers<OnFlag, OffFlag>(vm, state, addressOne);
-        WarmUpOpcodeHandlers<OnFlag, OnFlag>(vm, state, addressOne);
+        if (warmTracedHandlers)
+        {
+            WarmUpOpcodeHandlers<OnFlag, OffFlag>(vm, state, addressOne);
+            WarmUpOpcodeHandlers<OnFlag, OnFlag>(vm, state, addressOne);
+        }
 
         TransactionProcessor<TGasPolicy> processor = new(BlobBaseFeeCalculator.Instance, specProvider, state, vm, codeInfoRepository, lm);
         processor.SetBlockExecutionContext(new BlockExecutionContext(header, spec));
@@ -145,6 +153,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         codeToDeploy.Add((byte)Instruction.POP);
     }
 
+    private static readonly byte[] WarmUpInputData = [1, 2];
+
     private static void WarmUpOpcodeHandlers<TTracingInst, TCancelable>(
         VirtualMachine<TGasPolicy> vm,
         IWorldState state,
@@ -167,8 +177,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             for (int i = 0; i <= byte.MaxValue; i++)
             {
                 CodeInfo codeInfo = codeInfos[i];
+                // 2-byte input makes CALLDATALOAD(1) hit a partial word, warming both the fast and plain handlers.
                 using ExecutionEnvironment env = ExecutionEnvironment.Rent(
-                    codeInfo, address, address, address, 0, 0, default);
+                    codeInfo, address, address, address, 0, 0, WarmUpInputData);
                 using StackAccessTracker accessTracker = new();
                 using VmState<TGasPolicy> vmState = VmState<TGasPolicy>.RentTopLevel(
                     TGasPolicy.FromULong(ulong.MaxValue), ExecutionType.TRANSACTION, env, accessTracker, state.TakeSnapshot());
