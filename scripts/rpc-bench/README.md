@@ -91,13 +91,23 @@ label, so one dispatch can A/B a setting on the same image:
   semicolon is the flag separator, so comma-valued flags remain intact. Use it
   for geth/reth command-line flags and for any value that contains a comma.
 
-For Nethermind arms, the launcher adds `NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false`
-unless that exact key is already present in the global `node_env_vars` or the arm's
-`#` environment suffix. An explicit `--Receipt.StoreTxHashes=true|false` arm flag
-still wins because command-line configuration takes precedence over environment
-configuration. The default is included in the RPC cell shape, so corpus baselines
-recorded before this default are not reused; set the environment key or CLI flag
-explicitly when measuring receipt transaction-hash backfill or its effect on new writes.
+For Nethermind arms in `corpus-ab` and `jsonbench-sweep`, the launcher adds
+`NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false` unless that exact key is already
+present in the global `node_env_vars` or the arm's `#` environment suffix. An
+explicit `--Receipt.StoreTxHashes=true|false` arm flag has command-line precedence
+over environment configuration. The shared `corpus-baseline` preset records one
+plain `nethermind@image` arm without arm CLI or environment suffixes. Set
+`tool_config.node_env_vars` to opt in there:
+
+```json
+{"node_env_vars":"NETHERMIND_RECEIPTCONFIG_STORETXHASHES=true"}
+```
+
+The environment setting is part of the RPC cell fingerprint, so comparisons need
+matching settings. The default is included in the RPC cell shape, so corpus
+baselines recorded before this default are not reused. Set the environment key or
+CLI flag explicitly when measuring receipt transaction-hash backfill or its effect
+on new writes.
 
 ```json
 {"clients":"nethermind@nethermindeth/nethermind:master+--JsonRpc.EnabledModules=Eth,Debug;--Pruning.Mode=None nethermind@nethermindeth/nethermind:master+--JsonRpc.EnabledModules=Eth"}
