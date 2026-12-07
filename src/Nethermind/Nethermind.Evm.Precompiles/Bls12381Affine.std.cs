@@ -76,8 +76,10 @@ internal static unsafe class Bls12381Affine
 
     /// <summary>Writes a finite G1 point as x then y, each 16 zero bytes and 48 big-endian bytes.</summary>
     /// <returns><see langword="false"/> when the inverse of Z did not check, and nothing was written.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="output"/> is shorter than <see cref="Eip2537.LenG1"/>.</exception>
     public static bool TryEncode(G1 point, Span<byte> output)
     {
+        output = output[..Eip2537.LenG1];
         fixed (long* coordinates = point.Point)
         fixed (byte* destination = output)
         {
@@ -86,6 +88,7 @@ internal static unsafe class Bls12381Affine
             if (!TryInvert(z, &zInverse))
                 return false;
 
+            output.Clear();
             Sqr(&square, &zInverse);
             Mul(&affine, x, &square);
             ToBigEndian(destination + Eip2537.LenFpPad, &affine);
@@ -98,8 +101,10 @@ internal static unsafe class Bls12381Affine
 
     /// <summary>Writes a finite G2 point as x.c0, x.c1, y.c0 then y.c1, each 16 zero bytes and 48 big-endian bytes.</summary>
     /// <returns><see langword="false"/> when the inverse of Z's norm did not check, and nothing was written.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="output"/> is shorter than <see cref="Eip2537.LenG2"/>.</exception>
     public static bool TryEncode(G2 point, Span<byte> output)
     {
+        output = output[..Eip2537.LenG2];
         fixed (long* coordinates = point.Point)
         fixed (byte* destination = output)
         {
@@ -115,6 +120,7 @@ internal static unsafe class Bls12381Affine
             if (!TryInvert(&norm, &normInverse))
                 return false;
 
+            output.Clear();
             Mul(zInverse, z, &normInverse);
             Mul(zInverse + 1, z + 1, &normInverse);
             ConditionalNegate(zInverse + 1, zInverse + 1, 1);

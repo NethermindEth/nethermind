@@ -71,11 +71,12 @@ public unsafe class Bls12381AffineTests
     {
         G1 point = G1.Generator(stackalloc long[G1.Sz]).Mult(BitConverter.GetBytes((ulong)multiple));
 
-        byte[] fast = new byte[Eip2537.LenG1];
+        byte[] fast = DirtyBuffer(Eip2537.LenG1);
         Assert.That(Bls12381Affine.TryEncode(point, fast), Is.True);
         byte[] serialized = point.Serialize();
         using (Assert.EnterMultipleScope())
         {
+            AssertPaddingIsZero(fast);
             Assert.That(fast[Eip2537.LenFpPad..Eip2537.LenFp], Is.EqualTo(serialized[..Eip2537.LenFpTrimmed]));
             Assert.That(fast[(Eip2537.LenFp + Eip2537.LenFpPad)..], Is.EqualTo(serialized[Eip2537.LenFpTrimmed..]));
         }
@@ -86,18 +87,42 @@ public unsafe class Bls12381AffineTests
     {
         G2 point = G2.Generator(stackalloc long[G2.Sz]).Mult(BitConverter.GetBytes((ulong)multiple));
 
-        byte[] fast = new byte[Eip2537.LenG2];
+        byte[] fast = DirtyBuffer(Eip2537.LenG2);
         Assert.That(Bls12381Affine.TryEncode(point, fast), Is.True);
         // blst writes c1 before c0, where EIP-2537 writes c0 first
         byte[] serialized = point.Serialize();
         const int fp = Eip2537.LenFpTrimmed;
         using (Assert.EnterMultipleScope())
         {
+            AssertPaddingIsZero(fast);
             Assert.That(fast[Eip2537.LenFpPad..Eip2537.LenFp], Is.EqualTo(serialized[fp..(2 * fp)]));
             Assert.That(fast[(Eip2537.LenFp + Eip2537.LenFpPad)..(2 * Eip2537.LenFp)], Is.EqualTo(serialized[..fp]));
             Assert.That(fast[(2 * Eip2537.LenFp + Eip2537.LenFpPad)..(3 * Eip2537.LenFp)], Is.EqualTo(serialized[(3 * fp)..]));
             Assert.That(fast[(3 * Eip2537.LenFp + Eip2537.LenFpPad)..], Is.EqualTo(serialized[(2 * fp)..(3 * fp)]));
         }
+    }
+
+    [Test]
+    public void Rejects_output_shorter_than_the_encoding()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => Bls12381Affine.TryEncode(G1.Generator(new long[G1.Sz]), new byte[Eip2537.LenG1 - 1]), Throws.InstanceOf<ArgumentOutOfRangeException>());
+            Assert.That(() => Bls12381Affine.TryEncode(G2.Generator(new long[G2.Sz]), new byte[Eip2537.LenG2 - 1]), Throws.InstanceOf<ArgumentOutOfRangeException>());
+        }
+    }
+
+    private static byte[] DirtyBuffer(int length)
+    {
+        byte[] buffer = new byte[length];
+        buffer.AsSpan().Fill(0xFF);
+        return buffer;
+    }
+
+    private static void AssertPaddingIsZero(byte[] encoded)
+    {
+        for (int offset = 0; offset < encoded.Length; offset += Eip2537.LenFp)
+            Assert.That(encoded[offset..(offset + Eip2537.LenFpPad)], Is.All.Zero, $"padding at {offset}");
     }
 
     private static Bls12381Affine.Fp ToFp(BigInteger value)
