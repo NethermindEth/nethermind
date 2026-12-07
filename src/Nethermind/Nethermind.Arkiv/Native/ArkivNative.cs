@@ -140,11 +140,28 @@ internal static unsafe partial class ArkivNative
     [LibraryImport(Library)]
     private static partial int arkiv_store_accounts(byte* dir, nuint dirLen, out byte* outPtr, out nuint outLen);
 
+    private static readonly Action<IntPtr, nuint> Free = static (ptr, len) => arkiv_free((byte*)ptr, len);
+
     /// <summary>Copies the returned buffer out, frees it, and throws for any status but <see cref="ArkivStatus.Ok"/>.</summary>
-    private static byte[] Take(int status, byte* ptr, nuint len)
+    private static byte[] Take(int status, byte* ptr, nuint len) => Take(status, (IntPtr)ptr, len, Free);
+
+    /// <summary>
+    /// Copies the returned buffer out and throws for any status but <see cref="ArkivStatus.Ok"/>; <paramref name="free"/>
+    /// gets the buffer back once, with the length the library gave, whether or not it could be copied.
+    /// </summary>
+    internal static byte[] Take(int status, IntPtr ptr, nuint len, Action<IntPtr, nuint> free)
     {
-        byte[] bytes = len == 0 ? [] : new ReadOnlySpan<byte>(ptr, checked((int)len)).ToArray();
-        arkiv_free(ptr, len);
+        byte[] bytes;
+        try
+        {
+            bytes = len == 0 ? []
+                : len <= (nuint)Array.MaxLength ? new ReadOnlySpan<byte>((void*)ptr, (int)len).ToArray()
+                : throw new FormatException($"Arkiv's native library returned {len} bytes, more than an array holds");
+        }
+        finally
+        {
+            free(ptr, len);
+        }
         return status == (int)ArkivStatus.Ok ? bytes : throw new ArkivNativeException((ArkivStatus)status, Encoding.UTF8.GetString(bytes));
     }
 
@@ -281,7 +298,10 @@ internal static unsafe partial class ArkivNative
         fixed (byte* h = headerRlp)
         {
             int status = arkiv_build_begin(handle, h, (nuint)headerRlp.Length, out byte* ptr, out nuint len);
-            return BinaryPrimitives.ReadUInt64LittleEndian(Take(status, ptr, len));
+            byte[] session = Take(status, ptr, len);
+            return session.Length == sizeof(ulong)
+                ? BinaryPrimitives.ReadUInt64LittleEndian(session)
+                : throw new FormatException($"Arkiv's native library returned a build session of {session.Length} bytes, not {sizeof(ulong)}");
         }
     }
 
