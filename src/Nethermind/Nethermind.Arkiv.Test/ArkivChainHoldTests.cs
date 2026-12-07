@@ -720,10 +720,12 @@ public class ArkivChainHoldTests
     /// <summary>
     /// A call that changes the store rebuilds an older database's entity history first. A header below the recorded
     /// head is missing, so nothing below it is tied to the recorded branch: history stays unknown from block 1. With
-    /// holding on, an accepted import changes nothing until its child adopts it.
+    /// holding on, an accepted import changes nothing until its child adopts it. A preparation that finds no body for a
+    /// block further up is refused only after the blocks below it were replayed, so their adoption and its rebuild stay.
     /// </summary>
     [TestCase(false, "import")]
     [TestCase(false, "preparation")]
+    [TestCase(false, "preparation refused for want of a body after a replayed block")]
     [TestCase(true, "import")]
     public void A_call_that_moves_the_store_rebuilds_a_legacy_archive_first(bool holdHeadBlock, string call)
     {
@@ -733,6 +735,12 @@ public class ArkivChainHoldTests
         if (call == "preparation")
         {
             restarted.PrepareBuild(B(6).Header);
+        }
+        else if (call != "import")
+        {
+            tree.FindBlock(B(6).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
+            Assert.That(() => restarted.PrepareBuild(B(7).Header),
+                Throws.InvalidOperationException.With.Message.Contains("has no body to replay"));
         }
         else
         {

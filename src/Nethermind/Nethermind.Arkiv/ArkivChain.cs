@@ -527,9 +527,9 @@ public sealed class ArkivChain : IDisposable
         RefuseWithdrawals(block);
         lock (_lock)
         {
-            // An older database's entity history is rebuilt only once the store actually changes (AdoptHeld, or a
-            // restored copy in BringHeadTo): a cached result or a read-only run changes nothing, and must not fix a
-            // cutoff while a header is missing.
+            // An older database's entity history is rebuilt only for a change of the store (before an adoption, which
+            // certifies it once the block is recorded, in AdoptHeld; after a restored copy in BringHeadTo): a cached
+            // result or a read-only run changes nothing, and must not fix a cutoff while a header is missing.
             RecoverPending();
             if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return new ArkivImport(this, block, replayed, held: false);
             if (!commit) return new ArkivImport(this, block, DryRun(block), held: false);
@@ -824,9 +824,11 @@ public sealed class ArkivChain : IDisposable
                 ?? throw new InvalidOperationException($"Arkiv: missing ancestor {cursor.ParentHash}");
         }
 
-        // An older database's entity history is rebuilt only once the store actually changes: after a restored copy
-        // here, or before an adoption (AdoptHeld). A target with an unknown ancestor (above), no usable copy or no body
-        // to replay (below) is refused with nothing rebuilt.
+        // An older database's entity history is rebuilt only for a change of the store: after a restored copy here, or
+        // before an adoption (AdoptHeld), which certifies it only once the block is recorded. A target with an unknown
+        // ancestor (above), no usable copy, or no restored copy and no body for the first block to replay (below) is
+        // refused with nothing rebuilt. A body missing further up refuses it after the blocks below were adopted, so
+        // those adoptions and their rebuild stay.
         bool restored = cursor.Hash != headHash;
         if (restored)
         {
@@ -1745,10 +1747,11 @@ public sealed class ArkivChain : IDisposable
     /// pending-marker check admits the read, the one-time rebuild of an older database's entity history runs first,
     /// synchronously, and the callback can still return an error; other callers that need the execution lock wait for
     /// it. A read that check refuses rebuilds nothing, so a block tree that is briefly behind cannot fix a cutoff in the
-    /// archive. Imports and build preparations rebuild only once the store actually changes: before an adoption (a
-    /// commit with holding off, a replayed block, a held block a child adopts) and right after a restored copy. A cached
-    /// result, a read-only run, a preparation over the current head, and a preparation refused before any change (no
-    /// known ancestry, no usable copy, no body to replay) rebuild nothing.
+    /// archive. Imports and build preparations rebuild only for a change of the store: before an adoption (a commit with
+    /// holding off, a replayed block, a held block a child adopts), certified only once the block is recorded, and right
+    /// after a restored copy. A cached result, a read-only run, a preparation over the current head, and a preparation
+    /// refused before any change (no known ancestry, no usable copy, no restored copy and no body for the first block to
+    /// replay) rebuild nothing; an adoption that fails before its block is recorded certifies nothing.
     /// </remarks>
     internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
     {
