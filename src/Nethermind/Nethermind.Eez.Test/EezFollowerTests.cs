@@ -176,6 +176,34 @@ public class EezFollowerTests
         Assert.That(_engine.Syncs, Has.Count.EqualTo(unprocessed ? 1 : 0));
     }
 
+    /// <summary>
+    /// A snap synced node holds state only from the head it synced to:
+    /// 1. an L1 reorganization drops the settlement of that head, so the last settlement names an unprocessed block;
+    /// 2. the follower does not boot and moves no head, since the node has no state there;
+    /// 3. once L1 settles the processed head again, the follower resumes from it.
+    /// </summary>
+    [Test]
+    public async Task Boot_SnapSyncedHeadSettlementReorganizedOut_WaitsForAProcessedSettlement()
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        List<EezL1Log> logs = [SettledRoot(2, 2)];
+        SettledRootLogs().Returns(call =>
+        [
+            .. logs.Where(log => log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
+        ]);
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: L2(4).Hash!);
+        _chain.FindLevel(2)!.MainChainBlock!.WasProcessed = false;
+        _follower = Follower(_engine, snapSync: true);
+        bool beforeSettlement = await _follower.TryBoot(CancellationToken.None);
+        bool forkchoicesBefore = _engine.Forkchoices.Count != 0;
+        logs.Add(SettledRoot(4, 4));
+        bool afterSettlement = await _follower.TryBoot(CancellationToken.None);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((beforeSettlement, forkchoicesBefore, afterSettlement), Is.EqualTo((false, false, true)));
+        Assert.That(_engine.Syncs, Is.Empty, "the node keeps the state it synced");
+        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash), "the follower resumes from the processed settlement");
+    }
+
     [Test]
     public async Task Boot_SnapSyncWithFewerThanTwoFinalizedCommitments_WaitsWithoutDriving([Values(0, 1)] int commitments)
     {

@@ -287,9 +287,17 @@ public sealed class EezFollower(
     }
 
     /// <summary>Continues from the last settlement L1 and the local chain agree on, or from genesis when there is none.</summary>
+    /// <remarks>
+    /// A snap synced node never processed the blocks below the state it synced. When an L1 reorganization leaves only
+    /// such a settlement, the follower waits for L1 to settle a block the node processed.
+    /// </remarks>
     private async Task Resume(EezL1Block latest, bool fromGenesis, CancellationToken token)
     {
         SettledRecord? record = fromGenesis ? null : await resumePoints.Find(latest.Number, token);
+        if (record is not null && blockTree.GetInfo(record.L2End.Number, record.L2End.Hash!).Info is not { WasProcessed: true })
+        {
+            throw new EezEngineUnavailableException($"The last settlement on L1 names L2 block {record.L2End.Number}, which this node never processed; the follower waits for L1 to settle a processed block.");
+        }
         BlockHeader endpoint = record?.L2End ?? blockTree.Genesis!;
         ulong next = record is null ? config.RegistryDeployBlock : record.L1Number + 1;
         EezL1Block lastScanned = await Block(next - 1, token);
