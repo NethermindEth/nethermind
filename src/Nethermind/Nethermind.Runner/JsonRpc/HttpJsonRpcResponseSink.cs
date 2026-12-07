@@ -416,7 +416,8 @@ internal sealed class HttpJsonRpcResponseSink(
             return;
         }
 
-        bool bufferResponse = jsonRpcConfig.BufferResponses && !(jsonRpcUrl.IsAuthenticated && !isCollection);
+        bool bufferResponse = jsonRpcConfig.BufferResponses && !(jsonRpcUrl.IsAuthenticated && !isCollection)
+            || response is not null && response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IBoundedStreamableResult;
         _bufferedStream = bufferResponse ? RecyclableStream.GetStream("http", BufferedResponseInitialCapacity) : null;
         _writer = _bufferedStream is not null ? new RewindableStreamPipeWriter(_bufferedStream) : new CountingPipeWriter(context.Response.BodyWriter);
 

@@ -783,6 +783,34 @@ public class StartupTests
     }
 
     [Test]
+    public async Task HttpJsonRpcResponseSink_SendsBoundedStreamableResultWithContentLength()
+    {
+        bool hasStarted = false;
+        IHttpResponseFeature responseFeature = Substitute.For<IHttpResponseFeature>();
+        responseFeature.Headers.Returns(new HeaderDictionary());
+        responseFeature.HasStarted.Returns(_ => hasStarted);
+        HttpJsonRpcResponseSinkFixture fixture = CreateHttpJsonRpcResponseSink(
+            isAuthenticated: true,
+            responseFeature: responseFeature);
+        fixture.Context.Request.Protocol = "HTTP/1.1";
+        JsonRpcSuccessResponse response = new()
+        {
+            Id = JsonRpcId.FromObject(1),
+            Result = new BoundedFlushingStreamableResult(() => hasStarted = true)
+        };
+
+        await fixture.Sink.WriteSingleAsync(response, new RpcReport(GetBlobsV2Method, 0, true), CancellationToken.None);
+        long bytesWritten = fixture.Sink.BytesWritten;
+        await fixture.Sink.CompleteAsync(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Context.Response.ContentLength, Is.EqualTo(bytesWritten));
+            Assert.That(Encoding.UTF8.GetString(fixture.ResponseBody.ToArray()), Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[null],\"id\":1}"));
+        }
+    }
+
+    [Test]
     [NonParallelizable]
     public async Task HttpJsonRpcResponseSink_ReportsStreamableFlushCount()
     {
@@ -2294,6 +2322,12 @@ public class StartupTests
             onFlushed?.Invoke();
             writer.Write("]"u8);
         }
+    }
+
+    private sealed class BoundedFlushingStreamableResult(Action? onFlushed = null) : IBoundedStreamableResult
+    {
+        public ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken) =>
+            new FlushingStreamableResult(onFlushed).WriteToAsync(writer, cancellationToken);
     }
 
     private sealed class ThrowingReadStream(Exception exception) : Stream

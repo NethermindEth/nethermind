@@ -16,6 +16,15 @@ public interface IStreamableResult
     ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken);
 }
 
+/// <summary>A streamable result of bounded size that HTTP sends in one piece rather than streams.</summary>
+/// <remarks>
+/// Streaming flushes the body as it is written so that unbounded results do not have to be held in memory, but each
+/// flush of a multi-megabyte body costs more than holding it: writing the whole body first and sending it with a
+/// <c>Content-Length</c> halves the latency of a getBlobs or getPayload response with a few blobs.
+/// Implement it only for results whose size the request bounds.
+/// </remarks>
+public interface IBoundedStreamableResult : IStreamableResult { }
+
 /// <summary>A result whose execution can still produce an RPC error while its JSON is being written.</summary>
 internal interface IDeferredExecutionResult : IStreamableResult { }
 
