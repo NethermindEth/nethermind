@@ -110,7 +110,7 @@ public class ArkivBlockProcessor(
             ? [.. existing, purge]
             : [purge];
         block.TransactionsExemptFromByteLimit = transactionsExemptFromByteLimit;
-        context.BeginBuild(chain.BeginBuild(block.Header));
+        context.BeginBuild(new ArkivBuild(chain.OpenBuildSession(block.Header)));
         try
         {
             return base.ProcessOne(block, options, blockTracer, spec, token);
