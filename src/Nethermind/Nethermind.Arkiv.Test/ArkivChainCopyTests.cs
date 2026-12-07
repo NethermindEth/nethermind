@@ -174,6 +174,13 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    /// <summary>
+    /// The earlier form of the case above, for callers that pass whether the change lands during the install, while
+    /// its trie is built, rather than before it.
+    /// </summary>
+    public void An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(bool duringInstall) =>
+        An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(duringInstall ? WhileItsTrieIsBuilt : BeforeTheInstall);
+
     [Test]
     public void A_published_install_is_recorded_until_the_node_finishes_syncing_from_it()
     {
