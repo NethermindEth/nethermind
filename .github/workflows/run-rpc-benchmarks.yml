@@ -684,7 +684,7 @@ jobs:
             --arg method "${corpus_method}" --arg tracer "${trace_call_tracer}" --arg types "${trace_call_types}" \
             '{cell: ($t | with_entries(select(.key as $k | $keys | index($k)))),
               replay: {corpus_method: $method, trace_call_tracer: $tracer, trace_call_types: $types},
-              node: {cpu_max_freq_khz: $freq, cpu_stabilize: $stab, cpuset: $cpuset, memory: $memory}}')"
+              node: {cpu_max_freq_khz: $freq, cpu_stabilize: $stab, cpuset: $cpuset, memory: $memory, receipt_store_tx_hashes_default: false}}')"
           cell_key="$(printf '%s' "${cell_shape}" | sha256sum | cut -c1-12)"
 
           # These paths reach root-privileged mount/rm on the runner.

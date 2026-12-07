@@ -170,7 +170,8 @@ on:
         description: >-
           Extra environment variables for the Nethermind client container (KEY=VALUE, comma-separated),
           injected into the scenario extra_env. Example: DOTNET_GCgen0size=0x20000000. Applied to every
-          scenario, including each image of a multi-image run.
+          scenario, including each image of a multi-image run. Nethermind runs default
+          NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false unless this key or the corresponding CLI flag is supplied.
         required: false
         default: ""
       docker_cpu_overrides:
@@ -593,6 +594,19 @@ jobs:
             if ! printf '%s' "${additional_extra_flags}" | grep -qi "CompactionOffset"; then
               additional_extra_flags="${additional_extra_flags}, --FlatDb.CompactionOffset=0"
             fi
+          fi
+
+          # Avoid storing transaction hashes in benchmark receipts by default. Keep this as a container
+          # environment variable rather than a CLI flag: images predating Receipt.StoreTxHashes ignore the
+          # unknown environment key, while they reject an unknown command-line option during startup.
+          # An explicit environment value or CLI flag remains authoritative for opt-in experiments.
+          if [[ "${client}" == "nethermind" ]] \
+            && ! printf '%s\n' "${additional_extra_flags}" | grep -Eq -- '(^|[[:space:],])--Receipt[.]StoreTxHashes([=[:space:]]|$)' \
+            && ! printf '%s\n' "${client_env}" | tr '\r' '\n' | tr ',' '\n' | grep -Eq '^[[:space:]]*NETHERMIND_RECEIPTCONFIG_STORETXHASHES[[:space:]]*='; then
+            if [[ -n "${client_env}" ]]; then
+              client_env+=", "
+            fi
+            client_env+="NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"
           fi
 
           branch="${branch#refs/heads/}"
@@ -1995,7 +2009,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: /tmp/expb-master-metrics-cache-${{ matrix.cell.id }}
-          key: expb-master-metrics-v7-${{ matrix.cell.id }}-run-${{ github.run_id }}
+          key: expb-master-metrics-v8-${{ matrix.cell.id }}-run-${{ github.run_id }}
 
       - name: Collect and upload profiling artifacts
         id: collect-profiling
@@ -2170,9 +2184,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka
-          key: expb-master-metrics-v7-fusaka-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v8-fusaka-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v7-fusaka-run-
+            expb-master-metrics-v8-fusaka-run-
 
       - name: Restore master metrics (fusaka-delay1s)
         if: needs.benchmark.result == 'success'
@@ -2181,9 +2195,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka-delay1s
-          key: expb-master-metrics-v7-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v8-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v7-fusaka-delay1s-run-
+            expb-master-metrics-v8-fusaka-delay1s-run-
 
       - name: Build PR comparison comment
         id: pr-comment

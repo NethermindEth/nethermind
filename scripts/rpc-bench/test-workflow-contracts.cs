@@ -65,6 +65,11 @@ tests.Case("cached baselines are checked before use and retain metadata", () =>
     RpcScriptTests.Assert(steps.IndexOf("Restore the cached master baseline") < steps.IndexOf("Validate the cached master baseline") && steps.IndexOf("Validate the cached master baseline") < steps.IndexOf("Run RPC sweep"), "cache validation ordered too late");
     RpcScriptTests.Assert(WorkflowTest.Text(WorkflowTest.Get(workflow.Document, "concurrency"), "cancel-in-progress") == "false", "baseline refresh can be starved");
 });
+tests.Case("receipt hash default is part of the RPC baseline identity", () =>
+{
+    var shape = CellShapeRegex().Match(WorkflowTest.Text(workflow.Step("resolve", "Resolve configuration"), "run")).Value;
+    Contains(shape, "receipt_store_tx_hashes_default: false");
+});
 tests.Case("image reclamation uses sweep parsing and image-store headroom", () => Contains(StepText("Reclaim root disk before pulling"), "run-rpc-sweep.cs -- --arm-image", "{{.DockerRootDir}}", "have_space 1 /", "have_space \"${MIN_FREE_GB}\" \"${image_roots[@]}\""));
 tests.Case("both node instances receive resolved gas cap", () =>
 {
