@@ -46,6 +46,7 @@ namespace Nethermind.Core.Test
                 receipt.Bloom = Bloom.ZeroLength;
 
             TxReceipt.CalculateBlooms(receipts);
+            using var assertions = Assert.EnterMultipleScope();
             for (int i = 0; i < count; i++)
             {
                 Assert.That(receipts[i].Bloom, Is.EqualTo(expected[i]));
