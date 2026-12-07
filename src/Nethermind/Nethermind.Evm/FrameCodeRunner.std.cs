@@ -10,6 +10,10 @@ namespace Nethermind.Evm;
 
 public abstract partial class FrameCodeRunner<TGasPolicy>
 {
+    internal const EvmExceptionType SampleInterpretedLoop = (EvmExceptionType)(int.MinValue + 2);
+    internal const FrameRunFlags AtLoopSample = (FrameRunFlags)2;
+    internal const int LoopSampleInterval = 16384;
+
     /// <summary>The opaque per-code slot a runner keeps its state in: one per code, shared by every machine and thread running it.</summary>
     /// <remarks>Core never reads or writes it. Publish into it with <see cref="System.Threading.Interlocked.CompareExchange{T}(ref T, T, T)"/>.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

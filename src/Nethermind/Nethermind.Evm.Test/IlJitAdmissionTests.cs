@@ -19,6 +19,7 @@ using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -499,6 +500,42 @@ public class IlJitAdmissionTests
     private static void Keep(IlJitCode code, int heat) =>
         Assert.That(IlJitCache.TryAdd(new IlJitState(), code, heat), Is.True, "precondition: room");
 
+    [Test]
+    public void Reoffering_a_long_loop_preserves_opcodes_and_sender_balance([Values] bool cancelable)
+    {
+        byte[] code = Bytes.FromHexString("6110005b6001900380610003575000");
+        ITxTracer tracer = cancelable ? new CancellationTxTracer(NullTxTracer.Instance) : NullTxTracer.Instance;
+        SamplingRunner reference = new(false), sampled = new(true);
+        using World baseline = new(reference, processesBlocks: true);
+        using World candidate = new(sampled, processesBlocks: true);
+        baseline.Deploy(code);
+        candidate.Deploy(code);
+        baseline.Call(MainnetSpecProvider.OsakaActivation, tracer);
+        candidate.Call(MainnetSpecProvider.OsakaActivation, tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sampled.Offers, Is.GreaterThan(1));
+            Assert.That(sampled.Opcodes, Is.EqualTo(reference.Opcodes));
+            Assert.That(candidate.SenderBalance, Is.EqualTo(baseline.SenderBalance));
+        }
+    }
+
+    private sealed class SamplingRunner(bool samples) : FrameCodeRunner<EthereumGasPolicy>
+    {
+        public int Offers;
+        public int Opcodes;
+
+        protected internal override EvmExceptionType Run(VirtualMachine<EthereumGasPolicy> vm, CodeInfo codeInfo, OpcodeBodySet bodies,
+            scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas, ref nint programCounter, ref int opCodesSincePoll, FrameRunFlags flags)
+        {
+            Offers++;
+            return samples ? SampleInterpretedLoop : DeclinedReportingOpcodes;
+        }
+
+        protected internal override void OnInterpreted(CodeInfo codeInfo, int opCodes) => Opcodes += opCodes;
+    }
+
     /// <summary>A counted loop, then STOP; <paramref name="tag"/> keeps it a code no other test runs.</summary>
     private static byte[] CountedLoop(byte tag) => Bytes.FromHexString("6103e85b60019003806100035750" + "00" + tag.ToString("x2"));
 
@@ -552,14 +589,16 @@ public class IlJitAdmissionTests
             _state.Commit(Osaka.Instance);
         }
 
-        public void Call(ForkActivation fork)
+        public UInt256 SenderBalance => _state.GetBalance(Sender);
+
+        public void Call(ForkActivation fork, ITxTracer? tracer = null)
         {
             IReleaseSpec spec = SpecProvider.GetSpec(fork);
             BlockHeader header = Build.A.BlockHeader.WithNumber(fork.BlockNumber).WithTimestamp(fork.Timestamp ?? 0).WithGasLimit(60_000_000)
                 .WithBaseFee(1).WithBlobGasUsed(0).WithExcessBlobGas(0).WithParentBeaconBlockRoot(TestItem.KeccakG).TestObject;
             Transaction call = Build.A.Transaction.WithGasLimit(1_000_000).WithGasPrice(2).To(Contract)
                 .WithNonce(_state.GetNonce(Sender)).WithSenderAddress(Sender).TestObject;
-            TransactionResult result = _processor.Execute(call, new BlockExecutionContext(header, spec), NullTxTracer.Instance);
+            TransactionResult result = _processor.Execute(call, new BlockExecutionContext(header, spec), tracer ?? NullTxTracer.Instance);
             Assert.That(result.TransactionExecuted, Is.True, result.ToString());
             _state.Commit(spec);
         }

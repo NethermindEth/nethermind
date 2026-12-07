@@ -62,17 +62,29 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         CodeInfo codeInfo = VmState.Env.CodeInfo;
         // The machine polled just before the offer, so the runner starts with none of the interval spent.
         int opCodesSincePoll = 0;
-        EvmExceptionType result = runner.Run(this, codeInfo, _frameCodeBodies ??= GetFrameCodeBodies(Spec), ref stack, ref gas,
-            ref programCounter, ref opCodesSincePoll, TCancelable.IsActive ? FrameRunFlags.Cancelable : FrameRunFlags.None);
-        if (result == FrameCodeRunner<TGasPolicy>.Declined)
-            return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
-        if (result != FrameCodeRunner<TGasPolicy>.DeclinedReportingOpcodes)
-            return result;
+        FrameRunFlags flags = TCancelable.IsActive ? FrameRunFlags.Cancelable : FrameRunFlags.None;
+        while (true)
+        {
+            EvmExceptionType result = runner.Run(this, codeInfo, _frameCodeBodies ??= GetFrameCodeBodies(Spec), ref stack, ref gas,
+                ref programCounter, ref opCodesSincePoll, flags);
+            nint spent = HandedBackSincePoll<TCancelable>(opCodesSincePoll);
+            if (result == FrameCodeRunner<TGasPolicy>.Declined)
+                return RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, spent);
+            bool sample = result == FrameCodeRunner<TGasPolicy>.SampleInterpretedLoop;
+            if (!sample && result != FrameCodeRunner<TGasPolicy>.DeclinedReportingOpcodes)
+                return result;
 
-        int before = OpCodeCount;
-        result = RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, HandedBackSincePoll<TCancelable>(opCodesSincePoll));
-        runner.OnInterpreted(codeInfo, OpCodeCount - before);
-        return result;
+            int before = OpCodeCount;
+            result = sample
+                ? RunDispatchLoop<OffFlag, OnFlag>(ref stack, ref gas, ref programCounter, spent, sample: true, usePollingTable: !TCancelable.IsActive)
+                : RunDispatchLoop<OffFlag, TCancelable>(ref stack, ref gas, ref programCounter, spent);
+            runner.OnInterpreted(codeInfo, OpCodeCount - before);
+            if (result != FrameCodeRunner<TGasPolicy>.SampleInterpretedLoop)
+                return result;
+
+            flags |= FrameCodeRunner<TGasPolicy>.AtLoopSample;
+            opCodesSincePoll = 0;
+        }
     }
 
     /// <summary>The poll budget a runner handed back with; only a cancelable run reads it.</summary>

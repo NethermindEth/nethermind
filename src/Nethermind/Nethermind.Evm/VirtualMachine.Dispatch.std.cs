@@ -448,7 +448,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         scoped ref EvmStack stack,
         scoped ref TGasPolicy gas,
         ref nint programCounter,
-        nint opCodesSincePoll = 0)
+        nint opCodesSincePoll = 0,
+        bool sample = false,
+        bool usePollingTable = false)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
@@ -461,6 +463,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? headroom = _headroomHandlers;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? uncheckedStack = _uncheckedStackHandlers;
+        if (usePollingTable)
+        {
+            OpcodeTable table = GetOpcodeTable();
+            handlers = table.GetHandlers<TTracingInst, OnFlag>(Spec);
+            if (headroom is not null)
+            {
+                bool checksStack = uncheckedStack == headroom;
+                headroom = table.GetHeadroomHandlers<OnFlag>(Spec, uncheckedStack: false);
+                uncheckedStack = checksStack ? headroom : table.GetHeadroomHandlers<OnFlag>(Spec, uncheckedStack: true);
+            }
+        }
         Debug.Assert(!TablesHaveFastPaths<TTracingInst>() || handlers.Length == 2 * FallbackHandlersOffset,
             "A table with fast paths must carry the plain handlers its fallbacks read.");
         Debug.Assert(headroom is null || headroom.Length == handlers.Length, "The headroom table must mirror the checked one.");
@@ -553,7 +566,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 OpcodeHandlers = opcodeHandlers,
                 Vm = this,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
-                CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
+                CancellationPollAt = usePollingTable ? FrameCodeRunner<TGasPolicy>.LoopSampleInterval : CancellationPollInterval - opCodesSincePoll,
                 HeadroomGas = headroomGas,
                 CheckedHandlers = opcodeHandlers,
                 HeadroomHandlers = headroomHandlers,
@@ -582,8 +595,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     (nuint)cancelableState.FinalProgramCounter >= (nuint)stack.CodeLength)
                     break;
 
-                if (_txTracer.IsCancelled)
+                if (!usePollingTable && _txTracer.IsCancelled)
                     ThrowOperationCanceledException();
+
+                if (sample && cancelableState.OpCodeCount >= FrameCodeRunner<TGasPolicy>.LoopSampleInterval)
+                {
+                    exceptionType = FrameCodeRunner<TGasPolicy>.SampleInterpretedLoop;
+                    break;
+                }
 
                 pc = cancelableState.FinalProgramCounter;
                 opCodeCount = cancelableState.OpCodeCount;

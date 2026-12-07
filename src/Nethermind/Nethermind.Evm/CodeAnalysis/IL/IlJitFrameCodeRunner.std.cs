@@ -24,6 +24,7 @@ internal static class IlJitOptions
         int.TryParse(Environment.GetEnvironmentVariable(ThresholdVariable), NumberStyles.None, CultureInfo.InvariantCulture, out int threshold) ? threshold : -1;
 
     internal static readonly bool Synchronous = Environment.GetEnvironmentVariable(SynchronousVariable) == "1";
+    internal static readonly bool SampleLoops = Environment.GetEnvironmentVariable("NETHERMIND_EVM_JIT_SAMPLE_LOOPS") == "1";
 
     internal static bool IsEnabled => Threshold >= 0;
 }
@@ -476,12 +477,20 @@ internal sealed class IlJitFrameCodeRunner : FrameCodeRunner<EthereumGasPolicy>
             return Declined;
 
         // A frame is offered at its entry and again where it resumes after each call; only entries count.
-        IlJitCode? code = GetCode(state, codeInfo, bodies, entering: programCounter == 0, processesBlocks);
+        bool sample = (flags & AtLoopSample) != 0;
+        IlJitCode? code = GetCode(state, codeInfo, bodies, entering: programCounter == 0 || sample, processesBlocks);
         if (code is not null)
-            return code.Run(vm, ref stack, ref gas, ref programCounter, ref opCodesSincePoll, (flags & FrameRunFlags.Cancelable) != 0, heats: processesBlocks);
+        {
+            EvmExceptionType result = code.Run(vm, ref stack, ref gas, ref programCounter, ref opCodesSincePoll, (flags & FrameRunFlags.Cancelable) != 0, heats: processesBlocks);
+            if (result != Declined || !processesBlocks || !IlJitOptions.SampleLoops)
+                return result;
+        }
 
         // What the interpreter runs of the frame heats the code (OnInterpreted).
-        return processesBlocks && !state.IsRejected ? DeclinedReportingOpcodes : Declined;
+        if (!processesBlocks || state.IsRejected)
+            return Declined;
+        return IlJitOptions.SampleLoops && !vm.VmState.ExecutionType.IsAnyCreate() && EthereumGasPolicy.GetRemainingGas(in gas) >= LoopSampleInterval
+            ? SampleInterpretedLoop : DeclinedReportingOpcodes;
     }
 
     protected internal override void OnInterpreted(CodeInfo codeInfo, int opCodes)
