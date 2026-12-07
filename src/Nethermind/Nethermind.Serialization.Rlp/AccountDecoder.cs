@@ -454,10 +454,9 @@ namespace Nethermind.Serialization.Rlp
 
         /// <inheritdoc/>
         /// <remarks>
-        /// Computes the content length once and reuses it for both sizing the buffer and writing the
-        /// sequence header, avoiding the double <see cref="GetContentLength"/> pass that the generic
-        /// <see cref="RlpDecoder{T}.Encode(T, RlpBehaviors)"/> incurs. The buffer is allocated uninitialized
-        /// because encoding fills it completely.
+        /// Computes the scalar lengths once and reuses them for buffer sizing, the sequence header and the
+        /// scalar writes, unlike the generic <see cref="RlpDecoder{T}.Encode(T, RlpBehaviors)"/>, which computes
+        /// the content length twice. The buffer is allocated uninitialized because encoding fills it completely.
         /// </remarks>
         [SkipLocalsInit]
         public override byte[] Encode(Account? account, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
@@ -502,6 +501,8 @@ namespace Nethermind.Serialization.Rlp
         [SkipLocalsInit]
         private static int EncodeWord(Span<byte> destination, int position, in UInt256 value, int encodedLength)
         {
+            Debug.Assert(encodedLength == Rlp.LengthOf(value));
+
             if (encodedLength == 1)
             {
                 destination[position] = value.u0 == 0 ? Rlp.EmptyByteArrayByte : (byte)value.u0;
