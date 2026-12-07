@@ -12,7 +12,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
@@ -50,8 +49,6 @@ public class ProtocolHandlerBaseTests
         public override byte ProtocolVersion => 1;
         public override string ProtocolCode => "test";
         public override int MessageIdSpaceSize => 0;
-        public override event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized = delegate { };
-        public override event EventHandler<ProtocolEventArgs> SubprotocolRequested = delegate { };
         public Task StartTimeoutCheck() => CheckProtocolInitTimeout();
         public void SimulateLateInitMessage() => ReceivedProtocolInitMsg(new AckMessage());
         public void ScheduleBackgroundTask(Func<int, CancellationToken, ValueTask> backgroundTask) =>
