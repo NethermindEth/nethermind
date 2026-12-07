@@ -2090,13 +2090,6 @@ public partial class VirtualMachine<TGasPolicy>(
         return CallResult.Empty();
     }
 
-    private partial EvmExceptionType ExecuteFrameCode<TTracingInst, TCancelable>(
-        scoped ref EvmStack stack,
-        scoped ref TGasPolicy gas,
-        ref nint programCounter)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag;
-
     /// <summary>Runs the frame's bytecode through the opcode dispatch loop.</summary>
     [SkipLocalsInit]
     private CallResult RunByteCode<TTracingInst, TCancelable>(
@@ -2110,8 +2103,21 @@ public partial class VirtualMachine<TGasPolicy>(
 
         // May not be zero when resuming after a call.
         nint programCounter = VmState.ProgramCounter;
-        EvmExceptionType exceptionType =
-            ExecuteFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+        EvmExceptionType exceptionType;
+#if !ZK_EVM
+        // A catch, not a filter: it runs only once dispatch has unwound, so callers' filters see the frame's operands.
+        try
+        {
+#endif
+            exceptionType = RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+#if !ZK_EVM
+        }
+        catch
+        {
+            OnFrameExecutionFailed(ref stack);
+            throw;
+        }
+#endif
 
         if (TTracingInst.IsActive
             && exceptionType == EvmExceptionType.None

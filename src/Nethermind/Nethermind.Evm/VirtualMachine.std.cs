@@ -148,25 +148,6 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private partial EvmExceptionType ExecuteFrameCode<TTracingInst, TCancelable>(
-        scoped ref EvmStack stack,
-        scoped ref TGasPolicy gas,
-        ref nint programCounter)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag
-    {
-        try
-        {
-            return RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
-        }
-        catch
-        {
-            VmState.EndFailureOnSlab((int)stack.Head);
-            throw;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     partial void AcquireStackSlab<TTracingInst>(VmState<TGasPolicy> topLevel)
         where TTracingInst : struct, IFlag
     {

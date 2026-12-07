@@ -36,15 +36,6 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// <remarks>The block context holds them big-endian, which takes four byte reverses to push.</remarks>
     internal UInt256 BlobBaseFeeLimbs, PrevRandaoLimbs;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private partial EvmExceptionType ExecuteFrameCode<TTracingInst, TCancelable>(
-        scoped ref EvmStack stack,
-        scoped ref TGasPolicy gas,
-        ref nint programCounter)
-        where TTracingInst : struct, IFlag
-        where TCancelable : struct, IFlag =>
-        RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
-
     partial void OnBlockExecutionContextSet()
     {
         BlobBaseFeeLimbs = new UInt256(_blockExecutionContext.BlobBaseFee.Bytes, isBigEndian: true);
