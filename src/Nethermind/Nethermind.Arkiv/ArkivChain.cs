@@ -85,7 +85,8 @@ public sealed class ArkivChain : IDisposable
     private readonly ILogger _logger;
     private readonly string _storeDirectory;
     // With the default location in use: what earlier versions left where they resolved that default against the working
-    // directory (a store, a restore's directories), found from the files alone before anything is opened.
+    // directory (a store, a restore's directories), found from the files alone, before opening either candidate native
+    // store.
     private readonly (string Store, string Found)[] _formerStoreEvidence;
     private readonly string _genesisJson;
     private readonly Func<string, long?> _availableSpace;
@@ -507,10 +508,13 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Starts the import of <paramref name="block"/>: executes it as <see cref="Execute"/> does, on the store's head (the
-    /// store brought to the block's parent first), and for a committing run holds it there, but adopts and publishes
-    /// nothing. <see cref="ArkivImport.Accept"/> does that once the block has passed the rest of its import; disposing
-    /// the import without it refuses the block. Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses.
+    /// Starts the import of <paramref name="block"/>, adopting and publishing nothing of the block itself:
+    /// <see cref="ArkivImport.Accept"/> does that once the block has passed the rest of its import, as
+    /// <see cref="IArkivConfig.HoldHeadBlock"/> says; disposing the import without it refuses the block. A cached
+    /// result answers without executing, except to a committing run whose parent is the store's head. Otherwise a
+    /// read-only run executes over the store's committed head only, and a committing run first brings the store to the
+    /// block's parent (which can adopt an accepted held ancestor, replay blocks or restore a store copy) and holds the
+    /// block there. Throws <see cref="InvalidBlockException"/> for a block Arkiv refuses.
     /// </summary>
     public ArkivImport BeginImport(Block block, bool commit)
     {
@@ -898,8 +902,9 @@ public sealed class ArkivChain : IDisposable
         if (actualTag != hash)
         {
             // The store never took the block: the intent is withdrawn. Its result row stays, since an earlier adoption
-            // may have archived it (a replay after a restore), and it never answers the block it was staged for (see
-            // TryGetReplayed).
+            // may have archived it (a replay after a restore). A committing run of that block over the recorded head
+            // never takes it as its answer (it executes, or adopts its live hold; see TryGetReplayed), but a read-only
+            // run can, and so can a committing run once the store's head is no longer the block's parent.
             ClearPending();
             return;
         }
@@ -1662,11 +1667,12 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Whether the native store may hold a block whose adoption the arkiv database has not recorded yet: native adoption
     /// can precede managed publication, and the marker is written before the native change, so it can also be there
-    /// while the store still holds the managed head. Until recovery records the adoption it blocks the registered
-    /// <c>arkiv_*</c> state reads (<see cref="TryReadAtCanonical{T}"/>, after their parameters are checked), every
-    /// <see cref="Rpc"/> call, and making a new served copy. Copies made earlier can still be served, and
-    /// <c>arkiv_getBlockTiming</c> reads the header. <see cref="Call"/> refuses on its own native head check.
-    /// <see cref="Account"/> is not guarded: it names no block. The caller holds the execution lock.
+    /// while the store still holds the managed head. Until recovery resolves the marker (it records the adoption the
+    /// store took, or withdraws the intent the store never took) it blocks the registered <c>arkiv_*</c> state reads
+    /// (<see cref="TryReadAtCanonical{T}"/>, after their parameters are checked), every <see cref="Rpc"/> call, and
+    /// making a new served copy. Copies made earlier can still be served, and <c>arkiv_getBlockTiming</c> reads the
+    /// canonical header. <see cref="Call"/> refuses on its own native head check. <see cref="Account"/> is not guarded:
+    /// it names no block, and reads the native store under the execution lock. The caller holds the execution lock.
     /// </summary>
     private bool AdoptionUnrecorded() => _db.Get(PendingKey) is not null;
 
@@ -1679,7 +1685,7 @@ public sealed class ArkivChain : IDisposable
     /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it). A call at the exact
     /// canonical child held over the head carries that child's hash and still reads the preserved committed state.
     /// While an adoption is unrecorded the store may hold a block the managed head does not name, so every method is
-    /// refused with <c>-32006</c> until recovery records it. For valid parameters of the registered state methods the
+    /// refused with <c>-32006</c> until recovery resolves the marker, recording the adoption or withdrawing the intent. For valid parameters of the registered state methods the
     /// error names the same requested and latest blocks as their refusal: the block the parameters ask for (the managed
     /// head when no supported block can be read from them) and the managed head as latest. Unlike the registered
     /// methods, it does not first reject invalid parameters, and it refuses <c>arkiv_getBlockTiming</c> too.
