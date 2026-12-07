@@ -76,7 +76,7 @@ public partial class EngineModuleTests
             IsEip7928Enabled = eip7928Enabled,
         };
         ISpecProvider specProvider = new TestSingleReleaseSpecProvider(releaseSpec);
-        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider);
+        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider, null);
 
         Assert.That(engineRpcCapabilitiesProvider.GetJsonRpcCapabilities()[nameof(IEngineRpcModule.engine_getBlobsV4)].IsEnabled(), Is.EqualTo(expected));
     }
@@ -101,9 +101,8 @@ public partial class EngineModuleTests
         }
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void Engine_forkchoiceUpdatedV5_capability_follows_deferred_payload_build_support(bool supported)
+    [Test]
+    public void Engine_forkchoiceUpdatedV5_capability_follows_deferred_payload_build_support([Values] bool supported)
     {
         IReleaseSpec releaseSpec = new ReleaseSpec { IsEip7805Enabled = true };
         IForkchoiceUpdatedHandler handler = supported

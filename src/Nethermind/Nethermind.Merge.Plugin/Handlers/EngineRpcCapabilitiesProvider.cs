@@ -18,11 +18,6 @@ public class EngineRpcCapabilitiesProvider(
     ISpecProvider specProvider,
     Lazy<IForkchoiceUpdatedHandler>? forkchoiceUpdatedHandler) : IRpcCapabilitiesProvider
 {
-    public EngineRpcCapabilitiesProvider(ISpecProvider specProvider)
-        : this(specProvider, null)
-    {
-    }
-
     // Tables are built once on first access and never mutated afterwards. FrozenDictionary
     // pays a higher build cost for faster reads — fine because each call to GetXxx hits
     // the cached frozen instance and exchangeCapabilities iterates the full table.

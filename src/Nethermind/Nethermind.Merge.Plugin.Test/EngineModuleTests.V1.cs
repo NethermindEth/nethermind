@@ -3498,7 +3498,7 @@ public partial class EngineModuleTests
         string path = Path.Combine(TestContext.CurrentContext.WorkDirectory, "../../../../", "Chains/foundation.json");
         ChainSpec chainSpec = loader.LoadEmbeddedOrFromFile(path);
         ChainSpecBasedSpecProvider specProvider = new(chainSpec);
-        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider);
+        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider, null);
         string[] result = [.. engineRpcCapabilitiesProvider.GetJsonRpcCapabilities()
             .Where(kv => kv.Value.IsEnabled())
             .Select(kv => kv.Key)];
@@ -3556,7 +3556,7 @@ public partial class EngineModuleTests
     [TestCaseSource(nameof(WitnessJsonRpcCapabilitiesCases))]
     public void WitnessJsonRpcCapabilitiesAreForkGated(IReleaseSpec releaseSpec, string[] expectedMethods)
     {
-        EngineRpcCapabilitiesProvider provider = new(new TestSingleReleaseSpecProvider(releaseSpec));
+        EngineRpcCapabilitiesProvider provider = new(new TestSingleReleaseSpecProvider(releaseSpec), null);
         string[] methods = [.. provider.GetJsonRpcCapabilities()
             .Where(static capability => capability.Value.IsEnabled()
                 && capability.Key.StartsWith("engine_newPayloadWithWitness", StringComparison.Ordinal))
@@ -3578,7 +3578,7 @@ public partial class EngineModuleTests
     [TestCaseSource(nameof(WitnessJsonRpcCapabilitiesWithoutWarningsCases))]
     public void WitnessJsonRpcCapabilityDoesNotWarnWhenMissing(IReleaseSpec releaseSpec, string method)
     {
-        EngineRpcCapabilitiesProvider provider = new(new TestSingleReleaseSpecProvider(releaseSpec));
+        EngineRpcCapabilitiesProvider provider = new(new TestSingleReleaseSpecProvider(releaseSpec), null);
         RpcCapabilityOptions capability = provider.GetEngineCapabilities()[method];
 
         using (Assert.EnterMultipleScope())
@@ -3632,7 +3632,7 @@ public partial class EngineModuleTests
                 .AddSingleton<ISpecProvider>(new TestSingleReleaseSpecProvider(Prague.Instance))
                 .AddSingleton<ILogManager>(loggerManager));
 
-        EngineRpcCapabilitiesProvider provider = new(new TestSingleReleaseSpecProvider(Prague.Instance));
+        EngineRpcCapabilitiesProvider provider = new(new TestSingleReleaseSpecProvider(Prague.Instance), null);
         string[] list = [.. provider.GetJsonRpcCapabilities().Where(kv => kv.Value.IsEnabled()).Select(kv => kv.Key)];
 
         chain.EngineRpcModule.engine_exchangeCapabilities(list);
@@ -3696,7 +3696,7 @@ public partial class EngineModuleTests
     public void SszRestPathsAreAdvertised(IReleaseSpec releaseSpec, string[] expectedPaths)
     {
         ISpecProvider specProvider = new TestSingleReleaseSpecProvider(releaseSpec);
-        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider);
+        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider, null);
 
         string[] result = [.. engineRpcCapabilitiesProvider.GetSszRestPaths()
             .Where(kv => kv.Value.IsEnabled())
