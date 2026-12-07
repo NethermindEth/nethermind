@@ -72,6 +72,8 @@ public sealed class ArkivChain : IDisposable
     private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
     private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
+    // The block a peer's store copy was installed at, with the local trie root prepared for it: number, hash, root.
+    private static readonly byte[] InstallKey = [0x05, (byte)'S'];
     private static readonly byte[] Tombstone = [0x00];
 
     private readonly IArkivConfig _config;
@@ -2053,7 +2055,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// The copy of the store this node serves to peers that state-sync, or null when it has none at
-    /// <paramref name="minNumber"/> or later yet.
+    /// <paramref name="minNumber"/> or later yet. A copy whose block a reorg has taken off the chain this node follows
+    /// is not offered.
     /// </summary>
     /// <remarks>
     /// A copy older than an asker can use is replaced by one made at the head in the background, and the asker asks again.
@@ -2076,7 +2079,7 @@ public sealed class ArkivChain : IDisposable
                 LoadServedCopies();
                 _servedLoaded = true;
             }
-            if (_served is not null && _served.Number >= minNumber) return _served;
+            if (OfferedCopy(minNumber) is { } offered) return offered;
 
             ulong head = Head.Number;
             // A copy is made at the head, so one asked for past it could not serve the asker: neither start nor charge it.
@@ -2089,6 +2092,38 @@ public sealed class ArkivChain : IDisposable
             }
             return null;
         }
+    }
+
+    /// <summary>
+    /// The newest copy made that a peer asking for <paramref name="minNumber"/> can use: at that block or later, and of
+    /// a block still on the chain this node follows (<see cref="IsCanonical"/>), which a reorg can take a copy off.
+    /// </summary>
+    private ArkivStoreCopy? OfferedCopy(ulong minNumber)
+    {
+        if (_served is null || _served.Number < minNumber) return null;
+        if (IsCanonical(_served.Number, _served.Hash)) return _served;
+        return _servedBefore is not null && _servedBefore.Number >= minNumber && IsCanonical(_servedBefore.Number, _servedBefore.Hash) ? _servedBefore : null;
+    }
+
+    private const BlockTreeLookupOptions CanonicalLookup =
+        BlockTreeLookupOptions.RequireCanonical | BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing;
+
+    /// <summary>
+    /// Whether block <paramref name="number"/> (<paramref name="hash"/>) is on the chain this node follows: the main
+    /// chain of its block tree or, at a height where the tree has no main-chain block (a joining node's headers before
+    /// it has processed any block), the beacon chain its consensus client selected. Read from the block tree each
+    /// time, so a forkchoice change shows at the next call.
+    /// </summary>
+    internal bool IsCanonical(ulong number, Hash256 hash)
+    {
+        IBlockTree tree = _blockTree.Value;
+        if (tree.FindHeader(hash, CanonicalLookup, number) is { } header && header.Number == number) return true;
+        if (tree.FindLevel(number) is not { HasBlockOnMainChain: false } level) return false;
+        foreach (BlockInfo info in level.BlockInfos)
+        {
+            if ((info.Metadata & BlockMetadata.BeaconMainChain) != 0) return info.BlockHash == hash;
+        }
+        return false;
     }
 
     private void CopyForServing(ulong minNumber)
@@ -2248,6 +2283,15 @@ public sealed class ArkivChain : IDisposable
         return data;
     }
 
+    /// <summary>
+    /// Replaces the store with the peer copy downloaded to <see cref="IncomingStoreDirectory"/>, as the store at
+    /// <paramref name="header"/>'s block, and publishes it with the local trie root <paramref name="prepare"/> builds and
+    /// the install record (<see cref="PublishedInstall"/>). The block must be on the chain this node follows
+    /// (<see cref="IsCanonical"/>) as the install starts and again just before publication; otherwise it throws
+    /// <see cref="InvalidOperationException"/>. A copy of another genesis, block or root throws
+    /// <see cref="InvalidDataException"/>. A failure before publication rolls back to the previous store and head, at
+    /// the latest when the node next starts.
+    /// </summary>
     internal IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(
         BlockHeader header,
         Func<IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)>, Hash256> prepare)
@@ -2265,6 +2309,8 @@ public sealed class ArkivChain : IDisposable
         Hash256 expectedGenesisRoot = GenesisRoot;
         lock (_lock)
         {
+            // The chain this node follows can change while a copy downloads: checked again just before publication.
+            EnsureCanonical(header);
             (ulong previousManagedNumber, Hash256 previousManagedHash) = Head;
             EntityHistoryRepair historyCoverage = BuildInstalledEntityHistoryCoverage((previousManagedNumber, previousManagedHash), header);
 
@@ -2297,6 +2343,8 @@ public sealed class ArkivChain : IDisposable
                 Directory.Move(staging, live);
                 OpenNative(recoverStartup: false);
                 Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
+                // Refused here, the swap is rolled back below like any failure before publication.
+                EnsureCanonical(header);
                 PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage,
                     $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips");
                 CompletePublishedRestore(reopenedTag);
@@ -2313,6 +2361,65 @@ public sealed class ArkivChain : IDisposable
 
             return accounts;
         }
+    }
+
+    private void EnsureCanonical(BlockHeader header)
+    {
+        if (!IsCanonical(header.Number, header.Hash!))
+        {
+            throw new InvalidOperationException(
+                $"Arkiv: block {header.ToString(BlockHeader.Format.Short)} is no longer on the chain this node follows; its state-sync store is not installed");
+        }
+    }
+
+    /// <summary>
+    /// The block a peer's store copy was installed at (<see cref="InstallStore"/>), with the local account trie root
+    /// prepared for it, while that block is still the recorded head and its root mapping is that root. The record is
+    /// published in one batch with the store's head, the mapping and the journal's published phase, so it is there
+    /// exactly when the install was published, whether or not the node has finished syncing from it since. Null when
+    /// no install was recorded (stores installed by earlier versions record none), once the head has moved on or a
+    /// store copy was restored, and after <see cref="FinishInstall"/>.
+    /// </summary>
+    internal (ulong Number, Hash256 Hash, Hash256 TrieRoot)? PublishedInstall
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_db.Get(InstallKey) is not { Length: sizeof(ulong) + 2 * Hash256.Size } record) return null;
+                ulong number = BinaryPrimitives.ReadUInt64BigEndian(record);
+                Hash256 hash = new(record.AsSpan(sizeof(ulong), Hash256.Size));
+                Hash256 trieRoot = new(record.AsSpan(sizeof(ulong) + Hash256.Size, Hash256.Size));
+                return Head == (number, hash) && TrieRootOf(hash) == trieRoot ? (number, hash, trieRoot) : null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Forgets the install record of block <paramref name="hash"/>, once the node has finished syncing from it. Any
+    /// other record, or none, is left as it is, so a repeated call changes nothing.
+    /// </summary>
+    internal void FinishInstall(Hash256 hash)
+    {
+        lock (_lock)
+        {
+            if (_db.Get(InstallKey) is not { Length: sizeof(ulong) + 2 * Hash256.Size } record ||
+                !record.AsSpan(sizeof(ulong), Hash256.Size).SequenceEqual(hash.Bytes))
+            {
+                return;
+            }
+            using IWriteBatch batch = _db.StartWriteBatch();
+            batch.Set(InstallKey, null);
+        }
+    }
+
+    private static byte[] InstallValue(ulong number, Hash256 hash, Hash256 trieRoot)
+    {
+        byte[] value = new byte[sizeof(ulong) + 2 * Hash256.Size];
+        BinaryPrimitives.WriteUInt64BigEndian(value, number);
+        hash.Bytes.CopyTo(value.AsSpan(sizeof(ulong)));
+        trieRoot.Bytes.CopyTo(value.AsSpan(sizeof(ulong) + Hash256.Size));
+        return value;
     }
 
     private IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> ReadCandidateAccounts(
@@ -2394,6 +2501,8 @@ public sealed class ArkivChain : IDisposable
                 ApplyEntityHistoryRepair(batch, historyRepair);
                 WriteHead(batch, number, hash, truncateEntityHistory: false);
                 if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+                // A peer install records its block (PublishedInstall); a restored copy replaces any earlier install.
+                batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
                 batch.Set(RestoreKey, [RestoreJournalPublished]);
             }
             catch
