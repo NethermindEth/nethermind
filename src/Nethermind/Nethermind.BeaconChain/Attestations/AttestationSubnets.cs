@@ -6,8 +6,10 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using Nethermind.Serialization.Ssz.Merkleization;
@@ -26,9 +28,13 @@ namespace Nethermind.BeaconChain.Attestations;
 /// The Beacon API and the validator API share that flag, so it stays on once the subnets are left.
 /// Attestation topics are not joined on a Gloas digest, so no subnet is advertised from the Gloas fork on.
 /// </para>
+/// <para>
+/// While a subnet is joined, every <see cref="Update"/> builds the committees of the head's epoch and the next one, so the first attestation
+/// of an epoch does not build them on a peer's read loop while holding the lock of the shared <see cref="CommitteeCacheLru"/>.
+/// </para>
 /// <para>Thread safety: <see cref="Update"/> is called by the slot tick only.</para>
 /// </remarks>
-public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, ILogManager logManager)
+public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip, LocalMetadataSource metadata, BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, CommitteeCacheLru committees, ILogManager logManager)
 {
     /// <summary>phase0/p2p-interface.md <c>SUBNETS_PER_NODE</c>.</summary>
     public const int SubnetsPerNode = 2;
@@ -50,6 +56,13 @@ public sealed class AttestationSubnets(BeaconChainSpec spec, GossipRouter gossip
 
         ulong epoch = spec.GetEpoch(currentSlot);
         Attnets wanted = epoch >= spec.GloasForkEpoch ? Attnets.None : ComputeSubscribedSubnets(nodeId, epoch);
+        if (!wanted.IsEmpty && headSnapshots.Current?.State is ForkedBeaconState.OfFulu { State: { } headState })
+        {
+            ulong headEpoch = headState.GetCurrentEpoch();
+            committees.GetOrBuild(headState, headEpoch);
+            committees.GetOrBuild(headState, headEpoch + 1);
+        }
+
         if (wanted == _joined) return;
 
         if (!wanted.IsEmpty) headSnapshots.CaptureState = true;

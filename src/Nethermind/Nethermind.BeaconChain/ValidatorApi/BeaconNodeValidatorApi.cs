@@ -226,7 +226,7 @@ public sealed class BeaconNodeValidatorApi(
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 SingleAttestation attestation = attestations[i];
-                if (attestation.Data is { } data && spec.GetEpoch(data.Slot) is var epoch && epoch >= spec.GloasForkEpoch)
+                if (attestation.Data is { } data && spec.GetEpoch(data.Slot) is ulong epoch && epoch >= spec.GloasForkEpoch)
                 {
                     failures.Add(new SubmissionFailure(i, $"Epoch {epoch} is a Gloas epoch; this node serves attestations up to Fulu."));
                     continue;
