@@ -13,6 +13,23 @@ namespace Nethermind.Evm.Precompiles;
 public unsafe partial class ModExpPrecompile
 {
     public static Address Address { get; } = Address.FromNumber(5);
+#if GMP_LIMB_STUDY
+    private static readonly bool UseLimbIo = Environment.GetEnvironmentVariable("NETHERMIND_GMP_LIMB_IO") == "1";
+#endif
+
+    private static void Import(in mpz_t number, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) return;
+#if GMP_LIMB_STUDY
+        if (UseLimbIo)
+        {
+            Gmp.SetUnsignedBigEndian(number, bytes);
+            return;
+        }
+#endif
+        fixed (byte* data = bytes)
+            Gmp.mpz_import(number, (nuint)bytes.Length, 1, 1, 1, 0, data);
+    }
 
     public partial Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
     {
@@ -48,11 +65,7 @@ public unsafe partial class ModExpPrecompile
 
         ReadOnlySpan<byte> modulusDataSpan = inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength);
 
-        if (modulusDataSpan.Length > 0)
-        {
-            fixed (byte* modulusData = &MemoryMarshal.GetReference(modulusDataSpan))
-                Gmp.mpz_import(modulusInt, modulusLength, 1, 1, 1, nuint.Zero, modulusData);
-        }
+        Import(modulusInt, modulusDataSpan);
 
         if (Gmp.mpz_sgn(modulusInt) == 0)
             return new byte[modulusLength];
@@ -63,19 +76,11 @@ public unsafe partial class ModExpPrecompile
 
         ReadOnlySpan<byte> baseDataSpan = inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength);
 
-        if (baseDataSpan.Length > 0)
-        {
-            fixed (byte* baseData = &MemoryMarshal.GetReference(baseDataSpan))
-                Gmp.mpz_import(baseInt, baseLength, 1, 1, 1, nuint.Zero, baseData);
-        }
+        Import(baseInt, baseDataSpan);
 
         ReadOnlySpan<byte> expDataSpan = inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength);
 
-        if (expDataSpan.Length > 0)
-        {
-            fixed (byte* expData = &MemoryMarshal.GetReference(expDataSpan))
-                Gmp.mpz_import(expInt, expLength, 1, 1, 1, nuint.Zero, expData);
-        }
+        Import(expInt, expDataSpan);
 
         // Reduce the base before exponentiating. EIP-198 leaves the result unchanged, but a base that
         // falls to 0 or 1 makes the whole ladder constant, and the adversarial vectors in the execution-spec
@@ -93,10 +98,18 @@ public unsafe partial class ModExpPrecompile
 
         Gmp.mpz_powm(powmResult, baseInt, expInt, modulusInt);
 
+        byte[] result = new byte[modulusLength];
+#if GMP_LIMB_STUDY
+        if (UseLimbIo)
+        {
+            if (!Gmp.TryWriteMagnitudeBigEndian(powmResult, result))
+                throw new InvalidOperationException("The modular result exceeds the encoded modulus width.");
+            return result;
+        }
+#endif
         nint powmResultLen = (nint)(Gmp.mpz_sizeinbase(powmResult, 2) + 7) / 8;
         nint offset = (int)modulusLength - powmResultLen;
 
-        byte[] result = new byte[modulusLength];
         fixed (byte* ptr = &MemoryMarshal.GetArrayDataReference(result))
             Gmp.mpz_export(ptr + offset, out _, 1, 1, 1, nuint.Zero, powmResult);
 

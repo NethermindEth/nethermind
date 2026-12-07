@@ -21,8 +21,12 @@
   <ItemGroup>
     <PackageReference Include="Nethermind.Crypto.Bls" />
     <PackageReference Include="Nethermind.Crypto.SecP256r1" />
-    <PackageReference Include="Nethermind.GmpBindings" />
+    <PackageReference Include="Nethermind.GmpBindings" Condition="'$(PerfStudyGmpProject)' == ''" />
+    <ProjectReference Include="$(PerfStudyGmpProject)" Condition="'$(PerfStudyGmpProject)' != ''" />
     <PackageReference Include="Nethermind.MclBindings" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(PerfStudyGmpProject)' != ''">
+    <DefineConstants>$(DefineConstants);GMP_LIMB_STUDY</DefineConstants>
+  </PropertyGroup>
 
 </Project>
