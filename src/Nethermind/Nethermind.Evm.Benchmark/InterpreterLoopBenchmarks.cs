@@ -47,6 +47,9 @@ namespace Nethermind.Evm.Benchmark
         private CodeInfo _stopCode = null!;
         private ITxTracer _tracer = null!;
 
+        [Params(false, true)]
+        public bool ReadsStorage { get; set; }
+
         [GlobalSetup]
         public void GlobalSetup()
         {
@@ -54,7 +57,11 @@ namespace Nethermind.Evm.Benchmark
             _stateScope = _stateProvider.BeginScope(IWorldState.PreGenesis);
             _stateProvider.CreateAccount(Address.Zero, 1000.Ether);
             _stateProvider.CreateAccount(_calleeAddress, 1.Ether);
-            _stateProvider.InsertCode(_calleeAddress, BuildCalleeCode(), _spec);
+            _stateProvider.Set(new StorageCell(_calleeAddress, UInt256.Zero), (UInt256)42);
+            _stateProvider.InsertCode(_calleeAddress, ReadsStorage
+                ? Prepare.EvmCode.Op(Instruction.PUSH0).Op(Instruction.SLOAD).Op(Instruction.PUSH0).Op(Instruction.MSTORE)
+                    .PushData(32).Op(Instruction.PUSH0).Op(Instruction.RETURN).Done
+                : BuildCalleeCode(), _spec);
             _stateProvider.Commit(_spec);
 
             EthereumCodeInfoRepository codeInfoRepository = new(_stateProvider);
