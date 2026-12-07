@@ -783,14 +783,14 @@ public class StartupTests
     }
 
     [Test]
-    public async Task HttpJsonRpcResponseSink_SendsBoundedStreamableResultWithContentLength()
+    public async Task HttpJsonRpcResponseSink_SendsBoundedStreamableResultWithContentLength([Values] bool isAuthenticated)
     {
         bool hasStarted = false;
         IHttpResponseFeature responseFeature = Substitute.For<IHttpResponseFeature>();
         responseFeature.Headers.Returns(new HeaderDictionary());
         responseFeature.HasStarted.Returns(_ => hasStarted);
         HttpJsonRpcResponseSinkFixture fixture = CreateHttpJsonRpcResponseSink(
-            isAuthenticated: true,
+            isAuthenticated: isAuthenticated,
             responseFeature: responseFeature);
         fixture.Context.Request.Protocol = "HTTP/1.1";
         JsonRpcSuccessResponse response = new()
@@ -801,11 +801,16 @@ public class StartupTests
 
         await fixture.Sink.WriteSingleAsync(response, new RpcReport(GetBlobsV2Method, 0, true), CancellationToken.None);
         long bytesWritten = fixture.Sink.BytesWritten;
+
+        Assert.That(fixture.ResponseBody.Length, isAuthenticated ? Is.Zero : Is.GreaterThan(0));
+
         await fixture.Sink.CompleteAsync(CancellationToken.None);
+        long? expectedContentLength = isAuthenticated ? bytesWritten : null;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(fixture.Context.Response.ContentLength, Is.EqualTo(bytesWritten));
+            Assert.That(fixture.Context.Response.HasStarted, Is.True);
+            Assert.That(fixture.Context.Response.ContentLength, Is.EqualTo(expectedContentLength));
             Assert.That(Encoding.UTF8.GetString(fixture.ResponseBody.ToArray()), Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[null],\"id\":1}"));
         }
     }

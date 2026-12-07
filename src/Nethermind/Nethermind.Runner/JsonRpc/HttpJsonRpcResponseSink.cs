@@ -426,7 +426,8 @@ internal sealed class HttpJsonRpcResponseSink(
         }
 
         bool bufferResponse = jsonRpcConfig.BufferResponses && !(jsonRpcUrl.IsAuthenticated && !isCollection);
-        bool forceBufferResponse = !bufferResponse
+        bool forceBufferResponse = jsonRpcUrl.IsAuthenticated
+            && !bufferResponse
             && response is not null
             && response.TryGetStreamableResult(out IStreamableResult? streamable)
             && streamable is IBoundedStreamableResult
