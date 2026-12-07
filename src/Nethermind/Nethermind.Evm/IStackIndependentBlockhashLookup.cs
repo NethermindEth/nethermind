@@ -10,8 +10,9 @@ namespace Nethermind.Evm;
 /// <remarks>
 /// Untraced frames run on the native stack slab only when the machine's provider declares this; other providers keep
 /// managed stack backing, so a lookup that inspects <see cref="VmState{TGasPolicy}"/> stack words stays valid.
-/// A lookup must return the verdict of every provider, cache, policy, header finder or block tree it calls, and a type that can be subclassed
+/// A lookup must return the verdict of every provider, cache, policy, header finder, block tree or chain-level repository it calls, and a type that can be subclassed
 /// must return <see langword="true"/> only for its exact type, because a subclass can re-implement the lookup.
+/// Databases and spec providers those components read are data sources and are not consulted.
 /// A false declaration makes <see cref="VmState{TGasPolicy}"/> stack reads during the lookup throw <see cref="System.InvalidOperationException"/>.
 /// </remarks>
 public interface IStackIndependentBlockhashLookup

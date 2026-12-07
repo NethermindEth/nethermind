@@ -36,10 +36,12 @@ namespace Nethermind.Blockchain
 {
     public partial class BlockTree : IBlockTree, IStackIndependentBlockhashLookup
     {
-        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockTree) && IStackIndependentBlockhashLookup.Declares(_headerStore);
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(BlockTree) && LookupDependenciesAreStackIndependent;
 
-        /// <summary>The store this tree reads and writes headers through.</summary>
-        protected IHeaderStore HeaderStore => _headerStore;
+        /// <summary>Whether the header store and chain-level repository that header lookups read declare <see cref="IStackIndependentBlockhashLookup"/>.</summary>
+        /// <remarks>A subclass that keeps the stock lookups declares through this, after its own exact-type check.</remarks>
+        protected bool LookupDependenciesAreStackIndependent =>
+            IStackIndependentBlockhashLookup.Declares(_headerStore) && IStackIndependentBlockhashLookup.Declares(_chainLevelInfoRepository);
 
         // there is not much logic in the addressing here
         internal static Hash256 DeletePointerAddressInDb = new(new BitArray(32 * 8, true).ToBytes());

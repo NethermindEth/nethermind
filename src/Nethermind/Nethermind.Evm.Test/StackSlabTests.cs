@@ -30,6 +30,8 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.Core.Collections;
+using Nethermind.State.Repositories;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -2070,10 +2072,10 @@ public class StackSlabTests : VirtualMachineTestsBase
     private TopLevelOutcome ExecuteContract(Address target, byte[] input, ITxTracer tracer) =>
         ExecuteOnMachine(Machine, target, input, tracer);
 
-    private void PrepareMachineContexts<TGasPolicy>(VirtualMachine<TGasPolicy> vm)
+    private void PrepareMachineContexts<TGasPolicy>(VirtualMachine<TGasPolicy> vm, BlockHeader? header = null)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
-        BlockHeader header = Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject;
+        header ??= Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject;
         vm.SetBlockExecutionContext(new BlockExecutionContext(header, Spec));
         vm.SetTxExecutionContext(new TxExecutionContext(TestItem.AddressA, CodeInfoRepository, null, 0));
     }
@@ -2489,6 +2491,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         CustomBlockhashCache,
         CustomUnresolvedBlockhashPolicy,
         CustomHeaderFinder,
+        CustomChainLevelRepository,
     }
 
     [Test]
@@ -2506,6 +2509,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         ITxTracer tracer = NullTxTracer.Instance;
         ulong gas = 1_000_000;
         VmState<EthereumGasPolicy>? topRef = null;
+        BlockHeader? callHeader = null;
 
         switch (hook)
         {
@@ -2718,6 +2722,37 @@ public class StackSlabTests : VirtualMachineTestsBase
                     vm = ownedVm;
                     break;
                 }
+
+            case ManagedFallbackHook.CustomChainLevelRepository:
+                {
+                    // An override below the head anchors on the head's ancestry, which asks the tree's chain-level repository whether the head is canonical.
+                    DeployContract(contractAddr, Prepare.EvmCode
+                        .PushData((UInt256)0x1111)
+                        .PushData((UInt256)1)
+                        .Op(Instruction.BLOCKHASH)
+                        .Op(Instruction.POP)
+                        .PushData((UInt256)0)
+                        .Op(Instruction.MSTORE)
+                        .PushData((UInt256)32)
+                        .PushData((UInt256)0)
+                        .Op(Instruction.RETURN)
+                        .Done);
+                    CallbackChainLevelInfoRepository levels = new(new ChainLevelInfoRepository(new MemDb()));
+                    BlockTreeBuilder builder = Build.A.BlockTree().WithChainLevelInfoRepository(levels).OfChainLength(4);
+                    BlockTree blockTree = builder.TestObject;
+                    callHeader = blockTree.Head!.Header.Clone();
+                    callHeader.Number = 2;
+                    levels.OnLoad = () =>
+                    {
+                        hookInvoked = true;
+                        observedSlabBacked = topRef!.IsSlabBacked;
+                        WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
+                    };
+                    IBlockhashProvider stock = new BlockhashProvider(new BlockhashCache(builder.HeaderStore, LimboLogs.Instance), LimboLogs.Instance, new NullUnresolvedBlockhashPolicy());
+                    ownedVm = new EthereumVirtualMachine(new BlockNumberOverrideBlockhashProvider(stock, blockTree), SpecProvider, LimboLogs.Instance);
+                    vm = ownedVm;
+                    break;
+                }
         }
 
         using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr, gas);
@@ -2727,7 +2762,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         StackSlab? heldSlab = holdSlabBusy ? StackSlab.TryAcquire() : null;
         try
         {
-            PrepareMachineContexts(vm);
+            PrepareMachineContexts(vm, callHeader);
             TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(top, TestState, tracer);
             using (Assert.EnterMultipleScope())
             {
@@ -3653,6 +3688,10 @@ public class StackSlabTests : VirtualMachineTestsBase
                 "a block tree subclass can re-implement IBlockFinder, so it does not inherit the verdict");
             Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, Build.A.BlockTree().WithHeaderStore(new HeaderStoreSubclass()).TestObject)), Is.False,
                 "a block tree reads headers through its header store");
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, Build.A.BlockTree().WithChainLevelInfoRepository(new CallbackChainLevelInfoRepository(new ChainLevelInfoRepository(new MemDb()))).TestObject)), Is.False,
+                "a block tree reads canonical levels through its chain-level repository");
+            Assert.That(Declares(new BlockNumberOverrideBlockhashProvider(stock, Build.A.BlockTree().WithChainLevelInfoRepository(new ChainLevelInfoRepositorySubclass()).TestObject)), Is.False,
+                "a chain-level repository subclass can re-implement its lookups");
 
             BlockTreeOverlay overlay = new(new ReadOnlyBlockTree(blockTree), blockTree);
             Assert.That(Declares(new SimulateBlockhashProvider(stock, overlay)), Is.True);
@@ -3973,6 +4012,55 @@ public class StackSlabTests : VirtualMachineTestsBase
     private sealed class BlockhashProviderSubclass(IBlockhashCache cache) : BlockhashProvider(cache, LimboLogs.Instance);
 
     private sealed class BlockhashCacheSubclass() : BlockhashCache(new HeaderStore(Substitute.For<IDb>(), Substitute.For<IDb>()), LimboLogs.Instance);
+
+    private sealed class CallbackChainLevelInfoRepository(IChainLevelInfoRepository inner) : IChainLevelInfoRepository
+    {
+        public Action? OnLoad { get; set; }
+
+        public void Delete(ulong number, BatchWrite? batch = null) => inner.Delete(number, batch);
+
+        public void PersistLevel(ulong number, ChainLevelInfo level, BatchWrite? batch = null) => inner.PersistLevel(number, level, batch);
+
+        public BatchWrite StartBatch() => inner.StartBatch();
+
+        public ChainLevelInfo? LoadLevel(ulong number)
+        {
+            OnLoad?.Invoke();
+            return inner.LoadLevel(number);
+        }
+
+        public ChainLevelInfo? LoadLevelWithoutCaching(ulong number)
+        {
+            OnLoad?.Invoke();
+            return inner.LoadLevelWithoutCaching(number);
+        }
+
+        public bool TryGetMainChainBlockWithoutCaching(ulong number, out ValueHash256 blockHash, out UInt256 totalDifficulty)
+        {
+            OnLoad?.Invoke();
+            return inner.TryGetMainChainBlockWithoutCaching(number, out blockHash, out totalDifficulty);
+        }
+
+        public void GetMainChainBlocksWithoutCaching(ReadOnlyMemory<ulong> blockNumbers, Memory<(ValueHash256 BlockHash, UInt256 TotalDifficulty)> blocks)
+        {
+            OnLoad?.Invoke();
+            inner.GetMainChainBlocksWithoutCaching(blockNumbers, blocks);
+        }
+
+        public void GetMainChainBlockHashesWithoutCaching(ReadOnlySpan<ulong> blockNumbers, Span<ValueHash256?> blockHashes)
+        {
+            OnLoad?.Invoke();
+            inner.GetMainChainBlockHashesWithoutCaching(blockNumbers, blockHashes);
+        }
+
+        public IOwnedReadOnlyList<ChainLevelInfo?> MultiLoadLevel(in ArrayPoolListRef<ulong> blockNumbers)
+        {
+            OnLoad?.Invoke();
+            return inner.MultiLoadLevel(blockNumbers);
+        }
+    }
+
+    private sealed class ChainLevelInfoRepositorySubclass() : ChainLevelInfoRepository(new MemDb());
 
     private sealed class CallbackHeaderFinder(Action onGet) : IHeaderFinder
     {

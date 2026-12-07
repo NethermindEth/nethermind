@@ -36,7 +36,7 @@ internal class XdcBlockTree(
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
 
-    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(XdcBlockTree) && IStackIndependentBlockhashLookup.Declares(HeaderStore);
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(XdcBlockTree) && LookupDependenciesAreStackIndependent;
 
     protected override AddBlockResult Suggest(Block? block, BlockHeader header, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess)
     {
