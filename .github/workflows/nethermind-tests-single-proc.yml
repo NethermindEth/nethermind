@@ -132,7 +132,7 @@ jobs:
   tests-summary:
     name: Tests summary
     needs: [tests]
-    if: always()
+    if: always() && !inputs.mulmod_replay
     runs-on: ubuntu-latest
     steps:
       - name: Check result
