@@ -81,6 +81,7 @@ public partial class VmState<TGasPolicy> : IDisposable
     private ExecutionEnvironment? _env;
     private StackAccessTracker _accessTracker;
     private Snapshot _snapshot;
+    internal bool SkipWorldCheckpoint { get; set; }
     public VmState() => _memory = new(_inlineMemory, isFresh: true);
 
     /// <summary>
@@ -260,6 +261,7 @@ public partial class VmState<TGasPolicy> : IDisposable
         if (!ExecutionEnvironment.KeepsCachedReferences || !ReferenceEquals(_env, env)) _env = env;
         IsReleased = false;
         _snapshot = snapshot;
+        SkipWorldCheckpoint = false;
         _accessTracker.ShareStateWith(in stateForAccessLists);
         ResetMemoryFromPriorTransaction();
         if (executionType.IsAnyCreate())

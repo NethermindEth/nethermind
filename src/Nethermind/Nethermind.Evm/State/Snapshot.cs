@@ -25,11 +25,6 @@ public readonly struct Snapshot
 
     public static readonly Snapshot Empty = new(Storage.Empty, EmptyPosition, EmptyPosition);
 
-    internal static readonly Snapshot StateIndependent = new(true);
-
-    private Snapshot(bool skipRestore) : this(Storage.Empty, EmptyPosition, EmptyPosition) => SkipRestore = skipRestore;
-    internal bool SkipRestore { get; }
-
     /// <summary>
     /// Tracks snapshot positions for Persistent and Transient storage
     /// </summary>

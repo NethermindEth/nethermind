@@ -730,14 +730,17 @@ public static partial class EvmInstructions
         }
 
         // Take a snapshot of the state for potential rollback.
-        Snapshot snapshot =
+        bool stateIndependent =
 #if !ZK_EVM
             TOpCall.ExecutionType == ExecutionType.STATICCALL && !TTracingInst.IsActive && !TOpCall.HasOpcodeHooks &&
-            vm is EthereumVirtualMachine && !vm.HasFrameCodeRunner && !vm.TxTracer.IsTracing &&
+            vm is EthereumVirtualMachine && !vm.HasFrameCodeRunner && !vm.IsTracingActions &&
+            !vm.IsTracingAccess && !vm.IsTracingOpLevelStorage && !vm.TxTracer.IsTracingState &&
             vm.Spec.IsEip158Enabled && !vm.Spec.IsEip7928Enabled && !Eip8360.IsActive &&
-            codeInfo.IsStateIndependentLeaf ? Snapshot.StateIndependent :
+            codeInfo.IsStateIndependentLeaf;
+#else
+            false;
 #endif
-            state.TakeSnapshot();
+        Snapshot snapshot = stateIndependent ? Snapshot.Empty : state.TakeSnapshot();
         // Subtract the transfer value from the caller's balance.
         if (TOpCall.ExecutionType != ExecutionType.DELEGATECALL && !callValue.IsZero) state.SubtractFromBalance(caller, in callValue, vm.Spec);
 
@@ -770,7 +773,7 @@ public static partial class EvmInstructions
         }
 
         // Rent a new call frame for executing the call.
-        vm.ReturnData = VmState<TGasPolicy>.RentFrame(
+        VmState<TGasPolicy> child = VmState<TGasPolicy>.RentFrame(
             vm.FrameCache,
             gas: childGas,
             outputDestination: outputDestination,
@@ -784,9 +787,13 @@ public static partial class EvmInstructions
             newAccountCharged: newAccountCharged,
             frameJournalCheckpoint: vm.TxExecutionContext.FrameTxContext?.FrameJournalCheckpoint ?? 0);
 
+        vm.ReturnData = child;
 #if !ZK_EVM
-        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && snapshot.SkipRestore)
+        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && stateIndependent)
+        {
+            child.SkipWorldCheckpoint = true;
             return vm.RunLeafOrSuspend(ref stack);
+        }
 #endif
         return EvmExceptionType.Suspend;
     }

@@ -1720,7 +1720,7 @@ public partial class VirtualMachine<TGasPolicy>(
 
     private void RestoreCallSnapshot(VmState<TGasPolicy> state)
     {
-        if (!state.Snapshot.SkipRestore)
+        if (!state.SkipWorldCheckpoint)
             _worldState.Restore(state.Snapshot);
     }
 
