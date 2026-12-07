@@ -167,6 +167,9 @@ namespace Nethermind.Core.Crypto
 
         public Hash256(in ValueHash256 hash256) => _hash256 = hash256;
 
+        /// <summary>A zero hash, for a caller that writes the digest into <see cref="ValueHash256"/> in place.</summary>
+        internal Hash256() { }
+
         public Hash256(byte[] bytes)
         {
             if (bytes.Length != Size)
