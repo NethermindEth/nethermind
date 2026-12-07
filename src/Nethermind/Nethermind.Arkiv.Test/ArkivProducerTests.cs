@@ -7,13 +7,16 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Evm;
+using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin;
@@ -23,6 +26,7 @@ using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.Trie;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -213,8 +217,9 @@ public sealed class ArkivProducerTests
     /// <summary>
     /// A transfer <c>testing_commitBlockV1</c> makes canonical without importing it leaves the account trie and the root
     /// mapping an ordinary import of the same block gives: the recipient's balance, the sender's nonce and the trie root
-    /// match a second node that imported the block, and the mapping is persisted, not only staged. The next block then
-    /// builds and imports over it.
+    /// match a second node that imported the block, and the mapping is no longer staged but written to the node's
+    /// managed database (read back from that database, not from a node reopened over it). The next block then builds
+    /// and imports over it.
     /// </summary>
     [Test]
     public async Task A_committed_block_gets_the_accounts_and_root_mapping_its_import_gives()
@@ -236,8 +241,8 @@ public sealed class ArkivProducerTests
             Assert.That(committing.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
             Assert.That(committing.TrieAccount(block.Header, Sender.Address), Is.EqualTo(importing.TrieAccount(block.Header, Sender.Address)));
             Assert.That(committing.Chain.TrieRootOf(block.Hash), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)).And.Not.Null);
-            Assert.That(committing.Chain.DiscardRoot(block.Hash!), Is.False, "accepted: nothing is left staged");
-            Assert.That(committing.Chain.TrieRootOf(block.Hash), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)), "persisted");
+            Assert.That(committing.Chain.IsRootStaged(block.Hash!), Is.False, "accepted: nothing is left staged");
+            Assert.That(WrittenRoot(committing, block.Hash!), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)), "written");
         }
 
         Block next = await committing.ProduceAndImport(Transfer(Sender, 1, Recipient, 1));
@@ -281,8 +286,73 @@ public sealed class ArkivProducerTests
         {
             Assert.That(committed.Data, Is.EqualTo(candidate.Hash), "the candidate the refused call built");
             Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Not.Null);
-            Assert.That(host.Chain.DiscardRoot(candidate.Hash!), Is.False, "accepted: nothing is left staged");
+            Assert.That(host.Chain.IsRootStaged(candidate.Hash!), Is.False, "accepted: nothing is left staged");
+            Assert.That(WrittenRoot(host, candidate.Hash!), Is.EqualTo(host.Chain.TrieRootOf(candidate.Hash)), "written");
         }
+    }
+
+    // Read-only runs---------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A read-only run of a block (a witness, a receipt regeneration) maps no root. A block
+    /// <c>testing_commitBlockV1</c> made canonical, read before anything is built over it (the store does not hold it
+    /// yet, so its run is dry), keeps the mapping it was given and the accounts under it; a block that was only built,
+    /// never imported, read the same way, stays unmapped. Whether the witness itself can be built over Arkiv's account
+    /// trie is not what this checks.
+    /// </summary>
+    [TestCase("witness")]
+    [TestCase("receipts")]
+    public async Task A_read_only_run_maps_no_root(string reader)
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        BlockHeader genesis = host.BlockTree.Head!.Header;
+        ResultWrapper<Hash256> committed = await host.Testing.testing_commitBlockV1(ArkivHost.NextAttributes(genesis), [Encode(Transfer(Sender, 0, Recipient, 5))], null);
+        Assert.That(committed.Result.ResultType, Is.EqualTo(ResultType.Success), committed.Result.Error);
+        Block block = host.BlockTree.FindBlock(committed.Data)!;
+        Hash256 root = host.Chain.TrieRootOf(block.Hash)!;
+
+        ReadOnlyRun(host, block, reader);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(host.Chain.TrieRootOf(block.Hash), Is.EqualTo(root));
+            Assert.That(WrittenRoot(host, block.Hash!), Is.EqualTo(root));
+            Assert.That(host.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
+        }
+
+        Block built = await host.Produce(Transfer(Sender, 1, Recipient, 1));
+        ReadOnlyRun(host, built, reader);
+
+        Assert.That(host.Chain.TrieRootOf(built.Hash), Is.Null, "a block only read is not mapped");
+    }
+
+    private static void ReadOnlyRun(ArkivHost host, Block block, string reader)
+    {
+        if (reader == "receipts")
+        {
+            using ILifetimeScope scope = host.Container.BeginLifetimeScope(static builder => builder.RegisterModule(new ReceiptRegenerationModule()));
+            scope.Resolve<ReceiptsRegenerator>().TryRegenerate(block, out _);
+            return;
+        }
+
+        try
+        {
+            host.Container.Resolve<BlockWitnessGenerator>().Generate(block);
+        }
+        catch (MissingTrieNodeException e)
+        {
+            // Building the witness of an Arkiv block fails so, for an ordinarily imported block too, once the block has
+            // run through the processor; what this checks is what that run mapped.
+            TestContext.Out.WriteLine($"witness of {block.ToString(Block.Format.Short)}: {e.Message}");
+        }
+    }
+
+    /// <summary>The trie root written for <paramref name="blockHash"/> to <paramref name="host"/>'s managed database, read from it directly.</summary>
+    private static Hash256? WrittenRoot(ArkivHost host, Hash256 blockHash)
+    {
+        // The managed database's key for a block's root mapping: its prefix, then the block hash.
+        byte[] key = [0x02, .. blockHash.Bytes];
+        return host.Container.ResolveKeyed<IDb>(ArkivModule.DbName).Get(key) is { } root ? new Hash256(root) : null;
     }
 
     // Forkchoice-------------------------------------------------------------------------------------------------------
