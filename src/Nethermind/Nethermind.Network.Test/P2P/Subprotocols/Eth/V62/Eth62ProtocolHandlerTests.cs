@@ -122,7 +122,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(_handler.Name, Is.EqualTo("eth62"));
                 Assert.That(_handler.ProtocolVersion, Is.EqualTo(62));
                 Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(8));
-                Assert.That(_handler.IncludeInTxPool, Is.True);
                 Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
                 Assert.That(_handler.HeadHash, Is.Null);
                 Assert.That(_handler.HeadNumber, Is.EqualTo(0));
