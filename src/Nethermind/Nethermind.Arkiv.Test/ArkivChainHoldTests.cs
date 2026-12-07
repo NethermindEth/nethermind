@@ -796,7 +796,7 @@ public class ArkivChainHoldTests
     /// <summary>
     /// A database that keeps an unknown-history height the rebuild removes: every cached result reaches its header's root,
     /// but history unknown from block 1, left by an older writer, still reads back. Nothing calls the archive complete:
-    /// one warning, the stamp withdrawn so that a later start checks again, and past reads answer -32006.
+    /// one warning, no stamp written, so that a later start checks again, and past reads answer -32006.
     /// </summary>
     [Test]
     public void A_rebuild_whose_unknown_height_does_not_read_back_is_not_certified()
@@ -822,6 +822,50 @@ public class ArkivChainHoldTests
             Assert.That(db[HistoryTrackingKey], Is.Null, "nothing claims the archive complete");
             Assert.That(logger.Containing("is complete"), Is.Empty);
             Assert.That(logger.LevelsOf("it wrote none and reads block 1"), Is.EqualTo(new[] { "Warn" }));
+        }
+    }
+
+    /// <summary>
+    /// The process stops right after the rebuild's stamp reaches a database that keeps an older writer's unknown-history
+    /// height. The height is read back before any stamp is written, so there is none to stop after: a restart over a
+    /// database that keeps its writes rebuilds again, and block 1 is served.
+    /// </summary>
+    [Test]
+    public void A_stop_after_the_stamp_leaves_no_certified_height_that_does_not_read_back()
+    {
+        CutoffKeepingDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
+        {
+            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        }
+        db[HistoryTrackingKey] = null;
+        db[UnknownHistoryKey] = HeightBytes(1);
+        db.KeepUnknownHeight = true;
+        db.StopAfterStamp = true;
+        tree.Head.Returns(B(4));
+
+        using (ArkivChain stopped = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
+        {
+            try
+            {
+                new ArkivRpcModule(stopped, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+            }
+            catch (IOException)
+            {
+                // The process stops here, with the database as the stamp's write left it.
+            }
+        }
+
+        db.KeepUnknownHeight = false;
+        db.StopAfterStamp = false;
+        using ArkivChain restarted = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree);
+        ResultWrapper<JsonElement?> past = new ArkivRpcModule(restarted, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(db[UnknownHistoryKey], Is.Null);
         }
     }
 
@@ -936,15 +980,21 @@ public class ArkivChainHoldTests
         }
     }
 
-    /// <summary>A database that, once told to, drops every removal of the unknown-history height.</summary>
+    /// <summary>
+    /// A database that, once told to, drops every removal of the unknown-history height, and can stop the process right
+    /// after a history-tracking stamp is written.
+    /// </summary>
     private sealed class CutoffKeepingDb : MemDb
     {
         public bool KeepUnknownHeight { get; set; }
+
+        public bool StopAfterStamp { get; set; }
 
         public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
             if (KeepUnknownHeight && value is null && key.SequenceEqual(UnknownHistoryKey)) return;
             base.Set(key, value, flags);
+            if (StopAfterStamp && value is not null && key.SequenceEqual(HistoryTrackingKey)) throw new IOException("injected stop right after a stamp is written");
         }
     }
 }

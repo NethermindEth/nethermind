@@ -1944,7 +1944,7 @@ public class ArkivChainTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(db[HistoryTrackingKey], Is.Null, "the stamp is written last");
-                Assert.That(db[UnknownHistoryKey], Is.Null);
+                Assert.That(db[UnknownHistoryKey], Is.EqualTo(HeightBytes(12)), "the unknown height is written and read back before the stamp");
                 Assert.That(interrupted.IsEntityHistoryUnavailable(5), Is.True, "past reads still wait for the check");
                 Assert.That(interrupted.Head, Is.EqualTo((20UL, B(20).Hash!)));
             }

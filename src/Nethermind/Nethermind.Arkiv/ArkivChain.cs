@@ -107,8 +107,9 @@ public sealed class ArkivChain : IDisposable
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
     // under the execution lock, and past entity reads are refused until then.
     private volatile bool _unstampedHistoryCheck;
-    // The rebuild found that this database cannot delete rows or scan keys in order (a read-only overlay): it published
-    // nothing, and past entity reads stay refused for this process.
+    // The rebuild found that this database does not keep its writes or scan keys in order (the read-only overlay, a
+    // removed row or the unknown height that still reads back, an unordered scan): it wrote no stamp, and past entity
+    // reads stay refused for this process.
     private volatile bool _historyRebuildRefused;
 
     private sealed record EntityHistoryRepair(
@@ -1129,9 +1130,10 @@ public sealed class ArkivChain : IDisposable
     /// executed) or right after a restored copy (<see cref="BringHeadTo"/>); or at the first registered read admitted
     /// by <see cref="TryReadAtCanonical{T}"/>, whichever comes first. A call that changes nothing, or is refused before
     /// it changes anything (no known ancestry, no usable copy, no body to replay, a refused block), leaves it for
-    /// later. The stamp is written last, in one batch with that height: a rebuild that stops halfway leaves no stamp, and the next
-    /// eligible call, in this run or after a restart, removes the rows again and starts over. Past entity reads are
-    /// refused until then.
+    /// later. The unknown height is written first, alone, and read back; the stamp follows in its own batch, only when
+    /// the height reads back as written. A rebuild that stops at any point before the stamp leaves none, and the next
+    /// eligible call, in this run or after a restart, removes the rows again and starts over; one whose height does not
+    /// read back is refused (below), with no stamp either. Past entity reads are refused until then.
     /// <para>
     /// The work: the old history rows are deleted (a scan of their keys), the headers walked and the cached results
     /// there are decoded, their snapshots written, and then the snapshot keys scanned once more to prune the rows at or
@@ -1141,11 +1143,12 @@ public sealed class ArkivChain : IDisposable
     /// database sorts all its keys).
     /// </para>
     /// <para>
-    /// What it checks of the database: it issues null writes for the old history rows and reads one of them back when
-    /// there was one; it compares consecutive keys of the snapshot scan, for which it requests an ordered scan (an empty
-    /// or one-key scan proves neither property); and it reads back the unknown height it wrote. A failed check gives one
-    /// Warn and refuses past entity reads for this instance, with the stamp withheld or withdrawn; rows written before
-    /// it can still be visible. The read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>, which keeps every
+    /// What it checks of the database, in three separate steps: it issues null writes for the old history and index
+    /// rows one key scan finds, and reads the first of them back (with no such row it proves no deletion, and one old
+    /// index row is enough to pass); it compares consecutive keys of the later snapshot scan, for which it requests an
+    /// ordered scan (fewer than two snapshot keys prove no order); and it reads back the unknown height before the stamp
+    /// is written. A failed check gives one Warn and refuses past entity reads for this instance, with no stamp written;
+    /// rows written before it can still be visible. The read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>, which keeps every
     /// write in memory over the rows on disk, is refused that way before any work. The caller holds the execution lock.
     /// </para>
     /// </summary>
@@ -1205,23 +1208,23 @@ public sealed class ArkivChain : IDisposable
             return;
         }
 
+        // The height goes first, alone, and is read back before the stamp is written: the stamp certifies only a height
+        // that reads back as written. A database that kept an older height would refuse reads the log calls complete,
+        // or serve heights whose rows were just removed; then no stamp is written at all, so a stop at any point leaves
+        // none and a later start checks again.
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             batch.Set(UnknownEntityHistoryKey, unproven is { } from ? HeightValue(from) : null);
-            batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
         }
-        // The stamp certifies the height that reads back, not the one written: a database that kept an older height
-        // would refuse reads the log calls complete, or serve heights whose rows were just removed. Withdrawn, the
-        // stamp leaves the check to a later start.
         ulong? effective = UnknownEntityHistoryFrom();
         if (effective != unproven)
         {
-            using (IWriteBatch batch = _db.StartWriteBatch())
-            {
-                batch.Set(HistoryTrackingKey, null);
-            }
             RefuseHistoryRebuild($"the unknown-history height it wrote does not read back: it wrote {DescribeHeight(unproven)} and reads {DescribeHeight(effective)}");
             return;
+        }
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
         }
         _unstampedHistoryCheck = false;
         if (unproven is { } gap)
