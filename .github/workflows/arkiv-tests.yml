@@ -88,9 +88,11 @@ jobs:
         run: dotnet test --project src/Nethermind/Nethermind.Arkiv.Test -c release -p:BuildArkivNative=true
 
       # The Runner's Rabdi smoke cases start a node on each preset with the library just built, found where the plugin
-      # looks: beside it, by name (LD_LIBRARY_PATH) and at Arkiv.NativeLibrary, each in a copy of the test's folder without
-      # the library. With ARKIV_REQUIRE_NATIVE a case whose library the plugin would not find fails instead of expecting
-      # the missing-library error; without the library anywhere, every case must give that error.
+      # looks: beside it in the build's own folder, then by name (LD_LIBRARY_PATH) and at Arkiv.NativeLibrary in a copy of
+      # that folder without the library. With ARKIV_REQUIRE_NATIVE a case whose library the plugin would not find fails
+      # instead of expecting the missing-library error. The last run, in the copy with nothing set, must give that error
+      # in every case: ARKIV_REQUIRE_NO_NATIVE fails a case if the plugin would find a library (one installed on the
+      # runner, say), so the run cannot pass by starting a node.
       - name: Rabdi smoke
         run: |
           dotnet build src/Nethermind/Nethermind.Runner.Test -c release -p:BuildArkivNative=true
@@ -112,7 +114,7 @@ jobs:
           ARKIV_REQUIRE_NATIVE=1 smoke "$bin" "library beside the plugin"
           ARKIV_REQUIRE_NATIVE=1 LD_LIBRARY_PATH="$lib" smoke "$isolated" "library by name"
           ARKIV_REQUIRE_NATIVE=1 NETHERMIND_ARKIVCONFIG_NATIVELIBRARY="$lib/libarkiv_ffi.so" smoke "$isolated" "library at Arkiv.NativeLibrary"
-          smoke "$isolated" "no library"
+          ARKIV_REQUIRE_NO_NATIVE=1 smoke "$isolated" "no library"
 
       # A publish for a runtime takes the library built for that runtime's Cargo target: the host build above must not
       # reach a publish for the other architecture, a native build for a runtime without one is refused, and so is a

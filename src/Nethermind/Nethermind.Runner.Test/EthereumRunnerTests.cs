@@ -1473,10 +1473,13 @@ public class EthereumRunnerTests
     /// <remarks>
     /// Follows the plugin's resolver (<c>ArkivNative.Configure</c>): <c>Arkiv.NativeLibrary</c> when set, which must name a
     /// file; otherwise <c>libarkiv_ffi.so</c> beside the plugin, in the application's base directory or beside the
-    /// executable; otherwise the loader's search by name, which honours <c>LD_LIBRARY_PATH</c> and the ld cache. The
-    /// setting is taken from <c>NETHERMIND_ARKIVCONFIG_NATIVELIBRARY</c> as the runner takes it, since these providers
-    /// read the preset alone. With <c>ARKIV_REQUIRE_NATIVE</c> set, as in the Arkiv workflow, a library the plugin would
-    /// not find fails the test instead of selecting the missing-library error.
+    /// executable; otherwise the loader's search by name, which honours <c>LD_LIBRARY_PATH</c> and the ld cache. It checks
+    /// that a file exists at the setting and in those directories, and that the loader loads the name; a file there that
+    /// does not load counts as found, and the start then fails with the loader's reason. The setting is taken from
+    /// <c>NETHERMIND_ARKIVCONFIG_NATIVELIBRARY</c> as the runner takes it, since these providers read the preset alone.
+    /// With <c>ARKIV_REQUIRE_NATIVE</c> set, as in the Arkiv workflow's runs with a library, a library the plugin would not
+    /// find fails the test instead of selecting the missing-library error. With <c>ARKIV_REQUIRE_NO_NATIVE</c> set, as in
+    /// its run without one, a library the plugin would find fails the test, so that run cannot pass by starting a node.
     /// </remarks>
     private static string? ExpectedArkivNativeFailure(string file, ConfigProvider configProvider)
     {
@@ -1491,6 +1494,8 @@ public class EthereumRunnerTests
             : ArkivNativeLibraryIsFound() ? null : "Arkiv is enabled, but its native library could not be loaded from the loader's search for libarkiv_ffi.so";
         if (failure is not null && Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null)
             Assert.Fail($"ARKIV_REQUIRE_NATIVE is set, but the Arkiv plugin finds no native library: {failure}");
+        if (failure is null && Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NO_NATIVE") is not null)
+            Assert.Fail("ARKIV_REQUIRE_NO_NATIVE is set, but the Arkiv plugin finds a native library, so the missing-library error would not be tested");
         return failure;
 
         static bool ArkivNativeLibraryIsFound()
