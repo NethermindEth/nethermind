@@ -63,6 +63,9 @@ public class ArkivBlockProcessor(
         executionRequestsProcessor,
         balManager)
 {
+    private readonly ArkivTransactionValidator _admission = new(specProvider.ChainId);
+    private readonly ILogger _logger = logManager.GetClassLogger<ArkivBlockProcessor>();
+
     public override (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token)
     {
         if (suggestedBlock is BlockToProduce toProduce && _blockTransactionsExecutor is IBlockProductionTransactionsExecutor)
@@ -70,7 +73,9 @@ public class ArkivBlockProcessor(
             return Produce(toProduce, options, blockTracer, spec, token);
         }
 
-        // A read-only run (tracing, a producer's dry run) must not move the store, which cannot be moved back.
+        // ProcessingOptions.ReadOnlyChain, and only that flag, makes this a dry run: it must not move the store, which
+        // cannot be moved back. Tracing does not come here: debug_* and trace_* replay blocks on the stock trace
+        // processor (TransactionTraceModule).
         bool commit = !options.ContainsFlag(ProcessingOptions.ReadOnlyChain);
         context.Begin(chain.Execute(suggestedBlock, commit));
         try
@@ -94,7 +99,8 @@ public class ArkivBlockProcessor(
         // The parent may still be held (IArkivConfig.HoldHeadBlock): a block is built over committed state.
         chain.PrepareBuild(block.Header);
         Transaction purge = ArkivPurge.Create(_specProvider.ChainId, number, chain.PurgeKeys(number));
-        block.Transactions = Prepend(purge, block.Transactions);
+        block.Transactions = Candidates(purge, block.Transactions, block.Header, spec);
+        block.MandatoryPrefix = [purge];
         HashSet<Transaction> transactionsExemptFromByteLimit = block.TransactionsExemptFromByteLimit is { } existing
             ? [.. existing, purge]
             : [purge];
@@ -110,13 +116,28 @@ public class ArkivBlockProcessor(
         }
     }
 
-    private static IEnumerable<MempoolTransaction> Prepend(Transaction first, IEnumerable<MempoolTransaction> rest)
+    /// <summary>
+    /// The block's own <paramref name="purge"/>, then each candidate the block's import would admit: Arkiv's checks for a
+    /// transaction in this block at this fork, the ones <see cref="ArkivBlockValidator"/> applies.
+    /// </summary>
+    private IEnumerable<MempoolTransaction> Candidates(Transaction purge, IEnumerable<MempoolTransaction> candidates, BlockHeader header, IReleaseSpec spec)
     {
-        yield return first;
-        // A pooled copy of the protocol purge (or any purge-shaped call) is never the block's own.
-        foreach (MempoolTransaction tx in rest)
+        yield return purge;
+        ulong chainId = _specProvider.ChainId;
+        foreach (MempoolTransaction candidate in candidates)
         {
-            if (tx.SenderAddress != ArkivPurge.Sender) yield return tx;
+            Transaction tx = candidate.Transaction;
+            // Another protocol purge for this block, such as a copy of the block's own: the executor skips a protocol
+            // purge's sender checks, so it would run a second time. Any other call, from that address or not, is an
+            // ordinary candidate: a user's purgeExpired call is refused by the executor and skipped.
+            if (ArkivPurge.IsProtocolPurge(tx, chainId, header.Number)) continue;
+            ValidationResult admission = _admission.IsWellFormedForBlock(tx, spec, header.GasLimit, header.Number);
+            if (!admission.AsBool())
+            {
+                if (_logger.IsDebug) _logger.Debug($"Skipping transaction {tx.ToShortString()}: the block's import would refuse it: {admission.Error}");
+                continue;
+            }
+            yield return candidate;
         }
     }
 

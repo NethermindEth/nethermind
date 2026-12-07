@@ -66,6 +66,13 @@ namespace Nethermind.Consensus.Producers
         public long TxByteLength { get; internal set; }
         internal BlockMarginalWatermark? ArrivalWatermark { get; set; }
         public IReadOnlySet<Transaction>? TransactionsExemptFromByteLimit { get; set; }
+
+        /// <summary>
+        /// The transactions the producer itself put first in the block, ahead of every candidate, in order: a protocol
+        /// transaction a chain requires in each block. Null for a stock producer, which adds none.
+        /// </summary>
+        public Transaction[]? MandatoryPrefix { get; set; }
+
         public Transaction[]? RequiredTransactions { get; set; }
         public Transaction[]? InclusionList { get; set; }
         public CancellationToken AbandonToken { get; internal set; }
@@ -77,6 +84,7 @@ namespace Nethermind.Consensus.Producers
         public override Block WithReplacedHeader(BlockHeader newHeader) => new BlockToProduce(newHeader, Transactions, Uncles, Withdrawals)
         {
             TransactionsExemptFromByteLimit = TransactionsExemptFromByteLimit,
+            MandatoryPrefix = MandatoryPrefix,
             RequiredTransactions = RequiredTransactions,
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,

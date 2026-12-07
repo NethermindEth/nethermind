@@ -17,6 +17,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
@@ -175,15 +176,59 @@ public class TestingRpcModule(
                 ? ResultWrapper<ProducedBlock>.Fail("node is shutting down", ErrorCodes.InternalError)
                 : ResultWrapper<ProducedBlock>.Fail("payload processing failed", ErrorCodes.InternalError);
 
-        if (txRlps is not null && processedBlock.Transactions.Length != transactions.Length)
+        if (txRlps is not null && FindListMismatch(transactions, processedBlock.Transactions, block.MandatoryPrefix) is { } error)
         {
-            string error = $"expected {transactions.Length} transactions but only {processedBlock.Transactions.Length} were included";
             if (_logger.IsWarn) _logger.Warn($"{operationName} failed: {error}");
             return ResultWrapper<ProducedBlock>.Fail(error, ErrorCodes.InvalidInput);
         }
 
         return ResultWrapper<ProducedBlock>.Success(new ProducedBlock(processedBlock, spec));
     }
+
+    /// <summary>
+    /// Why the built block does not carry exactly the <paramref name="requested"/> transactions in their order, alone or
+    /// after the producer's own <paramref name="mandatoryPrefix"/>; null when it does.
+    /// </summary>
+    private static string? FindListMismatch(MempoolTransaction[] requested, Transaction[] included, Transaction[]? mandatoryPrefix)
+    {
+        if (Carries(included, 0, requested)) return null;
+
+        int skipped = mandatoryPrefix is { Length: > 0 } prefix && StartsWith(included, prefix) ? prefix.Length : 0;
+        if (skipped > 0 && Carries(included, skipped, requested)) return null;
+
+        int count = included.Length - skipped;
+        if (count < requested.Length) return $"expected {requested.Length} transactions but only {count} were included";
+        for (int i = 0; i < requested.Length; i++)
+        {
+            Hash256 wanted = HashOf(requested[i].Transaction);
+            Hash256 found = HashOf(included[skipped + i]);
+            if (found != wanted) return $"requested transaction {i} is {wanted}, but the block carries {found} there";
+        }
+        return $"expected {requested.Length} transactions but {count} were included";
+    }
+
+    /// <summary>Whether <paramref name="included"/>, from <paramref name="offset"/> on, is exactly <paramref name="requested"/>.</summary>
+    private static bool Carries(Transaction[] included, int offset, MempoolTransaction[] requested)
+    {
+        if (included.Length - offset != requested.Length) return false;
+        for (int i = 0; i < requested.Length; i++)
+        {
+            if (HashOf(included[offset + i]) != HashOf(requested[i].Transaction)) return false;
+        }
+        return true;
+    }
+
+    private static bool StartsWith(Transaction[] included, Transaction[] prefix)
+    {
+        if (included.Length < prefix.Length) return false;
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            if (HashOf(included[i]) != HashOf(prefix[i])) return false;
+        }
+        return true;
+    }
+
+    private static Hash256 HashOf(Transaction transaction) => transaction.Hash ?? transaction.CalculateHash();
 
     /// <summary>
     /// Advance the canonical head to an already-processed block via

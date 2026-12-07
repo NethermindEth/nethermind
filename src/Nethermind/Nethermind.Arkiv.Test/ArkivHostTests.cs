@@ -177,11 +177,11 @@ public sealed class ArkivHostTests
     {
         foreach (TxType type in (TxType[])[TxType.Legacy, TxType.AccessList, TxType.EIP1559])
         {
-            yield return Case($"create-type{(int)type}", () => Tx(type, 100_000, [0x60, 0x00], create: true), TxErrorMessages.NotAllowedCreateTransaction);
+            yield return Case($"create-type{(int)type}", () => Tx(type, 100_000, [0x60, 0x00], create: true), ArkivBlockValidator.ContractCreationNotSupported);
         }
         byte[] bigInit = NonZero(64);
-        yield return Case($"create-type2-gas-{Floor(bigInit)}", () => Tx(TxType.EIP1559, Floor(bigInit), bigInit, create: true), TxErrorMessages.NotAllowedCreateTransaction);
-        yield return Case($"create-type2-gas-{Floor(bigInit) + 32_004}", () => Tx(TxType.EIP1559, Floor(bigInit) + 32_004, bigInit, create: true), TxErrorMessages.NotAllowedCreateTransaction);
+        yield return Case($"create-type2-gas-{Floor(bigInit)}", () => Tx(TxType.EIP1559, Floor(bigInit), bigInit, create: true), ArkivBlockValidator.ContractCreationNotSupported);
+        yield return Case($"create-type2-gas-{Floor(bigInit) + 32_004}", () => Tx(TxType.EIP1559, Floor(bigInit) + 32_004, bigInit, create: true), ArkivBlockValidator.ContractCreationNotSupported);
         foreach ((string label, byte[] data) in Calldata())
         {
             foreach (TxType type in (TxType[])[TxType.Legacy, TxType.EIP1559, TxType.SetCode])

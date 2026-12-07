@@ -70,17 +70,16 @@ public sealed class ArkivBlockValidatorTests
         Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
     }
 
-    [TestCase(TxType.Legacy)]
-    [TestCase(TxType.AccessList)]
-    [TestCase(TxType.EIP1559)]
-    [TestCase(TxType.SetCode)]
-    public void Rejects_contract_creation_for_supported_transaction_types(TxType type)
+    /// <summary>Arkiv's own reason for the envelopes the stock rules let create; a type-4 creation keeps EIP-7702's.</summary>
+    [TestCase(TxType.Legacy, ArkivBlockValidator.ContractCreationNotSupported)]
+    [TestCase(TxType.AccessList, ArkivBlockValidator.ContractCreationNotSupported)]
+    [TestCase(TxType.EIP1559, ArkivBlockValidator.ContractCreationNotSupported)]
+    [TestCase(TxType.SetCode, TxErrorMessages.NotAllowedCreateTransaction)]
+    public void Rejects_contract_creation_for_supported_transaction_types(TxType type, string error)
     {
         Transaction transaction = BuildContractCreation(type);
 
-        Assert.That(
-            new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).Error,
-            Is.EqualTo(TxErrorMessages.NotAllowedCreateTransaction));
+        Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).Error, Is.EqualTo(error));
     }
 
     [Test]
