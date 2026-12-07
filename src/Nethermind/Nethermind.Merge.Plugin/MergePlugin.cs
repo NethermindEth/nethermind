@@ -223,9 +223,11 @@ public class BaseMergePluginModule : Module
             ;
 
     private static bool IsWitnessCaptureEnabled(IRpcCapabilitiesProvider capabilitiesProvider) =>
-        capabilitiesProvider.GetEngineCapabilities().TryGetValue(
-            nameof(IEngineRpcModule.engine_newPayloadWithWitnessV4), out RpcCapabilityOptions options)
-        && options.IsEnabled();
+        capabilitiesProvider is EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider
+            ? engineRpcCapabilitiesProvider.IsV4Enabled()
+            : capabilitiesProvider.GetEngineCapabilities().TryGetValue(
+                nameof(IEngineRpcModule.engine_newPayloadWithWitnessV4), out RpcCapabilityOptions options)
+              && options.IsEnabled();
 
     IBlockImprovementContextFactory CreateBlockImprovementContextFactory(IComponentContext ctx)
     {

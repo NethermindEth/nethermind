@@ -169,8 +169,8 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         });
     }
 
-    private IForkchoiceUpdatedBuildHandler? GetForkchoiceUpdatedBuildHandler() =>
-        _forkchoiceUpdatedV1Handler switch
+    internal static IForkchoiceUpdatedBuildHandler? GetForkchoiceUpdatedBuildHandler(IForkchoiceUpdatedHandler forkchoiceUpdatedHandler) =>
+        forkchoiceUpdatedHandler switch
         {
             ReprocessingForkchoiceUpdatedHandler reprocessing =>
                 reprocessing.SupportsDeferredPayloadBuild ? reprocessing : null,
@@ -224,7 +224,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         PayloadAttributes? payloadAttributes = null,
         BitArray? custodyColumns = null)
     {
-        if (GetForkchoiceUpdatedBuildHandler() is not { } buildHandler)
+        if (GetForkchoiceUpdatedBuildHandler(_forkchoiceUpdatedV1Handler) is not { } buildHandler)
         {
             LogUnsupportedForkchoiceUpdatedHandlerOnce();
             return Task.FromResult(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail(MergeErrorMessages.UnsupportedFork, MergeErrorCodes.UnsupportedFork));
