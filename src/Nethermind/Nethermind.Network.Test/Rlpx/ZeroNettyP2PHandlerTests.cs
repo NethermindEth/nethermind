@@ -64,8 +64,8 @@ public class ZeroNettyP2PHandlerTests
             SerializerInfo.Create(new StatusMessageSerializer()), SerializerInfo.Create(new StatusMessageSerializer69()));
         using Eth68ProtocolHandler protocol = CreateEthHandler(session, version, serializer, logManager);
         session.AddProtocolHandler(protocol);
-        bool initialized = false;
-        protocol.ProtocolInitialized += (_, _) => initialized = true;
+        IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
+        protocol.RegisterWith(session, registrar);
         List<DisconnectEventArgs> disconnected = [];
         session.Disconnecting += (_, eventArgs) => disconnected.Add(eventArgs);
         ZeroNettyP2PHandler handler = new(session, logManager);
@@ -91,7 +91,6 @@ public class ZeroNettyP2PHandlerTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(initialized, Is.False);
                 Assert.That(protocol.HeadHash, Is.Null);
                 Assert.That(disconnected, Has.Count.EqualTo(disconnect ? 1 : 0));
                 Assert.That(disconnected.Select(static args => args.DisconnectReason), Is.EqualTo(disconnect ? [expectedReason] : Array.Empty<DisconnectReason>()));
@@ -99,6 +98,7 @@ public class ZeroNettyP2PHandlerTests
                 Assert.That(logger.LogList, Has.Some.Contains("Failed to deserialize message StatusMessage"));
                 Assert.That(packet.ReferenceCount, Is.Zero);
             }
+            registrar.DidNotReceiveWithAnyArgs().OnProtocolInitialized(default!, default!, default!);
             if (disconnect) context.DidNotReceive().FireExceptionCaught(Arg.Any<Exception>());
             else context.Received(1).FireExceptionCaught(Arg.Any<RlpReaderException>());
         }
@@ -633,7 +633,7 @@ public class ZeroNettyP2PHandlerTests
         };
         Hash256 expectedHash = Keccak.Compute(TxDecoder.Instance.Encode(source));
         TransactionsMessageSerializer serializer = new();
-        using TransactionsMessage message = new(new ArrayPoolList<Transaction>(1) { source });
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
         using DisposableByteBuffer encoded = detector.Allocator.Buffer(256).AsDisposable();
         serializer.Serialize(encoded, message);
         byte[] payload = encoded.ReadAllBytesAsArray();
@@ -646,7 +646,7 @@ public class ZeroNettyP2PHandlerTests
             {
                 firstBuffer = packet.Buffer;
                 using TransactionsMessage received = serializer.Deserialize(packet.Buffer);
-                decoded = received.Transactions[0];
+                decoded = received.Transactions[0].Transaction;
             }
             else
             {

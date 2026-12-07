@@ -83,6 +83,15 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         return wasCreated;
     }
 
+    private enum SlotStoreRead { None, FirstInBlock, Repeat }
+
+    /// <summary>Reads the cell through the guest's world state, which also tells whether the block read it before.</summary>
+    /// <remarks>
+    /// Left <see cref="SlotStoreRead.None"/>, the caller reads the value itself. Only the guest, whose world state marks
+    /// a slot's first read in the block, implements it.
+    /// </remarks>
+    partial void ReadThroughSlotStore(in StorageCell storageCell, ref UInt256 value, ref SlotStoreRead read);
+
     public override IDisposable? BeginSystemAccountReadSuppression() => new SystemAccountReadSuppressionScope(this);
 
     public override void Get(in StorageCell storageCell, out UInt256 value)
@@ -106,6 +115,15 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GetStorageSlow(in StorageCell storageCell, out UInt256 value)
     {
+        value = default;
+        SlotStoreRead slotStoreRead = SlotStoreRead.None;
+        if (!parallel) ReadThroughSlotStore(in storageCell, ref value, ref slotStoreRead);
+        if (slotStoreRead == SlotStoreRead.Repeat)
+        {
+            _lastReadStorageChanges = null;
+            return;
+        }
+
         bool covered = ReadCoverage?.TryMark(storageCell) == true;
         AccountChangesAtIndex accountChanges = GeneratingBlockAccessList.RecordReadAndGet(storageCell.Address);
         _lastReadStorageCell = storageCell;
@@ -124,7 +142,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         // The decorated state already holds this transaction's writes, so the value needs no change lookup.
         else if (!covered) accountChanges.AddStorageReadUnchecked(in storageCell.Index);
 
-        base.Get(in storageCell, out value);
+        if (slotStoreRead == SlotStoreRead.None) base.Get(in storageCell, out value);
     }
 
     public override void IncrementNonce(Address address, ulong delta, out ulong oldNonce)
@@ -210,10 +228,19 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RecordStorageWrite(BlockAccessListAtIndex generatingBlockAccessList, in StorageCell storageCell, in UInt256 currentValue, in UInt256 newValue)
     {
+        int slotHint = -1;
+        RecordStorageWrite(generatingBlockAccessList, in storageCell, in currentValue, in newValue, ref slotHint);
+    }
+
+    /// <param name="slotHint">Where the block access list found the slot's record last; see <see cref="BlockAccessListAtIndex.AddStorageChange(Address, in UInt256, in UInt256, in UInt256, ref int)"/>.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RecordStorageWrite(BlockAccessListAtIndex generatingBlockAccessList, in StorageCell storageCell, in UInt256 currentValue, in UInt256 newValue,
+        ref int slotHint)
+    {
         AssertCurrentStorageValue(in storageCell, in currentValue);
         if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear))
             generatingBlockAccessList.RecordReadAndGet(storageCell.Address).SeedPreTxStorage(in storageCell.Index, in beforeClear);
-        generatingBlockAccessList.AddStorageChange(in storageCell, in currentValue, in newValue);
+        generatingBlockAccessList.AddStorageChange(storageCell.Address, in storageCell.Index, in currentValue, in newValue, ref slotHint);
     }
 
     [Conditional("DEBUG")]

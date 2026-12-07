@@ -9,9 +9,14 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
 {
     [GeneratedRegex("^[0-9]+$")]
     private static partial Regex SsdCountRegex();
+    [GeneratedRegex(@"\AHTTP/\S+ ([0-9]{3})")]
+    private static partial Regex StatusLineRegex();
+    private const int RegistrationAttempts = 4;
+    private static readonly TimeSpan RateLimitFallbackWait = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan MaxRateLimitWait = TimeSpan.FromMinutes(5);
 
     private string Env(string key, string fallback = "") => environment(key) ?? fallback;
-    private string Name => Gcp.InstanceName(Env("RUNNER_LABEL"), Env("GITHUB_RUN_ATTEMPT", "1"));
+    private string Name => Gcp.InstanceName(Env("RUNNER_LABEL"), Env("RUN_ATTEMPT") is { Length: > 0 } attempt ? attempt : Env("GITHUB_RUN_ATTEMPT", "1"));
     private string Project => $"--project={Env("PROJECT_ID")}";
     private void Output(params string[] lines) => File.AppendAllText(Env("GITHUB_OUTPUT"), string.Join('\n', lines) + "\n");
     private void Summary(string line)
@@ -94,16 +99,7 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
                     : $"::warning title=GCP runner::{Name} was terminated externally ({ops.Replace("\n", ", ", StringComparison.Ordinal)})");
             }
         }
-        if (!lookupFailedInitially && Env("GH_TOKEN").Length > 0)
-        {
-            var result = await run("gh", ["api", "--paginate", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners", "-q", $".runners[] | select(.name == \"{Name}\") | .id"], null, token);
-            var id = result.Output.Split('\n')[0].Trim();
-            if (id.Length > 0)
-            {
-                Console.WriteLine($"removing leftover runner registration {id}");
-                await run("gh", ["api", "--method", "DELETE", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/{id}"], null, token);
-            }
-        }
+        if (!lookupFailedInitially && Env("GH_TOKEN").Length > 0) await RemoveRegistration(token);
         Output($"instance_name={Name}", $"zone={zone}", $"preempted={preempted.ToString().ToLowerInvariant()}", $"preempted_at={timestamp}", $"terminated_by={terminated}");
         return failed ? 1 : 0;
     }
@@ -124,7 +120,7 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
         try
         {
             var request = new JsonObject { ["name"] = Name, ["runner_group_id"] = int.Parse(Env("RUNNER_GROUP_ID")), ["labels"] = new JsonArray(Env("RUNNER_LABEL")), ["work_folder"] = "_work" };
-            var registration = await run("gh", ["api", "--method", "POST", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/generate-jitconfig", "-H", "X-GitHub-Api-Version: 2022-11-28", "--input", "-"], request.ToJsonString(), token);
+            var registration = await Register(request.ToJsonString(), token);
             if (registration.Code != 0) throw new InvalidOperationException("Failed to register JIT runner: " + registration.Error);
             var response = JsonNode.Parse(registration.Output)!;
             runnerId = response["runner"]!["id"]!.ToString();
@@ -261,6 +257,76 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
         }
     }
 
+    /// <returns><see langword="null"/> once no registration holds the name, otherwise the failure.</returns>
+    private async Task<string?> RemoveRegistration(CancellationToken token)
+    {
+        var result = await run("gh", ["api", "--paginate", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners", "-q", $".runners[] | select(.name == \"{Name}\") | .id"], null, token);
+        if (result.Code != 0) return $"looking up the runner registration failed: {result.Error.Trim()}";
+        var id = result.Output.Split('\n')[0].Trim();
+        if (id.Length == 0) return null;
+        Console.WriteLine($"removing leftover runner registration {id}");
+        var deletion = await run("gh", ["api", "--method", "DELETE", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/{id}"], null, token);
+        return deletion.Code == 0 ? null : $"removing runner registration {id} failed: {deletion.Error.Trim()}";
+    }
+
+    private async Task<CommandResult> Register(string request, CancellationToken token)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var result = await run("gh", ["api", "--include", "--method", "POST", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/generate-jitconfig", "-H", "X-GitHub-Api-Version: 2022-11-28", "--input", "-"], request, token);
+            var (status, headers, body) = ParseResponse(result.Output);
+            if (result.Code == 0) return result with { Output = body };
+            if (attempt == RegistrationAttempts) return result;
+            var wait = TimeSpan.FromSeconds(10 * attempt);
+            if (status == 409 && attempt > 1)
+            {
+                // A request that timed out on GitHub's side may still have registered the name.
+                if (await RemoveRegistration(token) is { } failure) return result with { Error = $"{result.Error.Trim()}; {failure}" };
+            }
+            else if (RateLimitWait(status, headers) is { } limit)
+            {
+                if (limit > MaxRateLimitWait) return result with { Error = $"{result.Error.Trim()}; GitHub allows a retry only after {limit.TotalSeconds:0}s" };
+                wait = limit;
+            }
+            // No status means gh got no response at all.
+            else if (status is not (null or >= 500)) return result;
+            Console.WriteLine($"::notice title=GCP runner::JIT runner registration attempt {attempt} failed with {status?.ToString(CultureInfo.InvariantCulture) ?? "no response"}, retrying in {wait.TotalSeconds:0}s: {result.Error.Trim()}");
+            await delay(wait, token);
+        }
+    }
+
+    /// <remarks>GitHub signals a rate limit with 429, or with 403 plus rate-limit headers.</remarks>
+    private static TimeSpan? RateLimitWait(int? status, Dictionary<string, string> headers)
+    {
+        if (status is not (403 or 429)) return null;
+        if (int.TryParse(headers.GetValueOrDefault("retry-after"), CultureInfo.InvariantCulture, out var seconds))
+            return TimeSpan.FromSeconds(Math.Max(seconds, 0));
+        if (headers.GetValueOrDefault("x-ratelimit-remaining") == "0" && long.TryParse(headers.GetValueOrDefault("x-ratelimit-reset"), CultureInfo.InvariantCulture, out var reset))
+            return TimeSpan.FromSeconds(Math.Max(reset - DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 0));
+        return status == 429 ? RateLimitFallbackWait : null;
+    }
+
+    /// <summary>Splits <c>gh api --include</c> output into the HTTP status, headers and body.</summary>
+    /// <remarks>The status is <see langword="null"/> when gh printed no response, e.g. on a connection failure.</remarks>
+    private static (int? Status, Dictionary<string, string> Headers, string Body) ParseResponse(string output)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var match = StatusLineRegex().Match(output);
+        if (!match.Success) return (null, headers, output);
+        var position = output.IndexOf('\n') + 1;
+        while (position > 0 && position < output.Length)
+        {
+            var next = output.IndexOf('\n', position);
+            if (next < 0) next = output.Length;
+            var line = output[position..next].TrimEnd('\r');
+            position = next + 1;
+            if (line.Length == 0) return (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), headers, position < output.Length ? output[position..] : "");
+            var colon = line.IndexOf(':');
+            if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+        }
+        return (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), headers, "");
+    }
+
     private List<string> CreateArguments(string model, string directory, string jit, int count)
     {
         var args = new List<string> { "compute", "instances", "create", Name, Project };
@@ -270,6 +336,7 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
             $"--metadata-from-file=startup-script={Path.Combine(directory, "startup-script.sh")},runner-jit-config={jit},runner-startup-source={Path.Combine(directory, "startup.cs")},runner-startup-helpers={Path.Combine(directory, "gcp.helpers.cs")},runner-provision-helpers={Path.Combine(directory, "startup-provision.helpers.cs")}",
             $"--labels=gh-run-id={Env("GITHUB_RUN_ID")},gh-run-attempt={Env("GITHUB_RUN_ATTEMPT")},managed-by=gcp-runner-action", "--format=json"]);
         if (model == "SPOT") args.Add("--maintenance-policy=TERMINATE");
+        if (Env("EXTERNAL_IP", "true") == "false") args.Add("--no-address");
         if (!Env("MACHINE_TYPE").EndsWith("-lssd", StringComparison.Ordinal))
             for (var i = 0; i < count; i++) args.Add("--local-ssd=interface=NVME");
         return args;

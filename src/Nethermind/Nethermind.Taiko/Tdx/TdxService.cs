@@ -76,8 +76,8 @@ public class TdxService : ITdxService
         {
             IssuerType = metadata.IssuerType,
             PublicKey = address.ToString(),
-            Quote = Convert.ToHexString(quote).ToLowerInvariant(),
-            Nonce = Convert.ToHexString(nonce).ToLowerInvariant(),
+            Quote = Convert.ToHexStringLower(quote),
+            Nonce = Convert.ToHexStringLower(nonce),
             Metadata = metadata.Metadata
         };
 
