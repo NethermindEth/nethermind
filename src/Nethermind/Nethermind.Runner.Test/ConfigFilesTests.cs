@@ -364,7 +364,7 @@ public class ConfigFilesTests : ConfigFileTestsBase
     [TestCase("rabdi_archive.json")]
     public void Rabdi_presets_dial_the_published_watchers(string configFile)
     {
-        string? staticPeers = GetConfigFromFile<INetworkConfig>(configFile).StaticPeers;
+        string staticPeers = GetConfigFromFile<INetworkConfig>(configFile).StaticPeers;
 
         Assert.That(Endpoints(staticPeers?.Split(',') ?? []), Is.EquivalentTo(Endpoints(RabdiPublishedEnodes)));
 
