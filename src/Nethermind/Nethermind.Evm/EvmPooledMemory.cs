@@ -545,22 +545,6 @@ public partial struct EvmPooledMemory
     private static byte[]? s_naturalWord;
 
     /// <summary>
-    /// Returns the 32 bytes at <paramref name="offset"/> when they lie inside both the active and the initialized memory,
-    /// or a null reference when they do not.
-    /// </summary>
-    /// <param name="offset">
-    /// The start of the word, which the caller must keep at most <see cref="uint.MaxValue"/>: the bound is asserted only
-    /// in debug builds, and a larger offset wraps the bounds check and reaches outside the memory.
-    /// </param>
-    /// <remarks>
-    /// A word there needs no expansion gas and no initialization, so reading it in place is the whole access.
-    /// The same caveat as <see cref="Load32BytesAfterGas"/> applies to the returned ref.
-    /// </remarks>
-    [Experimental("NMEVM0001")]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ref byte GetActiveInitializedWord(ulong offset) => ref GetActiveInitialized(offset, WordSize);
-
-    /// <summary>
     /// Returns the byte at <paramref name="offset"/> when it lies inside both the active and the initialized memory,
     /// or a null reference when it does not.
     /// </summary>
@@ -574,6 +558,33 @@ public partial struct EvmPooledMemory
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref byte GetActiveInitializedByte(ulong offset) => ref GetActiveInitialized(offset, 1);
+
+    /// <summary>Whether the 32 bytes at <paramref name="offset"/> lie inside both the active and the initialized memory.</summary>
+    /// <param name="offset">
+    /// The start of the word, which the caller must keep at most <see cref="uint.MaxValue"/>: the bound is asserted only
+    /// in debug builds, and a larger offset wraps the bounds check.
+    /// </param>
+    /// <remarks>
+    /// A word there needs no expansion gas and no initialization, so reading or overwriting it in place, at
+    /// <see cref="GetBackingByte"/>, is the whole access. The test stands apart from the reference because a caller
+    /// that is handed a null reference for a miss tests the reference a second time once the test is inlined.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly bool HoldsActiveInitializedWord(ulong offset)
+    {
+        Debug.Assert(offset <= uint.MaxValue);
+        ulong end = offset + WordSize;
+        return end <= Size && end <= _initializedSize;
+    }
+
+    /// <summary>The byte at <paramref name="offset"/> of the backing, which the caller has found inside the initialized memory.</summary>
+    /// <remarks>The same caveat as <see cref="Load32BytesAfterGas"/> applies to the returned ref.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetBackingByte(ulong offset)
+    {
+        Debug.Assert(offset < _initializedSize);
+        return ref Unsafe.Add(ref GetBackingReference(), (nint)offset);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref byte GetActiveInitialized(ulong offset, ulong length)

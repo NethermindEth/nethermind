@@ -3,6 +3,7 @@
 
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.GasPolicy;
@@ -155,8 +156,9 @@ public static partial class EvmInstructions
             ref byte rawTopRef = ref stack.Pop1Peek32BytesUnchecked();
 
             ref ulong resultParts = ref As<byte, ulong>(ref rawTopRef);
-            bool comparison = CompareScalar<TOpMath>(
-                ref Add(ref resultParts, EvmStack.WordSize / sizeof(ulong)), ref resultParts);
+            bool comparison = Vector256.IsHardwareAccelerated
+                ? CompareVector<TOpMath>(ref Add(ref resultParts, EvmStack.WordSize / sizeof(ulong)), ref resultParts)
+                : CompareScalar<TOpMath>(ref Add(ref resultParts, EvmStack.WordSize / sizeof(ulong)), ref resultParts);
             WriteSmallWordToSlot(ref rawTopRef, comparison ? 1UL : 0UL);
 
             if (TTracingInst.IsActive) stack.ReportPushWord(ref rawTopRef);
@@ -223,6 +225,31 @@ public static partial class EvmInstructions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool CompareLimb(ulong a, ulong b, bool lessThan)
         => lessThan ? a < b : a > b;
+
+    /// <summary><see cref="CompareScalar{TOpMath}"/> without a branch: all four limb pairs at once.</summary>
+    /// <remarks>
+    /// Each limb pair gives one bit that says the first operand's limb is the smaller and one that says it is the
+    /// larger, at the limb's index. The operands first differ, from the most significant limb down, at the highest
+    /// bit set in either mask, and that bit lies in the mask that is the larger number. A signed comparison is the
+    /// unsigned one with the sign bit flipped on both sides, and only the top limb carries a sign.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CompareVector<TOpMath>(ref ulong a, ref ulong b)
+        where TOpMath : struct, IOpMath2Param
+    {
+        Vector256<ulong> left = Vector256.LoadUnsafe(ref a);
+        Vector256<ulong> right = Vector256.LoadUnsafe(ref b);
+        if (typeof(TOpMath) == typeof(OpSLt) || typeof(TOpMath) == typeof(OpSGt))
+        {
+            Vector256<ulong> sign = Vector256.Create(0UL, 0UL, 0UL, 1UL << 63);
+            left ^= sign;
+            right ^= sign;
+        }
+
+        uint smaller = Vector256.LessThan(left, right).ExtractMostSignificantBits();
+        uint larger = Vector256.GreaterThan(left, right).ExtractMostSignificantBits();
+        return typeof(TOpMath) == typeof(OpLt) || typeof(TOpMath) == typeof(OpSLt) ? smaller > larger : larger > smaller;
+    }
 
     /// <summary>
     /// Implements addition of two 256-bit unsigned integers.

@@ -51,6 +51,19 @@ public ref partial struct EvmStack
         InitializeJumpDestinations();
     }
 
+    /// <summary>The view <see cref="ViewFrom"/> returns.</summary>
+    private EvmStack(scoped in EvmStack origin, ref byte headSlot)
+    {
+        this = origin;
+#if DEBUG
+        // A debug build keeps the bottom, so the depth assertions of the unchecked accessors still test the real depth.
+        Head = origin.WordsBelow(ref headSlot);
+#else
+        _stack = ref headSlot;
+        Head = 0;
+#endif
+    }
+
     // Null for stacks whose compile-time tracing flag eliminates every tracer read, and for traced stacks whose
     // tracers read the stack only from instruction snapshots.
     private readonly ITxTracer? _tracer;
@@ -95,6 +108,59 @@ public ref partial struct EvmStack
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal readonly ref byte SlotUnchecked(nint index) => ref Unsafe.Add(ref _stack, (nint)((nuint)index * WordSize));
+
+    /// <summary>The next free slot: the one <see cref="Head"/> indexes.</summary>
+    /// <remarks>At most one past the last word the stack can hold, which the buffer's spare word still covers.</remarks>
+    internal readonly ref byte HeadSlot
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => ref SlotUnchecked(Head);
+    }
+
+    /// <summary>The bytes of the stack below <paramref name="slot"/>, which must be one of its slots or <see cref="HeadSlot"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly nint BytesBelow(ref byte slot) => Unsafe.ByteOffset(ref _stack, ref slot);
+
+    /// <summary>The words of the stack below <paramref name="slot"/>: the <see cref="Head"/> of a stack whose <see cref="HeadSlot"/> it is.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly nint WordsBelow(ref byte slot) => BytesBelow(ref slot) >> 5;
+
+    /// <summary>
+    /// A copy of this stack that counts its words from <paramref name="headSlot"/>, for dispatch that holds the head as
+    /// the address of the next free slot rather than in <see cref="Head"/>.
+    /// </summary>
+    /// <remarks>
+    /// The copy's bottom is <paramref name="headSlot"/> and its <see cref="Head"/> zero, so every accessor that
+    /// addresses a slot from the head, as all the pushes, pops, peeks, DUPs and SWAPs do, addresses it at a constant
+    /// offset from <paramref name="headSlot"/> with no load of the bottom and no scaling of an index. After the
+    /// accessors have run, the copy's <see cref="HeadSlot"/> is the stack's new next free slot.
+    /// <para>
+    /// The copy knows no depth: its <see cref="Head"/> is negative below <paramref name="headSlot"/>. It is only for
+    /// accessors that leave the depth to the caller, which must have established the words they read and the room
+    /// they write, and it must not be handed to a tracer.
+    /// </para>
+    /// </remarks>
+    /// <param name="headSlot">A slot of this stack, or its <see cref="HeadSlot"/>.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly EvmStack ViewFrom(scoped ref byte headSlot) =>
+        // Safety: headSlot lies in this stack's buffer, which this stack already references, so the copy may hold it
+        // for as long as this stack holds its bottom; the compiler sees only an argument of unknown lifetime.
+        new(in this, ref Unsafe.AsRef(in headSlot));
+
+    /// <summary>The <see cref="HeadSlot"/> of a copy <see cref="ViewFrom"/> returned, worked out from the slot it was taken at.</summary>
+    /// <remarks>
+    /// The copy's head counts from that slot, so the slot moved by the head is the head slot. A caller that still
+    /// holds the slot keeps it as its one base this way: the copy's own bottom, though the same address, is a second
+    /// value to the JIT and takes a second register for as long as both are needed.
+    /// </remarks>
+    /// <param name="viewedSlot">The slot this copy was taken at.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly ref byte HeadSlotFrom(ref byte viewedSlot) =>
+#if DEBUG
+        ref HeadSlot;
+#else
+        ref Unsafe.Add(ref viewedSlot, Head * WordSize);
+#endif
 
     /// <summary>The first byte of the frame's input data, valid for the <see cref="InputDataSize"/> bytes after it.</summary>
     /// <remarks>For frame code runners; set once the stack is ready to execute.</remarks>
@@ -1133,7 +1199,7 @@ public ref partial struct EvmStack
 
         // Build the full 32-byte value in a register and emit a single vector store;
         // zero-then-overwrite would be two stores.
-        ulong word = Bytes.Bswap64((ulong)Unsafe.ReadUnaligned<ushort>(ref value) << 48);
+        ulong word = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ushort>(ref value));
         if (Vector128.IsHardwareAccelerated)
             head = CreateAcceleratedWordFromUInt64(word);
         else
@@ -1850,6 +1916,17 @@ public ref partial struct EvmStack
         }
 
         return IsSlotZero(ref Unsafe.Add(ref baseRef, head * WordSize));
+    }
+
+    /// <summary>Whether the word at <paramref name="slot"/> is below 2^32.</summary>
+    /// <remarks>One vector test where there is one, which takes no register the way the four limbs' OR does.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsBelowTwoPow32(ref byte slot)
+    {
+        ref ulong limbs = ref Unsafe.As<byte, ulong>(ref slot);
+        return Vector256.IsHardwareAccelerated
+            ? (Vector256.LoadUnsafe(ref limbs) & Vector256.Create(0xFFFF_FFFF_0000_0000UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue)) == Vector256<ulong>.Zero
+            : (Unsafe.Add(ref limbs, 1) | Unsafe.Add(ref limbs, 2) | Unsafe.Add(ref limbs, 3) | (limbs >> 32)) == 0;
     }
 
     /// <summary>

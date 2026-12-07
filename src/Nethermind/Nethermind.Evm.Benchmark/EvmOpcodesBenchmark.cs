@@ -281,7 +281,7 @@ public unsafe class EvmOpcodesBenchmark
             new delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[_opcodeHandlers.Length];
         for (int i = 0; i < DispatchEntries; i++)
             continuationHandlers[i] = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)&CompleteOpcode;
+                delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)&CompleteOpcode;
         // A fast path that falls back runs the plain handler past the dispatch entries, which then completes.
         for (int i = DispatchEntries; i < continuationHandlers.Length; i++)
             continuationHandlers[i] = _opcodeHandlers[i];
@@ -778,8 +778,8 @@ public unsafe class EvmOpcodesBenchmark
         ref EvmStack stack,
         ref EthereumGasPolicy gas,
         scoped ref DispatchState state) =>
-        ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)_opcodeHandlers[(int)Opcode])(
-            ref stack, gas.Value, ref state, 0, 0, stack.Head);
+        ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)(nint)_opcodeHandlers[(int)Opcode])(
+            ref stack, gas.Value, ref state, 0, 0, ref stack.HeadSlot);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static EvmExceptionType CompleteOpcode(
@@ -788,10 +788,10 @@ public unsafe class EvmOpcodesBenchmark
         ref DispatchState state,
         nint programCounter,
         nint opCodeCount,
-        nint head)
+        ref byte head)
     {
-        // The chain carries the stack head in its last argument; the stack holds it again once the chain leaves.
-        stack.Head = head;
+        // The chain carries the stack head in its last argument, as the address of the next free slot; the stack holds it again once the chain leaves.
+        stack.Head = stack.WordsBelow(ref head);
         state.Gas.Value = gas;
         return EvmExceptionType.None;
     }

@@ -8,7 +8,7 @@ using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using InlineIL;
 using Nethermind.Core;
@@ -202,8 +202,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>
     /// Moves a headroom chain that has jumped to <paramref name="destination"/> onto the table for the stretch there: the
-    /// checked table once the gas falls below the headroom, else the unchecked-stack table where a stack of
-    /// <paramref name="head"/> words fits the stretch, else the headroom table.
+    /// checked table once the gas falls below the headroom, else the unchecked-stack table where the stack up to
+    /// <paramref name="head"/> fits the stretch, else the headroom table.
     /// </summary>
     /// <param name="word">The word of the frame's jump-destination bitmap that holds <paramref name="destination"/>'s bit, which is set.</param>
     /// <remarks>
@@ -211,7 +211,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// then reads a table that is already there instead of waiting on the stretch's fit, and the branch predicts.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void EnterStretch(ref DispatchState state, ulong gas, int destination, long word, nint head)
+    private static void EnterStretch(ref DispatchState state, ulong gas, nuint destination, long word, ref EvmStack stack, ref byte head)
     {
         if (gas < state.HeadroomGas)
         {
@@ -223,25 +223,44 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // the bitmap the frame's map was built over (RunDispatchLoop). Ranks has an element per bitmap word, so
         // destination >> 6 indexes it, and Entries one per set bit in bit order, so the count of set bits before
         // destination's indexes it.
-        int rank = Unsafe.Add(ref state.StackRanks, destination >> 6) + BitOperations.PopCount((ulong)word & ((1UL << destination) - 1));
+        nuint index = destination >> 6;
+        nuint rank = CountBitsBelow((ulong)word, destination) + (uint)Unsafe.Add(ref state.StackRanks, index);
+        // The depth is worked out here, after the rank, rather than handed in: an argument is evaluated ahead of all
+        // of the above and held through it.
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* handlers =
-            CodeAnalysis.StackEntryMap.Fits(Unsafe.Add(ref state.StackEntries, rank), head) ? state.UncheckedStackHandlers : state.HeadroomHandlers;
+            CodeAnalysis.StackEntryMap.Fits(Unsafe.Add(ref state.StackEntries, rank), stack.WordsBelow(ref head)) ? state.UncheckedStackHandlers : state.HeadroomHandlers;
         if (handlers != state.OpcodeHandlers)
             state.OpcodeHandlers = handlers;
     }
 
+    /// <summary>The count of the bits set in <paramref name="word"/> below bit <paramref name="index"/> modulo 64.</summary>
+    /// <remarks>
+    /// Without the bit itself as an operand: a jump tests its destination's bit with one instruction on the bitmap's
+    /// word while nothing else shares that bit, and with a mask held in a register through to here once this does.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nuint CountBitsBelow(ulong word, nuint index) =>
+        Bmi2.X64.IsSupported && Popcnt.X64.IsSupported
+            ? (nuint)Popcnt.X64.PopCount(Bmi2.X64.ZeroHighBits(word, index & 63))
+            : (nuint)(uint)BitOperations.PopCount(word & ~(ulong.MaxValue << (int)index));
+
     /// <summary>
-    /// Whether the JUMP or JUMPI at <paramref name="jumpPc"/> follows a PUSH1 opcode byte, which an unchecked-stack chain
-    /// takes as a static jump: one whose destination's stretch the stack analysis took into the stretch that fits.
+    /// Whether the JUMP or JUMPI that ends at <paramref name="nextPc"/> follows a PUSH1 opcode byte, which an
+    /// unchecked-stack chain takes as a static jump: one whose destination's stretch the stack analysis took into the
+    /// stretch that fits.
     /// </summary>
     /// <remarks>
     /// Where the PUSH1 is an instruction, the analysis counts the jump as static (or it fails, its destination being
     /// none). Where the byte is PUSH data instead, the analysis lets no stretch through the jump fit, so no
     /// unchecked-stack chain reaches it (see <see cref="CodeAnalysis.StackEntryMap"/>).
     /// </remarks>
+    /// <param name="nextPc">
+    /// The program counter past the jump, which is the one its handler holds by then; asked by the jump's own, the
+    /// handler would step back to it first.
+    /// </param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool FollowsPush1(ref EvmStack stack, nint jumpPc) =>
-        jumpPc >= 2 && Unsafe.Add(ref stack.Code, jumpPc - 2) == (byte)Instruction.PUSH1;
+    private static bool FollowsPush1(ref EvmStack stack, nint nextPc) =>
+        nextPc >= 3 && Unsafe.Add(ref stack.Code, nextPc - 3) == (byte)Instruction.PUSH1;
 
     /// <summary>Builds a headroom counterpart of the untraced table for <paramref name="spec"/>.</summary>
     /// <remarks>
@@ -366,7 +385,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> AsTableEntry(
-        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType> handler) =>
+        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType> handler) =>
         (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(nint)handler;
 
     /// <summary>Whether dispatch may read past the end of the code instead of checking the program counter.</summary>
@@ -489,8 +508,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 state.OpcodeHandlers = EntryHandlers(ref state, stackMap, entryGas, programCounter, stack.Head);
 
                 byte opcode = Unsafe.Add(ref stack.Code, programCounter);
-                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[opcode])(
-                    ref stack, entryGas, ref state, programCounter, 0, stack.Head);
+                EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)(nint)state.OpcodeHandlers[opcode])(
+                    ref stack, entryGas, ref state, programCounter, 0, ref stack.HeadSlot);
                 OpCodeCount += (int)state.OpCodeCount;
                 if (coldBitmap is not null)
                     CountColdOpcodes(codeInfo, coldBitmap, stack.CodeLength, state.OpCodeCount);
@@ -528,8 +547,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 byte opcode = Unsafe.Add(ref stack.Code, pc);
                 ulong entryGas = HandlerGas<TTracingInst>(ref gas);
                 cancelableState.OpcodeHandlers = EntryHandlers(ref cancelableState, stackMap, entryGas, pc, stack.Head);
-                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)cancelableState.OpcodeHandlers[opcode])(
-                    ref stack, entryGas, ref cancelableState, pc, opCodeCount, stack.Head);
+                exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)(nint)cancelableState.OpcodeHandlers[opcode])(
+                    ref stack, entryGas, ref cancelableState, pc, opCodeCount, ref stack.HeadSlot);
 
                 // A poll unwind is the only successful return with a spent budget and a successor.
                 if (exceptionType != EvmExceptionType.None ||
@@ -665,25 +684,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (!TOpcode.TryConsumeGas(ref gas))
                 return new OpcodeResult(pc, EvmExceptionType.OutOfGas);
 
-            if (!CheckedStackFits<TOpcode>(stack.Head))
+            if (!CheckedStackFits<TOpcode>(stack.Head * EvmStack.WordSize))
                 return new OpcodeResult(pc, CheckedStackFailure<TOpcode>(in stack));
 
             ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref gas, ref state, ref pc);
             return new OpcodeResult(pc, EvmExceptionType.None);
         }
 
-        /// <summary>Whether a stack at <paramref name="head"/> holds a checked opcode's inputs and has room for its growth.</summary>
+        /// <summary>Whether a stack of <paramref name="depth"/> bytes holds a checked opcode's inputs and has room for its growth.</summary>
+        /// <remarks>In bytes, which is what a handler reads off the head slot it carries (<see cref="EvmStack.BytesBelow"/>).</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool CheckedStackFits<TOpcode>(nint head)
+        private static bool CheckedStackFits<TOpcode>(nint depth)
             where TOpcode : struct, IOpcodeBody
         {
-            // The head has to lie in [inputs, limit - growth), so one unsigned compare covers both bounds
+            // The depth has to lie in [inputs, limit - growth), so one unsigned compare covers both bounds
             // and only the exit works out which one failed.
             if (TOpcode.StackInputs != 0 && TOpcode.StackGrowth > 0)
-                return (nuint)(head - TOpcode.StackInputs) < (nuint)(EvmStack.MaxStackSize - TOpcode.StackGrowth - TOpcode.StackInputs);
+                return (nuint)(depth - TOpcode.StackInputs * EvmStack.WordSize) <
+                    (nuint)((EvmStack.MaxStackSize - TOpcode.StackGrowth - TOpcode.StackInputs) * EvmStack.WordSize);
 
-            return (TOpcode.StackInputs == 0 || head >= TOpcode.StackInputs) &&
-                (TOpcode.StackGrowth <= 0 || head < EvmStack.MaxStackSize - TOpcode.StackGrowth);
+            return (TOpcode.StackInputs == 0 || depth >= TOpcode.StackInputs * EvmStack.WordSize) &&
+                (TOpcode.StackGrowth <= 0 || depth < (EvmStack.MaxStackSize - TOpcode.StackGrowth) * EvmStack.WordSize);
         }
 
         /// <summary>
@@ -692,11 +713,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </summary>
         /// <remarks>
         /// The chain hands the head from handler to handler in the sixth argument register, which the other five
-        /// leave free on System V x64. A handler that keeps it there moves the head without a load or a store, and its
-        /// successor finds it already in a register. Every other handler stores the argument to the stack on entry and
-        /// passes the stack's head on, so its body runs against an exact stack. A path that keeps the head runs on a
-        /// copy of the stack: no call takes the copy, so it lives in registers and only the fields the path reads are
-        /// loaded.
+        /// leave free on System V x64, as the address of the next free slot (<see cref="EvmStack.HeadSlot"/>). A
+        /// handler that keeps it there moves the head without a load or a store and reaches its operands at constant
+        /// offsets from it, and its successor finds it already in a register. Every other handler stores the head the
+        /// address stands for to the stack on entry and passes the stack's head slot on, so its body runs against an
+        /// exact stack. A path that keeps the head runs on a view of the stack from the argument
+        /// (<see cref="EvmStack.ViewFrom"/>): where no call takes the view, it lives in registers and only the fields
+        /// the path reads are loaded. The view knows no depth, so the handler tests the depth itself, off the address.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool KeepsHeadInArgument<TOpcode, TTracingInst>()
@@ -775,7 +798,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref DispatchState state,
             nint pc,
             nint opCodeCount,
-            nint head)
+            ref byte head)
             where TOpcode : struct, IOpcodeBody
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
@@ -784,10 +807,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
             bool headInArgument = KeepsHeadInArgument<TOpcode, TTracingInst>();
+            bool tracesUnderflow = DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0;
+            // The head the opcode started from, for the detail of an underflow.
+            nint traceStackHead = 0;
+            // The code's base as a view of the stack holds it; see IOpcodeBody.KeepsCodeBase.
+            ref byte viewCode = ref Unsafe.NullRef<byte>();
             if (!headInArgument)
-                stack.Head = head;
-            // The argument, not stack.Head: a handler that keeps the head in its argument has not written it back.
-            nint traceStackHead = DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 ? head : 0;
+            {
+                stack.Head = stack.WordsBelow(ref head);
+                if (tracesUnderflow)
+                    traceStackHead = stack.Head;
+            }
 
             // Only a traced run reads the opcode out of the bytecode. The read costs two dependent loads.
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
@@ -799,19 +829,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             if (carriesExecutionGas && TOpcode.HasUntracedFastPath)
             {
-                // Fast probes promise to leave the stack and policy untouched when they return false. Keep the
-                // probe's policy local so a failed probe cannot touch the authoritative full policy.
-                LoadFixedGas(out TGasPolicy fastGas, gas);
-                // A copy whose head is the argument; see KeepsHeadInArgument.
-                EvmStack fastStack = stack;
-                fastStack.Head = head;
-                if (TOpcode.TryExecuteFast<THeadroom>(ref fastStack, ref fastGas, ref state))
+                // Fast probes promise to leave the stack and the gas untouched when they return false. The probe
+                // charges the gas argument itself: a copy for it to charge is a second value to the JIT, which keeps
+                // it in a register of its own for as long as the plain handler may still be handed the argument.
+                ulong carriedGas = gas;
+                // A view from the argument, which has no depth to test; see KeepsHeadInArgument. An unchecked-stack
+                // handler's stretch covers the inputs.
+                EvmStack fastStack = stack.ViewFrom(ref head);
+                if ((ElidesStackChecks<THeadroom>() || stack.BytesBelow(ref head) >= TOpcode.FastPathStackInputs * EvmStack.WordSize)
+                    && TOpcode.TryExecuteFast<THeadroom>(ref fastStack, ref gas, ref state))
                 {
-                    head = fastStack.Head;
-                    gas = GetExecutionGas(ref fastGas);
+                    // From the argument rather than the view's own base; see EvmStack.HeadSlotFrom.
+                    head = ref fastStack.HeadSlotFrom(ref head);
+                    viewCode = ref fastStack.Code;
                     goto FastPathComplete;
                 }
 
+                Debug.Assert(gas == carriedGas, "A fast path that declines leaves the gas as it found it.");
                 // A tail call, so the fast case stays frameless. The plain handler starts the opcode over from the
                 // unchanged arguments, and it and this handler both dispatch their successor through the same table.
                 nint fallback = (nint)(state.OpcodeHandlers + FallbackHandlersOffset)[Unsafe.Add(ref stack.Code, pc)];
@@ -833,7 +867,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TypeRef.Type<DispatchState>().MakeByRefType(),
                     TypeRef.Type<nint>(),
                     TypeRef.Type<nint>(),
-                    TypeRef.Type<nint>()));
+                    TypeRef.Type<byte>().MakeByRefType()));
                 IL.Emit.Ret();
                 throw IL.Unreachable();
             }
@@ -870,7 +904,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     }
 
                     // A following jump does not exempt PUSH2 from the stack limit.
-                    if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head >= EvmStack.MaxStackSize - 1)
+                    if (typeof(THeadroom) != typeof(UncheckedStackFlag) && stack.BytesBelow(ref head) >= (EvmStack.MaxStackSize - 1) * EvmStack.WordSize)
                     {
                         pc += sizeof(ushort);
                         exceptionType = EvmExceptionType.StackOverflow;
@@ -881,24 +915,20 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     // a truncated immediate reads zeros and is followed by STOP.
                     ref byte immediate = ref Unsafe.Add(ref stack.Code, pc);
                     Instruction fused = (Instruction)Unsafe.Add(ref immediate, sizeof(ushort));
-                    if (fused is not (Instruction.JUMP or Instruction.JUMPI))
+                    // JUMP and JUMPI are neighbours, so one test tells both from every other opcode.
+                    if ((uint)((int)fused - (int)Instruction.JUMP) > Instruction.JUMPI - Instruction.JUMP)
                     {
                         // The prelude checked capacity, so the push needs no depth check.
-                        EvmStack.WriteTwoByteWord(ref stack.SlotUnchecked(head), ref immediate);
-                        head++;
+                        EvmStack.WriteTwoByteWord(ref head, ref immediate);
+                        head = ref Unsafe.Add(ref head, EvmStack.WordSize);
                         pc += sizeof(ushort);
                     }
                     else
                     {
                         // The jump consumes the pushed destination, so it is never pushed.
-                        int destination = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ushort>(ref immediate));
                         if (DispatchFlags.CountOpcodes)
                             opCodeCount++;
-                        if (THeadroom.IsActive)
-                        {
-                            gas -= fused == Instruction.JUMP ? GasPolicy.JumpGasCost.GasCost : GasPolicy.JumpIGasCost.GasCost;
-                        }
-                        else
+                        if (!THeadroom.IsActive)
                         {
                             LoadFixedGas(out TGasPolicy jumpGas, gas);
                             if (fused == Instruction.JUMP
@@ -913,30 +943,33 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             gas = GetExecutionGas(ref jumpGas);
                         }
 
-                        if (fused == Instruction.JUMPI)
-                        {
-                            if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head < 1)
-                            {
-                                exceptionType = EvmExceptionType.StackUnderflow;
-                                goto Exit;
-                            }
+                        // The headroom pays for either jump: both are charged as a JUMP here and a JUMPI makes up the
+                        // difference on its own side of the branch that tells them apart, so that a JUMP has nothing
+                        // left to do there and goes straight on to its destination. A charge picked by the opcode
+                        // ahead of the branch takes two registers to pick.
+                        if (THeadroom.IsActive)
+                            gas -= GasPolicy.JumpGasCost.GasCost;
+                        if (fused != Instruction.JUMPI)
+                            goto FusedDestination;
 
-                            if (EvmStack.IsSlotZero(ref stack.SlotUnchecked(--head)))
-                            {
-                                // Past the immediate and the JUMPI.
-                                pc += sizeof(ushort) + 1;
-                                if (THeadroom.IsActive)
-                                    LeaveHeadroomWhenShort(ref state, gas);
-                                goto Push2Complete;
-                            }
-                        }
+                        if (THeadroom.IsActive)
+                            gas -= GasPolicy.JumpIGasCost.GasCost - GasPolicy.JumpGasCost.GasCost;
 
-                        // A two-byte destination always fits.
-                        if (!IsJumpDestination(stack.JumpDestinationBitmap, destination, out long destinationWord))
+                        if (typeof(THeadroom) != typeof(UncheckedStackFlag) && stack.BytesBelow(ref head) < EvmStack.WordSize)
                         {
-                            exceptionType = EvmExceptionType.InvalidJumpDestination;
+                            exceptionType = EvmExceptionType.StackUnderflow;
                             goto Exit;
                         }
+
+                        head = ref Unsafe.Subtract(ref head, EvmStack.WordSize);
+                        if (EvmStack.IsSlotZero(ref head))
+                            goto FusedNotTaken;
+
+                    FusedDestination:
+                        // A two-byte destination always fits.
+                        nuint destination = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ushort>(ref immediate));
+                        if (!IsJumpDestination(stack.JumpDestinationBitmap, destination, out long destinationWord))
+                            goto InvalidDestination;
 
                         // Steps past the landed-on JUMPDEST, counting and charging it here.
                         pc = (nint)destination + 1;
@@ -950,7 +983,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             if (typeof(THeadroom) == typeof(UncheckedStackFlag))
                                 LeaveHeadroomWhenShort(ref state, gas);
                             else
-                                EnterStretch(ref state, gas, destination, destinationWord, head);
+                                EnterStretch(ref state, gas, destination, destinationWord, ref stack, ref head);
                         }
                         else
                         {
@@ -964,6 +997,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             }
                             gas = GetExecutionGas(ref jumpDestGas);
                         }
+                        goto Push2Complete;
+
+                    FusedNotTaken:
+                        // Past the immediate and the JUMPI.
+                        pc += sizeof(ushort) + 1;
+                        if (THeadroom.IsActive)
+                            LeaveHeadroomWhenShort(ref state, gas);
                     }
 
                 Push2Complete:
@@ -1005,35 +1045,39 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         gas = GetExecutionGas(ref jumpGas);
                     }
 
-                    if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head < 1)
+                    if (typeof(THeadroom) != typeof(UncheckedStackFlag) && stack.BytesBelow(ref head) < EvmStack.WordSize)
                     {
                         exceptionType = EvmExceptionType.StackUnderflow;
                         goto Exit;
                     }
 
-                    ref ulong destinationParts = ref Unsafe.As<byte, ulong>(ref stack.SlotUnchecked(--head));
-                    int destination = (int)(uint)destinationParts;
-                    if (!FitsJumpDestination(ref destinationParts) || !IsJumpDestination(stack.JumpDestinationBitmap, destination, out long destinationWord))
-                    {
-                        exceptionType = EvmExceptionType.InvalidJumpDestination;
-                        goto Exit;
-                    }
+                    head = ref Unsafe.Subtract(ref head, EvmStack.WordSize);
+                    nuint destination = Unsafe.As<byte, uint>(ref head);
+                    if (!EvmStack.IsBelowTwoPow32(ref head) || !IsJumpDestination(stack.JumpDestinationBitmap, destination, out long destinationWord))
+                        goto InvalidDestination;
 
                     // Steps past the landed-on JUMPDEST, counting and charging it here.
-                    bool staticJump = typeof(THeadroom) == typeof(UncheckedStackFlag) && FollowsPush1(ref stack, pc - 1);
-                    pc = (nint)destination + 1;
                     if (DispatchFlags.CountOpcodes)
                         opCodeCount++;
                     if (THeadroom.IsActive)
                     {
                         gas -= GasPolicy.JumpDestGasCost.GasCost;
-                        if (staticJump)
+                        // Asked while the program counter is still the one past the jump, and branched on at once:
+                        // the answer kept as a bool, or the counter kept to ask later, holds a register through the rest.
+                        if (typeof(THeadroom) == typeof(UncheckedStackFlag) && FollowsPush1(ref stack, pc))
+                        {
+                            pc = (nint)destination + 1;
                             LeaveHeadroomWhenShort(ref state, gas);
+                        }
                         else
-                            EnterStretch(ref state, gas, destination, destinationWord, head);
+                        {
+                            pc = (nint)destination + 1;
+                            EnterStretch(ref state, gas, destination, destinationWord, ref stack, ref head);
+                        }
                     }
                     else
                     {
+                        pc = (nint)destination + 1;
                         LoadFixedGas(out TGasPolicy jumpDestGas, gas);
                         if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
                         {
@@ -1067,12 +1111,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     LoadFixedGas(out TGasPolicy localGas, untestedGas ? gas - FixedGas<TOpcode>() : gas);
                     // An unchecked-stack handler runs within a stretch the stack fits, so it has no check to fail.
                     if (typeof(THeadroom) != typeof(UncheckedStackFlag)
-                        && ((!untestedGas && !TOpcode.TryConsumeGas(ref localGas)) || !CheckedStackFits<TOpcode>(head)))
+                        && ((!untestedGas && !TOpcode.TryConsumeGas(ref localGas)) || !CheckedStackFits<TOpcode>(stack.BytesBelow(ref head))))
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
                         // every checked opcode takes.
-                        nint failure = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)&FailCheckedOpcode<TOpcode>;
+                        nint failure = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)&FailCheckedOpcode<TOpcode>;
                         IL.EnsureLocal(in failure);
 
                         IL.Emit.Ldarg(nameof(stack));
@@ -1091,16 +1135,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             TypeRef.Type<DispatchState>().MakeByRefType(),
                             TypeRef.Type<nint>(),
                             TypeRef.Type<nint>(),
-                            TypeRef.Type<nint>()));
+                            TypeRef.Type<byte>().MakeByRefType()));
                         IL.Emit.Ret();
                         throw IL.Unreachable();
                     }
 
-                    // A copy whose head is the argument; see KeepsHeadInArgument.
-                    EvmStack checkedStack = stack;
-                    checkedStack.Head = head;
+                    // A view from the argument; see KeepsHeadInArgument. The checks above established its inputs and room.
+                    EvmStack checkedStack = stack.ViewFrom(ref head);
                     ExecuteCheckedBodyAfterChecks<TOpcode>(ref checkedStack, ref localGas, ref state, ref pc);
-                    head = checkedStack.Head;
+                    head = ref checkedStack.HeadSlot;
+                    viewCode = ref checkedStack.Code;
                     gas = GetExecutionGas(ref localGas);
                     exceptionType = EvmExceptionType.None;
                 }
@@ -1137,7 +1181,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
 
             if (!headInArgument)
-                head = stack.Head;
+                head = ref stack.HeadSlot;
 
             if (!TContinuable.IsActive)
                 goto Exit;
@@ -1155,9 +1199,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // The counter is final here, so the target resolves before the halt checks instead of after them.
             // Its load chain then overlaps the rest of the handler. Zero means the counter ran off the end of
             // the code. No table entry is null, so zero cannot mean anything else.
+            ref byte code = ref (headInArgument && TOpcode.KeepsCodeBase ? ref viewCode : ref stack.Code);
+            Debug.Assert(!Unsafe.IsNullRef(ref code), "Only a body that runs on a view may keep the code's base");
             nint next = 0;
             if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
-                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref code, pc)];
 
             if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
                 goto Exit;
@@ -1195,15 +1241,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 TypeRef.Type<DispatchState>().MakeByRefType(),
                 TypeRef.Type<nint>(),
                 TypeRef.Type<nint>(),
-                TypeRef.Type<nint>()));
+                TypeRef.Type<byte>().MakeByRefType()));
             IL.Emit.Ret();
             throw IL.Unreachable();
 
+            // The exits a jump tests for lie here, behind everything it runs: a test whose failure is the next block
+            // makes the jump branch over it on its way to landing.
+        InvalidDestination:
+            exceptionType = EvmExceptionType.InvalidJumpDestination;
+
         Exit:
             if (headInArgument)
-                stack.Head = head;
-            if (DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 &&
-                exceptionType == EvmExceptionType.StackUnderflow)
+            {
+                stack.Head = stack.WordsBelow(ref head);
+                // A handler that keeps the head underflows before it moves it.
+                if (tracesUnderflow)
+                    traceStackHead = stack.Head;
+            }
+            if (tracesUnderflow && exceptionType == EvmExceptionType.StackUnderflow)
             {
                 // Reported through a tail call for the same reason as a failed check: the trace string is the only
                 // call site in an otherwise leaf unchecked handler such as JUMP.
@@ -1270,11 +1325,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref DispatchState state,
             nint pc,
             nint opCodeCount,
-            nint head)
+            ref byte head)
             where TOpcode : struct, IOpcodeBody
         {
             // A handler that keeps the head in its argument leaves through here, so the stack takes it back first.
-            stack.Head = head;
+            stack.Head = stack.WordsBelow(ref head);
             LoadFixedGas(out TGasPolicy localGas, gas);
             if (!TOpcode.TryConsumeGas(ref localGas))
             {
@@ -1288,14 +1343,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return ExitOpcode(ref state, carriesExecutionGas: true, GetExecutionGas(ref localGas), pc, opCodeCount, stackFailure);
         }
 
-        /// <summary>Whether the word at <paramref name="parts"/> is below 2^32, as a jump destination must be to pass.</summary>
-        /// <remarks>The range test of <c>EvmInstructions.JumpDestination</c>, one vector test where there is one.</remarks>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool FitsJumpDestination(ref ulong parts) =>
-            Vector256.IsHardwareAccelerated
-                ? (Vector256.LoadUnsafe(ref parts) & Vector256.Create(0xFFFF_FFFF_0000_0000UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue)) == Vector256<ulong>.Zero
-                : (Unsafe.Add(ref parts, 1) | Unsafe.Add(ref parts, 2) | Unsafe.Add(ref parts, 3) | (parts >> 32)) == 0;
-
         /// <summary>
         /// <c>EvmStack.IsJumpDestination</c> as one condition: a bitmap whose test of
         /// <c>JumpDestinationAnalyzer.IsJumpDestination</c> passes.
@@ -1306,12 +1353,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </remarks>
         /// <param name="word">The bitmap word that holds the destination's bit, for <see cref="EnterStretch"/>; meaningful only on success.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsJumpDestination(long[]? bitmap, int destination, out long word)
+        private static bool IsJumpDestination(long[]? bitmap, nuint destination, out long word)
         {
+            Debug.Assert(destination <= uint.MaxValue);
             word = 0;
+            // Safety: the word is read only once its index has tested below the length. The index is narrowed for
+            // that test, which loses nothing of a destination below 2^32, and indexes at full width, which a
+            // narrowed one would have to be widened again for.
+            nuint index = destination >> 6;
             return bitmap is not null
-                && (uint)(destination >> 6) < (uint)bitmap.Length
-                && ((word = bitmap[destination >> 6]) & (1L << destination)) != 0;
+                && (uint)index < (uint)bitmap.Length
+                && ((word = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(bitmap), index)) & (1L << (int)destination)) != 0;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1333,7 +1385,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref DispatchState state,
             nint pc,
             nint opCodeCount,
-            nint head)
+            ref byte head)
             where TTracingInst : struct, IFlag
             where TCancelable : struct, IFlag
             where THeadroom : struct, IFlag
@@ -1341,7 +1393,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
             // The untraced path below keeps the head in its argument; the shared bodies read it from the stack.
             if (!carriesExecutionGas)
-                stack.Head = head;
+                stack.Head = stack.WordsBelow(ref head);
 
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
             {
@@ -1379,15 +1431,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // The condition sits directly below the destination, so one depth check covers both.
-                if (typeof(THeadroom) != typeof(UncheckedStackFlag) && head < 2)
+                if (typeof(THeadroom) != typeof(UncheckedStackFlag) && stack.BytesBelow(ref head) < 2 * EvmStack.WordSize)
                 {
                     exceptionType = EvmExceptionType.StackUnderflow;
                     goto Exit;
                 }
 
-                head -= 2;
-                ref byte condition = ref stack.SlotUnchecked(head);
-                if (EvmStack.IsSlotZero(ref condition))
+                head = ref Unsafe.Subtract(ref head, 2 * EvmStack.WordSize);
+                if (EvmStack.IsSlotZero(ref head))
                 {
                     exceptionType = EvmExceptionType.None;
                     if (THeadroom.IsActive)
@@ -1396,39 +1447,36 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // EvmInstructions.JumpDestination and the bitmap test of JumpDestinationAnalyzer.IsJumpDestination,
-                // branching to the exit from each test instead of through a sentinel and a bool.
-                ref ulong destinationParts = ref Unsafe.As<byte, ulong>(ref Unsafe.Add(ref condition, EvmStack.WordSize));
-                ulong destinationLow = destinationParts;
-                int destination = (int)(uint)destinationLow;
-                int bitmapIndex = destination >> 6;
-                long[]? bitmap = stack.JumpDestinationBitmap;
-                long destinationWord = 0;
-                if ((Vector256.IsHardwareAccelerated
-                        ? (Vector256.LoadUnsafe(ref destinationParts) & Vector256.Create(0xFFFF_FFFF_0000_0000UL, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue)) != Vector256<ulong>.Zero
-                        : (Unsafe.Add(ref destinationParts, 1) | Unsafe.Add(ref destinationParts, 2) | Unsafe.Add(ref destinationParts, 3) | (destinationLow >> 32)) != 0)
-                    || bitmap is null
-                    || (uint)bitmapIndex >= (uint)bitmap.Length
-                    || ((destinationWord = bitmap[bitmapIndex]) & (1L << destination)) == 0)
-                {
-                    exceptionType = EvmExceptionType.InvalidJumpDestination;
-                    goto Exit;
-                }
+                // branching to the exit from each test instead of through a sentinel and a bool. The destination's
+                // slot is named from the head at each use; a reference to it kept in a local is a register held.
+                nuint destination = Unsafe.As<byte, uint>(ref Unsafe.Add(ref head, EvmStack.WordSize));
+                if (!EvmStack.IsBelowTwoPow32(ref Unsafe.Add(ref head, EvmStack.WordSize))
+                    || !IsJumpDestination(stack.JumpDestinationBitmap, destination, out long destinationWord))
+                    goto InvalidDestination;
 
                 // Steps past the landed-on JUMPDEST, counting it before charging it as the dispatch loop would. The
                 // successor's lookup reads the code there next, so the shared body's prefetch of it is left out.
                 if (DispatchFlags.CountOpcodes)
                     opCodeCount++;
-                pc = (nint)destination + 1;
                 if (THeadroom.IsActive)
                 {
                     gas -= GasPolicy.JumpDestGasCost.GasCost;
-                    if (typeof(THeadroom) == typeof(UncheckedStackFlag) && FollowsPush1(ref stack, fallthroughPc - 1))
-                        LeaveHeadroomWhenShort(ref state, gas);
-                    else
-                        EnterStretch(ref state, gas, destination, destinationWord, head);
+                    // Asked while the program counter is still the fall-through, and branched on at once, as for
+                    // JUMP. A static jump then runs straight on to its transfer, the counter moved last: the other
+                    // jump and the leaving of the headroom are named apart, since as the two sides of one test the
+                    // JIT either lays the leaving out as a block for the static jump to branch over, or, with the
+                    // counter moved first on both sides, joins the moves ahead of the test and keeps its answer as
+                    // a bool.
+                    if (typeof(THeadroom) != typeof(UncheckedStackFlag) || !FollowsPush1(ref stack, pc))
+                        goto TakenDynamic;
+                    if (gas < state.HeadroomGas)
+                        goto TakenShort;
+                    pc = (nint)destination + 1;
                     exceptionType = EvmExceptionType.None;
                     goto Taken;
                 }
+
+                pc = (nint)destination + 1;
 
                 LoadFixedGas(out TGasPolicy jumpDestGas, gas);
                 if (!TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref jumpDestGas))
@@ -1442,6 +1490,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 exceptionType = EvmExceptionType.None;
                 gas = GetExecutionGas(ref jumpDestGas);
                 goto Taken;
+
+            TakenShort:
+                // LeaveHeadroomWhenShort, its test made above.
+                state.OpcodeHandlers = state.CheckedHandlers;
+                pc = (nint)destination + 1;
+                exceptionType = EvmExceptionType.None;
+                goto Taken;
+
+            TakenDynamic:
+                pc = (nint)destination + 1;
+                EnterStretch(ref state, gas, destination, destinationWord, ref stack, ref head);
+                exceptionType = EvmExceptionType.None;
+                goto Taken;
             }
 
             OpcodeResult result = TTracingInst.IsActive
@@ -1449,7 +1510,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 : EvmInstructions.InstructionJumpIfAndSkipJumpDest(ref stack, ref state.Gas, state.Vm, pc);
             pc = result.ProgramCounter;
             exceptionType = result.Exception;
-            head = stack.Head;
+            head = ref stack.HeadSlot;
 
             if (exceptionType != EvmExceptionType.None)
                 goto Exit;
@@ -1493,7 +1554,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TypeRef.Type<DispatchState>().MakeByRefType(),
                     TypeRef.Type<nint>(),
                     TypeRef.Type<nint>(),
-                    TypeRef.Type<nint>()));
+                    TypeRef.Type<byte>().MakeByRefType()));
                 IL.Emit.Ret();
             }
 
@@ -1521,15 +1582,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     TypeRef.Type<DispatchState>().MakeByRefType(),
                     TypeRef.Type<nint>(),
                     TypeRef.Type<nint>(),
-                    TypeRef.Type<nint>()));
+                    TypeRef.Type<byte>().MakeByRefType()));
                 IL.Emit.Ret();
             }
 
             throw IL.Unreachable();
 
+            // Behind everything the jump runs, as for JUMP.
+        InvalidDestination:
+            exceptionType = EvmExceptionType.InvalidJumpDestination;
+
         Exit:
             if (carriesExecutionGas)
-                stack.Head = head;
+                stack.Head = stack.WordsBelow(ref head);
             return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, exceptionType);
         }
     }

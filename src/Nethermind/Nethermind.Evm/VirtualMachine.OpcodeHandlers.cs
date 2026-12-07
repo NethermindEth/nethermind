@@ -56,6 +56,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         static virtual bool MayJump => false;
         /// <summary>Whether untraced dispatch tries <see cref="TryExecuteFast"/> before it hands the opcode to the plain handler.</summary>
         static virtual bool HasUntracedFastPath => false;
+        /// <summary>The words <see cref="TryExecuteFast"/> reads off the top of the stack.</summary>
+        /// <remarks>
+        /// Dispatch establishes them before the probe, which runs on a view of the stack that knows no depth
+        /// (<see cref="EvmStack.ViewFrom"/>): by a depth test, or by the stretch an unchecked-stack handler runs in.
+        /// </remarks>
+        static virtual int FastPathStackInputs => 0;
+        /// <summary>
+        /// Whether an untraced handler takes the code's base for its successor's lookup from the view of the stack its
+        /// body ran on (<see cref="EvmStack.ViewFrom"/>) rather than from the stack afterwards.
+        /// </summary>
+        /// <remarks>
+        /// The view holds the base from before the body ran, which saves the load after it: a second one where the
+        /// body reads the code itself, and the only one elsewhere, a view that nothing is read from costing a null
+        /// check of the stack in its place. The price is a register held across the body, so only a body with one to
+        /// spare sets it: a wide arithmetic body pushes a callee-saved register on every path instead, which costs
+        /// more than the load. Only read for a body that runs on a view, a checked one or a fast path.
+        /// </remarks>
+        static virtual bool KeepsCodeBase => false;
 
         /// <summary>Runs the opcode's common case without an out-of-line call.</summary>
         /// <returns>
@@ -68,13 +86,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// dispatch state rather than the virtual machine so it can read the machine again where holding it would take
         /// a register the handler's arguments leave it short of.
         /// </remarks>
+        /// <param name="stack">A stack that holds <see cref="FastPathStackInputs"/> words, whose depth is not to be read.</param>
+        /// <param name="gasLeft">
+        /// The execution gas the dispatch carries, which only <see cref="GasPolicy.EthereumGasPolicy"/> lets a fast
+        /// path charge directly. It is the dispatch's own argument rather than a copy, so a fast path charges it only
+        /// once nothing can make it decline: the plain handler is handed the same argument afterwards.
+        /// </param>
         /// <typeparam name="THeadroom">
         /// Whether it runs in a headroom handler, which leaves the gas test to the headroom for a charge of at most
         /// <see cref="CodeAnalysis.JumpDestinationAnalyzer.HeadroomGasPerOpcode"/> and compares the headroom itself
         /// after any larger one; see <see cref="LeaveHeadroomWhenShort"/>.
         /// </typeparam>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static virtual bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        static virtual bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref ulong gasLeft, ref DispatchState state)
             where THeadroom : struct, IFlag => false;
 
         static abstract EvmExceptionType Execute(
@@ -890,6 +914,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => TOpMath.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
+        // The comparisons have a register to spare where they go limb by limb, and none where they compare all four
+        // limbs at once: the two masks that gives each take one. The arithmetic has none either way.
+        public static bool KeepsCodeBase
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => !Vector256.IsHardwareAccelerated &&
+                (typeof(TOpMath) == typeof(EvmInstructions.OpLt) || typeof(TOpMath) == typeof(EvmInstructions.OpGt) ||
+                 typeof(TOpMath) == typeof(EvmInstructions.OpSLt) || typeof(TOpMath) == typeof(EvmInstructions.OpSGt));
+        }
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
@@ -944,6 +977,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpMath>(ref gas);
         public static ulong? TraceGasCost => TOpMath.GasCost;
         public static int StackInputs => 1;
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
@@ -970,6 +1004,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => TOpBitwise.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
@@ -1575,6 +1610,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackInputs => 1;
         public static int StackGrowth => -1;
         public static bool MovesHeadOnly => true;
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
@@ -1597,6 +1633,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 1;
+        public static int FastPathStackInputs => StackInputs;
         public static bool HasUntracedFastPath
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1604,28 +1641,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref ulong gasLeft, ref DispatchState state)
             where THeadroom : struct, IFlag
         {
-            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            // The headroom covers the constant, and an unchecked-stack handler's stretch the inputs.
-            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
+            // The headroom covers the constant.
+            if (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost)
                 return false;
 
-            ref byte slot = ref stack.PeekBytesByRefUnchecked();
-            ref ulong offset = ref Unsafe.As<byte, ulong>(ref slot);
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!EvmStack.IsBelowTwoPow32(ref stack.PeekBytesByRefUnchecked()))
                 return false;
 
-            ref byte source = ref state.Vm.VmState.Memory.GetActiveInitializedWord(offset);
-            if (Unsafe.IsNullRef(ref source))
+            ulong offset = Unsafe.As<byte, uint>(ref stack.PeekBytesByRefUnchecked());
+            ref EvmPooledMemory memory = ref state.Vm.VmState.Memory;
+            if (!memory.HoldsActiveInitializedWord(offset))
                 return false;
 
+            ref byte source = ref memory.GetBackingByte(offset);
             // Memory holds the word big-endian, or swizzled; the slot takes it in limb layout, over the offset it held.
             if (EvmPooledMemory.IsSwizzled)
-                SwizzledMemory.LoadWord(ref Unsafe.As<byte, ulong>(ref slot), ref source);
+                SwizzledMemory.LoadWord(ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked()), ref source);
             else
-                Unsafe.WriteUnaligned(ref slot, Unsafe.ReadUnaligned<EvmWord>(ref source).ByteSwap());
+                Unsafe.WriteUnaligned(ref stack.PeekBytesByRefUnchecked(), Unsafe.ReadUnaligned<EvmWord>(ref source).ByteSwap());
             gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
             return true;
         }
@@ -1648,6 +1684,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 2;
+        public static int FastPathStackInputs => StackInputs;
         public static bool HasUntracedFastPath
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1655,20 +1692,32 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref ulong gasLeft, ref DispatchState state)
             where THeadroom : struct, IFlag
         {
-            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            // The headroom covers the constant, so the subtraction below cannot wrap either, and an unchecked-stack
-            // handler's stretch the inputs.
-            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
+            // The headroom covers the constant, so the subtraction below cannot wrap either.
+            if (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost)
                 return false;
 
-            ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
-            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+            if (!EvmStack.IsBelowTwoPow32(ref stack.PeekBytesByRefUnchecked()))
                 return false;
 
-            ulong expansionCost = state.Vm.VmState.Memory.GetWordOverwriteCost(offset);
+            // The offset and the memory are found once for both tests below. Found for each, they are the same values
+            // to the JIT but two variables apiece, and it keeps each pair in two registers.
+            ulong offset = Unsafe.As<byte, uint>(ref stack.PeekBytesByRefUnchecked());
+            ref EvmPooledMemory memory = ref state.Vm.VmState.Memory;
+            // Most stores overwrite a word that is already active and initialized. That charges no expansion and
+            // moves no size, so it goes first and runs none of the arithmetic a growing store needs.
+            if (!EvmPooledMemory.IsSwizzled && memory.HoldsActiveInitializedWord(offset))
+            {
+                Unsafe.WriteUnaligned(ref memory.GetBackingByte(offset),
+                    Unsafe.ReadUnaligned<EvmWord>(ref Unsafe.Subtract(ref stack.PeekBytesByRefUnchecked(), EvmStack.WordSize)).ByteSwap());
+                gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+                stack.Head -= 2;
+                return true;
+            }
+
+            ulong expansionCost = memory.GetWordOverwriteCost(offset);
             if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
                 return false;
 
@@ -1706,6 +1755,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 2;
+        public static int FastPathStackInputs => StackInputs;
         public static bool HasUntracedFastPath
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1713,12 +1763,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref ulong gasLeft, ref DispatchState state)
             where THeadroom : struct, IFlag
         {
-            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            // The headroom covers the constant, and an unchecked-stack handler's stretch the inputs.
-            if ((!ElidesStackChecks<THeadroom>() && stack.Head < StackInputs) || (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost))
+            // The headroom covers the constant.
+            if (!THeadroom.IsActive && gasLeft < GasPolicy.VeryLowGasCost.GasCost)
                 return false;
 
             ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
@@ -1874,6 +1923,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.JumpDestGasCost.GasCost;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref gas);
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmExceptionType.None;
@@ -1939,6 +1989,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int? TraceStackInputs => 3;
+        public static int FastPathStackInputs => 3;
         public static bool HasUntracedFastPath
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1948,25 +1999,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private const ulong MaxFastLength = 1024;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        public static bool TryExecuteFast<THeadroom>(ref EvmStack stack, ref ulong gasLeft, ref DispatchState state)
             where THeadroom : struct, IFlag
         {
-            if (!TryCopyInPlace(ref stack, ref gas, ref state.Vm.VmState.Memory))
+            if (!TryCopyInPlace(ref stack, ref gasLeft, ref state.Vm.VmState.Memory))
                 return false;
             // The charge grows with the length.
             if (THeadroom.IsActive)
-                LeaveHeadroomWhenShort(ref state, Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value);
+                LeaveHeadroomWhenShort(ref state, gasLeft);
             return true;
         }
 
         /// <summary>A copy of <see cref="MaxFastLength"/> bytes at most, within memory already active and initialized, so it needs no expansion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TryCopyInPlace(ref EvmStack stack, ref TGasPolicy gas, ref EvmPooledMemory memory)
+        private static bool TryCopyInPlace(ref EvmStack stack, ref ulong gasLeft, ref EvmPooledMemory memory)
         {
-            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
-            if (stack.Head < 3)
-                return false;
-
             ref byte top = ref stack.PeekBytesByRefUnchecked();
             ref ulong destination = ref Unsafe.As<byte, ulong>(ref top);
             ref ulong source = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, EvmStack.WordSize));
@@ -2008,6 +2055,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
         public static int StackGrowth => 1;
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody
@@ -2056,6 +2104,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackGrowth => 1;
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
         {
@@ -2084,6 +2133,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => TOpCount.Count;
         public static int StackGrowth => 1;
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody
@@ -2106,6 +2156,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => TOpCount.Count + 1;
+        public static bool KeepsCodeBase => true;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody

@@ -610,35 +610,35 @@ public class HostMemoryFastPathTests
     private static byte[] Repeated(int times, params byte[] ops) => Enumerable.Repeat(ops, times).SelectMany(static o => o).ToArray();
 
     private static unsafe EvmExceptionType CountingLoadFallback(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, nint head)
+        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, ref byte head)
     {
         _fallbacks++;
-        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)_plainLoad)(
-            ref stack, gas, ref state, pc, opCodeCount, head);
+        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)_plainLoad)(
+            ref stack, gas, ref state, pc, opCodeCount, ref head);
     }
 
     private static unsafe EvmExceptionType CountingStoreFallback(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, nint head)
+        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, ref byte head)
     {
         _fallbacks++;
-        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)_plainStore)(
-            ref stack, gas, ref state, pc, opCodeCount, head);
+        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)_plainStore)(
+            ref stack, gas, ref state, pc, opCodeCount, ref head);
     }
 
     private static unsafe EvmExceptionType CountingStoreByteFallback(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, nint head)
+        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, ref byte head)
     {
         _fallbacks++;
-        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)_plainStoreByte)(
-            ref stack, gas, ref state, pc, opCodeCount, head);
+        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)_plainStoreByte)(
+            ref stack, gas, ref state, pc, opCodeCount, ref head);
     }
 
     private static unsafe EvmExceptionType CountingCopyFallback(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, nint head)
+        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount, ref byte head)
     {
         _fallbacks++;
-        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)_plainCopy)(
-            ref stack, gas, ref state, pc, opCodeCount, head);
+        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)_plainCopy)(
+            ref stack, gas, ref state, pc, opCodeCount, ref head);
     }
 
     /// <summary>Runs code through the dispatch tables of one virtual machine and one aligned stack.</summary>
@@ -721,16 +721,16 @@ public class HostMemoryFastPathTests
                 _plainCopy = (nint)handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MCOPY];
                 handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MLOAD] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)&CountingLoadFallback;
+                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)&CountingLoadFallback;
                 handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MSTORE] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)&CountingStoreFallback;
+                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)&CountingStoreFallback;
                 handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MSTORE8] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)&CountingStoreByteFallback;
+                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)&CountingStoreByteFallback;
                 handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MCOPY] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)&CountingCopyFallback;
+                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)&CountingCopyFallback;
                 _fallbacks = 0;
             }
 
@@ -758,8 +758,8 @@ public class HostMemoryFastPathTests
                 opCodeCount = 0;
                 while (true)
                 {
-                    exception = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, nint, EvmExceptionType>)(nint)dispatch[code[pc]])(
-                        ref evmStack, table == Table.Traced ? 0 : gasPolicy.Value, ref state, pc, opCodeCount, evmStack.Head);
+                    exception = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, ref byte, EvmExceptionType>)(nint)dispatch[code[pc]])(
+                        ref evmStack, table == Table.Traced ? 0 : gasPolicy.Value, ref state, pc, opCodeCount, ref evmStack.HeadSlot);
                     // The cancelable loop's re-entry after a poll, as RunDispatchLoop makes it.
                     if (!cancelable || exception != EvmExceptionType.None || state.OpCodeCount < state.CancellationPollAt ||
                         (nuint)state.FinalProgramCounter >= (nuint)code.Length)
