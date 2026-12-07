@@ -37,7 +37,7 @@ namespace Nethermind.Core.Test
             if (bits is int selectedBits && !KeccakCache.Configuration.TrySetBucketBits(selectedBits))
                 throw new InvalidOperationException($"Could not configure the Keccak cache to {selectedBits} bits before test discovery.");
 
-            if (mode is "default" or "compact" or "bits17" or "bits20" or "invalid" or "compactOverride" or "late")
+            if (mode is not null)
             {
                 // Run the child checks before the test platform starts: NUnit discovery of this assembly alone
                 // takes seconds, and the parent spawns a child per variant within its CancelAfter budget.
