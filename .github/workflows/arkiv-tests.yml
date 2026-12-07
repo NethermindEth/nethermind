@@ -101,7 +101,8 @@ jobs:
           smoke() {
             "$1/Nethermind.Runner.Test" --filter 'FullyQualifiedName~EthereumRunnerTests&FullyQualifiedName~rabdi' \
               --output detailed --no-ansi --progress off > "$RUNNER_TEMP/smoke.log" 2>&1 || { cat "$RUNNER_TEMP/smoke.log"; return 1; }
-            passed=$(grep -c '^passed ' "$RUNNER_TEMP/smoke.log" || true)
+            # DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION keeps colour codes in the log despite --no-ansi.
+            passed=$(sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$RUNNER_TEMP/smoke.log" | grep -c '^passed ' || true)
             echo "$2: $passed of 6 Rabdi smoke cases passed"
             [ "$passed" = 6 ] || { cat "$RUNNER_TEMP/smoke.log"; return 1; }
           }
