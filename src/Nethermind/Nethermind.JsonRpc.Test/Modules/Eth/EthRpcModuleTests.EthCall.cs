@@ -335,6 +335,36 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task Eth_call_storage_diff_reads_the_override_base_and_shadows_it_with_its_own_write([Values(0, 23)] int overridden)
+    {
+        Address contract = new("0xc200000000000000000000000000000000000000");
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance), configurer: builder => builder
+            .WithGenesisPostProcessor((_, state) =>
+            {
+                state.CreateAccount(contract, UInt256.Zero);
+                // Return the first two slots, then write seven to the first and return its new value too.
+                state.InsertCode(contract, Bytes.FromHexString("600054600052600154602052600760005560005460405260606000f3"), Osaka.Instance);
+                state.Set(new StorageCell(contract, UInt256.Zero), 5);
+                state.Set(new StorageCell(contract, UInt256.One), 9);
+            }));
+
+        static string Word(int value) => value.ToString("x64");
+        Dictionary<string, string> diff = new() { ["0x" + Word(0)] = "0x" + Word(overridden) };
+        for (int i = 2; i < 10; i++) diff.Add("0x" + Word(i), "0x" + Word(i));
+        object transaction = new { from = TestItem.AddressA.ToString(), to = contract.ToString() };
+        object overrides = new Dictionary<string, object> { [contract.ToString()] = new { stateDiff = diff } };
+        string withDiff = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", overrides);
+        object emptyAccountOverride = new Dictionary<string, object> { [contract.ToString()] = new { } };
+        string withoutDiff = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", emptyAccountOverride);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(withDiff)["result"]?.Value<string>(), Is.EqualTo("0x" + Word(overridden) + Word(9) + Word(7)), withDiff);
+            Assert.That(JToken.Parse(withoutDiff)["result"]?.Value<string>(), Is.EqualTo("0x" + Word(5) + Word(9) + Word(7)), withoutDiff);
+        }
+    }
+
+    [Test]
     public async Task Rpc_resolves_a_call_against_its_block_override(
         [Values("eth_call", "eth_estimateGas")] string method,
         [Values] bool dynamicFees)

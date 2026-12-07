@@ -6,4 +6,6 @@ namespace Nethermind.State.OverridableEnv;
 public interface IOverridableEnvFactory
 {
     IOverridableEnv Create();
+
+    IOverridableEnv CreateForCalls() => Create();
 }

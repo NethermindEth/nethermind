@@ -22,6 +22,14 @@ public static class StateOverridesExtensions
         IOverridableCodeInfoRepository overridableCodeInfoRepository,
         Dictionary<Address, AccountOverride>? overrides,
         IReleaseSpec spec)
+        => ApplyStateOverridesNoCommit(state, overridableCodeInfoRepository, overrides, spec, deferDiff: null);
+
+    private static void ApplyStateOverridesNoCommit(
+        IWorldState state,
+        IOverridableCodeInfoRepository overridableCodeInfoRepository,
+        Dictionary<Address, AccountOverride>? overrides,
+        IReleaseSpec spec,
+        Action<Address, Dictionary<UInt256, Hash256>>? deferDiff)
     {
         // As in geth, each simulated block starts from the spec's precompiles, even one without overrides.
         overridableCodeInfoRepository.ResetPrecompileOverrides(spec);
@@ -37,7 +45,8 @@ public static class StateOverridesExtensions
                 if (accountOverride.Nonce is not null && accountOverride.Nonce.Value > MaxNonce)
                     throw new ArgumentException($"Nonce override {accountOverride.Nonce.Value} exceeds the maximum supported value ({MaxNonce})");
 
-                if (!state.TryGetAccount(address, out AccountStruct account))
+                bool exists = state.TryGetAccount(address, out AccountStruct account);
+                if (!exists)
                 {
                     if (accountOverride.HasStateChanges)
                     {
@@ -51,7 +60,11 @@ public static class StateOverridesExtensions
                 }
 
                 state.UpdateCode(overridableCodeInfoRepository, spec, overrides, accountOverride, address);
-                state.UpdateState(accountOverride, address);
+                if (deferDiff is not null && exists && account.HasStorage &&
+                    accountOverride.State is null && accountOverride.StateDiff is { Count: >= 8 } diff)
+                    deferDiff(address, diff);
+                else
+                    state.UpdateState(accountOverride, address);
             }
         }
     }
@@ -77,6 +90,16 @@ public static class StateOverridesExtensions
 
         state.CommitTree(blockNumber);
         state.RecalculateStateRoot();
+    }
+
+    /// <summary>Applies scoped call overrides, passing large slot diffs of accounts with storage to the call's read overlay.</summary>
+    public static void ApplyCallStateOverrides(
+        this IWorldState state, IOverridableCodeInfoRepository codeInfoRepository,
+        Dictionary<Address, AccountOverride> overrides, IReleaseSpec spec, Action<Address, Dictionary<UInt256, Hash256>> deferDiff)
+    {
+        spec = spec.WithoutEip158();
+        ApplyStateOverridesNoCommit(state, codeInfoRepository, overrides, spec, deferDiff);
+        state.Commit(spec, commitRoots: false);
     }
 
     private static void UpdateState(this IWorldState stateProvider, AccountOverride accountOverride, Address address)

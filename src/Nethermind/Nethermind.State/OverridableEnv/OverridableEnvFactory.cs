@@ -18,6 +18,8 @@ public class OverridableEnvFactory(IWorldStateManager worldStateManager, ILifeti
 {
     public IOverridableEnv Create() => Create(readOverlay: null, merkleizeOverrides: true);
 
+    public IOverridableEnv CreateForCalls() => Create(new StateReadOverlaySlot(), merkleizeOverrides: true);
+
     public IOverridableEnv CreateForTracing() => Create(prefixSeeds is { Enabled: true } ? new StateReadOverlaySlot() : null, merkleizeOverrides: false);
 
     private IOverridableEnv Create(StateReadOverlaySlot? readOverlay, bool merkleizeOverrides)
