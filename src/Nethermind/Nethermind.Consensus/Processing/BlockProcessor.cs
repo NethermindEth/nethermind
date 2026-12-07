@@ -433,8 +433,10 @@ public partial class BlockProcessor(
         long started = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
         ParallelOptions options = receipts.Length <= Environment.ProcessorCount
             ? TwoThreadOptions : ParallelUnbalancedWork.DefaultOptions;
-        return ParallelUnbalancedWork.BackgroundFor(firstNewReceipt, receipts.Length, options,
-            i => receipts[i].CalculateBloom(), () =>
+        int size = TxReceipt.BloomBatchSize;
+        int batches = (receipts.Length - firstNewReceipt + size - 1) / size;
+        return ParallelUnbalancedWork.BackgroundFor(0, batches, options,
+            i => CalculateBloomBatch(receipts, firstNewReceipt + i * size, size), () =>
             {
                 if (ExecutionMetricsFlag.IsActive)
                     BloomsTimeSink.AddTicks(Stopwatch.GetElapsedTime(started).Ticks);
@@ -449,25 +451,25 @@ public partial class BlockProcessor(
         // Parallel scheduling overhead exceeds the bloom computation cost for small blocks.
         if (receipts.Length - firstNewReceipt <= Environment.ProcessorCount)
         {
-            foreach (TxReceipt t in receipts.AsSpan(firstNewReceipt))
-            {
-                t.CalculateBloom();
-            }
+            TxReceipt.CalculateBlooms(receipts.AsSpan(firstNewReceipt));
 
             return;
         }
 
+        int size = TxReceipt.BloomBatchSize;
+        int batches = (receipts.Length - firstNewReceipt + size - 1) / size;
         ParallelUnbalancedWork.For(
-            firstNewReceipt,
-            receipts.Length,
-            ParallelUnbalancedWork.DefaultOptions,
-            receipts,
-            static (i, receipts) =>
+            0, batches, ParallelUnbalancedWork.DefaultOptions,
+            (receipts, firstNewReceipt, size),
+            static (i, work) =>
             {
-                receipts[i].CalculateBloom();
-                return receipts;
+                CalculateBloomBatch(work.receipts, work.firstNewReceipt + i * work.size, work.size);
+                return work;
             });
     }
+
+    private static void CalculateBloomBatch(TxReceipt[] receipts, int start, int size) =>
+        TxReceipt.CalculateBlooms(receipts.AsSpan(start, Math.Min(size, receipts.Length - start)));
 
     // Timing sinks — forward elapsed ticks into the appropriate EVM metric counters.
     // CommitStateAndStorageRoots and ComputeStateRoot both feed StateHashTime (sum of the two),

@@ -102,10 +102,52 @@ namespace Nethermind.Core
         public TxFrameReceipt[]? FrameReceipts { get; set; }
 
 
+        internal static int BloomBatchSize => KeccakHash.MaxBatchWidth >= 4 ? 8 : 1;
+
         internal static void CalculateBlooms(ReadOnlySpan<TxReceipt> receipts)
         {
-            foreach (TxReceipt receipt in receipts)
-                receipt.CalculateBloom();
+            while (!receipts.IsEmpty)
+            {
+                int count = Math.Min(BloomBatchSize, receipts.Length);
+                if (count == 1)
+                    receipts[0].CalculateBloom();
+                else
+                    CalculateBatch(receipts[..count]);
+                receipts = receipts[count..];
+            }
+        }
+
+        [System.Runtime.CompilerServices.SkipLocalsInit]
+        private static void CalculateBatch(ReadOnlySpan<TxReceipt> receipts)
+        {
+            Span<byte> bits = stackalloc byte[8 * Bloom.ByteLength];
+            Bloom.Batcher.Init(out Bloom.Batcher batcher);
+            for (int i = 0; i < receipts.Length; i++)
+            {
+                if (receipts[i].Logs is not { Length: > 0 } logs)
+                    continue;
+
+                int offset = i * Bloom.ByteLength;
+                bits.Slice(offset, Bloom.ByteLength).Clear();
+                foreach (LogEntry log in logs)
+                {
+                    batcher.AddAddressAtOffset(log.Address.Bytes, offset, bits);
+                    foreach (Hash256 topic in log.Topics)
+                        batcher.AddTopicAtOffset(topic.Bytes, offset, bits);
+                }
+            }
+
+            batcher.FlushAtOffsets(bits);
+            for (int i = 0; i < receipts.Length; i++)
+            {
+                TxReceipt receipt = receipts[i];
+                receipt._bloom = receipt.Logs switch
+                {
+                    null => new Bloom(),
+                    { Length: 0 } => Bloom.Empty,
+                    _ => new Bloom(bits.Slice(i * Bloom.ByteLength, Bloom.ByteLength))
+                };
+            }
         }
 
         public Bloom CalculateBloom()

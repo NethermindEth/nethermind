@@ -27,6 +27,32 @@ namespace Nethermind.Core.Test
             Assert.That(bloom2.ToString(), Is.EqualTo(bloom.ToString()));
         }
 
+        [Test]
+        public void Batched_receipt_blooms_match_independent_receipts([Values(1, 2, 7, 8, 9, 17)] int count)
+        {
+            TxReceipt[] receipts = new TxReceipt[count];
+            for (int i = 0; i < count; i++)
+            {
+                receipts[i] = new TxReceipt { Logs = (i % 5) switch
+                {
+                    1 => [],
+                    2 => null,
+                    _ => GetLogEntries(i % 3 + 1, 3, start: i * 7)
+                } };
+            }
+
+            Bloom[] expected = receipts.Select(r => r.CalculateBloom()).ToArray();
+            foreach (TxReceipt receipt in receipts)
+                receipt.Bloom = Bloom.ZeroLength;
+
+            TxReceipt.CalculateBlooms(receipts);
+            for (int i = 0; i < count; i++)
+            {
+                Assert.That(receipts[i].Bloom, Is.EqualTo(expected[i]));
+                Assert.That(ReferenceEquals(receipts[i].Bloom, Bloom.Empty), Is.EqualTo(receipts[i].Logs?.Length == 0));
+            }
+        }
+
         [TestCase(1, 1)]
         [TestCase(1, 10)]
         [TestCase(10, 1)]
