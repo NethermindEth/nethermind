@@ -51,8 +51,9 @@ namespace Nethermind.Arkiv;
 /// <item>A reorg below the store's head restores the newest usable store copy (<see cref="IArkivConfig.CheckpointInterval"/>)
 /// on the new branch's ancestry and replays forward from it.</item>
 /// </list>
-/// Alongside, it keeps what GolemDB cannot: the map from each GolemDB state root to the local account trie's root, and
-/// every entity's state after every block that touched it.
+/// Alongside, it keeps what GolemDB cannot: the map from each block's hash to its local account trie's root (keyed by
+/// block, since sibling blocks can share a GolemDB state root and still need their own trie roots), and every entity's
+/// state after every block that touched it.
 /// </remarks>
 public sealed class ArkivChain : IDisposable
 {
@@ -1051,7 +1052,11 @@ public sealed class ArkivChain : IDisposable
     /// <summary>Drops the mapping staged for <paramref name="blockHash"/>; a persisted one stays. False when none is staged.</summary>
     public bool DiscardRoot(Hash256 blockHash) => _stagedRoots.TryRemove(blockHash, out _);
 
-    /// <summary>The local account trie root for a header's GolemDB root, if this node processed that block.</summary>
+    /// <summary>
+    /// The local account trie root of the block <paramref name="blockHash"/> names, if this node processed that block.
+    /// Keyed by block hash, not by GolemDB root: sibling blocks can share a GolemDB root and still have their own
+    /// trie roots.
+    /// </summary>
     public Hash256? TrieRootOf(Hash256? blockHash)
     {
         if (blockHash is null) return null;
