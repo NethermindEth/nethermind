@@ -416,9 +416,16 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
     /// maximum, so each end-of-block call reads the four queue words and the maximum number of whole records.
     /// </summary>
     [Test]
-    public async Task Request_dequeues_read_the_slots_the_reserve_counts()
+    public async Task Request_dequeues_read_the_slots_the_reserve_counts([Values] bool eip8483)
     {
-        using MergeTestBlockchain chain = await CreateLowGasLimitChain(Amsterdam.Instance, 30_000_000, EnqueueAboveMax);
+        using MergeTestBlockchain chain = eip8483
+            ? await CreateLowGasLimitChain(Eip8483Prototype.Instance, 30_000_000, static state =>
+            {
+                EnqueueAboveMax(state);
+                Enqueue(state, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 1030);
+                Enqueue(state, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 1030);
+            })
+            : await CreateLowGasLimitChain(Amsterdam.Instance, 30_000_000, EnqueueAboveMax);
 
         Block block = (await BuildBlock(chain, []))!;
 
@@ -429,6 +436,11 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
             Assert.That(StorageKeys(bal, Eip7251Constants.ConsolidationRequestPredeployAddress), Is.EqualTo(4 + 2 * 4));
             Assert.That(StorageKeys(bal, Eip8282Constants.BuilderDepositRequestPredeployAddress), Is.EqualTo(4 + 64 * 6));
             Assert.That(StorageKeys(bal, Eip8282Constants.BuilderExitRequestPredeployAddress), Is.EqualTo(4 + 16 * 3));
+            if (eip8483)
+            {
+                Assert.That(StorageKeys(bal, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress), Is.EqualTo(4 + 1024 * 5));
+                Assert.That(StorageKeys(bal, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress), Is.EqualTo(4 + 1024 * 4));
+            }
         }
         await AssertValidates(chain, block);
     }
