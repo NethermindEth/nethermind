@@ -87,6 +87,8 @@ public class OpenRpcGeneratorTests
             Assert.That(references, Is.Not.Empty);
             Assert.That(references, Has.All.StartsWith(prefix));
             Assert.That(references.Select(r => r[prefix.Length..]).Where(c => !components.ContainsKey(c)), Is.Empty);
+            // A component is named after the object on the wire, never after the converter that writes it
+            Assert.That(components.Select(c => c.Key), Has.None.EndsWith("Converter"));
         }
     }
 

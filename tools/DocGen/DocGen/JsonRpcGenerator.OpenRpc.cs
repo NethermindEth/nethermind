@@ -339,7 +339,7 @@ internal static partial class JsonRpcGenerator
 
             if (!isInput)
             {
-                name = UniqueName(GetComponentName(keyType));
+                name = UniqueName(keyType == type ? GetComponentName(type) : GetConverterComponentName(keyType));
                 _outputNames[key] = name;
                 BuildComponent(name, type, converterType, objectName, isInput: false);
 
@@ -367,6 +367,12 @@ internal static partial class JsonRpcGenerator
 
             return inputName;
         }
+
+        /// <exception cref="InvalidOperationException">The converter has no component name.</exception>
+        private static string GetConverterComponentName(Type converterType) =>
+            _converterComponentNames.TryGetValue(converterType, out string? name)
+                ? name
+                : throw new InvalidOperationException($"No OpenRPC component name for the object {converterType.Name} writes: add one to _converterComponentNames");
 
         private string UniqueName(string name)
         {

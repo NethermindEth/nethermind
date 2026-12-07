@@ -321,6 +321,18 @@ internal static partial class JsonRpcGenerator
             ?? throw new MissingMemberException(GethTraceOptionsConverter.Name, "WireOptions"),
     };
 
+    // OpenRPC component names for the objects that converters write in place of their type's, named after the wire
+    // object rather than the converter, and distinct from the components of the types themselves
+    private static readonly Dictionary<Type, string> _converterComponentNames = new()
+    {
+        // WireOptions reads each flag as nullable, where GethTraceOptions itself rejects null
+        [GethTraceOptionsConverter] = "GethTraceOptionsWithNulls",
+        // The call, create, reward or self-destruct action of a trace entry; ParityTraceAction itself is written whole
+        [typeof(ParityTraceActionConverter)] = "ParityAction",
+        // An action and its subtraces as entries of the flat replay trace list
+        [typeof(ParityTraceActionFromReplayJsonConverter)] = "ParityReplayTraceAction",
+    };
+
     private static Type GethTraceOptionsConverter => typeof(IDebugRpcModule).GetMethod(nameof(IDebugRpcModule.debug_traceTransaction))!.GetParameters()[1]
         .GetCustomAttribute<JsonRpcParameterAttribute>()!.ConverterType!;
 
