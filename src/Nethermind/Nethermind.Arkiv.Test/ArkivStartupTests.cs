@@ -11,10 +11,12 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.FullPruning;
 using Nethermind.Config;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
@@ -22,7 +24,12 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Core.Timers;
 using Nethermind.Db;
 using Nethermind.Db.FullPruning;
+using Nethermind.JsonRpc;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.BlockProduction;
+using Nethermind.Merge.Plugin.Data;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
@@ -194,6 +201,32 @@ public class ArkivStartupTests
         HashSet<Capability> capabilities = [];
         node.Resolve<ArkivCapabilityResolver>().Resolve(capabilities);
         Assert.That(capabilities.Contains(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version)), Is.EqualTo(advertised));
+    }
+
+    /// <summary>
+    /// The node the plugin composes puts <see cref="ArkivForkchoiceUpdatedHandler"/> over the Merge plugin's forkchoice
+    /// handler: over the engine API, a forkchoice update whose payload attributes carry a withdrawal moves the head and
+    /// is then refused as invalid payload attributes (-38003), with no payload started.
+    /// </summary>
+    [Test]
+    public async Task Forkchoice_updates_with_withdrawals_are_refused_over_the_engine_api_of_a_composed_node()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block parent = await host.ProduceAndImport();
+        Block next = await host.Produce();
+        Assert.That((await host.NewPayload(next)).Status, Is.EqualTo(PayloadStatus.Valid));
+        PayloadAttributes attributes = ArkivHost.NextAttributes(next.Header);
+        attributes.Withdrawals = [new Withdrawal { Index = 0, ValidatorIndex = 1, Address = TestItem.AddressB, AmountInGwei = 1 }];
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await host.Engine.engine_forkchoiceUpdatedV3(new ForkchoiceStateV1(next.Hash!, parent.Hash!, parent.Hash!), attributes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(host.Container.Resolve<IForkchoiceUpdatedHandler>(), Is.InstanceOf<ArkivForkchoiceUpdatedHandler>());
+            Assert.That(result.ErrorCode, Is.EqualTo(MergeErrorCodes.InvalidPayloadAttributes), result.Result.Error);
+            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(next.Hash), "the forkchoice state applies");
+            Assert.That(await host.Container.Resolve<IPayloadPreparationService>().GetPayload(attributes.GetPayloadId(next.Header)), Is.Null, "no payload started");
+        }
     }
 
     /// <summary>The configuration as the runner reads it for <c>--config <paramref name="preset"/></c>: the command line first, then the built-in preset.</summary>

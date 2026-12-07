@@ -24,6 +24,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Init.Modules;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Network;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
@@ -165,6 +166,8 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddDecorator<ITransactionProcessor, ArkivTransactionProcessor>()
             // Building: the protocol purge first, candidates taken or refused by Arkiv's executor, not by the trie.
             .AddScoped<BlockProcessor.IBlockProductionTransactionPicker, ArkivTransactionPicker>()
+            // An Arkiv chain has no consensus-layer withdrawals: forkchoice updates asking to build with any are refused (-38003).
+            .AddDecorator<IForkchoiceUpdatedHandler, ArkivForkchoiceUpdatedHandler>()
 
             // State sync: the state is GolemDB, so a peer's store is fetched (arkiv/1) instead of the account trie (snap).
             .AddMessageSerializer<GetStoreManifestMessage, GetStoreManifestMessageSerializer>()
