@@ -127,6 +127,7 @@ public sealed class ArkivChain : IDisposable
         _formerStoreEvidence = config.StoreDirectory is null ? FormerStoreEvidence(initConfig.BaseDbPath, _storeDirectory) : [];
         ArkivNative.Configure(config.NativeLibrary);
         Open();
+        SweepCopies();
     }
 
     /// <summary>
@@ -1494,14 +1495,81 @@ public sealed class ArkivChain : IDisposable
     private void Checkpoint(ulong number, Hash256 hash)
     {
         string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
-        // Under the execution lock no commit runs, so the store's files are those of this head commit.
-        CopyStore(CheckpointRoot, target);
-        // Two copies: the newest, and the one before it should a reorg reach behind the newest.
-        foreach (string old in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d).Skip(2))
-        {
-            Directory.Delete(old, recursive: true);
-        }
+        // Under the execution lock no commit runs, so the store's files are those of this head commit. A copy already
+        // under the name (made before a restore that could not use it, and now replayed) gives way to the new one once
+        // that is complete.
+        CopyStore(CheckpointRoot, target, replace: true);
+        RetainCheckpoints(number, hash, target);
         if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
+    }
+
+    /// <summary>
+    /// Keeps two copies, at different heights, for a reorg to restore: the new one at <paramref name="number"/>, and the
+    /// newest one below it should a reorg reach behind the new one. Of several there at one height (one per branch), the
+    /// one on the new copy's ancestry is kept, else the one with the greatest name. The others go, those at the new
+    /// copy's height or above included (the branches the node left); only names the node gives its copies are touched.
+    /// </summary>
+    private void RetainCheckpoints(ulong number, Hash256 hash, string kept)
+    {
+        List<(ulong Number, string Directory)> completed = [];
+        foreach (string directory in Directory.GetDirectories(CheckpointRoot))
+        {
+            if (directory == kept || !IsCopyGeneration(directory, out bool staging) || staging) continue;
+            completed.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
+        }
+
+        string? older = null;
+        if (completed.Where(c => c.Number < number).Select(c => (ulong?)c.Number).Max() is { } height)
+        {
+            List<string> atHeight = [.. completed.Where(c => c.Number == height).Select(c => c.Directory).Order(StringComparer.Ordinal)];
+            older = atHeight[^1];
+            if (atHeight.Count > 1)
+            {
+                // Walks the new copy's ancestry down to that height: only when the choice needs it.
+                IBlockTree tree = _blockTree.Value;
+                BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None) is { } header ? FindAncestor(tree, header, height) : null;
+                older = atHeight.Find(d => Path.GetFileName(d) == $"{height:D12}-{ancestor?.Hash}") ?? older;
+            }
+        }
+
+        foreach ((_, string directory) in completed)
+        {
+            if (directory != older) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// At a start, removes the store copies a stopped process left unfinished beside the checkpoints and, with
+    /// <see cref="IArkivConfig.ServeState"/> off, every served copy with its label and unfinished copy. Only the names
+    /// the node gives its copies are touched (the restore's staging and backup are not copies): other entries stay, and
+    /// the served directory goes only once empty. A failure is logged, and the start goes on.
+    /// </summary>
+    private void SweepCopies()
+    {
+        try
+        {
+            if (Directory.Exists(CheckpointRoot))
+            {
+                foreach (string directory in Directory.GetDirectories(CheckpointRoot))
+                {
+                    if (IsCopyGeneration(directory, out bool staging) && staging) Directory.Delete(directory, recursive: true);
+                }
+            }
+            if (_config.ServeState || !Directory.Exists(ServedRoot)) return;
+            foreach (string directory in Directory.GetDirectories(ServedRoot))
+            {
+                if (IsCopyGeneration(directory, out _)) Directory.Delete(directory, recursive: true);
+            }
+            foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
+            {
+                if (IsCopyGeneration(label[..^ServedLabelSuffix.Length], out bool staging) && !staging) File.Delete(label);
+            }
+            if (!Directory.EnumerateFileSystemEntries(ServedRoot).Any()) Directory.Delete(ServedRoot);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove the node's unfinished or unserved store copies: {e.Message}");
+        }
     }
 
     /// <summary>
@@ -1955,7 +2023,13 @@ public sealed class ArkivChain : IDisposable
     /// drive reports its free space, a known shortfall stops the copy before it starts; on a failed copy the staging is
     /// removed, and a failure to remove it is logged. The caller holds the execution lock.
     /// </summary>
-    private void CopyStore(string root, string target)
+    /// <param name="replace">
+    /// Whether a copy already at <paramref name="target"/> gives way to this one, once this one is complete. A stop
+    /// while the old one is removed leaves the name without a usable copy (a restore's validation refuses what is
+    /// left) and this one unfinished, which the next start removes.
+    /// </param>
+    /// <param name="inspect">Checks the complete staged copy before it takes its name; a failure fails the copy.</param>
+    private void CopyStore(string root, string target, bool replace = false, Action<string>? inspect = null)
     {
         string staging = target + ".partial";
         EnsureOutside(_storeDirectory, staging);
@@ -1970,6 +2044,8 @@ public sealed class ArkivChain : IDisposable
         try
         {
             CopyDirectory(_storeDirectory, staging);
+            inspect?.Invoke(staging);
+            if (replace && Directory.Exists(target)) Directory.Delete(target, recursive: true);
             Directory.Move(staging, target);
         }
         catch
@@ -2168,32 +2244,36 @@ public sealed class ArkivChain : IDisposable
                     if (_logger.IsDebug) _logger.Debug($"Arkiv: not copying the store to serve: its head {number} is below the requested block {minNumber}");
                     return;
                 }
-                // A copy reopens at the block the store's head commit is tagged with, so it is made only when that is
-                // the recorded head, at its header's state root, no adoption is unrecorded, and the recorded head is
-                // the canonical tip or the parent of a held canonical tip (as for the registered reads). After a block
-                // that changed nothing the commit is still tagged with an earlier block (the native side keeps
-                // unchanged blocks in memory only), and no copy is made until a block commits state.
+                // A copy reopens at the block the store's head commit is tagged with: the recorded head or, after blocks
+                // that changed nothing (the native side keeps unchanged blocks in memory only), an earlier block. The
+                // copy is named after that block and made only when it is at least the one asked for, on the chain
+                // this node follows, at its header's state root, no adoption is unrecorded, and the recorded head is
+                // the canonical tip or the parent of a held canonical tip (as for the registered reads). The staged
+                // copy is opened before it takes the name, to check that its files hold that block too.
                 byte[] native = ArkivNative.Head(_handle);
                 Hash256 committed = NativeCommittedHash(native);
+                Hash256 root = NativeHeadRoot(native);
+                BlockHeader? held = _blockTree.Value.FindHeader(committed, BlockTreeLookupOptions.None);
                 string? refusal = AdoptionUnrecorded() ? "the arkiv database has not recorded the block the store adopted yet"
                     : !IsCanonicalView(number, hash) ? $"the recorded head {number} ({hash}) is not the canonical tip or the parent of a held canonical tip"
-                    : committed != hash ? $"its files hold block {committed}, not the recorded head {number} ({hash})"
-                    : _blockTree.Value.FindHeader(hash, BlockTreeLookupOptions.None)?.StateRoot != NativeHeadRoot(native) ? $"its state root is not the one block {number} ({hash}) names"
+                    : committed != hash && (held is null || held.Number < minNumber || held.Number == 0 || !IsCanonical(held.Number, committed))
+                        ? $"its files hold block {committed}, not the recorded head {number} ({hash}), and that is no block at or after the requested {minNumber} on the chain this node follows"
+                    : held?.StateRoot != root ? $"its state root is not the one block {held?.Number ?? number} ({committed}) names"
                     : null;
                 if (refusal is not null)
                 {
                     if (_logger.IsInfo) _logger.Info($"Arkiv: not copying the store to serve: {refusal}");
                     return;
                 }
-                attempted = number;
-                target = Path.Combine(ServedRoot, $"{number:D12}-{hash}");
+                attempted = held!.Number;
+                target = Path.Combine(ServedRoot, $"{held.Number:D12}-{committed}");
                 if (!File.Exists(target + ServedLabelSuffix))
                 {
                     // A directory without the label file was not shown to hold its block (an earlier build made it, or
                     // the process stopped before labelling it): it is made again.
                     if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
-                    CopyStore(ServedRoot, target);
-                    File.WriteAllText(target + ServedLabelSuffix, $"{hash}\n");
+                    CopyStore(ServedRoot, target, inspect: staged => InspectCopy(staged, committed, root));
+                    File.WriteAllText(target + ServedLabelSuffix, $"{committed}\n");
                 }
             }
             ArkivStoreCopy copy = DescribeCopy(target);
@@ -2204,7 +2284,7 @@ public sealed class ArkivChain : IDisposable
                 _lastCopyAttempt = copy.Number;
                 foreach (string old in Directory.GetDirectories(ServedRoot))
                 {
-                    if (old == _served.Directory || old == _servedBefore?.Directory || !IsServedGeneration(old, out _)) continue;
+                    if (old == _served.Directory || old == _servedBefore?.Directory || !IsCopyGeneration(old, out _)) continue;
                     Directory.Delete(old, recursive: true);
                     File.Delete(old + ServedLabelSuffix);
                 }
@@ -2226,6 +2306,34 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
+    /// Opens the store copy staged in <paramref name="directory"/> to check that its files hold block
+    /// <paramref name="tag"/> at <paramref name="root"/>, as the name it takes will say, then removes the lock files the
+    /// open made there, which are not served.
+    /// </summary>
+    private void InspectCopy(string directory, Hash256 tag, Hash256 root)
+    {
+        ulong copy = 0;
+        try
+        {
+            copy = BinaryPrimitives.ReadUInt64LittleEndian(ArkivNative.Open(_genesisJson, directory));
+            byte[] head = ArkivNative.Head(copy);
+            if (NativeCommittedHash(head) != tag || NativeHeadRoot(head) != root)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: the store copy at {directory} holds block {NativeCommittedHash(head)} with root {NativeHeadRoot(head)}, not block {tag} with root {root}");
+            }
+        }
+        finally
+        {
+            if (copy != 0) ArkivNative.arkiv_close(copy);
+        }
+        foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        {
+            if (IsLockFile(Path.GetFileName(file))) File.Delete(file);
+        }
+    }
+
+    /// <summary>
     /// Offers the copies already on disk, at the first serving request after a start: only those labelled once they were
     /// shown to hold their block. A staging
     /// directory, or a copy without its label file (published by an earlier build, which labelled a copy by the live
@@ -2238,14 +2346,14 @@ public sealed class ArkivChain : IDisposable
         List<string> copies = [];
         foreach (string directory in Directory.GetDirectories(ServedRoot))
         {
-            if (!IsServedGeneration(directory, out bool staging)) continue;
+            if (!IsCopyGeneration(directory, out bool staging)) continue;
             if (!staging && File.Exists(directory + ServedLabelSuffix)) copies.Add(directory);
             else Directory.Delete(directory, recursive: true);
         }
         foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
         {
             string directory = label[..^ServedLabelSuffix.Length];
-            if (IsServedGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) File.Delete(label);
+            if (IsCopyGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) File.Delete(label);
         }
         copies.Sort(StringComparer.Ordinal);
         if (copies.Count > 0) _served = DescribeCopy(copies[^1]);
@@ -2254,10 +2362,11 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Whether <paramref name="path"/> names a served copy (<c>{number:D12}-0x{hash}</c>), or its staging directory when
-    /// <paramref name="staging"/> is set: the only entries under the served directory this node creates or removes.
+    /// Whether <paramref name="path"/> names a store copy, served or checkpoint (<c>{number:D12}-0x{hash}</c>), or its
+    /// staging directory when <paramref name="staging"/> is set: the only entries under the copies' directories this
+    /// node creates or removes.
     /// </summary>
-    private static bool IsServedGeneration(string path, out bool staging)
+    private static bool IsCopyGeneration(string path, out bool staging)
     {
         ReadOnlySpan<char> name = Path.GetFileName(path.AsSpan());
         staging = name.EndsWith(PartialSuffix, StringComparison.Ordinal);

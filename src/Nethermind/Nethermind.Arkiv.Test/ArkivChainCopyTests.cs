@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -13,6 +14,7 @@ using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 using NSubstitute;
@@ -236,6 +238,131 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [Test]
+    public void A_copy_at_a_height_copied_on_another_branch_keeps_the_common_older_copy()
+    {
+        (ArkivChain chain, _) = ImportWithCopies(new MemDb());
+        using (chain)
+        {
+            // A branch off block 99: restored from the copy at 50 and replayed, its block 100 is copied too.
+            Block other100 = RabdiFixture.Sibling(B(100));
+            _tree[other100.Hash!] = other100;
+            chain.Execute(other100, commit: true);
+            Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{50:D12}-{B(50).Hash}", $"{100:D12}-{other100.Hash}" }));
+
+            // A branch off block 98 needs the copy at 50.
+            Block other99 = RabdiFixture.Sibling(B(99));
+            _tree[other99.Hash!] = other99;
+            Hash256 root = chain.Execute(other99, commit: true).StateRoot;
+            Assert.That((root, chain.Head), Is.EqualTo((B(99).StateRoot!, (99UL, other99.Hash!))));
+        }
+    }
+
+    [Test]
+    public void Of_two_older_copies_at_one_height_the_one_on_the_new_copys_branch_is_kept()
+    {
+        using ArkivChain chain = OpenNode(new MemDb());
+        for (int n = 1; n <= 149; n++) chain.Execute(B(n), commit: true);
+        // A copy at 100 of another branch, as earlier versions kept, whose name sorts after the copy of block 100.
+        string other = Path.Combine(_directory, "store.checkpoints", $"{100:D12}-0x{new string('f', 2 * Hash256.Size)}");
+        ArkivChain.CopyDirectory(CheckpointAt(100), other);
+
+        chain.Execute(B(150), commit: true);
+        Assert.That(CheckpointNames(), Is.EqualTo(new[] { $"{100:D12}-{B(100).Hash}", $"{150:D12}-{B(150).Hash}" }));
+    }
+
+    [Test]
+    public void A_replayed_copy_replaces_an_unusable_one_and_a_start_removes_unfinished_copies()
+    {
+        MemDb db = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db);
+        // The copy at 100 holds block 50's store: the restore falls back to 50, and the replay copies block 100 again,
+        // beside an operator's directory.
+        string atHundred = CheckpointAt(100), atFifty = CheckpointAt(50), checkpoints = Path.GetDirectoryName(atHundred)!;
+        Directory.Delete(atHundred, recursive: true);
+        ArkivChain.CopyDirectory(atFifty, atHundred);
+        Directory.CreateDirectory(Path.Combine(checkpoints, "notes"));
+        using (chain) chain.Execute(fork, commit: true);
+
+        // A copy at another height that a stopped process left unfinished.
+        string unfinished = Path.Combine(checkpoints, $"{150:D12}-{B(150).Hash}.partial");
+        Directory.CreateDirectory(unfinished);
+        File.WriteAllBytes(Path.Combine(unfinished, "mdbx.dat"), new byte[1 << 20]);
+
+        using ArkivChain reopened = OpenNode(db);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.GetFileSystemEntries(checkpoints).Select(Path.GetFileName), Is.EquivalentTo(new[] { Path.GetFileName(atFifty), Path.GetFileName(atHundred), "notes" }));
+            Assert.That((StoreTag(atFifty), StoreTag(atHundred)), Is.EqualTo((B(50).Hash, B(100).Hash)));
+        }
+
+        // Both copies restore: a branch off block 100, then one off block 98.
+        Block again = RabdiFixture.Sibling(fork), other99 = RabdiFixture.Sibling(B(99));
+        _tree[again.Hash!] = again;
+        _tree[other99.Hash!] = other99;
+        Hash256 restoredAtHundred = reopened.Execute(again, commit: true).StateRoot;
+        Assert.That((restoredAtHundred, reopened.Execute(other99, commit: true).StateRoot), Is.EqualTo((B(101).StateRoot!, B(99).StateRoot!)));
+    }
+
+    [Test]
+    public void After_a_block_that_changed_nothing_a_copy_is_served_under_the_block_its_files_hold()
+    {
+        Block empty = EmptyAfter(B(10));
+        _tree[empty.Hash!] = empty;
+        SpaceProbe probe = new();
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, new MemDb(), tree, availableSpace: probe.Probe).FollowedBy(tree, _tree);
+        for (int n = 1; n <= 10; n++) server.Execute(B(n), commit: true);
+        server.Execute(empty, commit: true);
+
+        // The store's files hold block 10: a request for 11 gets no copy, and none is made; one for 10 gets a copy at 10.
+        Assert.That(server.ServedCopy(11), Is.Null);
+        AwaitWorker(server);
+        Assert.That(probe.Calls, Is.Zero);
+        ArkivStoreCopy copy = WaitForCopy(server, 10);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((copy.Number, copy.Hash, server.Head.Hash), Is.EqualTo((10UL, B(10).Hash, empty.Hash)));
+            Assert.That(copy.Files.Select(f => Path.GetFileName(f.Path)), Has.None.EqualTo("mdbx.lck").And.None.EqualTo(".lock"));
+            Assert.That(StoreTag(copy.Directory), Is.EqualTo(B(10).Hash), "it reopens at its block");
+        }
+    }
+
+    [Test]
+    public void With_serving_off_a_start_removes_the_served_copies_and_nothing_else()
+    {
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        MemDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, tree).FollowedBy(tree, _tree))
+        {
+            for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
+            WaitForCopy(server, 5);
+            for (int n = 6; n <= 10; n++) server.Execute(B(n), commit: true);
+            WaitForCopy(server, 10);
+        }
+        string served = Path.Combine(_directory, "store.served");
+        Directory.CreateDirectory(Path.Combine(served, $"{12:D12}-{B(12).Hash}.partial"));
+        File.WriteAllText(Path.Combine(served, "notes"), "operator");
+        Assert.That(Directory.GetFileSystemEntries(served), Has.Length.EqualTo(6), "two copies with their labels, an unfinished one and the notes");
+        string[] checkpoints = CheckpointNames();
+
+        config.ServeState = false;
+        for (int start = 0; start < 2; start++)
+        {
+            using ArkivChain node = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, tree);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Directory.GetFileSystemEntries(served).Select(Path.GetFileName), Is.EqualTo(new[] { "notes" }));
+                Assert.That(CheckpointNames(), Is.EqualTo(checkpoints).And.Length.EqualTo(2));
+                Assert.That((node.Head, NativeTag(node)), Is.EqualTo(((10UL, B(10).Hash!), B(10).Hash!)));
+            }
+        }
+    }
+
     /// <summary>
     /// Opens a node over <paramref name="db"/> with the store in <c>store</c>, copies every 50 blocks and
     /// <paramref name="probe"/> as its free-space probe.
@@ -252,6 +379,42 @@ public sealed class ArkivChainCopyTests
         Block fork = RabdiFixture.Sibling(B(101));
         _tree[fork.Hash!] = fork;
         return (chain, fork);
+    }
+
+    private string CheckpointAt(int number) => Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
+        .Single(directory => Path.GetFileName(directory).StartsWith($"{number:D12}-", StringComparison.Ordinal));
+
+    /// <summary>The names of the completed checkpoint copies, in order.</summary>
+    private string[] CheckpointNames() => Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
+        .Select(d => Path.GetFileName(d)).Where(name => !name.EndsWith(".partial", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray();
+
+    /// <summary>The block the head commit of the store in <paramref name="directory"/> is tagged with.</summary>
+    private static Hash256 StoreTag(string directory)
+    {
+        ulong handle = 0;
+        try
+        {
+            handle = BinaryPrimitives.ReadUInt64LittleEndian(ArkivNative.Open(RabdiFixture.GenesisFile, directory));
+            return new Hash256(ArkivNative.Head(handle).AsSpan(sizeof(ulong), Hash256.Size));
+        }
+        finally
+        {
+            if (handle != 0) ArkivNative.arkiv_close(handle);
+        }
+    }
+
+    /// <summary>A child of <paramref name="parent"/> with no transactions, which changes no state.</summary>
+    private static Block EmptyAfter(Block parent)
+    {
+        BlockHeader header = B((int)parent.Number + 1).Header.Clone();
+        header.ParentHash = parent.Hash;
+        header.StateRoot = parent.StateRoot;
+        header.TxRoot = Keccak.EmptyTreeHash;
+        header.ReceiptsRoot = Keccak.EmptyTreeHash;
+        header.Bloom = Bloom.Empty;
+        header.GasUsed = 0;
+        header.Hash = header.CalculateHash();
+        return new Block(header, [], [], []);
     }
 
     /// <summary>The free-space probe a copy consults just before it starts: counts its calls and can run a step there.</summary>

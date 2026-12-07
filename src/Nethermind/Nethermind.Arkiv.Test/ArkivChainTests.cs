@@ -598,7 +598,8 @@ public class ArkivChainTests
     public void A_file_in_the_copy_named_like_the_staging_check_does_not_stop_the_fallback()
     {
         LevelLogger logger = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
         using (chain)
         {
             // The newest copy is another network's store, with a file under the staging check's earlier fixed name.
@@ -610,6 +611,10 @@ public class ArkivChainTests
             ArkivChain.CopyDirectory(other.StoreDirectory!, newest);
             string sidecar = Path.Combine(newest, ".arkiv-write-check");
             File.WriteAllText(sidecar, "kept");
+            // The replay through block 100 copies the store there again, and that copy takes the unusable one's place:
+            // the file is read before each copy starts, the last time just before that one.
+            List<string?> seen = [];
+            probe.OnProbe = _ => seen.Add(File.Exists(sidecar) ? File.ReadAllText(sidecar) : null);
 
             ArkivBlockResult restored = chain.Execute(fork101, commit: true);
 
@@ -618,7 +623,8 @@ public class ArkivChainTests
                 Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
                 Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
                 Assert.That(logger.Containing($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy"), Has.Length.EqualTo(1));
-                Assert.That(File.ReadAllText(sidecar), Is.EqualTo("kept"));
+                Assert.That(seen, Is.EqualTo(new[] { "kept", "kept", "kept" }), "before the copy at 100 is staged, before the one at 50 is, and before the replay copies block 100");
+                Assert.That(File.Exists(sidecar), Is.False, "the replay's copy at 100 replaced the unusable one");
             }
         }
     }
