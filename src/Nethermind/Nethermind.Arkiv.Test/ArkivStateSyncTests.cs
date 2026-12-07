@@ -803,6 +803,39 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>
+    /// A failure outside the handling of the copy at hand, here a read of the block tree as the copy's header is looked
+    /// up, does not end state sync, which nothing would start again before the node restarts: the runner starts over after
+    /// a pause, asks the peer again and installs its copy.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task State_sync_starts_over_after_a_failure_outside_a_copy_and_installs_it()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        using ArkivChain node = Joiner("node", new MemDb());
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        int lookups = 0;
+        tree.FindHeader(Arg.Is<Hash256>(static h => h == B(20).Hash), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())
+            .Returns(_ => ++lookups == 1 ? throw new IOException("the block tree could not be read") : B(20).Header);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, tree, store).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(lookups, Is.GreaterThan(1), "the header looked up again after the failure");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(2), "the peer asked again");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "its copy downloaded once");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "installed");
+        }
+    }
+
     /// <summary>A sync mode selector whose mode a test sets; each change is announced as the node's selector announces it.</summary>
     private sealed class SettableSelector(SyncMode mode) : ISyncModeSelector
     {
