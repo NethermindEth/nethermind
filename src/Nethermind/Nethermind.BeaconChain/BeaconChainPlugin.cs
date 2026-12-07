@@ -14,8 +14,11 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -31,12 +34,14 @@ namespace Nethermind.BeaconChain;
 /// processing through the engine API handlers, removing the need for an external
 /// consensus client.
 /// </summary>
-public class BeaconChainPlugin(IBeaconChainConfig config) : INethermindPlugin
+public class BeaconChainPlugin(IBeaconChainConfig config, IValidatorClientConfig validatorClientConfig) : INethermindPlugin
 {
     public string Name => "BeaconChain";
     public string Description => "Embedded Ethereum consensus-layer driver";
     public string Author => "Nethermind";
-    public bool Enabled => config.Enabled;
+    public bool Enabled => config.Enabled || (validatorClientConfig.Enabled
+        ? throw new InvalidConfigurationException("ValidatorClient.Enabled requires BeaconChain.Enabled; no attester duties are performed.", ExitCodes.ConflictingConfigurations)
+        : false);
     public IModule Module => new BeaconChainModule();
 }
 
@@ -56,15 +61,21 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconChainService>()
             .AddSingleton<ProcessStallWatchdog>()
             // The network and its fork timing come from the execution layer's chainspec, so both sides follow the same schedule.
-            .AddSingleton<BeaconChainSpec, ISpecProvider, IBeaconChainConfig, ChainSpec>((specProvider, chainConfig, chainSpec) =>
+            .AddSingleton<ISignatureVerifier>(BlsSignatureVerifier.Instance)
+            .AddSingleton<BeaconChainSpec, ISpecProvider, IBeaconChainConfig, ChainSpec, ISignatureVerifier>((specProvider, chainConfig, chainSpec, signatureVerifier) =>
             {
                 BeaconPresetSelection.Initialize(specProvider.ChainId);
-                BeaconChainSpec spec = BeaconChainSpec.ForExecution(specProvider, chainConfig.GloasForkVersion, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
+                IEnumerable<ulong>? blobScheduleTimestamps = chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp);
+                BeaconChainSpec spec = chainConfig.NetworkConfigFile is { } networkConfigFile
+                    ? BeaconChainSpec.ForNetworkConfig(networkConfigFile, specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps)
+                    : BeaconChainSpec.ForExecution(specProvider, chainConfig.GloasForkVersion, blobScheduleTimestamps);
+                spec = spec with { SignatureVerifier = signatureVerifier };
                 ValidatePreset(spec);
                 return spec;
             })
             .AddSingleton<BeaconChainStore>()
-            .AddSingleton<PubkeyCache>()
+            .AddSingleton<CommitteeCacheLru>()
+            .AddSingleton<PubkeyCache, BeaconChainSpec>(static spec => new PubkeyCache { SignatureVerifier = spec.SignatureVerifier })
             .AddSingleton<CheckpointSync>()
             .AddSingleton<BeaconChainStatusHolder>()
             .Bind<IBeaconChainStatusSource, BeaconChainStatusHolder>()
@@ -74,6 +85,7 @@ public class BeaconChainModule : Module
             .AddSingleton<DataColumnSidecarPool>()
             .AddSingleton<ExecutionPayloadEnvelopePool>()
             .AddSingleton<BeaconP2P>()
+            .Bind<IGossipPublisher, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipRouter>()
             .AddSingleton<GossipMessageValidator>()
@@ -85,6 +97,10 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
+            .AddSingleton<IBeaconNodeValidatorApi, BeaconNodeValidatorApi>()
+            .AddSingleton<IValidatorSigner, Web3SignerClient>()
+            .AddSingleton<AttesterDutyRunner>()
+            .AddStep(typeof(StartValidatorClient))
             .AddSingleton<FailedBlockRoots>()
             .AddSingleton<IBlockImporterFactory, BlockImporterFactory>()
             .AddSingleton<INodeColumnCustodySource, BeaconDiscovery>(discovery => new DiscoveryNodeCustodySource(discovery))

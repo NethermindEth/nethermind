@@ -33,6 +33,22 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     public long StateGasSpill;
     /// <summary>State gas spill repaid to execution gas and excluded from net spill accounting.</summary>
     public long StateGasSpillRefunded;
+    /// <summary>Execution gas left when the frame halted: before the failed charge, or before its gas was cleared.</summary>
+    /// <remarks>
+    /// Written only on failing and exceptional paths, never by a successful charge, so it is zero in a frame that has
+    /// not halted. A chain that meters what a halted frame used reads it when the frame completes; Ethereum never reads
+    /// it, and the halted frame's allocation is still consumed in full. Each frame's budget starts it at zero.
+    /// </remarks>
+#if ZK_EVM
+    // The guest has no execution hooks consuming this host-only observation. Keeping a field widens every gas copy.
+    public ulong UnspentGasBeforeHalt
+    {
+        readonly get => 0;
+        set { }
+    }
+#else
+    public ulong UnspentGasBeforeHalt;
+#endif
     /// <summary>Indicates that execution encountered an out of gas condition.</summary>
     public bool OutOfGas;
     /// <summary>When set, a state charge exceeding the reservoir halts rather than spilling into <see cref="Value"/> (EIP-8141: no EIP-8037 reservoir spill within a frame transaction).</summary>
@@ -79,7 +95,16 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void ClearExecutionGas(ref EthereumGasPolicy gas) => gas.Value = 0;
+    public static void ClearExecutionGas(ref EthereumGasPolicy gas)
+    {
+        // A failed charge already zeroed Value and recorded what it left; clearing again must not overwrite that.
+        if (gas.Value != 0) gas.UnspentGasBeforeHalt = gas.Value;
+        gas.Value = 0;
+    }
+
+    /// <inheritdoc/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void OnFixedGasOutOfGas(ref EthereumGasPolicy gas, ulong unspentGas) => gas.UnspentGasBeforeHalt = unspentGas;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong GetRemainingGas(in EthereumGasPolicy gas) => gas.Value;
@@ -226,44 +251,36 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     public static bool TryConsumeAccountAccessGasWithDelegation(ref EthereumGasPolicy gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         Address? delegated)
     {
         if (!spec.UseHotAndColdStorage)
             return true;
 
-        bool notOutOfGas = TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, isTracingAccess, address);
-        return notOutOfGas && (delegated is null || TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, isTracingAccess, delegated));
+        bool notOutOfGas = TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, address);
+        return notOutOfGas && (delegated is null || TryConsumeAccountAccessGas(ref gas, spec, in accessTracker, delegated));
     }
 
     public static bool TryConsumeAccountAccessGas(ref EthereumGasPolicy gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         AccountAccessKind kind = AccountAccessKind.Default) =>
-        TryConsumeAccountAccessGasCore<ColdAccountGasCost, DynamicStorageMode>(ref gas, spec, in accessTracker, isTracingAccess, address, kind);
+        TryConsumeAccountAccessGasCore<ColdAccountGasCost, DynamicStorageMode>(ref gas, spec, in accessTracker, address, kind);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryConsumeAccountAccessGasCore<TColdCost, TMode>(ref EthereumGasPolicy gas,
         IReleaseSpec spec,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         Address address,
         AccountAccessKind kind)
         where TColdCost : struct, ISpecGasCost
         where TMode : struct, IStorageMode
     {
         if (!TMode.UseHotAndColdStorage(spec)) return true;
-        if (isTracingAccess)
-        {
-            // Ensure that tracing simulates access-list behavior.
-            accessTracker.WarmUp(address);
-        }
 
         // WarmUp first so the warm path skips IsPrecompile; precompiles are pre-warmed at tx start.
-        return (accessTracker.WarmUp(address) && !spec.IsPrecompile(address)) switch
+        return (accessTracker.WarmUp(address) && !accessTracker.IsPrewarmedPrecompile(address, spec)) switch
         {
             true => UpdateGas(ref gas, TColdCost.GasCost(spec)),
             false when kind == AccountAccessKind.SelfDestructBeneficiary => true,
@@ -289,11 +306,10 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
 
     public static bool TryConsumeStorageAccessGas(ref EthereumGasPolicy gas,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         in StorageCell storageCell,
         StorageAccessType storageAccessType,
         IReleaseSpec spec) =>
-        TryConsumeStorageAccessGasCore<DynamicStorageMode>(ref gas, in accessTracker, isTracingAccess, in storageCell, storageAccessType, spec);
+        TryConsumeStorageAccessGasCore<DynamicStorageMode>(ref gas, in accessTracker, in storageCell, storageAccessType, spec);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -326,20 +342,20 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryConsumeStorageAccessGas<Eip2929, Eip8038>(ref EthereumGasPolicy gas,
-        ref readonly StackAccessTracker accessTracker, bool isTracingAccess,
+        ref readonly StackAccessTracker accessTracker,
         in StorageCell storageCell, StorageAccessType storageAccessType, IReleaseSpec spec)
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IFlag =>
-        TryConsumeStorageAccessGasCore<StorageMode<Eip2929, Eip8038>>(ref gas, in accessTracker, isTracingAccess, in storageCell, storageAccessType, spec);
+        TryConsumeStorageAccessGasCore<StorageMode<Eip2929, Eip8038>>(ref gas, in accessTracker, in storageCell, storageAccessType, spec);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryConsumeAccountAccessGas<Eip2929, Eip8038>(ref EthereumGasPolicy gas, IReleaseSpec spec,
-        ref readonly StackAccessTracker accessTracker, bool isTracingAccess, Address address,
+        ref readonly StackAccessTracker accessTracker, Address address,
         AccountAccessKind kind = AccountAccessKind.Default)
         where Eip2929 : struct, IFlag
         where Eip8038 : struct, IFlag =>
-        TryConsumeAccountAccessGasCore<ColdAccountGasCost<Eip8038>, StorageMode<Eip2929, Eip8038>>(ref gas, spec, in accessTracker, isTracingAccess, address, kind);
+        TryConsumeAccountAccessGasCore<ColdAccountGasCost<Eip8038>, StorageMode<Eip2929, Eip8038>>(ref gas, spec, in accessTracker, address, kind);
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -381,7 +397,6 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryConsumeStorageAccessGasCore<TMode>(ref EthereumGasPolicy gas,
         ref readonly StackAccessTracker accessTracker,
-        bool isTracingAccess,
         in StorageCell storageCell,
         StorageAccessType storageAccessType,
         IReleaseSpec spec)
@@ -389,17 +404,6 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     {
         if (!TMode.UseHotAndColdStorage(spec))
             return true;
-        if (isTracingAccess)
-        {
-            bool isCold = accessTracker.IsCold(in storageCell);
-            bool gasAvailable = storageAccessType != StorageAccessType.SLOAD && !TMode.IsEip8038Enabled(spec)
-                || UpdateGas(ref gas, GasCostOf.WarmStateRead);
-
-            if (gasAvailable && isCold)
-                accessTracker.WarmUp(in storageCell);
-
-            return gasAvailable;
-        }
 
         // Warming before the charge is unobservable: running out of gas halts the frame, whose restore drops the cell again.
         if (accessTracker.WarmUp(in storageCell))
@@ -451,6 +455,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     {
         if (GetRemainingGas(in gas) < gasCost)
         {
+            gas.UnspentGasBeforeHalt = gas.Value;
             gas.Value = 0;
             return false;
         }
@@ -553,6 +558,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
     {
         if (gas.Value < childGas)
         {
+            gas.UnspentGasBeforeHalt = gas.Value;
             gas.Value = 0;
             return false;
         }

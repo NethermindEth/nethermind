@@ -45,6 +45,8 @@ public class FlatTrieVerifier
     private long _mismatchedSlot;
     private long _missingInFlat;
     private long _missingInTrie;
+    // Each storage trie is read through its own HashVerifyingTrieStore, so their counts are summed here.
+    private long _storageTrieHashMismatchCount;
     private int _busyStorageWorkers;
     private int _offloadedPartitions;
 
@@ -100,10 +102,12 @@ public class FlatTrieVerifier
     }
 
     // Internal method for testing with direct components
-    internal void Verify(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken) => VerifyCore(reader, trieStore, stateRoot, cancellationToken);
+    internal bool Verify(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken) => VerifyCore(reader, trieStore, stateRoot, cancellationToken);
 
     private bool VerifyCore(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken)
     {
+        ResetCounters();
+
         HashVerifyingTrieStore verifyingTrieStore = new(trieStore, null, _logger);
         VisitorProgressTracker progressTracker = new("Verify flat", _logManager, printNodes: false);
 
@@ -116,7 +120,7 @@ public class FlatTrieVerifier
         Task[] workers = new Task[_storageWorkerCount];
         for (int i = 0; i < _storageWorkerCount; i++)
         {
-            workers[i] = Task.Run(() => ProcessStorageQueue(channel.Reader, reader, verifyingTrieStore, cancellationToken));
+            workers[i] = Task.Run(() => ProcessStorageQueue(channel.Reader, reader, verifyingTrieStore, cancellationToken), CancellationToken.None);
         }
 
         try
@@ -142,14 +146,15 @@ public class FlatTrieVerifier
             progressTracker.Finish();
         }
 
-        if (verifyingTrieStore.HashMismatchCount > 0)
+        long hashMismatchCount = verifyingTrieStore.HashMismatchCount + Interlocked.Read(ref _storageTrieHashMismatchCount);
+        if (hashMismatchCount > 0)
         {
-            if (_logger.IsError) _logger.Error($"Hash verification found {verifyingTrieStore.HashMismatchCount} mismatches");
+            if (_logger.IsError) _logger.Error($"Hash verification found {hashMismatchCount} mismatches");
         }
 
         bool isOk = Stats.MismatchedAccount == 0 && Stats.MismatchedSlot == 0 &&
                     Stats.MissingInFlat == 0 && Stats.MissingInTrie == 0 &&
-                    verifyingTrieStore.HashMismatchCount == 0;
+                    hashMismatchCount == 0;
 
         if (!isOk)
         {
@@ -161,6 +166,27 @@ public class FlatTrieVerifier
         if (_logger.IsInfo) _logger.Info($"Verification complete. {Stats}");
 
         return isOk;
+    }
+
+    /// <summary>
+    /// Starts a run's result counters from zero. When successive runs and all their workers do not overlap, the result
+    /// and the final <see cref="Stats"/> describe the current run only.
+    /// </summary>
+    /// <remarks>
+    /// The node keeps one verifier, and its callers run verifications one at a time, so a retry after a failed
+    /// verification must not inherit the failed run's counts. An account partition that outlives a cancelled run can
+    /// still update the counters after that run's call returns, and so add to the counts of a later run. The
+    /// storage-worker and offload counters are left alone: they balance themselves within each run.
+    /// </remarks>
+    private void ResetCounters()
+    {
+        Interlocked.Exchange(ref _accountCount, 0);
+        Interlocked.Exchange(ref _slotCount, 0);
+        Interlocked.Exchange(ref _mismatchedAccount, 0);
+        Interlocked.Exchange(ref _mismatchedSlot, 0);
+        Interlocked.Exchange(ref _missingInFlat, 0);
+        Interlocked.Exchange(ref _missingInTrie, 0);
+        Interlocked.Exchange(ref _storageTrieHashMismatchCount, 0);
     }
 
     /// <summary>
@@ -512,7 +538,7 @@ public class FlatTrieVerifier
             return;
         }
 
-        IScopedTrieStore storageTrieStore = (IScopedTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
+        HashVerifyingTrieStore storageTrieStore = (HashVerifyingTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
 
         // A single whale contract otherwise pins one worker for the whole channel drain.
         if (ShouldSplitStorage(storageTrieStore, job.StorageRoot))
@@ -523,6 +549,8 @@ public class FlatTrieVerifier
         {
             VerifyStorageHashedRange(job, reader, storageTrieStore, ValueKeccak.Zero, ValueKeccak.MaxValue, endExclusive: false, cancellationToken);
         }
+
+        Interlocked.Add(ref _storageTrieHashMismatchCount, storageTrieStore.HashMismatchCount);
     }
 
     /// <summary>
@@ -565,7 +593,7 @@ public class FlatTrieVerifier
                         {
                             Interlocked.Decrement(ref _offloadedPartitions);
                         }
-                    });
+                    }, CancellationToken.None);
                 }
                 else
                 {
@@ -743,7 +771,7 @@ public class FlatTrieVerifier
             return;
         }
 
-        IScopedTrieStore storageTrieStore = (IScopedTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
+        HashVerifyingTrieStore storageTrieStore = (HashVerifyingTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
 
         using HashSortedSlotPool flatSlots = new(_scratchDirectory, _logManager, cancellationToken) { MaxInMemoryEntries = PreimageSlotsInMemory };
         using (IPersistence.IFlatIterator flatIter = reader.CreateStorageIterator(job.FlatAccountKey, ValueKeccak.Zero, ValueKeccak.MaxValue))
@@ -797,6 +825,8 @@ public class FlatTrieVerifier
                 hasTrie = trieIter.MoveNext();
             }
         }
+
+        Interlocked.Add(ref _storageTrieHashMismatchCount, storageTrieStore.HashMismatchCount);
     }
 
     private static int CompareStorageKeys(in ValueHash256 flatKey, in TreePath triePath, bool hasFlat, bool hasTrie) =>

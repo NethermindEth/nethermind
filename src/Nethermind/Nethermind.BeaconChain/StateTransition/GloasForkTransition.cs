@@ -3,19 +3,20 @@
 
 using System.Buffers.Binary;
 using System.Collections;
-using System.Security.Cryptography;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Serialization.Ssz.Merkleization;
 
 namespace Nethermind.BeaconChain.StateTransition;
 
 /// <summary>
 /// Upgrades Fulu state to Gloas, initializes the PTC window and onboards pending builders
-/// (<c>specs/gloas/fork.md</c>, consensus-specs v1.7.0-beta.4).
+/// (<c>specs/gloas/fork.md</c>, consensus-specs v1.7.0-beta.5, or v1.7.0-beta.4 for a network with
+/// <see cref="BeaconChainSpec.PreBeta5GloasUpgrade"/>).
 /// </summary>
 /// <remarks>
 /// Committee sampling uses Fulu accessors: the upgrade preserves validators, balances,
@@ -117,6 +118,11 @@ public static class GloasForkTransition
             PtcWindow = EmptyPtcWindow((int)Presets.PtcWindowLength),
         };
 
+        // [New in Gloas:EIP7732] process_slot would have cleared this bit at the previous slot under Gloas rules.
+        // v1.7.0-beta.5 added this, so a network that activated Gloas before it keeps the bit set.
+        if (!spec.PreBeta5GloasUpgrade)
+            post.ExecutionPayloadAvailability[(int)(post.Slot % Presets.SlotsPerHistoricalRoot)] = false;
+
         // [New in Gloas:EIP7732]
         OnboardBuildersFromPendingDeposits(post, epoch, spec);
 
@@ -175,77 +181,112 @@ public static class GloasForkTransition
     /// Spec <c>onboard_builders_from_pending_deposits</c>: the only path, from the fork onward, that
     /// creates a builder from a deposit rather than a <c>BuilderDepositRequest</c>.
     /// </summary>
+    /// <remarks>
+    /// Only builder-credential deposits fund builders; every other deposit stays queued, even when a builder
+    /// has its public key. A builder-credential deposit with a valid signature registers a builder even under
+    /// a validator's public key. One with an invalid signature stays queued only as a top-up of a validator or
+    /// of a pending validator, which <c>is_pending_validator</c> checks against the deposits kept so far.
+    /// Under <see cref="BeaconChainSpec.PreBeta5GloasUpgrade"/> (v1.7.0-beta.4) the registries come first instead:
+    /// every deposit for an existing validator stays queued, any deposit for a builder tops it up, and a
+    /// builder-credential deposit for a pending validator stays queued whatever its signature.
+    /// </remarks>
     public static void OnboardBuildersFromPendingDeposits(BeaconStateGloas state, ulong currentEpoch, BeaconChainSpec? spec = null)
     {
         HashSet<BlsPublicKey> validatorPubkeys = [];
         foreach (Validator validator in state.Validators!) validatorPubkeys.Add(validator.Pubkey);
         BuilderRegistryBatch builders = new(state.Builders!, BeaconStateAccessors.ComputeEpochAtSlot(state.Slot));
-        Dictionary<BlsPublicKey, List<PendingDeposit>> uncheckedDeposits = [];
+        // Kept deposits whose signature is not checked yet, and the pubkeys known to have a kept deposit with a
+        // valid signature, so each kept signature is verified at most once.
+        Dictionary<BlsPublicKey, List<PendingDeposit>> uncheckedKept = [];
         HashSet<BlsPublicKey> pendingValidators = [];
         BeaconChainSpec signingSpec = spec ?? BeaconChainSpec.ForGenesisValidatorsRoot(state.GenesisValidatorsRoot!);
+        bool preBeta5 = signingSpec.PreBeta5GloasUpgrade;
         List<PendingDeposit> kept = [];
 
         foreach (PendingDeposit deposit in state.PendingDeposits ?? [])
         {
-            // Deposits for existing validators stay in the pending queue (validator top-up, not a builder concern).
-            if (validatorPubkeys.Contains(deposit.Pubkey))
+            bool builderCredentials = IsBuilderWithdrawalCredential(deposit.WithdrawalCredentials!);
+            // beta.5 routes by credentials first; beta.4 first keeps every deposit for an existing validator, whose
+            // pubkey it never asks is_pending_validator about.
+            if (preBeta5 ? validatorPubkeys.Contains(deposit.Pubkey) : !builderCredentials)
+            {
+                KeepUnchecked(deposit);
+                continue;
+            }
+
+            int builderIndex = builders.Find(deposit.Pubkey);
+            if (builderIndex >= 0)
+            {
+                Builder builder = builders[builderIndex];
+                builders[builderIndex] = new Builder
+                {
+                    Pubkey = builder.Pubkey,
+                    Version = builder.Version,
+                    ExecutionAddress = builder.ExecutionAddress,
+                    Balance = builder.Balance + deposit.Amount,
+                    DepositEpoch = builder.DepositEpoch,
+                    WithdrawableEpoch = builder.WithdrawableEpoch,
+                };
+                continue;
+            }
+
+            // Reached only under preBeta5, which looks up the builder before the credentials.
+            if (!builderCredentials)
+            {
+                KeepUnchecked(deposit);
+                continue;
+            }
+
+            if (preBeta5 && IsPendingValidator(deposit.Pubkey))
             {
                 kept.Add(deposit);
                 continue;
             }
 
-            int builderIndex = builders.Find(deposit.Pubkey);
-            if (builderIndex < 0)
+            if (!IsValidSignature(deposit))
             {
-                if (!IsBuilderWithdrawalCredential(deposit.WithdrawalCredentials!))
-                {
+                // A deposit known to be invalid never makes its pubkey a pending validator, so it is not added to uncheckedKept.
+                if (!preBeta5 && (validatorPubkeys.Contains(deposit.Pubkey) || IsPendingValidator(deposit.Pubkey)))
                     kept.Add(deposit);
-                    if (!uncheckedDeposits.TryGetValue(deposit.Pubkey, out List<PendingDeposit>? pending))
-                        uncheckedDeposits[deposit.Pubkey] = pending = [];
-                    pending.Add(deposit);
-                    continue;
-                }
-                if (uncheckedDeposits.Remove(deposit.Pubkey, out List<PendingDeposit>? candidates))
-                {
-                    foreach (PendingDeposit candidate in candidates)
-                        if (DepositSignatureVerifier.IsValid(signingSpec, candidate.Pubkey, candidate.WithdrawalCredentials!, candidate.Amount, candidate.Signature))
-                        {
-                            pendingValidators.Add(deposit.Pubkey);
-                            break;
-                        }
-                }
-                if (pendingValidators.Contains(deposit.Pubkey))
-                {
-                    kept.Add(deposit);
-                    continue;
-                }
-                if (!DepositSignatureVerifier.IsValid(spec ?? BeaconChainSpec.ForGenesisValidatorsRoot(state.GenesisValidatorsRoot!), deposit.Pubkey, deposit.WithdrawalCredentials!, deposit.Amount, deposit.Signature))
-                    continue;
+                continue;
+            }
 
-                Builder builder = CreateBuilder(
-                    deposit.Pubkey,
-                    Presets.PayloadBuilderVersion,
-                    new Address(deposit.WithdrawalCredentials!.Bytes[12..]),
-                    deposit.Amount,
-                    deposit.Slot);
-                builders.Add(builder);
-            }
-            else
-            {
-                builders[builderIndex] = new Builder
-                {
-                    Pubkey = builders[builderIndex].Pubkey,
-                    Version = builders[builderIndex].Version,
-                    ExecutionAddress = builders[builderIndex].ExecutionAddress,
-                    Balance = builders[builderIndex].Balance + deposit.Amount,
-                    DepositEpoch = builders[builderIndex].DepositEpoch,
-                    WithdrawableEpoch = builders[builderIndex].WithdrawableEpoch,
-                };
-            }
+            builders.Add(CreateBuilder(
+                deposit.Pubkey,
+                Presets.PayloadBuilderVersion,
+                new Address(deposit.WithdrawalCredentials!.Bytes[12..]),
+                deposit.Amount,
+                deposit.Slot));
         }
 
         state.Builders = builders.ToArray();
         state.PendingDeposits = [.. kept];
+
+        void KeepUnchecked(PendingDeposit deposit)
+        {
+            kept.Add(deposit);
+            if (!uncheckedKept.TryGetValue(deposit.Pubkey, out List<PendingDeposit>? pending))
+                uncheckedKept[deposit.Pubkey] = pending = [];
+            pending.Add(deposit);
+        }
+
+        bool IsValidSignature(PendingDeposit deposit) =>
+            DepositSignatureVerifier.IsValid(signingSpec, deposit.Pubkey, deposit.WithdrawalCredentials!, deposit.Amount, deposit.Signature);
+
+        bool IsPendingValidator(BlsPublicKey pubkey)
+        {
+            if (pendingValidators.Contains(pubkey)) return true;
+            if (!uncheckedKept.Remove(pubkey, out List<PendingDeposit>? candidates)) return false;
+            foreach (PendingDeposit candidate in candidates)
+            {
+                if (IsValidSignature(candidate))
+                {
+                    pendingValidators.Add(pubkey);
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     /// <summary>
@@ -280,7 +321,7 @@ public static class GloasForkTransition
         Span<byte> preimage = stackalloc byte[32 + 8];
         domainSeed.Bytes.CopyTo(preimage);
         BinaryPrimitives.WriteUInt64LittleEndian(preimage[32..], slot);
-        byte[] seed = SHA256.HashData(preimage);
+        byte[] seed = ThreadSha256.HashData(preimage);
 
         List<int> indices = [];
         for (int i = 0; i < committees.CommitteesPerSlot; i++)
@@ -325,7 +366,7 @@ public static class GloasForkTransition
             if (offset == 0)
             {
                 BinaryPrimitives.WriteUInt64LittleEndian(preimage[32..], i / 16);
-                SHA256.HashData(preimage, randomBytes);
+                ThreadSha256.HashData(preimage, randomBytes);
             }
 
             int nextIndex = (int)(i % (ulong)indices.Count);

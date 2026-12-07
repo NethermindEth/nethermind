@@ -19,16 +19,19 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Evm;
 using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using Nethermind.Stats.Model;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.Blocks;
@@ -565,6 +568,52 @@ public partial class BlockDownloaderTests
         Assert.That(res, Is.Null);
     }
 
+    // The request lists are locals, so the shared pool shows whether they went back: it hands a thread the array that
+    // thread returned last, per size class (the technique of TxTrieTests.Encoding_failure_returns_the_scratch_rental).
+    [Test]
+    public async Task Returns_the_request_lists_to_the_pool_when_assembling_a_request_throws()
+    {
+        IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IForwardHeaderProvider>(headerProvider));
+        Context ctx = node.Resolve<Context>();
+
+        using IOwnedReadOnlyList<BlockHeader> chain = (await ctx.ResponseBuilder.BuildHeaderResponse(0, 3, Response.AllCorrect))!;
+        // Capacity 100 puts the batch in another size class, so its own return cannot hide the request lists.
+        ArrayPoolList<BlockHeader?> headers = new(100, chain);
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(headers));
+        int estimates = 0;
+        ctx.PeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Any<IPeerAllocationStrategy>(), Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>())
+            .Returns<Task<int?>>(_ =>
+            {
+                estimates++;
+                throw new InvalidOperationException("estimate failed");
+            });
+
+        int size = headers.Count;
+        BlockHeader[] headerList = ArrayPool<BlockHeader>.Shared.Rent(size);
+        ArrayPool<BlockHeader>.Shared.Return(headerList);
+        int[] countList = ArrayPool<int>.Shared.Rent(size);
+        ArrayPool<int>.Shared.Return(countList);
+
+        Task<BlocksRequest?> request = ctx.FastSyncFeedComponent.BlockDownloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+        bool completedOnThisThread = request.IsCompleted;
+        BlockHeader[] headerListAfter = ArrayPool<BlockHeader>.Shared.Rent(size);
+        int[] countListAfter = ArrayPool<int>.Shared.Rent(size);
+        ArrayPool<BlockHeader>.Shared.Return(headerListAfter);
+        ArrayPool<int>.Shared.Return(countListAfter);
+        BlocksRequest? result = await request;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(completedOnThisThread, Is.True, "the pool check needs the request to complete on this thread");
+            Assert.That(result, Is.Null);
+            Assert.That(estimates, Is.EqualTo(1), "the first request-limit estimate must be the throw site");
+            Assert.That(headerListAfter, Is.SameAs(headerList), "the first header list was not returned to the pool");
+            Assert.That(countListAfter, Is.SameAs(countList), "the receipt count list was not returned to the pool");
+        }
+    }
+
     [Test]
     public async Task Skit_spawning_request_when_block_processing_queue_is_high()
     {
@@ -708,6 +757,7 @@ public partial class BlockDownloaderTests
             .Returns(ci =>
             {
                 IList<Hash256> blockHashes = ci.ArgAt<IList<Hash256>>(0);
+                int responseLength = Math.Min(minResponseLength, blockHashes.Count);
                 lock (requestedHashes)
                 {
                     blockHashes = blockHashes.Where((hash) =>
@@ -728,9 +778,9 @@ public partial class BlockDownloaderTests
                     .Result
                     .Bodies!;
 
-                if (response.Length < minResponseLength)
+                if (response.Length < responseLength)
                 {
-                    BlockBody?[] nullPaddedResponse = new BlockBody[minResponseLength];
+                    BlockBody?[] nullPaddedResponse = new BlockBody[responseLength];
                     for (int i = 0; i < response.Length; i++)
                     {
                         nullPaddedResponse[i] = response[i];
@@ -885,6 +935,48 @@ public partial class BlockDownloaderTests
 
         Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
         ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task Rejects_more_bodies_than_requested_without_decoding_them([Values] bool lastEntryEmpty)
+    {
+        await using IContainer node = CreateNode();
+        Context ctx = node.Resolve<Context>();
+
+        Response options = Response.AllCorrect | Response.Consistent;
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), options));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(1000UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
+        int present = lastEntryEmpty ? blockRequest.BodiesRequests.Count : blockRequest.BodiesRequests.Count + 1;
+        byte[] body = ThrowingHeaderDecoder.BodyWithUncle();
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(body.Length * (blockRequest.BodiesRequests.Count + 1));
+        Range[] ranges = new Range[blockRequest.BodiesRequests.Count + 1];
+        for (int i = 0; i < present; i++)
+        {
+            body.CopyTo(memory.Memory[(i * body.Length)..]);
+            ranges[i] = new Range(i * body.Length, (i + 1) * body.Length);
+        }
+
+        if (lastEntryEmpty)
+        {
+            memory.Memory.Span[present * body.Length] = Rlp.EmptyListByte;
+            ranges[present] = new Range(present * body.Length, present * body.Length + 1);
+        }
+
+        blockRequest.OwnedBodies = new OwnedBlockBodies(memory, ranges, ThrowingHeaderDecoder.BodyDecoder);
+
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(blockRequest, peerInfo);
+
+        Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "more block bodies received than requested");
+        ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
     }
 
     [Test]
@@ -1250,7 +1342,7 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
-    public async Task Mark_low_quality_on_incorrect_receipts_root()
+    public async Task Mark_low_quality_on_incorrect_receipts_root([Values] bool eth69)
     {
         await using IContainer node = CreateFastSyncNode(fastSyncLag: 1);
         Context ctx = node.Resolve<Context>();
@@ -1265,13 +1357,115 @@ public partial class BlockDownloaderTests
             .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions));
 
         syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
-            .Returns(ci => ctx.ResponseBuilder.BuildReceiptsResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions | Response.IncorrectReceiptRoot).Result);
+            .Returns(ci => ctx.ResponseBuilder.BuildReceiptsResponse(ci.ArgAt<IList<Hash256>>(0), Response.AllCorrect | Response.WithTransactions | Response.IncorrectReceiptRoot, eth69).Result);
 
         PeerInfo peerInfo = new(syncPeer);
         syncPeer.HeadNumber.Returns(2UL);
         ctx.ConfigureBestPeer(peerInfo);
         Assert.That((await ctx.HandleFastSyncOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.OK));
         Assert.That((await ctx.HandleFastSyncOneRequest(peerInfo)), Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+    }
+
+    [Test]
+    public async Task Validates_eth69_network_receipts_from_encoded_bytes([Values] bool invalidRoot)
+    {
+        SyncConfig syncConfig = new()
+        {
+            FastSync = true,
+            SnapSync = true,
+            StateMinDistanceFromHead = 1,
+        };
+        await using IContainer node = CreateNode(
+            builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Cancun.Instance)),
+            new ConfigProvider(syncConfig));
+        Context ctx = node.Resolve<Context>();
+
+        ReceiptMessageDecoder receiptDecoder = new();
+        ReceiptMessageDecoder69 decoder69 = new();
+        BlockHeader genesisHeader = ctx.BlockTree.Genesis!;
+        Block[] chain = new Block[3];
+        TxReceipt[][] validReceipts = new TxReceipt[3][];
+        Block parent = new(genesisHeader);
+        for (int i = 1; i <= 2; i++)
+        {
+            Transaction tx = Build.A.Transaction.WithNonce((ulong)i).SignedAndResolved().TestObject;
+            LogEntry log = Build.A.LogEntry.WithAddress(tx.SenderAddress!).WithTopics(TestItem.KeccakA).TestObject;
+            TxReceipt receipt = Build.A.Receipt
+                .WithBlockNumber((ulong)i)
+                .WithStatusCode(StatusCode.Success)
+                .WithGasUsedTotal(21_000)
+                .WithLogs(log)
+                .TestObject;
+            validReceipts[i] = [receipt];
+            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(Cancun.Instance, validReceipts[i], receiptDecoder);
+            parent = chain[i] = Build.A.Block
+                .WithParent(parent)
+                .WithTransactions(tx)
+                .WithReceiptsRoot(receiptsRoot)
+                .TestObject;
+        }
+
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                ulong start = ci.ArgAt<ulong>(0);
+                int max = ci.ArgAt<int>(1);
+                ArrayPoolList<BlockHeader> headers = [with(max)];
+                for (int i = 0; i < max && start + (ulong)i <= 2; i++)
+                {
+                    ulong num = start + (ulong)i;
+                    headers.Add(num == 0 ? genesisHeader : chain[(int)num].Header);
+                }
+
+                return Task.FromResult<IOwnedReadOnlyList<BlockHeader>?>(headers);
+            });
+        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                IReadOnlyList<Hash256> hashes = ci.ArgAt<IReadOnlyList<Hash256>>(0);
+                BlockBody[] bodies = hashes.Select(h => chain.First(b => b?.Hash == h).Body).ToArray();
+                return Task.FromResult(new OwnedBlockBodies(bodies));
+            });
+        syncPeer.GetReceipts(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<ReadOnlyMemory<int>>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                IReadOnlyList<Hash256> hashes = ci.ArgAt<IReadOnlyList<Hash256>>(0);
+                ArrayPoolList<byte> buffer = [with(hashes.Count * 128)];
+                Range[] ranges = new Range[hashes.Count];
+                for (int i = 0; i < hashes.Count; i++)
+                {
+                    Block block = chain.First(b => b?.Hash == hashes[i]);
+                    TxReceipt wire = invalidRoot
+                        ? Build.A.Receipt.WithStatusCode(StatusCode.Failure).WithGasUsedTotal(99_000).WithLogs(validReceipts[block.Number][0].Logs!).TestObject
+                        : validReceipts[block.Number][0];
+                    int start = buffer.Count;
+                    buffer.AddRange(RlpTestHelper.EncodeSequence([decoder69.Encode(wire, RlpBehaviors.Eip658Receipts)]));
+                    ranges[i] = new Range(start, buffer.Count);
+                }
+
+                // Set Bloom.Empty on decoded receipts so falling back to ReceiptTrie.CalculateRoot(blockReceipts) would mismatch the log bloom root.
+                IOwnedReadOnlyList<TxReceipt[]?> networkReceipts = (IOwnedReadOnlyList<TxReceipt[]?>)(object)NetworkBlockReceipts.FromBuffer(
+                    buffer,
+                    ranges,
+                    withBloom: false,
+                    (ref RlpReader reader) => reader.DecodeNonNullArray((ref RlpReader item) =>
+                    {
+                        TxReceipt decoded = decoder69.Decode(ref item, RlpBehaviors.Eip658Receipts)!;
+                        decoded.Bloom = Bloom.Empty;
+                        return decoded;
+                    })!);
+                return Task.FromResult(networkReceipts);
+            });
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(3UL);
+        ctx.ConfigureBestPeer(peerInfo);
+        Assert.That(await ctx.HandleFastSyncOneRequest(peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
+        Assert.That(
+            await ctx.HandleFastSyncOneRequest(peerInfo),
+            Is.EqualTo(invalidRoot ? SyncResponseHandlingResult.LesserQuality : SyncResponseHandlingResult.OK));
     }
 
     [Test]
@@ -1640,6 +1834,7 @@ public partial class BlockDownloaderTests
         public Node Node { get; } = null!;
         public string ClientId { get; } = null!;
         public byte ProtocolVersion { get; } = default;
+        public bool CanGetNodeData => true;
         public string ProtocolCode { get; } = null!;
         public Hash256 HeadHash { get; set; } = null!;
         public PublicKey Id => Node.Id;
@@ -1803,6 +1998,7 @@ public partial class BlockDownloaderTests
         private readonly BlockHeadersMessageSerializer _headersSerializer = new();
         private readonly BlockBodiesMessageSerializer _bodiesSerializer = new();
         private readonly ReceiptsMessageSerializer _receiptsSerializer = new(MainnetSpecProvider.Instance);
+        private readonly ReceiptsMessageInnerSerializer69 _receiptsSerializer69 = new(MainnetSpecProvider.Instance);
         private readonly Dictionary<Hash256, BlockHeader> _headers = [];
         private readonly Dictionary<Hash256, BlockBody> _bodies = [];
 
@@ -1873,30 +2069,37 @@ public partial class BlockDownloaderTests
             return block;
         }
 
-        public async Task<IOwnedReadOnlyList<TxReceipt[]?>> BuildReceiptsResponse(IList<Hash256> blockHashes, Response flags = Response.AllCorrect)
+        public async Task<IOwnedReadOnlyList<TxReceipt[]?>> BuildReceiptsResponse(IList<Hash256> blockHashes, Response flags = Response.AllCorrect, bool eth69 = false)
         {
             TxReceipt[][] receipts = new TxReceipt[blockHashes.Count][];
             for (int i = 0; i < receipts.Length; i++)
             {
                 BlockBody body = _bodies[blockHashes[i]];
+                ulong blockNumber = _headers[blockHashes[i]].Number;
                 receipts[i] = body.Transactions
-                    .Select(static t => Build.A.Receipt
-                        .WithStatusCode(StatusCode.Success)
-                        .WithGasUsed(10)
-                        .WithBloom(Bloom.Empty)
-                        .WithLogs(Build.A.LogEntry.WithAddress(t.SenderAddress!).WithTopics(TestItem.KeccakA).TestObject)
-                        .TestObject)
+                    .Select(t =>
+                    {
+                        ReceiptBuilder builder = Build.A.Receipt
+                            .WithBlockNumber(blockNumber)
+                            .WithStatusCode(StatusCode.Success)
+                            .WithGasUsed(10)
+                            .WithGasUsedTotal(10)
+                            .WithLogs(Build.A.LogEntry.WithAddress(t.SenderAddress!).WithTopics(TestItem.KeccakA).TestObject);
+                        if (!eth69) builder.WithBloom(Bloom.Empty);
+                        return builder.TestObject;
+                    })
                     .ToArray();
 
                 _headers[blockHashes[i]].ReceiptsRoot = flags.HasFlag(Response.IncorrectReceiptRoot)
                     ? Keccak.EmptyTreeHash
-                    : ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec((ForkActivation)_headers[blockHashes[i]].Number), receipts[i], ReceiptDecoder);
+                    : ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec((ForkActivation)blockNumber), receipts[i], ReceiptDecoder);
             }
 
+            ReceiptsMessageSerializer serializer = eth69 ? _receiptsSerializer69 : _receiptsSerializer;
             using ReceiptsMessage message = new(receipts.ToPooledList());
-            byte[] messageSerialized = new byte[_receiptsSerializer.GetLength(message)];
-            _receiptsSerializer.Serialize(messageSerialized, message);
-            return await Task.FromResult(_receiptsSerializer.Deserialize(messageSerialized).TxReceipts);
+            byte[] messageSerialized = new byte[serializer.GetLength(message)];
+            serializer.Serialize(messageSerialized, message);
+            return await Task.FromResult(serializer.Deserialize(messageSerialized).TxReceipts);
         }
 
         public BlockHeader? GetHeader(Hash256 hash) =>

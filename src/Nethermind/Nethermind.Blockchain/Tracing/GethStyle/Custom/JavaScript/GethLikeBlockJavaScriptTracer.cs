@@ -3,6 +3,7 @@
 
 
 using System;
+using System.IO;
 using Microsoft.ClearScript;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -18,6 +19,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     private readonly Context _ctx = new();
     private readonly Db _db = new(worldState);
     private int _index;
+    private Transaction? _indexedCall;
     // Validated on construction so an unusable tracer is refused before any transaction; inline code keeps the
     // runtime it was compiled in, with its script cached.
     private TracerRuntime? _runtime = CreateRuntime(options);
@@ -30,9 +32,9 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         try
         {
-            return TracerRuntime.CreateValidated(options.Tracer);
+            return options.JavaScriptBatch?.Get(options.Tracer) ?? TracerRuntime.CreateValidated(options.Tracer);
         }
-        catch (ArgumentException exception) when (options.CaptureJavaScriptErrors)
+        catch (Exception exception) when (options.CaptureJavaScriptErrors && exception is ArgumentException or InvalidDataException)
         {
             throw new JavaScriptTraceFailure(exception);
         }
@@ -45,6 +47,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         _blockHash = block.Hash;
         _baseFee = block.BaseFeePerGas;
         _index = options.TxHash is { } txHash ? block.GetTransactionIndex(txHash.ValueHash256) : 0;
+        _indexedCall = options.TxIndex is { } index && index < (ulong)block.Transactions.Length ? block.Transactions[(int)index] : null;
         base.StartNewBlockTrace(block);
     }
 
@@ -65,7 +68,10 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         Engine engine = new(spec, _runtime);
         try
         {
-            return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, options);
+            return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, options)
+            {
+                IsFrameTransaction = tx!.SupportsFrames
+            };
         }
         catch
         {
@@ -84,6 +90,8 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         // Geth exposes the effective gas tip, not the effective gas price, as ctx.gasPrice.
         _ctx.GasPrice = tx!.CalculateMaxPriorityFeePerGas(spec.IsEip1559Enabled, _baseFee);
         _ctx.TxHash = tx.Hash;
+        // A seeded synthetic call can share a hash with an earlier transaction that was skipped.
+        if (options.TxIndex is { } index && ReferenceEquals(tx, _indexedCall)) _index = (int)index;
         _ctx.txIndex = tx.Hash is not null ? _index++ : null;
         _ctx.gas = tx.GasLimit;
         _ctx.type = "CALL";
@@ -122,7 +130,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         _currentTxTracer?.Dispose();
         _currentTxTracer = null;
-        _runtime?.Dispose();
+        if (options.JavaScriptBatch is null) _runtime?.Dispose();
         _runtime = null;
     }
 }

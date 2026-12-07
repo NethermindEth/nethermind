@@ -12,13 +12,14 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Db;
-using Nethermind.Db.FullPruning;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Init.Modules;
 using Nethermind.Logging;
 using NUnit.Framework;
 using Testably.Abstractions;
+using Nethermind.Trie.PruningTrieStore.Modules;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Db.Test;
 

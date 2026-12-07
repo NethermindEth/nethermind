@@ -159,11 +159,53 @@ jobs:
             exit 1
           fi
 
+  create_rpc_runner:
+    name: Create runner for rpc_int
+    runs-on: ubuntu-latest
+    needs: [verify_correctness_of_setup]
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Authenticate Admin App
+        id: gh-admin-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Create a runner
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: create
+          runner_label: rpc-comparison-${{ github.run_id }}
+          github_token: ${{ steps.gh-admin-app.outputs.token }}
+          machine_type: e2-standard-2
+          local_ssd_count: 0
+          provisioning_model: STANDARD
+          # Node creation, then the 1500-minute compare job.
+          max_run_duration: 27h
+          # Outbound traffic leaves through the subnet's NAT, from the fixed address the nodes allow.
+          subnet: gh-runner-nat
+          external_ip: false
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
   create_main_node:
     name: Spawn Nethermind from current branch (snap sync)
     uses: ./.github/workflows/run-a-single-node-from-branch.yml
-    needs: [verify_correctness_of_setup]
-    if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true'
+    needs: [verify_correctness_of_setup, create_rpc_runner]
+    if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true' && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -184,8 +226,8 @@ jobs:
   create_geth_node:
     name: Spawn pruned Geth node
     uses: ./.github/workflows/run-a-geth-node.yml
-    needs: [verify_correctness_of_setup]
-    if: inputs.spawn_geth
+    needs: [verify_correctness_of_setup, create_rpc_runner]
+    if: inputs.spawn_geth && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -203,8 +245,8 @@ jobs:
   create_reference_node:
     name: Spawn Nethermind reference node (NM-vs-NM)
     uses: ./.github/workflows/run-a-single-node-from-branch.yml
-    needs: [verify_correctness_of_setup]
-    if: inputs.reference_ref != ''
+    needs: [verify_correctness_of_setup, create_rpc_runner]
+    if: inputs.reference_ref != '' && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -319,14 +361,18 @@ jobs:
           echo "Reference URL: ${reference_url:-<none>}"
           echo "reference_url=$reference_url" >> "$GITHUB_OUTPUT"
 
-  wait_for_node_to_sync:
-    name: Wait for spawned nodes to finish syncing
-    runs-on: [vpn]
-    needs: [verify_correctness_of_setup, resolve_urls, create_geth_node, create_reference_node]
-    if: always() && needs.resolve_urls.result == 'success' && (needs.verify_correctness_of_setup.outputs.spawn_nm == 'true' || inputs.spawn_geth || inputs.reference_ref != '')
-    timeout-minutes: 1440
+  compare:
+    name: Run rpc_int against the Nethermind node
+    runs-on: rpc-comparison-${{ github.run_id }}
+    needs: [verify_correctness_of_setup, create_rpc_runner, resolve_urls]
+    # "Re-run failed jobs" keeps the earlier attempt's create result, whose VM is already deleted,
+    # so this job would wait for a runner that never registers. Skip it and let teardown explain.
+    if: ${{ !cancelled() && needs.create_rpc_runner.result == 'success' && needs.create_rpc_runner.outputs.attempt == github.run_attempt && needs.resolve_urls.result == 'success' }}
+    # The sync wait shares this job because the runner takes a single job.
+    timeout-minutes: 1500
     steps:
       - name: Wait for the nodes to sync
+        if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true' || inputs.spawn_geth || inputs.reference_ref != ''
         timeout-minutes: 1440
         env:
           SPAWN_NM: ${{ needs.verify_correctness_of_setup.outputs.spawn_nm }}
@@ -480,12 +526,6 @@ jobs:
             sleep 1152
           fi
 
-  compare:
-    name: Run rpc_int against the Nethermind node
-    runs-on: [vpn]
-    needs: [verify_correctness_of_setup, resolve_urls, wait_for_node_to_sync, create_geth_node]
-    if: always() && needs.resolve_urls.result == 'success' && (needs.wait_for_node_to_sync.result == 'success' || needs.wait_for_node_to_sync.result == 'skipped') && (needs.create_geth_node.result == 'success' || needs.create_geth_node.result == 'skipped')
-    steps:
       - name: Checkout rpc-tests
         uses: actions/checkout@v6
         with:
@@ -610,6 +650,48 @@ jobs:
             integration/*/results/
           if-no-files-found: warn
           retention-days: 30
+
+  destroy_rpc_runner:
+    name: Destroy runner for rpc_int
+    runs-on: ubuntu-latest
+    needs: [create_rpc_runner, compare]
+    # Also runs on cancellation. A failed create still needs teardown: creation may have got part way.
+    if: always() && needs.create_rpc_runner.result != 'skipped'
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Authenticate Admin App
+        id: gh-admin-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Destroy runner
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: destroy
+          runner_label: rpc-comparison-${{ github.run_id }}
+          github_token: ${{ steps.gh-admin-app.outputs.token }}
+          expect_instance: ${{ needs.create_rpc_runner.result == 'success' }}
+          run_attempt: ${{ needs.create_rpc_runner.outputs.attempt || github.run_attempt }}
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+      - name: Reject a partial re-run
+        if: always() && needs.compare.result == 'skipped' && needs.create_rpc_runner.result == 'success' && needs.create_rpc_runner.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error title=RPC comparison::Re-run failed jobs cannot recreate the deleted runner. Use 'Re-run all jobs' instead."
+          exit 1
 
   cleanup_spawned_nodes:
     name: Destroy spawned nodes

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Text;
+using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -42,6 +43,17 @@ public class PendingTransactionPayloadCacheTests
             Assert.That(Encoding.UTF8.GetString(first.Utf8Json), Is.EqualTo(new EthereumJsonSerializer().Serialize(
                 TransactionForRpc.FromTransaction(transaction, new(MainnetSpecProvider.Instance.ChainId)))), "the shared payload is what a subscriber serialized on its own");
         }
+    }
+
+    [Test]
+    public void Get_ForABlobTransaction_IncludesItsSidecar()
+    {
+        PendingTransactionPayloadCache payloads = new(MainnetSpecProvider.Instance, Substitute.For<IBlockFinder>(), 12);
+        MempoolTransaction blobTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().MempoolTestObject;
+
+        using JsonDocument json = JsonDocument.Parse(payloads.Get(blobTx).Utf8Json);
+
+        Assert.That(json.RootElement.GetProperty("blobs").GetArrayLength(), Is.EqualTo(blobTx.NetworkWrapper!.Blobs.Length));
     }
 
     [Test]

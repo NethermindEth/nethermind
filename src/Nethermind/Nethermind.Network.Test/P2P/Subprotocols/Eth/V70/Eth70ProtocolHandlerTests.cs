@@ -497,7 +497,8 @@ public class Eth70ProtocolHandlerTests
         });
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> task = _handler.GetReceipts([Keccak.Zero, TestItem.KeccakA], new[] { block1.Length, block2.Length }, CancellationToken.None);
+        Task<IOwnedReadOnlyList<TxReceipt[]>> task = _handler.GetReceipts([Keccak.Zero, TestItem.KeccakA],
+            new[] { block1.Length, block2.Length }, CancellationToken.None);
 
         if (exceedsCount)
         {
@@ -514,17 +515,45 @@ public class Eth70ProtocolHandlerTests
         AssertReceiptsEqual(result[1], block2);
     }
 
+    [TestCase(-1, 3)]
+    [TestCase(1, 2)]
+    [TestCase(2, 3)]
+    [TestCase(3, 3)]
+    public async Task Caller_receipt_bounds_do_not_widen_the_known_body_count(int bound, int received)
+    {
+        Hash256 hash = TestItem.KeccakA;
+        SetupBlockMetadata(hash, 1_000_000, 42_000, 100_000, 100_000);
+        GetReceiptsMessage70? request = null;
+        _session.When(session => session.DeliverMessage(Arg.Any<GetReceiptsMessage70>()))
+            .Do(call => request = call.Arg<GetReceiptsMessage70>());
+        HandleIncomingStatusMessage();
+        using CancellationTokenSource cancellation = new();
+        Task pending = _handler.GetReceipts([hash], new[] { bound }, cancellation.Token);
+        try
+        {
+            Assert.That(request, Is.Not.Null);
+            UndecodableResponse.AssertReceiptsRejectedBeforeDecoding(_handler.HandleMessage,
+                UndecodableResponse.CreateReceipts(request!.RequestId, received, Rlp.Encode(0)), Eth70MessageCode.Receipts);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
     [Test]
     public async Task Should_not_page_receipts_of_block_with_unknown_header(
         [Values(0, 1)] int knownLeadingBlocks,
-        [Values] bool unknownBlockIncomplete)
+        [Values] bool unknownBlockIncomplete, [Values] bool bounded)
     {
         Hash256[] hashes = [Keccak.Zero, TestItem.KeccakA];
         _syncManager.FindHeader(hashes[knownLeadingBlocks]).Returns((BlockHeader?)null);
         StrongBox<int> requestCount = RespondWithSingleReceiptPages(knownLeadingBlocks > 0, unknownBlockIncomplete);
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(hashes.Take(knownLeadingBlocks + 1).ToArray(), CancellationToken.None);
+        ReadOnlyMemory<int> counts = bounded ? new[] { 2, 2 } : ReadOnlyMemory<int>.Empty;
+        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(hashes.Take(knownLeadingBlocks + 1).ToArray(), counts, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -905,7 +934,7 @@ public class Eth70ProtocolHandlerTests
     [TestCase(false, false, 2, 1, "Block gas used mismatch between receipts and header", true)]
     [TestCase(false, false, 2, 2, null, true)]
     // Deposit receipts are not kept encoded, so the block takes the decoded checks.
-    [TestCase(false, false, 1, 2, "Block gas used exceeds header value", false, TxType.DepositTx)]
+    [TestCase(false, false, 1, 2, "Block gas used exceeds header value", false, (TxType)0x7E)]
     public async Task Should_validate_receipt_cumulative_against_header_gas_used_by_spec(
         bool isEip7778Enabled,
         bool isEip8037Enabled,

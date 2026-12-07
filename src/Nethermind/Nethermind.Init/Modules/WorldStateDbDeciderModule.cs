@@ -14,9 +14,11 @@ using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.ScopeProvider;
 using Nethermind.State.Flat.Sync;
 using Nethermind.State.Flat.Sync.Snap;
+using Nethermind.State.SnapServer;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.SnapSync;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Init.Modules;
 
@@ -25,8 +27,9 @@ internal class WorldStateDbDeciderModule : Module
     protected override void Load(ContainerBuilder builder) =>
         builder
             .AddSingleton<FlatStateActivationPolicy>()
+            .AddSingleton<PruningTrieStateFactoryOutput>()
 
-            .AddSingleton<IWorldStateManager, FlatStateActivationPolicy, ISyncConfig, IPruningConfig, ILogManager, Func<FlatWorldStateManager>, Func<PruningTrieStoreModule.PruningTrieStateFactoryOutput>>(
+            .AddSingleton<IWorldStateManager, FlatStateActivationPolicy, ISyncConfig, IPruningConfig, ILogManager, Func<FlatWorldStateManager>, Func<PruningTrieStateFactoryOutput>>(
                 (policy, syncConfig, pruningConfig, logManager, flatFactory, patriciaFactory) =>
                 {
                     if (!policy.ShouldTurnOnFlatDb())
@@ -59,11 +62,17 @@ internal class WorldStateDbDeciderModule : Module
                         ? new ImportFallbackStateBoundary(flatBoundary(), trieBoundary())
                         : flatBoundary())
 
-            .AddSingleton<IPruningTrieStateAdminRpcModule, FlatStateActivationPolicy, Func<FlatWorldStateModule.PruningTrieStateAdminRpcModuleStub>, Func<PruningTrieStoreModule.PruningTrieStateFactoryOutput>>(
+            .AddSingleton<IPruningTrieStateAdminRpcModule, FlatStateActivationPolicy, Func<FlatWorldStateModule.PruningTrieStateAdminRpcModuleStub>, Func<PruningTrieStateFactoryOutput>>(
                 (policy, flatFactory, patriciaFactory) =>
                     policy.ShouldTurnOnFlatDb()
                         ? flatFactory()
                         : patriciaFactory().AdminRpcModule)
+
+            .AddSingleton<ISnapStateServer, FlatStateActivationPolicy, Func<SnapFlatStateServer>, Func<PruningTrieStateFactoryOutput>>(
+                (policy, flatFactory, patriciaFactory) =>
+                    policy.ShouldTurnOnFlatDb()
+                        ? flatFactory()
+                        : patriciaFactory().SnapStateServer)
 
             .AddSingleton<ISnapTrieFactory, FlatStateActivationPolicy, Func<FlatSnapTrieFactory>, Func<PatriciaSnapTrieFactory>>(
                 (policy, flatFactory, patriciaFactory) =>
@@ -88,6 +97,21 @@ internal class WorldStateDbDeciderModule : Module
                     policy.ShouldTurnOnFlatDb()
                         ? flatFactory()
                         : NoopBalHealing.Instance);
+
+    internal class PruningTrieStateFactoryOutput
+    {
+        public IWorldStateManager WorldStateManager { get; }
+        public IPruningTrieStateAdminRpcModule AdminRpcModule { get; }
+        public ISnapStateServer SnapStateServer { get; }
+
+        public PruningTrieStateFactoryOutput(PruningTrieStateFactory factory)
+        {
+            (IWorldStateManager worldStateManager, IPruningTrieStateAdminRpcModule adminRpc, ISnapStateServer snapStateServer) = factory.Build();
+            WorldStateManager = worldStateManager;
+            AdminRpcModule = adminRpc;
+            SnapStateServer = snapStateServer;
+        }
+    }
 
     private sealed class ImportFallbackStateBoundary(
         FlatStateBoundary flat,

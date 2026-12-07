@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
@@ -21,18 +22,44 @@ public static class EthereumEcdsaExtensions
     private static readonly TxDecoder _txDecoder = TxDecoder.Instance;
 
     /// <remarks>
-    /// Cross-context cache of recovered senders: a transaction recovered on mempool ingress becomes a
-    /// lookup on block arrival. The key is derived from exactly what recovery reads, the signing hash
-    /// and the signature (<see cref="CalculateSenderCacheKey"/>), so an entry is correct for every transaction
-    /// that maps to it. That holds for legacy transactions too: the signing hash already reflects the chain id
-    /// the signature was checked against, so a legacy transaction recovered on ingress is not recovered again.
-    /// The zkEVM guest has no ingress and keeps legacy transactions uncached.
+    /// Cross-context cache of recovered secp256k1 signers: a transaction sender, EIP-7702 authorization authority,
+    /// or EIP-8141 frame signature recovered on mempool ingress becomes a lookup on block arrival. The key is
+    /// derived from exactly what recovery reads, the signing hash and the signature
+    /// (<see cref="CalculateSenderCacheKey"/>), so an entry is correct for every caller that maps to it. That holds
+    /// for legacy transactions too: the signing hash already reflects the chain id the signature was checked against,
+    /// so a legacy transaction recovered on ingress is not recovered again. The zkEVM guest has no ingress and keeps
+    /// legacy senders, authorization tuples, and frame signatures uncached.
     /// </remarks>
-    private const int SenderCacheCapacity = 1 << 15;
-    private static readonly AssociativeCache<ValueHash256, Address> _senderCache = new(SenderCacheCapacity);
+    private const int DefaultSenderCacheCapacity = 1 << 15;
+    // Bounds what a misconfigured pool size can make the cache allocate.
+    private const int MaxSenderCacheCapacity = 1 << 23;
+    private static AssociativeCache<ValueHash256, Address> _senderCache = new(DefaultSenderCacheCapacity);
+    private static int _senderCacheCapacity = DefaultSenderCacheCapacity;
+    private static readonly Lock _senderCacheResizeLock = new();
 
     /// <summary>Clears the process-wide sender cache. Intended for test isolation only.</summary>
     internal static void ClearSenderCache() => _senderCache.Clear();
+
+    /// <summary>The number of senders the process-wide cache is sized for.</summary>
+    public static int SenderCacheCapacity => Volatile.Read(ref _senderCacheCapacity);
+
+    /// <summary>Grows the process-wide sender cache to hold at least <paramref name="minEntries"/> senders; never shrinks it.</summary>
+    /// <remarks>
+    /// The cache only pays off for transactions recovered on ingress and read again when their block arrives, so a pool
+    /// holding more transactions than the cache thrashes it: with blocks of that size every sender is recovered twice.
+    /// Called with the pool size; swapping caches drops the cached senders, which a reader that still sees the old one
+    /// tolerates, since every entry is derived from the signature alone.
+    /// </remarks>
+    public static void EnsureSenderCacheCapacity(int minEntries)
+    {
+        minEntries = Math.Min(minEntries, MaxSenderCacheCapacity);
+        lock (_senderCacheResizeLock)
+        {
+            if (minEntries <= _senderCacheCapacity) return;
+            Volatile.Write(ref _senderCache, new AssociativeCache<ValueHash256, Address>(minEntries));
+            Volatile.Write(ref _senderCacheCapacity, minEntries);
+        }
+    }
 
     public static AuthorizationTuple Sign(this IEthereumEcdsa ecdsa, PrivateKey signer, ulong chainId, Address codeAddress, ulong nonce)
     {
@@ -129,12 +156,45 @@ public static class EthereumEcdsaExtensions
         // The result is this transaction's sender, so an encoding of another transaction must not be hashed.
         ValueHash256 hash = SignatureHash(ecdsa, tx, signature, encoded, useSignatureChainId, checkOwnership: true);
         // The guest has no pool ingress to warm the cache, so it hashes no key for legacy senders.
-        bool cacheable = !ZkEvmFlag.IsActive || tx.Type != TxType.Legacy;
+        return RecoverAddressCached(ecdsa, signature, in hash, cacheable: !ZkEvmFlag.IsActive || tx.Type != TxType.Legacy);
+    }
+
+    /// <summary>
+    /// Recovers the signer address for a compact 64-byte <c>r || s</c> secp256k1 signature and recovery id,
+    /// consulting the process-wide sender cache.
+    /// </summary>
+    internal static Address? RecoverAddressCached(this IEthereumEcdsa ecdsa, ReadOnlySpan<byte> signature64, byte recoveryId, in ValueHash256 message)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(signature64.Length, 64);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(recoveryId, (byte)1);
+
+        ValueHash256 key = default;
+        if (!ZkEvmFlag.IsActive)
+        {
+            key = CalculateSenderCacheKey(in message, signature64, recoveryId);
+            if (_senderCache.TryGet(in key, out Address? cached))
+            {
+                return cached;
+            }
+        }
+
+        Address? recovered = ecdsa.RecoverAddress(new Signature(signature64, recoveryId), in message);
+
+        if (!ZkEvmFlag.IsActive && recovered is not null)
+        {
+            _senderCache.Set(in key, recovered);
+        }
+
+        return recovered;
+    }
+
+    private static Address? RecoverAddressCached(IEthereumEcdsa ecdsa, Signature signature, in ValueHash256 hash, bool cacheable)
+    {
         ValueHash256 key = default;
         if (cacheable)
         {
-            key = CalculateSenderCacheKey(in hash, signature);
-            if (_senderCache.TryGet(key, out Address? cached))
+            key = CalculateSenderCacheKey(in hash, signature.Bytes, signature.RecoveryId);
+            if (_senderCache.TryGet(in key, out Address? cached))
             {
                 return cached;
             }
@@ -144,7 +204,7 @@ public static class EthereumEcdsaExtensions
 
         if (cacheable && recovered is not null)
         {
-            _senderCache.Set(key, recovered);
+            _senderCache.Set(in key, recovered);
         }
 
         return recovered;
@@ -152,11 +212,12 @@ public static class EthereumEcdsaExtensions
 
     /// <summary>The sender cache key: keccak(signing hash || r || s || recovery id).</summary>
     [SkipLocalsInit]
-    private static ValueHash256 CalculateSenderCacheKey(in ValueHash256 signingHash, Signature signature)
+    private static ValueHash256 CalculateSenderCacheKey(in ValueHash256 signingHash, ReadOnlySpan<byte> signature64, byte recoveryId)
     {
         Span<byte> input = stackalloc byte[ValueHash256.MemorySize + Signature.Size];
         signingHash.Bytes.CopyTo(input);
-        signature.WriteBytesWithRecoveryTo(input[ValueHash256.MemorySize..]);
+        signature64.CopyTo(input.Slice(ValueHash256.MemorySize, 64));
+        input[ValueHash256.MemorySize + 64] = recoveryId;
         return ValueKeccak.Compute(input);
     }
 
@@ -312,7 +373,10 @@ public static class EthereumEcdsaExtensions
     }
 
     public static Address? RecoverAddress(this IEthereumEcdsa ecdsa, AuthorizationTuple tuple)
-        => ecdsa.RecoverAddress(tuple.AuthoritySignature, AuthorizationSignatureHash(tuple.ChainId, tuple.CodeAddress, tuple.Nonce));
+    {
+        ValueHash256 hash = AuthorizationSignatureHash(tuple.ChainId, tuple.CodeAddress, tuple.Nonce);
+        return RecoverAddressCached(ecdsa, tuple.AuthoritySignature, in hash, cacheable: !ZkEvmFlag.IsActive);
+    }
 
     [SkipLocalsInit]
     private static ValueHash256 AuthorizationSignatureHash(in UInt256 chainId, Address codeAddress, ulong nonce)

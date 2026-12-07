@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Zkvm.Abstractions;
@@ -37,7 +38,7 @@ public static unsafe partial class EvmInstructions
     {
         if (!ZiskFlag.IsActive)
         {
-            // Only SP1's runtime exports zkvm_uint256_mulmod, and only OpenVM's the division hint and its check.
+            // Only SP1's runtime exports zkvm_uint256_mulmod.
             if (OpenVmModularFlag.IsActive && TryOpenVmModular(in a, in b, in m, multiply: true, out result))
                 return;
 
@@ -45,7 +46,7 @@ public static unsafe partial class EvmInstructions
                 AirbenderMulMod256(in a, in b, in m, out result);
             else if (Sp1Flag.IsActive)
                 Sp1MulMod256(in a, in b, in m, out result);
-            else if (!OpenVmFlag.IsActive || a >= m || b >= m || !TryMulModHint(in a, in b, in m, out result))
+            else
                 UInt256.MultiplyMod(in a, in b, in m, out result);
             return;
         }
@@ -135,13 +136,47 @@ public static unsafe partial class EvmInstructions
         WordDivision.Remainder((uint*)words, in m, out result);
     }
 
+    /// <summary>Divides <paramref name="a"/> by <paramref name="b"/> on Airbender's u256 delegation if the quotient is at most seven.</summary>
+    /// <remarks>
+    /// When the top limb of <paramref name="b"/> is nonzero and that of <paramref name="a"/> is below eight times it,
+    /// <c>a &lt; 8 b</c>. Subtracting <paramref name="b"/> until the delegation borrows and adding it back once is then
+    /// at most nine delegations, where <see cref="WordDivision"/> normalises and divides eight digits. SNARK verifiers
+    /// reduce this way modulo a 254-bit prime.
+    /// </remarks>
+    [SkipLocalsInit]
+    private static bool TryAirbenderSmallQuotient(in UInt256 a, in UInt256 b, out uint quotient, out UInt256 remainder)
+    {
+        if (b.u3 == 0 || a.u3 >> 3 >= b.u3)
+        {
+            Unsafe.SkipInit(out quotient);
+            Unsafe.SkipInit(out remainder);
+            return false;
+        }
+
+        byte* buffer = stackalloc byte[2 * 32 + 31];
+        UInt256* words = (UInt256*)(((nuint)buffer + 31) & ~(nuint)31);
+        words[0] = a;
+        words[1] = b;
+        uint count = 0;
+        while (!AirbenderArithmetic.Subtract(words, words + 1))
+            count++;
+
+        AirbenderArithmetic.Add(words, words + 1);
+        quotient = count;
+        remainder = words[0];
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static partial void Divide256(in UInt256 a, in UInt256 b, out UInt256 result)
     {
         Debug.Assert(!b.IsZero);
         if (AirbenderFlag.IsActive)
         {
-            WordDivision.DivRem(in a, in b, out result, out _);
+            if (TryAirbenderSmallQuotient(in a, in b, out uint quotient, out _))
+                result = new UInt256(quotient);
+            else
+                WordDivision.DivRem(in a, in b, out result, out _);
             return;
         }
 
@@ -163,7 +198,7 @@ public static unsafe partial class EvmInstructions
         {
             if (b.IsZero)
                 result = default;
-            else
+            else if (!TryAirbenderSmallQuotient(in a, in b, out _, out result))
                 WordDivision.DivRem(in a, in b, out _, out result);
             return;
         }
@@ -177,6 +212,78 @@ public static unsafe partial class EvmInstructions
         Unsafe.SkipInit(out result);
         fixed (UInt256* pa = &a, pb = &b, pr = &result)
             ZiskArithmetic.Mod((ulong*)pa, (ulong*)pb, (ulong*)pr);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static partial void Exp256(in UInt256 a, in UInt256 exponent, out UInt256 result)
+    {
+        if (!(ZiskFlag.IsActive || AirbenderFlag.IsActive || OpenVmFlag.IsActive) || IsSmallPower(in a, in exponent))
+        {
+            UInt256.Exp(in a, in exponent, out result);
+            return;
+        }
+
+        Unsafe.SkipInit(out result);
+        fixed (UInt256* pa = &a, pe = &exponent, pr = &result)
+        {
+            if (ZiskFlag.IsActive)
+                ZiskArithmetic.Exp((ulong*)pa, (ulong*)pe, (ulong*)pr);
+            else if (AirbenderFlag.IsActive)
+                WordPower.Exp<AirbenderArithmetic.Product>((ulong*)pa, (ulong*)pe, (ulong*)pr);
+            else
+                WordPower.Exp<OpenVmProduct>((ulong*)pa, (ulong*)pe, (ulong*)pr);
+        }
+    }
+
+    /// <summary>The multiplication of OpenVM's bigint extension as the product of <see cref="WordPower"/>.</summary>
+    /// <remarks>The addend is added in limbs. The high half is not computed: <see cref="WordPower"/> reads none.</remarks>
+    internal readonly struct OpenVmProduct : IWordProduct
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
+        {
+            Accelerators.UInt256Mul(block->Low, block->A, block->B);
+            Add(block->Low, block->C);
+        }
+
+        /// <summary>Adds <paramref name="addend"/> to <paramref name="low"/>, modulo 2^256.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void Add(ulong* low, ulong* addend)
+        {
+            ulong sum = low[0] + addend[0];
+            ulong carry = sum < addend[0] ? 1UL : 0UL;
+            low[0] = sum;
+            sum = low[1] + carry;
+            carry = sum < carry ? 1UL : 0UL;
+            sum += addend[1];
+            carry += sum < addend[1] ? 1UL : 0UL;
+            low[1] = sum;
+            sum = low[2] + carry;
+            carry = sum < carry ? 1UL : 0UL;
+            sum += addend[2];
+            carry += sum < addend[2] ? 1UL : 0UL;
+            low[2] = sum;
+            low[3] = low[3] + addend[3] + carry;
+        }
+    }
+
+    /// <summary>Whether <see cref="UInt256.Exp"/> takes <paramref name="a"/> to <paramref name="exponent"/> without wide products.</summary>
+    /// <remarks>
+    /// A power that fits 64 bits is a few native multiplications, a power of ten a table entry and a power of two
+    /// a shift, each below the cost of one 256-bit product on the zkVM.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsSmallPower(in UInt256 a, in UInt256 exponent)
+    {
+        if (!a.IsUint64)
+            return false;
+
+        ulong value = a.u0;
+        if ((value & (value - 1)) == 0)
+            return true;
+
+        return exponent.IsUint64 && exponent.u0 <= 77 &&
+            (value == 10 || (ulong)(64 - BitOperations.LeadingZeroCount(value)) * exponent.u0 <= 64);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -232,34 +339,4 @@ public static unsafe partial class EvmInstructions
         UInt256.Subtract(default, in value, out UInt256 negated);
         return negated;
     }
-
-    /// <summary>Takes <c>(a * b) mod m</c> from the runner, for <paramref name="a"/> and <paramref name="b"/> below <paramref name="m"/>.</summary>
-    /// <returns>Whether the runner's quotient and remainder passed the check; if not, the caller computes the result.</returns>
-    /// <remarks>
-    /// Both factors below <paramref name="m"/> keep the quotient of their 512-bit product below 2^256. The runner's
-    /// pair is accepted only if <c>q * m + r</c> is the product exactly and <c>r &lt; m</c>, which pins both.
-    /// </remarks>
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool TryMulModHint(in UInt256 a, in UInt256 b, in UInt256 m, out UInt256 result)
-    {
-        ulong* product = stackalloc ulong[4 * LimbsPerWord];
-        ulong* quotient = product + 2 * LimbsPerWord;
-        ulong* remainder = quotient + LimbsPerWord;
-        fixed (UInt256* pa = &a, pb = &b, pm = &m)
-        {
-            Accelerators.UInt256MulWide((ulong*)pa, (ulong*)pb, product);
-            Accelerators.UInt512DivRemHint(product, (ulong*)pm, quotient);
-            if (!Accelerators.UInt512IsDivRem(product, (ulong*)pm, quotient, remainder))
-            {
-                Unsafe.SkipInit(out result);
-                return false;
-            }
-        }
-
-        result = *(UInt256*)remainder;
-        return true;
-    }
-
-    private const int LimbsPerWord = 4;
 }

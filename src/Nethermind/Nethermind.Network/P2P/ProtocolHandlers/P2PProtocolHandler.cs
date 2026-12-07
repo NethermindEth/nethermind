@@ -20,6 +20,7 @@ using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 
@@ -65,8 +66,6 @@ public class P2PProtocolHandler(
     private readonly PublicKey _localNodeId = enode.PublicKey;
     private string RemoteClientId { get; set; }
 
-    public bool HasAvailableCapability(Capability capability) => _availableCapabilities.Contains(capability);
-    public bool HasAgreedCapability(Capability capability) => _agreedCapabilities.Contains(capability);
     public void AddSupportedCapability(Capability capability)
     {
         if (_supportedCapabilities.Contains(capability))
@@ -133,17 +132,30 @@ public class P2PProtocolHandler(
                 }
             case P2PMessageCode.Disconnect:
                 {
-                    using DisconnectMessage disconnectMessage = Deserialize<DisconnectMessage>(msg.Data);
-                    ReportIn(disconnectMessage, size);
+                    DisconnectMessage disconnectMessage;
+                    try
+                    {
+                        disconnectMessage = Deserialize<DisconnectMessage>(msg.Data);
+                    }
+                    catch (RlpReaderException)
+                    {
+                        // Even an unreadable reason means the remote peer requests immediate closure.
+                        Close(EthDisconnectReason.Other);
+                        break;
+                    }
+                    using (disconnectMessage)
+                    {
+                        ReportIn(disconnectMessage, size);
 
-                    EthDisconnectReason disconnectReason =
-                        FastEnum.IsDefined((EthDisconnectReason)disconnectMessage.Reason)
-                            ? (EthDisconnectReason)disconnectMessage.Reason
-                            : EthDisconnectReason.Other;
+                        EthDisconnectReason disconnectReason =
+                            (uint)disconnectMessage.Reason <= byte.MaxValue && FastEnum.IsDefined((EthDisconnectReason)disconnectMessage.Reason)
+                                ? (EthDisconnectReason)disconnectMessage.Reason
+                                : EthDisconnectReason.Other;
 
-                    if (Logger.IsTrace) TraceDisconnect(disconnectMessage.Reason, disconnectReason);
+                        if (Logger.IsTrace) TraceDisconnect(disconnectMessage.Reason, disconnectReason);
 
-                    Close(disconnectReason);
+                        Close(disconnectReason);
+                    }
                     break;
                 }
             case P2PMessageCode.Ping:
@@ -204,7 +216,7 @@ public class P2PProtocolHandler(
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceDisconnect(int reason, EthDisconnectReason disconnectReason)
         {
-            if (!FastEnum.IsDefined((EthDisconnectReason)reason))
+            if (reason != (int)disconnectReason)
                 Logger.Trace($"{Session:hide} unknown disconnect reason ({reason}) on {Session.RemotePort:hide}");
             else
                 Logger.Trace($"{Session:hide} Received disconnect ({disconnectReason}) on {Session.RemotePort:hide}");
@@ -278,6 +290,13 @@ public class P2PProtocolHandler(
         bool isInbound = !_sentHello;
 
         if (Logger.IsTrace) TraceReceivedHello();
+
+        // Snappy applies to every message once both sides have sent a v5+ Hello, so it must be on before
+        // any check below, or later admission, can send a Disconnect. ProtocolVersion is still ours here.
+        if (ProtocolVersion >= 5 && hello.P2PVersion >= 5)
+        {
+            Session.EnableSnappy();
+        }
 
         if (hello.NodeId == _localNodeId || Session.RemoteNodeId == _localNodeId)
         {
@@ -503,7 +522,7 @@ public class P2PProtocolHandler(
             => Logger.Trace($"{Session:hide} sending P2P pong");
     }
 
-    public override void Dispose() => ClearProtocolEvents();
+    public override void Dispose() { }
 
     public IReadOnlyList<Capability> GetCapabilities() =>
         _agreedCapabilities.Count > 0 ? _agreedCapabilities : _supportedCapabilities;

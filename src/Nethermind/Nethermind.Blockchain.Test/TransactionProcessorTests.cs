@@ -291,6 +291,48 @@ public partial class TransactionProcessorTests(bool eip155Enabled)
     }
 
     [Test]
+    public void Call_without_validation_completes_when_the_sender_self_destructs()
+    {
+        Block block = Build.A.Block.WithNumber(MainnetSpecProvider.LondonBlockNumber).TestObject;
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+        _stateProvider.InsertCode(TestItem.AddressA, Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.SELFDESTRUCT).Done, spec);
+        Transaction tx = Build.A.Transaction.WithTo(TestItem.AddressA).WithGasPrice(1).WithGasLimit(100_000)
+            .WithSenderAddress(TestItem.AddressA).TestObject;
+
+        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, spec));
+        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance, ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.AccountExists(TestItem.AddressA), Is.False);
+        }
+    }
+
+    [Test]
+    public void Call_without_validation_refunds_a_sender_whose_self_destruct_was_reverted()
+    {
+        Block block = Build.A.Block.WithNumber(MainnetSpecProvider.LondonBlockNumber).TestObject;
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+        _stateProvider.InsertCode(TestItem.AddressA, Prepare.EvmCode.Op(Instruction.ADDRESS).Op(Instruction.SELFDESTRUCT).Done, spec);
+        _stateProvider.CreateAccount(TestItem.AddressC, UInt256.Zero);
+        _stateProvider.InsertCode(TestItem.AddressC, Prepare.EvmCode.Call(TestItem.AddressA, 50_000).PushData(0).PushData(0).Op(Instruction.REVERT).Done, spec);
+        Transaction tx = Build.A.Transaction.WithTo(TestItem.AddressC).WithGasPrice(1).WithGasLimit(100_000)
+            .WithSenderAddress(TestItem.AddressA).TestObject;
+        CallOutputTracer tracer = new();
+
+        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, spec));
+        TransactionResult result = _transactionProcessor.Process(tx, tracer, ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_stateProvider.AccountExists(TestItem.AddressA), Is.True);
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressA), Is.EqualTo(AccountBalance - tracer.GasSpent));
+        }
+    }
+
+    [Test]
     public void Can_estimate_with_value([Values] bool systemUser)
     {
         ulong gasLimit = 100000ul;
@@ -817,6 +859,36 @@ public partial class TransactionProcessorTests(bool eip155Enabled)
             Assert.That(nextResult.TransactionExecuted, Is.True);
             Assert.That(_stateProvider.GetBalance(TestItem.AddressA), Is.EqualTo(AccountBalance - gasLimit - GasCostOf.Transaction));
             Assert.That(_stateProvider.GetNonce(TestItem.AddressA), Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Failed_call_keeps_gas_purchase_and_nonce_and_pays_fees([Values] bool reverts, [Values] bool withStateDiff)
+    {
+        Block block = Build.A.Block.WithNumber(MainnetSpecProvider.LondonBlockNumber).WithBeneficiary(TestItem.AddressD).TestObject;
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+        byte[] code = reverts
+            ? Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done
+            : Prepare.EvmCode.Op(Instruction.INVALID).Done;
+        _stateProvider.CreateAccount(TestItem.AddressC, UInt256.Zero);
+        _stateProvider.InsertCode(TestItem.AddressC, code, spec);
+        _stateProvider.Commit(spec);
+        Transaction tx = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA, eip155Enabled)
+            .WithTo(TestItem.AddressC).WithValue(1.GWei).WithGasPrice(1).WithGasLimit(100_000).TestObject;
+        BlockReceiptsTracer tracer = BuildTracer(tx, withStateDiff, trace: false);
+
+        TransactionResult result = Execute(tx, block, tracer);
+
+        UInt256 fee = tracer.TxReceipts[0].GasUsed;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(tracer.TxReceipts[0].StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(fee, reverts ? Is.LessThan((UInt256)tx.GasLimit) : Is.EqualTo((UInt256)tx.GasLimit));
+            Assert.That(_stateProvider.GetNonce(TestItem.AddressA), Is.EqualTo(1));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressA), Is.EqualTo(AccountBalance - fee));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressC), Is.EqualTo(UInt256.Zero));
+            Assert.That(_stateProvider.GetBalance(TestItem.AddressD), Is.EqualTo(fee));
         }
     }
 
