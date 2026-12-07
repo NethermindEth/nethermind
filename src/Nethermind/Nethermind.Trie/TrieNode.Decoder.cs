@@ -1094,8 +1094,9 @@ namespace Nethermind.Trie
             /// A null slot still holds the child <paramref name="previousRlp"/> encodes, so the bytes between changed children,
             /// and the unchanged ones after the last of them, are copied over as they are. Measuring the changed children
             /// first sizes the result, so they are written straight into it. Where <see cref="CopiesBranchValue"/>, the items
-            /// past the last changed child are never walked. Where <see cref="TracksTakenChildren"/>, a slot without its bit is
-            /// copied from <paramref name="previousRlp"/> like a null one.
+            /// past the last changed child are never walked, and when every changed child keeps its encoded width the whole
+            /// encoding is copied once and the changed children are overwritten in place. Where <see cref="TracksTakenChildren"/>,
+            /// a slot without its bit is copied from <paramref name="previousRlp"/> like a null one.
             /// </remarks>
             [SkipLocalsInit]
             private static CappedArray<byte> SpliceBranch(ITrieNodeResolver tree, ref TreePath path, TrieNode item,
@@ -1107,6 +1108,7 @@ namespace Nethermind.Trie
                 int cursor = contentStart;
                 int lengthChange = 0;
                 int changed = 0;
+                int changedWidths = 0;
                 Unsafe.SkipInit(out ChildSpans spans);
 
                 ref object? child = ref FirstBranchChild(item);
@@ -1128,9 +1130,27 @@ namespace Nethermind.Trie
                         int i = ChildIndex(ref child, ref end);
                         changed |= 1 << i;
                         spans[i] = (uint)cursor | (long)itemEnd << 32;
-                        lengthChange += EncodedChildLength(tree, ref path, data, i, pool, canBeParallel) - (itemEnd - cursor);
+                        int delta = EncodedChildLength(tree, ref path, data, i, pool, canBeParallel) - (itemEnd - cursor);
+                        lengthChange += delta;
+                        if (CopiesBranchValue) changedWidths |= delta;
                     }
                     cursor = itemEnd;
+                }
+
+                if (CopiesBranchValue && changedWidths == 0)
+                {
+                    CappedArray<byte> patched = RentBranchRlp(pool, previousRlp.Length, path);
+                    Span<byte> bytes = patched.AsSpan();
+                    Bytes.Copy(previousRlp, bytes);
+                    ref object? children = ref FirstBranchChild(item);
+                    while (changed != 0)
+                    {
+                        int index = BitOperations.TrailingZeroCount(changed);
+                        changed &= changed - 1;
+                        WriteChild(bytes, (int)spans[index], Unsafe.Add(ref children, index)!);
+                    }
+
+                    return patched;
                 }
 
                 int tailEnd = previousRlp.Length;
