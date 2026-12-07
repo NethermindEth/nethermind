@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -13,7 +14,46 @@ namespace Nethermind.State;
 
 internal sealed partial class PersistentStorageProvider
 {
+    // Memoizes the last captured value only; transaction originals still resolve through the journal. A wider memo
+    // pays a scan on every miss and a write on every capture, and here a miss reads the originals map directly, so on
+    // loops over more cells than the memo holds it costs more than it saves.
+    private StorageCell _lastCapturedCell;
+    private UInt256 _lastCapturedOriginal;
+
     public void SetBackendScope(IWorldStateScopeProvider.IScope? scope) => _currentScope = scope;
+
+    public partial void GetOriginal(in StorageCell storageCell, out UInt256 value)
+    {
+        if (_lastCapturedCell.Address is null || _lastCapturedCell.Index != storageCell.Index || _lastCapturedCell.Address != storageCell.Address)
+            LoadCapturedOriginal(in storageCell);
+
+        // Journal originals (OriginalIdx != -1) only exist above a transaction snapshot, so with none on the
+        // stack the captured original is the answer.
+        if (_transactionChangesSnapshots.Count != 0 && HasJournalHeads && !IsKnownJournalMiss(in storageCell)
+            && TryGetJournalledTransactionStartValue(in storageCell, _transactionChangesSnapshots.Peek(), out value))
+        {
+            return;
+        }
+
+        value = _lastCapturedOriginal;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LoadCapturedOriginal(in StorageCell storageCell)
+    {
+        if (!TryGetRoundOriginal(in storageCell, out UInt256 value))
+        {
+            EnsureOriginalsIndexed();
+            if (!_originalValues.TryGetValue(storageCell, out value))
+                throw new InvalidOperationException("Get original should only be called after get within the same caching round");
+        }
+
+        _lastCapturedCell = storageCell;
+        _lastCapturedOriginal = value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private partial void ForgetCapturedOriginals() => _lastCapturedCell = default;
 
     private partial bool HasCapturedOriginals
     {
@@ -35,7 +75,8 @@ internal sealed partial class PersistentStorageProvider
         {
             slot = value;
         }
-        RememberCapturedOriginal(in cell, in slot);
+        _lastCapturedCell = cell;
+        _lastCapturedOriginal = slot;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
