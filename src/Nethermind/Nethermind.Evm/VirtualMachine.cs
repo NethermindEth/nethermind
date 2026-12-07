@@ -264,13 +264,13 @@ public partial class VirtualMachine<TGasPolicy>(
     private byte[] _tracedStackWords = [];
     private bool _isInstructionTraceActive;
 
-    /// <summary>Scratch holding the output of the ID precompile on the inline call path and for nested ID frames.</summary>
-    /// <remarks>Only guaranteed until the next ID call served this way. That is safe because
+    /// <summary>Scratch for ID output and for precompile inputs converted from swizzled guest memory.</summary>
+    /// <remarks>Only guaranteed until the next call that uses the scratch. That is safe because
     /// <see cref="ReturnDataBuffer"/> is replaced by every call, and both paths refuse to run when an action or
     /// instruction tracer is attached, so nothing can retain the previous contents.</remarks>
     private byte[] _precompileScratch = [];
 
-    /// <summary>Pooled scratch for an ID output too large to hold on the VM between transactions.</summary>
+    /// <summary>Pooled scratch for a precompile buffer too large to hold on the VM between transactions.</summary>
     /// <remarks>Rented on first use and handed back when the transaction ends, so the buffer a single outsized
     /// call needs is borrowed for that transaction rather than kept for the life of this instance.</remarks>
     private byte[]? _pooledPrecompileScratch;
@@ -1513,7 +1513,7 @@ public partial class VirtualMachine<TGasPolicy>(
     protected internal virtual bool CanExecutePrecompileCallDirectly(IPrecompile precompile, Address codeSource) =>
         !codeSource.Equals(Ripemd160Address) && !IsEip8151EcRecover(precompile, Spec);
 
-    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the ID precompile to copy its input into.</summary>
+    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the current precompile call.</summary>
     /// <remarks>Buffers up to <see cref="VirtualMachineStatics.MaxRetainedPrecompileScratch"/> live on this
     /// instance and are reused for the rest of its life. A larger one is borrowed from the pool and handed back
     /// when the transaction ends, so what an outsized call needs is bounded by the transaction that asked for it
