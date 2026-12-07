@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
@@ -51,19 +50,21 @@ internal static class StateOverrideValidation
     {
         if (overrides is null) return null;
 
-        Address[] addresses = [.. overrides.Keys];
-        Array.Sort(addresses);
-        foreach (Address address in addresses)
+        Address? lowest = null;
+        string? error = null;
+        foreach ((Address address, AccountOverride? accountOverride) in overrides)
         {
-            AccountOverride? accountOverride = overrides[address];
-            if (accountOverride?.MovePrecompileToAddress is { } destination
-                && StateOverridesExtensions.GetPrecompileMoveError(address, destination, spec.IsPrecompile(address), overrides) is { } moveError)
-                return moveError;
+            if (lowest is not null && address.CompareTo(lowest) >= 0) continue;
 
-            if (GetStorageConflictError(address, accountOverride) is { } storageError)
-                return storageError;
+            string? candidate = accountOverride?.MovePrecompileToAddress is { } destination
+                ? StateOverridesExtensions.GetPrecompileMoveError(address, destination, spec.IsPrecompile(address), overrides) : null;
+            candidate ??= GetStorageConflictError(address, accountOverride);
+            if (candidate is null) continue;
+
+            lowest = address;
+            error = candidate;
         }
 
-        return null;
+        return error;
     }
 }

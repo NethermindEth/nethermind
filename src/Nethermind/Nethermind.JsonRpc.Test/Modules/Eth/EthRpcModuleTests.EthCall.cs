@@ -1233,6 +1233,8 @@ public partial class EthRpcModuleTests
         TestName = "Call methods report the invalid entry with the lowest address")]
     [TestCase("""{"0xc100000000000000000000000000000000000000":{"state":{},"stateDiff":{},"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""",
         TestName = "Call methods report an invalid move before a storage conflict")]
+    [TestCase("""{"0xc200000000000000000000000000000000000000":{"state":{},"stateDiff":{}},"0xc100000000000000000000000000000000000000":{"movePrecompileToAddress":"0xc400000000000000000000000000000000000000"},"0xc300000000000000000000000000000000000000":{"state":{},"stateDiff":{}}}""",
+        TestName = "Call methods keep the lowest invalid override when another error follows it")]
     public async Task Call_methods_report_the_first_invalid_state_override(string stateOverrideJson)
     {
         object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000"}""");
