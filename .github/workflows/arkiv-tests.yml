@@ -3,9 +3,10 @@ name: Arkiv tests
 # Most of the Arkiv plugin's tests need its native library (src/native/arkiv-ffi, Rust), which the main test workflows
 # do not build; there the cases that need it are skipped. Here the library is built and both suites run, failing if the
 # library is missing.
-# Pull requests and pushes run it for the plugin, its shim and tools, the Runner files that ship and start it, the
-# Runner smoke project and the build inputs. The plugin also depends on most of src/Nethermind: the daily run catches
-# drift from changes there.
+# Pull requests, and pushes to master, run it when they change the plugin, its native shim, its tools (not their
+# Markdown), the Runner files that ship and start it, the Runner smoke project or the build inputs; it also runs daily
+# and on dispatch. The plugin depends on most of src/Nethermind as well: the daily run catches drift from changes there.
+# The Merge plugin's tests of the testing methods Arkiv relies on run in the main test workflows, not here.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
