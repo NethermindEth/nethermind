@@ -26,16 +26,14 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
     private readonly object _sendOrderLock = new();
     private Task _sendOrder = Task.CompletedTask;
     private IChannelHandlerContext _context;
-    private Action<Task, object?> _delayThenWrite;
     private Action<Task, object?> _observeWriteCompletion;
-    private Func<Task, object?, Task> _delayAfterPrevious;
+    private Func<Task, object?, Task> _delayThenSubmit;
 
     // Thread-safe: Netty guarantees single-threaded channel event delivery,
     // so ??= is never racing on these fields. Enqueue can race across threads,
     // so the latency chain is locked separately.
-    private Action<Task, object?> DelayThenWriteAction => _delayThenWrite ??= DelayThenWrite;
     private Action<Task, object?> ObserveWriteCompletionAction => _observeWriteCompletion ??= ObserveWriteCompletion;
-    private Func<Task, object?, Task> DelayAfterPreviousFunc => _delayAfterPrevious ??= DelayAfterPrevious;
+    private Func<Task, object?, Task> DelayThenSubmitFunc => _delayThenSubmit ??= DelayThenSubmit;
 
     public int Enqueue<T>(T message) where T : P2PMessage
     {
@@ -134,17 +132,14 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
         {
             if (_sendLatency != TimeSpan.Zero)
             {
-                // Independent Task.Delay continuations can complete out of order and
-                // reorder Hello/Disconnect on the wire. Chain each delayed send after
-                // the previous one so SimulateSendLatencyMs only delays, never reorders.
+                // Each packet's delay starts at enqueue time (not after the previous
+                // send), so SimulateSendLatencyMs stays latency rather than pacing.
+                // Writes still wait on the prior submission so FIFO order is kept.
                 lock (_sendOrderLock)
                 {
-                    _sendOrder = _sendOrder.ContinueWith(
-                        DelayAfterPreviousFunc,
-                        buffer,
-                        CancellationToken.None,
-                        TaskContinuationOptions.None,
-                        TaskScheduler.Default).Unwrap();
+                    Task previous = _sendOrder;
+                    Task delayTask = Task.Delay(_sendLatency, _cts.Token);
+                    _sendOrder = DelayThenSubmitFunc(previous, (delayTask, buffer));
                 }
                 return;
             }
@@ -159,27 +154,40 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
         StartWrite(buffer);
     }
 
-    private Task DelayAfterPrevious(Task previous, object? state)
+    private Task DelayThenSubmit(Task previous, object? state)
     {
-        // Runs after the previous chained send (success or failure), so latency
-        // cannot reorder messages. `previous` is unused beyond sequencing.
-        _ = previous;
-        IByteBuffer buffer = (IByteBuffer)state!;
+        (Task delayTask, IByteBuffer buffer) = ((Task, IByteBuffer))state!;
         try
         {
-            Task delayTask = Task.Delay(_sendLatency, _cts.Token);
             if (delayTask.IsCompletedSuccessfully)
             {
-                StartWrite(buffer);
-                return Task.CompletedTask;
+                return SubmitAfterPrevious(previous, buffer);
             }
 
             return delayTask.ContinueWith(
-                DelayThenWriteAction,
-                buffer,
+                static (delay, s) =>
+                {
+                    (PacketSender self, Task prev, IByteBuffer buf) = ((PacketSender, Task, IByteBuffer))s!;
+                    if (delay.IsFaulted)
+                    {
+                        buf.Release();
+                        self.HandleSendFailure(delay.Exception?.GetBaseException() ?? delay.Exception!);
+                        return Task.CompletedTask;
+                    }
+
+                    if (delay.IsCanceled)
+                    {
+                        buf.Release();
+                        self.HandleSendFailure(new TaskCanceledException(delay));
+                        return Task.CompletedTask;
+                    }
+
+                    return self.SubmitAfterPrevious(prev, buf);
+                },
+                (this, previous, buffer),
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
+                TaskScheduler.Default).Unwrap();
         }
         catch (Exception exception)
         {
@@ -189,23 +197,25 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
         }
     }
 
-    private void DelayThenWrite(Task delayTask, object? state)
+    private Task SubmitAfterPrevious(Task previous, IByteBuffer buffer)
     {
-        if (delayTask.IsFaulted)
+        if (previous.IsCompleted)
         {
-            ((IByteBuffer)state!).Release();
-            HandleSendFailure(delayTask.Exception?.GetBaseException() ?? delayTask.Exception!);
-            return;
+            StartWrite(buffer);
+            return Task.CompletedTask;
         }
 
-        if (delayTask.IsCanceled)
-        {
-            ((IByteBuffer)state!).Release();
-            HandleSendFailure(new TaskCanceledException(delayTask));
-            return;
-        }
-
-        StartWrite((IByteBuffer)state!);
+        // Prior send failure must not drop this packet once its own delay elapsed.
+        return previous.ContinueWith(
+            static (_, state) =>
+            {
+                (PacketSender self, IByteBuffer buf) = ((PacketSender, IByteBuffer))state!;
+                self.StartWrite(buf);
+            },
+            (this, buffer),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private void StartWrite(IByteBuffer buffer)
