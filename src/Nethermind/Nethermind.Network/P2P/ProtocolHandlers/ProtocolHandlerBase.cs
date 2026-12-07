@@ -301,14 +301,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             return messageObject;
         }
 
-        public virtual void RegisterWith(ISession session, IProtocolRegistrar registrar)
+        public void Init(IProtocolRegistrar registrar)
         {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
-        }
-
-        protected void SetProtocolRegistrar(IProtocolRegistrar registrar) =>
             _protocolRegistrar = registrar ?? throw new ArgumentNullException(nameof(registrar));
+            Init();
+        }
 
         protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args)
         {

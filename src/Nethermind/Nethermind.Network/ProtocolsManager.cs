@@ -161,15 +161,20 @@ namespace Nethermind.Network
         private void InitHandler(ISession session, IProtocolHandler handler)
         {
             session.AddProtocolHandler(handler);
-            handler.RegisterWith(session, this);
-            handler.Init();
+            switch (handler)
+            {
+                case P2PProtocolHandler p2pProtocolHandler:
+                    RegisterP2PProtocol(session, p2pProtocolHandler);
+                    break;
+                case SyncPeerProtocolHandlerBase syncPeerProtocolHandler:
+                    session.Node.EthDetails = syncPeerProtocolHandler.Name;
+                    break;
+            }
+
+            handler.Init(this);
         }
 
-        void IProtocolRegistrar.Register(ISession session, ProtocolHandlerBase handler)
-        {
-        }
-
-        void IProtocolRegistrar.Register(ISession session, P2PProtocolHandler handler)
+        private void RegisterP2PProtocol(ISession session, P2PProtocolHandler handler)
         {
             session.PingSender = handler;
 
@@ -179,9 +184,6 @@ namespace Nethermind.Network
                 session.AddSupportedCapability(capabilities[i]);
             }
         }
-
-        void IProtocolRegistrar.Register(ISession session, SyncPeerProtocolHandlerBase handler) =>
-            session.Node.EthDetails = handler.Name;
 
         void IProtocolRegistrar.OnProtocolInitialized(ISession session, ProtocolHandlerBase handler, ProtocolInitializedEventArgs args)
         {
