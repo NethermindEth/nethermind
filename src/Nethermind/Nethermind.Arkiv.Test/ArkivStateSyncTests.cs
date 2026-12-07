@@ -252,6 +252,41 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>
+    /// An empty chunk is what a serving node sends for a request it gave up on (it waited past its deadline while the node
+    /// processed a block): the chunk is asked for again, and the copy completes in the same download.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_empty_chunk_is_asked_for_again_within_the_same_download()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        if (node.TrieRootOf(node.GenesisHash) is null) node.MapRoot(node.GenesisHash, Keccak.EmptyTreeHash);
+        int file = copy.Files.ToList().FindIndex(static f => f.Size > 0);
+        int emptied = 0;
+        IArkivSyncPeer peer = Serving(server, copy);
+        peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => c.ArgAt<int>(1) == file && c.ArgAt<long>(2) == 0 && Interlocked.Increment(ref emptied) <= 2
+                ? []
+                : server.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
+        ArkivStateSyncRunner runner = Runner(node, new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
+            Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA));
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await runner.Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "one download");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy) + 2), "the emptied chunk asked three times");
+        }
+    }
+
     [TestCase(0L)]
     [TestCase(-1L)]
     public void A_state_sync_limit_that_admits_no_copy_is_refused_before_any_peer_is_asked(long limit)

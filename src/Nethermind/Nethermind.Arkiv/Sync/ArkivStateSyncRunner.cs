@@ -67,6 +67,10 @@ public sealed class ArkivStateSyncRunner(
     private static readonly TimeSpan FailedCopyRetryDelay = TimeSpan.FromMinutes(5);
     private const int FailedCopiesKept = 64;
 
+    // An empty chunk means the peer no longer serves the copy, or dropped a request that expired in its queue (its
+    // background work waits while it processes a block): a chunk is asked for this many times before the copy is given up.
+    private const int EmptyChunkAttempts = 3;
+
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivStateSyncRunner>();
     private readonly ILogManager _logManager = logManager;
     private readonly FailedCopies _failedCopies = new(FailedCopyRetryDelay, FailedCopiesKept);
@@ -206,25 +210,25 @@ public sealed class ArkivStateSyncRunner(
             stream.SetLength(size);
 
             long nextOffset = 0;
-            List<Task<(long Offset, byte[] Data)>> inFlight = [];
+            List<Task<(long Offset, int Attempt, byte[] Data)>> inFlight = [];
             while (nextOffset < size || inFlight.Count > 0)
             {
                 while (nextOffset < size && inFlight.Count < ChunksInFlight)
                 {
                     long offset = nextOffset;
-                    int length = (int)Math.Min(ChunkSize, size - offset);
-                    nextOffset += length;
-                    int index = file;
-                    inFlight.Add(Task.Run(async () => (offset, await peer.GetStoreChunk(manifest.Hash, index, offset, length, token)), token));
+                    nextOffset += Math.Min(ChunkSize, size - offset);
+                    inFlight.Add(FetchChunk(peer, manifest.Hash, file, offset, (int)Math.Min(ChunkSize, size - offset), 1, token));
                 }
-                Task<(long Offset, byte[] Data)> done = await Task.WhenAny(inFlight);
+                Task<(long Offset, int Attempt, byte[] Data)> done = await Task.WhenAny(inFlight);
                 inFlight.Remove(done);
-                (long at, byte[] data) = await done;
+                (long at, int attempt, byte[] data) = await done;
                 int expected = (int)Math.Min(ChunkSize, size - at);
                 if (data.Length != expected)
                 {
-                    if (data.Length == 0) return false;
-                    throw new InvalidDataException($"chunk at {at} of {path} has {data.Length} bytes, {expected} expected");
+                    if (data.Length != 0) throw new InvalidDataException($"chunk at {at} of {path} has {data.Length} bytes, {expected} expected");
+                    if (attempt == EmptyChunkAttempts) return false;
+                    inFlight.Add(FetchChunk(peer, manifest.Hash, file, at, expected, attempt + 1, token));
+                    continue;
                 }
                 stream.Seek(at, SeekOrigin.Begin);
                 await stream.WriteAsync(data, token);
@@ -238,6 +242,14 @@ public sealed class ArkivStateSyncRunner(
         }
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetched {total / (1024 * 1024)} MiB in {elapsed.Elapsed.TotalSeconds:N1} s");
         return true;
+    }
+
+    /// <summary>One chunk; a re-ask (<paramref name="attempt"/> past the first) waits <see cref="Retry"/> first.</summary>
+    private static async Task<(long Offset, int Attempt, byte[] Data)> FetchChunk(
+        IArkivSyncPeer peer, Hash256 hash, int file, long offset, int length, int attempt, CancellationToken token)
+    {
+        if (attempt > 1) await Task.Delay(Retry, token);
+        return (offset, attempt, await peer.GetStoreChunk(hash, file, offset, length, token));
     }
 
     /// <summary>
