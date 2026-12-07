@@ -1721,9 +1721,13 @@ public class ArkivChainTests
         _db[ResultKey(B(created - 1).Hash!)] = null;
         _tree.Remove(B(2).Hash!);
 
+        // A preparation that moves the store rebuilds first; the empty block it commits adds no archive row.
+        Block empty = EmptyAfter(B(created + 3));
+        _tree[empty.Hash!] = empty;
+
         LevelLogger logger = new();
         using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
-        upgraded.PrepareBuild(B(created + 4).Header);
+        upgraded.PrepareBuild(EmptyAfter(empty).Header);
 
         (string Level, string Text)[] messages = CutoffMessages(logger);
         using (Assert.EnterMultipleScope())
@@ -1842,7 +1846,8 @@ public class ArkivChainTests
 
         LevelLogger logger = new();
         using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
-        upgraded.PrepareBuild(B(head + 1).Header);
+        // A preparation that moves the store, by one block: the rebuild runs first.
+        upgraded.PrepareBuild(B(head + 2).Header);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1850,7 +1855,7 @@ public class ArkivChainTests
             Assert.That(db[HistoryTrackingKey], Is.Null, "nothing claims the archive complete");
             Assert.That(upgraded.IsEntityHistoryUnavailable(1), Is.True);
             Assert.That(logger.Containing(reason).Select(m => m.Level), Is.EqualTo(new[] { "Warn" }));
-            Assert.That(upgraded.Head, Is.EqualTo(((ulong)head, B(head).Hash!)), "the store carries on");
+            Assert.That(upgraded.Head, Is.EqualTo(((ulong)head + 1, B(head + 1).Hash!)), "the store carries on");
         }
     }
 
