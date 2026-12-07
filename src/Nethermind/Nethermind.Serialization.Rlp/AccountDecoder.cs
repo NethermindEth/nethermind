@@ -499,7 +499,6 @@ namespace Nethermind.Serialization.Rlp
         }
 
         /// <summary>Encodes <paramref name="value"/> as the RLP of its big-endian bytes without leading zeros.</summary>
-        /// <remarks>The length comes from the top non-zero limb, rather than from a byte-wise scan for the first non-zero byte.</remarks>
         [SkipLocalsInit]
         private static int EncodeWord(Span<byte> destination, int position, in UInt256 value, int encodedLength)
         {
