@@ -1946,18 +1946,18 @@ public class ArkivChainTests
                 Assert.That(db[HistoryTrackingKey], Is.Null, "the stamp is written last");
                 Assert.That(db[UnknownHistoryKey], Is.EqualTo(HeightBytes(12)), "the unknown height is written and read back before the stamp");
                 Assert.That(interrupted.IsEntityHistoryUnavailable(5), Is.True, "past reads still wait for the check");
-                Assert.That(interrupted.Head, Is.EqualTo((20UL, B(20).Hash!)));
+                Assert.That(interrupted.Head, Is.EqualTo((21UL, B(21).Hash!)), "the stamp follows the block's adoption");
             }
         }
 
         using ArkivChain reopened = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
-        reopened.Execute(B(21), commit: true);
+        reopened.Execute(B(22), commit: true);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(logger.LevelsOf("predates entity-history tracking; rebuilding"), Is.EqualTo(new[] { "Info", "Info" }), "the rebuild starts over");
             Assert.That(db[UnknownHistoryKey], Is.EqualTo(HeightBytes(12)));
             Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(reopened.Head, Is.EqualTo((21UL, B(21).Hash!)));
+            Assert.That(reopened.Head, Is.EqualTo((22UL, B(22).Hash!)));
             Assert.That(reopened.IsEntityHistoryUnavailable(11), Is.False);
         }
     }

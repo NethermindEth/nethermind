@@ -679,13 +679,16 @@ public sealed class ArkivChain : IDisposable
     /// Commits the held block <paramref name="header"/> names: one durable intent (its result and the pending marker,
     /// synced), then the native adoption, then the managed record of it. Every import, replay and adoption of a held
     /// block commits here, so an older database's entity history is rebuilt first, from the head the block commits
-    /// over, and only once the block is executed and ready to commit: a call refused before that rebuilds nothing.
+    /// over, once the block is executed and ready to commit; a call refused before that rebuilds nothing. The rebuild
+    /// is certified (its stamp, and the log of what it found) only after the adoption and its record: an adoption that
+    /// fails or stops before then certifies nothing, so the next eligible call, or the next start, rebuilds again.
     /// </summary>
     private void AdoptHeld(BlockHeader header, HeldBlock held)
     {
-        CheckUnstampedEntityHistory();
+        RebuiltEntityHistory? rebuilt = RebuildUnstampedEntityHistory();
         StagePending(header, held.Encoded);
         Adopt(header, held.Result);
+        if (rebuilt is { } history) CertifyEntityHistory(history);
     }
 
     /// <summary>Records what the store's head moving to <paramref name="header"/>'s block entails beside it.</summary>
@@ -1213,15 +1216,17 @@ public sealed class ArkivChain : IDisposable
     /// branch never touched. So every entity-history row is removed, and the blocks from the recorded head down to 1, by
     /// the headers reached by parent hash from the managed head, are recorded again from their cached results: those
     /// below the lowest block whose cached result is missing or does not reach its header's state root (below 1, so
-    /// none, when a header is missing). History stays unknown from that block. It runs at the first actual change of the
-    /// store, once that change can go ahead: before the first adoption (<see cref="AdoptHeld"/>, after its block was
-    /// executed) or right after a restored copy (<see cref="BringHeadTo"/>); or at the first registered read admitted
-    /// by <see cref="TryReadAtCanonical{T}"/>, whichever comes first. A call that changes nothing, or is refused before
-    /// it changes anything (no known ancestry, no usable copy, no body to replay, a refused block), leaves it for
-    /// later. The unknown height is written first, alone, and read back; the stamp follows in its own batch, only when
-    /// the height reads back as written. A rebuild that stops at any point before the stamp leaves none, and the next
-    /// eligible call, in this run or after a restart, removes the rows again and starts over; one whose height does not
-    /// read back is refused (below), with no stamp either. Past entity reads are refused until then.
+    /// none, when a header is missing). History stays unknown from that block. It runs for a change of the store, once
+    /// that change can go ahead: before an adoption (<see cref="AdoptHeld"/>, after its block was executed), which
+    /// certifies it only once the block is adopted and recorded; right after a restored copy (in
+    /// <see cref="BringHeadTo"/>); or at a registered read admitted by <see cref="TryReadAtCanonical{T}"/>; until one
+    /// of them certifies it. A call that changes nothing, or is refused before it changes anything (no known ancestry,
+    /// no usable copy, no restored copy and no body for the first block to replay, a refused block), leaves it for
+    /// later, and so does an adoption that fails or stops before it is recorded. The unknown height is written first,
+    /// alone, and read back; the stamp follows in its own batch, only when the height reads back as written, and in an
+    /// adoption only once the block is recorded. A rebuild that stops at any point before the stamp leaves none, and the
+    /// next eligible call, in this run or after a restart, removes the rows again and starts over; one whose height
+    /// does not read back is refused (below), with no stamp either. Past entity reads are refused until then.
     /// <para>
     /// The work: the old history rows are deleted (a scan of their keys), the headers walked and the cached results
     /// there are decoded, their snapshots written, and then the snapshot keys scanned once more to prune the rows at or
@@ -1243,13 +1248,28 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     private void CheckUnstampedEntityHistory()
     {
-        if (!_unstampedHistoryCheck) return;
+        if (RebuildUnstampedEntityHistory() is { } rebuilt) CertifyEntityHistory(rebuilt);
+    }
+
+    /// <summary>
+    /// What a rebuild found, before it is certified: the recorded head it walked down from, and the lowest block whose
+    /// history stays unknown (none when every block from 1 to that head is proven), with whether a header was missing.
+    /// </summary>
+    private readonly record struct RebuiltEntityHistory(ulong Head, ulong? Unproven, bool HeaderMissing);
+
+    /// <summary>
+    /// The rebuild of <see cref="CheckUnstampedEntityHistory"/> up to and including the readback of the unknown height,
+    /// with no stamp written: what it found, or null when there is nothing to rebuild or the rebuild was refused.
+    /// </summary>
+    private RebuiltEntityHistory? RebuildUnstampedEntityHistory()
+    {
+        if (!_unstampedHistoryCheck) return null;
         if (_db is IReadOnlyDb)
         {
             // Its writes stay in memory over the rows on disk, so a null write removes neither an old row nor an older
             // writer's unknown-history height: nothing rebuilt over it can be certified, whatever keys it holds.
             RefuseHistoryRebuild($"it is the read-only overlay of Init.{nameof(IInitConfig.DiagnosticMode)}={nameof(DiagnosticMode.ReadOnlyDb)}, which keeps every write in memory over the rows on disk");
-            return;
+            return null;
         }
 
         (ulong head, Hash256 headHash) = Head;
@@ -1257,7 +1277,7 @@ public sealed class ArkivChain : IDisposable
         if (RemoveEntityHistory() is { } removed && _db.Get(removed) is not null)
         {
             RefuseHistoryRebuild("a removed row still reads back");
-            return;
+            return null;
         }
 
         IBlockTree tree = _blockTree.Value;
@@ -1294,7 +1314,7 @@ public sealed class ArkivChain : IDisposable
         if (!IndexEntityHistory(unproven))
         {
             RefuseHistoryRebuild("its key scan is not in strictly ascending order");
-            return;
+            return null;
         }
 
         // The height goes first, alone, and is read back before the stamp is written: the stamp certifies only a height
@@ -1309,22 +1329,31 @@ public sealed class ArkivChain : IDisposable
         if (effective != unproven)
         {
             RefuseHistoryRebuild($"the unknown-history height it wrote does not read back: it wrote {DescribeHeight(unproven)} and reads {DescribeHeight(effective)}");
-            return;
+            return null;
         }
+        return new RebuiltEntityHistory(head, unproven, headerMissing);
+    }
+
+    /// <summary>
+    /// Writes the stamp over a rebuild whose unknown height read back as written, in its own batch, and then logs what
+    /// the rebuild found: from here on, the stamp is trusted at every start.
+    /// </summary>
+    private void CertifyEntityHistory(RebuiltEntityHistory rebuilt)
+    {
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
         }
         _unstampedHistoryCheck = false;
-        if (unproven is { } gap)
+        if (rebuilt.Unproven is { } gap)
         {
-            ReportEntityHistoryCutoff(null, gap, headerMissing
+            ReportEntityHistoryCutoff(null, gap, rebuilt.HeaderMissing
                 ? "the arkiv database predates entity-history tracking, and a header between its recorded head and genesis is missing"
                 : $"the arkiv database predates entity-history tracking, and block {gap}'s cached result is missing or does not reach its header's state root");
         }
         else if (_logger.IsInfo)
         {
-            _logger.Info($"Arkiv: the entity history of blocks 1 to {head} is complete: rebuilt from cached results that each reach their header's state root");
+            _logger.Info($"Arkiv: the entity history of blocks 1 to {rebuilt.Head} is complete: rebuilt from cached results that each reach their header's state root");
         }
     }
 

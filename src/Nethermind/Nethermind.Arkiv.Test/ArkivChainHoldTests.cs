@@ -899,6 +899,46 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// The rebuild of an older database runs before an adoption, here over a header still missing, and the adoption
+    /// then fails before the store takes the block: the WAL sync of its intent fails, as a stop there would leave it.
+    /// Neither head moves, so nothing is certified: no stamp, and no cutoff logged. Once every header is back, a restart
+    /// rebuilds again and block 1 is served.
+    /// </summary>
+    [TestCase("import")]
+    [TestCase("replay")]
+    public void An_adoption_that_fails_before_the_store_takes_its_block_certifies_no_rebuild(string call)
+    {
+        IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
+        LevelLogger logger = new();
+        using (ArkivChain restarted = Open(blockTree: tree, logs: logger.Manager))
+        {
+            _db.FailSyncAfterIntentFor = B(5).Hash;
+            if (call == "import") Assert.Throws<IOException>(() => restarted.Execute(B(5), commit: true));
+            else Assert.Throws<IOException>(() => restarted.PrepareBuild(B(6).Header));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Has.Length.EqualTo(1), "the rebuild ran first");
+                Assert.That(restarted.Head, Is.EqualTo((4UL, B(4).Hash!)));
+                Assert.That(NativeTag(restarted), Is.EqualTo(B(4).Hash));
+                Assert.That(_db[HistoryTrackingKey], Is.Null, "nothing was adopted, so nothing is certified");
+                Assert.That(logger.Containing("entity history is unknown from block"), Is.Empty);
+                Assert.That(restarted.IsEntityHistoryUnavailable(1), Is.True, "past reads still wait for a certified rebuild");
+            }
+        }
+
+        _tree[B(3).Hash!] = B(3);
+        tree.Head.Returns(B(4));
+        using ArkivChain reopened = Open(blockTree: tree);
+        ResultWrapper<JsonElement?> past = new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.Null);
+        }
+    }
+
+    /// <summary>
     /// Blocks 1-4 imported, then the history-tracking stamp removed, as an earlier version left the database. After the
     /// restart the block tree is behind, at 1, and the header of 3 is not there yet.
     /// </summary>
