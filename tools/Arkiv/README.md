@@ -5,10 +5,19 @@ Runs Nethermind as an execution node of an [Arkiv](https://docs.arkiv.network) d
 [db-chain-networks](https://github.com/Arkiv-Network/db-chain-networks) — following the chain from genesis with
 Lighthouse, archive mode, and the `arkiv_*` RPC namespace.
 
-The plugin is self-contained: outside its own projects it adds only its registration, the Rabdi chain spec and
-presets, one overridable per-transaction check in `BlockValidator` whose default behaviour is unchanged, cases for the
-Rabdi presets in the runner's tests, and CI jobs for its tests. It is off unless `Arkiv.Enabled` is set
-(`--config rabdi` sets it).
+The plugin hooks into Nethermind through existing services (it decorates the Engine API's forkchoice-update handler
+from its own project). Outside its own projects it adds its registration, the Rabdi chain spec and presets, and these
+changes:
+
+- `BlockValidator` gains an overridable per-transaction step; the stock validator passes it the same arguments as
+  before, so its behaviour is unchanged.
+- `BlockToProduce` carries two optional properties, `MandatoryPrefix` and `Settle`, which a stock producer leaves unset.
+- Both testing methods of the Merge plugin (`testing_buildBlockV1`, `testing_commitBlockV1`) compare an explicit
+  transaction list with the built block transaction by transaction, so a stock node now also refuses a list of the
+  right length that carries another transaction, and they tell the producer once whether the block was kept.
+- The Runner's tests gain cases for the Rabdi presets, and CI gains jobs for the plugin's tests.
+
+It is off unless `Arkiv.Enabled` is set (`--config rabdi` sets it).
 
 - [Architecture](docs/architecture.md) — what Rabdi is, where the plugin plugs in, the storage model.
 - [Compatibility](docs/compatibility.md) — every difference from `arkiv-reth`, the reference client.
@@ -66,9 +75,15 @@ That is the host's build, for a build or publish without a runtime identifier. A
 cross C toolchain and linker, set through cargo's and the `cc` crate's environment variables. Other runtimes get no
 library, and refuse `-p:BuildArkivNative=true`.
 
+`-p:ArkivNativeLibrary=<file>` packages that file instead of the one the build would choose (with
+`-p:BuildArkivNative=true` too, after cargo has run), as it is: its architecture is not checked. It is therefore
+accepted only for a build or publish without a runtime identifier, and one with `-r` refuses it: without the property,
+such a build takes its library from its Cargo target directory as above.
+
 The plugin and its library must come from the same source. Before it opens the store, the node checks the library's
 ABI version and refuses to start when it differs, or when the library predates the check; the message names the
-library, the version found and the one needed. Rebuild `src/native/arkiv-ffi` from this checkout (for example with
+library, the version found and the one needed. Only the ABI version is checked: a library of the same version built
+from other source is not detected. Rebuild `src/native/arkiv-ffi` from this checkout (for example with
 `-p:BuildArkivNative=true`), or set `Arkiv.NativeLibrary` to a library built from it.
 
 If bindgen cannot find `stdbool.h` (libclang installed without its resource headers), point
@@ -99,12 +114,12 @@ peers, and syncs from genesis: every block is executed, nothing is restored from
 | `Enabled` | `false` | Turns the plugin on. |
 | `GenesisFile` | `Init.ChainSpecPath` | The network's execution genesis (with `config.arkiv.golemdb`). Block 0 is built from it. Nethermind reads the same file as its chain spec; the plugin adds Arkiv's base-fee floor (the genesis base fee) to it. |
 | `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store (`<db>/arkiv/golemdb` while an early build's store is there: its data file `mdbx.dat`, or a restore's `.restore-staging` or `.restore-backup` directory beside it). `<db>` is `Init.BaseDbPath` resolved as Nethermind resolves its databases: a relative path from Nethermind's directory, one starting with `./` or `../` from the working directory. Its copies go beside it, to `<store>.checkpoints` and `<store>.served`. |
-| `NativeLibrary` | beside the plugin, then the application's base directory, then beside the executable, then the loader's search | Path of `libarkiv_ffi.so`, built from the same source as the plugin. A set path is the only file loaded: one with no file there is refused at startup, and one that does not load fails the start with the loader's reason. When it is unset, the first of the three directories that holds the file is used (in a single-file release, beside the `nethermind` executable), and only when none does, the loader's search by name (`LD_LIBRARY_PATH`, the ld cache, the system directories). A library of another ABI version, or one without a version, is refused at startup, wherever it was found. |
+| `NativeLibrary` | beside the plugin, then the application's base directory, then beside the executable, then the loader's search | Path of `libarkiv_ffi.so`, built from the same source as the plugin. A set path is the only file loaded: a relative one, a bare file name included, names the file under the working directory at startup and is not searched for by name; one with no file there is refused at startup, and one that does not load fails the start with the loader's reason. When it is unset, the first of the three directories that holds a file of that name is used, whether or not it loads (one that does not fails the start with the loader's reason, and the next directory is not tried), and only when none does, the loader's search by name (`LD_LIBRARY_PATH`, the ld cache, the system directories). A single-file release can extract the plugin elsewhere, as its bundle says: the first two are then that directory, and the third is beside the `nethermind` executable. The library is chosen once per process. A library of another ABI version, or one without a version, is refused at startup, wherever it was found. |
 | `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006`; reads at the recorded head stay available under the conditions below (the canonical head or its held parent, nothing applied but not yet recorded). The first block imported while it is off, and every later block, stay unknown after it is turned back on (see [Prototype limits](#prototype-limits)). |
-| `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Each copy pauses block import; the interval schedules copies, while a restore's replay runs from the copy it could use (see [Prototype limits](#prototype-limits)). Both Rabdi configs set 50 000. Disk: at most two finished copies are kept under `<store>.checkpoints`, the new one and the newest one below it (of several at that height, one per branch, the one on the new copy's ancestry); a third, unfinished, exists while the next one is made (also when it replaces a copy of the same name, which stays until the new one is complete), or a restore stages one beside the live store: plan three store sizes besides the live store. |
+| `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Each copy pauses block import; the interval schedules copies, while a restore's replay runs from the copy it could use (see [Prototype limits](#prototype-limits)). Both Rabdi configs set 50 000. A copy holds the store's last durable commit, which after blocks that changed nothing is an earlier block's with the same state root; a restore validates it as such. Disk: two finished copies are kept under `<store>.checkpoints`, the new one and the newest one below it (of several at that height, one per branch, the one on the new copy's ancestry, else the one with the greatest name); a third, unfinished, exists while the next one is made (also when it replaces a copy of the same name, which stays until the new one is complete), or a restore stages one beside the live store. A stop after a new copy took its name and before the older ones were removed leaves a third finished copy, through restarts, until the next copy removes it before its space check. Plan three store sizes besides the live store. |
 | `HoldHeadBlock` | `true` | Commit a block once a block builds on it, or this node builds on it. Imported competing blocks at the tip execute over the same parent and avoid a store restore ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). While the held block is the canonical head, the `arkiv_*` state reads that name no block answer at its committed parent, and one that names the held block's number answers `-32006` until that block is committed; `arkiv_getBlockTiming` reads the canonical head's header. An `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. With `false`, each block is committed while it is imported, and until forkchoice makes it the canonical head the `arkiv_*` state reads answer `-32006` (see [Reads at the head](docs/compatibility.md#reads-at-the-head)). |
-| `ServeState` | `false` | Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). A copy is made only if, as it starts, the head the `arkiv` database records is the canonical head (or, with `HoldHeadBlock`, its parent), no block the store may have applied is unrecorded, and the block the store's files hold is at or past the one the peer asked for, on the chain the node follows and at its header's state root. That block is the recorded head, or, after blocks that changed nothing (the store commits nothing for them), an earlier one; when the checks fail, none is made at that head, and one can be once they pass (another block, a forkchoice change, a returned header, or a restart that realigns the recorded head). The copy is named after that block (`<12-digit height>-<block hash>`) and gets a label file once it was opened and shown to hold that block; a forkchoice change while it is made neither stops nor relabels it, and it is offered only while its block stays on the chain the node follows. The first serving request after a start offers the newest two labelled copies on disk and removes unlabelled and unfinished ones and the labels of missing copies. Only names of that form, and the labels of finished copies, are touched, so other entries under `<store>.served` stay; a copy at block 10^12 or above would get a longer name, which the node neither offers nor removes. Disk: the two newest copies are kept (the older one for peers still fetching it) and a new one is made beside them, so plan three store sizes under `<store>.served`. With `ServeState=false`, the node removes the copies it made there, finished or not, with their labels, when it starts. |
-| `ServedCopyAge` | `64` | The fewest blocks between two attempts to make a copy to serve. An attempt counts at the head it was queued at. One that the head checks (see `ServeState`) admit then counts at the block it copied or tried to copy instead, whether it succeeded or failed, even when a reorg took that block below the queued head; a free-space refusal counts there too: it copies no store data, though preparing the target can already have removed an unfinished copy under its name and created `<store>.served`. One refused because the recorded head is neither the canonical head nor the parent of a held one counts nothing: the count before it stays, the same recorded head and canonical tip are not checked again, and the next request once either has moved can start one. Any other refusal by the head checks keeps the queued head. A new one is made, at the head, when a peer needs a newer copy than the last; none starts while one runs or for a request past the head, and none is made if a reorg has taken the head below the request by the time it runs. After a restart the count starts from the newest labelled copy on disk. |
+| `ServeState` | `false` | Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). A copy is made only if, as it starts, the head the `arkiv` database records is the canonical head (or, with `HoldHeadBlock`, its parent), no block the store may have applied is unrecorded, and the block the store's files hold is at or past the one the peer asked for, on the chain the node follows and at its header's state root. That block is the recorded head, or, after blocks that changed nothing (the store commits nothing for them), an earlier one; when the checks fail, none is made at that head, and one can be once they pass and `ServedCopyAge` allows it (another block, a forkchoice change, a returned header, or a restart that realigns the recorded head). The copy is named after that block (`<12-digit height>-<block hash>`) and gets a label file once it was opened and shown to hold that block; a forkchoice change while it is made neither stops nor relabels it, and it is offered only while its block stays on the chain the node follows. A request is offered the newer of the two kept copies that is at or past the block it asks for and on that chain, or none. The first serving request after a start finds the labelled copies on disk and keeps the newest two; it removes older labelled ones (a stop between a new copy's label and the rotation leaves three), unlabelled and unfinished ones, and the labels of missing copies. Only names of that form, and the labels of finished copies, are touched, so other entries under `<store>.served` stay; a copy at block 10^12 or above would get a longer name, which a start, that cleanup and the rotation do not recognize (the node can still offer such a copy it made until it restarts). Disk: the two newest copies are kept (the older one for peers still fetching it) and a new one is made beside them, so plan three store sizes under `<store>.served`. With `ServeState=false`, the node removes the copies it made there, finished or not, with their labels, when it starts. |
+| `ServedCopyAge` | `64` | The fewest blocks between two attempts to make a copy to serve. An attempt counts at the head it was queued at. One that the head checks (see `ServeState`) admit then counts at the block it copied or tried to copy instead, whether it succeeded or failed, even when a reorg took that block below the queued head; a free-space refusal counts there too: it copies no store data, though preparing the target can already have removed an unfinished copy under its name and created `<store>.served`. One refused because the recorded head is neither the canonical head nor the parent of a held one counts nothing: the count before it stays, the same recorded head and canonical tip are not checked again, and once either has moved the next request can start one, if the other conditions here allow it. Any other refusal by the head checks keeps the queued head. A new one is made, at the head, when a peer needs a newer copy than the last; none starts while one runs or for a request past the head, and none is made if a reorg has taken the head below the request by the time it runs. After a restart the count starts from the newest labelled copy on disk. |
 
 Before a checkpoint or served copy copies any store data, the node checks that the drive has free space for the store
 (its size without lock files), where the drive reports it, and refuses the copy otherwise; preparing the copy, which
@@ -143,6 +158,13 @@ Arkiv is GolemDB's root, not the local account trie's. An Arkiv node therefore r
 `Full` or `Hybrid`, Nethermind's default when the mode is not set. `rabdi` sets `Memory` and `rabdi_archive` keeps
 `None`; a configuration of your own needs one of the two.
 
+Two block-building settings are refused at startup as well, with exit code 103: `Blocks.BuildBlocksOnMainState=true`,
+since a block built on the main state that the node never imports would keep its local root mapping staged for as long
+as the node runs, and `Merge.SimulateBlockProduction=true`, a stress-testing setting that builds a payload at every
+forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry
+withdrawals. Both are off by default, and neither Rabdi preset sets them. Like the pruning mode, they are checked as the
+node is composed, before the synchronizer chooses its feeds.
+
 The `arkiv_*` state methods (every one except `arkiv_getBlockTiming`, which reads the canonical head's header) answer,
 for valid parameters, only while the head the `arkiv` database records is the canonical head or, with `HoldHeadBlock`,
 the canonical head's parent: while forkchoice names another block, or while the store may have applied a block the
@@ -161,7 +183,7 @@ Native RPC reads share the execution lock because a commit invalidates their nat
 `CheckpointInterval=0` stops the node from making checkpoints, so a reorg below the committed store head can recover only from usable copies already on disk; the bundled Rabdi configurations set 50,000. Operators must choose a checkpoint interval appropriate to their reorg and disk-copy budget. A restore stages a full copy of a checkpoint beside the live store and keeps the old store as a backup during the swap. Reserve temporary disk in addition to the checkpoint copies.
 Creating a checkpoint copies the live MDBX and immutable files while holding the execution lock, so native writes cannot interleave and produce a mixed-state copy; the pinned store exposes no atomic backup primitive for these files. Block import therefore pauses for the whole copy every `CheckpointInterval` blocks, on the Rabdi configurations too: in the [benchmark](docs/benchmark.md)'s full-chain run the slowest `newPayload`, 2.449 s, included such a copy of a store of about 4 GB.
 
-Recovery costs more than a copy and also runs under the execution lock. A `.restore-backup` an earlier swap could not remove refuses it before any copy is checked (see [the steps of a swap](docs/architecture.md#when-the-process-stops-part-way)). A restore takes the newest usable checkpoint on the new branch's ancestry: it skips one too large for the reported free space (reserving nothing), or one that cannot be read or does not validate, for the next older one. It stops when it cannot write its own staging copy, or when a failed staging copy cannot be removed (removal is attempted and a failure logged). It also stops when opening the staged copy fails for a reason other than invalid data and a 64 KiB test file then cannot be created, written and flushed in a staged directory, or the staging cannot be listed (the open creates the store's lock files there); its error names the step that failed with that step's error, and keeps the open's error as its cause. That check is evidence about its own step only, and the native open reports no OS error: a local failure of the open that leaves the directories writable, such as descriptor pressure, is still taken as the copy's, and the next older copy is tried (once every copy was tried this way, the import fails, and the same import succeeds once the pressure ends). It copies the checkpoint into staging; on Unix each file asks for its source's read, write and execute bits and each directory for its source's plus its owner's, the process umask can narrow either, and special bits are not copied. It then rewrites the entity archive back to the checkpoint's block in one pass over the whole `arkiv` database, with `EntityHistory` on holding the entity snapshots of the blocks it restores in memory for one write; then it replays the new branch from the checkpoint. The pass grows with the database; the held results and the replay grow with the distance from the block of the copy it restored to the new block's parent. `CheckpointInterval` only schedules copies: when later copies failed (for space, say) or are unusable, the copy restored is older than the interval suggests, and changing the interval does not shorten a replay from the copies already on disk. A shorter interval means more pauses for copies; a longer one, longer replays from the newest copy.
+Recovery costs more than a copy and also runs under the execution lock. A `.restore-backup` an earlier swap could not remove refuses it once the copies on the new branch's ancestry are found, before any of them is sized, staged, opened or swapped in (see [the steps of a swap](docs/architecture.md#when-the-process-stops-part-way)). A restore takes the newest usable checkpoint on the new branch's ancestry: it skips one too large for the reported free space (reserving nothing), or one that cannot be read or does not validate, for the next older one. It stops when it cannot write its own staging copy, or when a failed staging copy cannot be removed (removal is attempted and a failure logged). It also stops when opening the staged copy fails for a reason other than invalid data and a 64 KiB test file then cannot be created, written and flushed in a staged directory, or the staging cannot be listed (the open creates the store's lock files there); its error names the step that failed with that step's error, and keeps the open's error as its cause. That check is evidence about its own step only, and the native open reports no OS error: a local failure of the open that leaves the directories writable, such as descriptor pressure, is still taken as the copy's, and the next older copy is tried (once every copy was tried this way, the import fails, and the same import succeeds once the pressure ends). It copies the checkpoint into staging; on Unix each file asks for its source's read, write and execute bits and each directory for its source's plus its owner's, the process umask can narrow either, and special bits are not copied. It then repairs the entity archive in one pass over the whole `arkiv` database and publishes the restored head; with `EntityHistory` on, that write holds in memory the entity snapshots of the blocks from the common ancestor of the old and the new branch up to the head of the copy restored, with the repair writes the pass finds. Then it replays the new branch from the copy's head to the new block's parent. These are two ranges: the pass grows with the database, the held snapshots with the distance from the common ancestor to the copy's head, and the replay with the distance from the copy's head to the new block's parent. `CheckpointInterval` only schedules copies: when later copies failed (for space, say) or are unusable, the copy restored is older than the interval suggests, and changing the interval does not shorten a replay from the copies already on disk. A shorter interval means more pauses for copies; a longer one, longer replays from the newest copy.
 
 Validating a side-branch payload whose parent is below the committed GolemDB head restores a checkpoint on that ancestry and replays forward before validation, because the pinned store cannot open a writable branch from an older commit. This happens even if the side branch is never selected, and the store is then on that branch: the next block of the canonical branch restores a checkpoint and replays again when the two branches part below the store's then committed head. Each replay starts at the restored copy's block, so its length depends on how far behind the head that copy is and has no fixed bound. Without a copy on the needed ancestry the block fails with "no store copy lies on the new branch"; when copies exist but none can be used, it fails with the error of the last copy that could not be read, prepared or validated (even when older copies were then skipped for space), or, when every copy was skipped for space, with the space the smallest needs. GolemDB cannot rewind, so following that branch needs the Arkiv store resynced from a known-good copy or from genesis.
 
@@ -181,22 +203,26 @@ earlier, with these ways to regain complete history: at Info for a block importe
 
 An `arkiv` database written by an earlier version, before the node tracked entity history, is rebuilt once when it
 records a head past genesis, the store's head commit is past genesis too, and `EntityHistory=true`. The rebuild runs
-synchronously under the execution lock, before the first change of the store (the commit of an imported block with
-`HoldHeadBlock=false`, the adoption of a held block, a replay or a restore), or at the first registered `arkiv_*` state
-read that the canonical-head check above admits, whichever comes first. That call, and every other call that needs
-the execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still answer
-with an error. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run and a build
-preparation over the current head rebuild nothing. Past entity reads are refused until it has run. It deletes every
+synchronously under the execution lock at the first change of the store, once that change can go ahead (the first
+block committed: an imported block with `HoldHeadBlock=false`, a held block that a child or a build adopts, or a
+replayed block; or a store copy restored, right after the restore), or at the first registered `arkiv_*` state read
+that the canonical-head check above admits, whichever comes first. That call, and every other call that needs the
+execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still answer
+with an error. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a build
+preparation over the current head, and a call refused before the store changes (no known ancestry, no usable copy, no
+body to replay, or a block Arkiv's executor refuses when bringing the store to its parent adopted nothing) rebuild
+nothing. Past entity reads are refused until it has run. It deletes every
 entity-history row, walks the headers reached by parent hash from the recorded head down to block 1, and records
 again the entities of the blocks below the lowest one whose cached result is missing or does not reach its header's
 state root (none when a header is missing). Without such a block the archive is complete and answers past reads as
 before; otherwise entity history stays unknown from that block (from block 1 when a header is missing).
 
-The rebuild checks the database as it goes: it reads back one removed row when there was one, compares consecutive
-keys of its snapshot scan (for which it requests key order), and reads back the unknown height it wrote; an empty or
-one-key scan proves neither of the first two. A failed check logs one warning, writes no stamp (or withdraws it), and
-leaves past entity reads unavailable until a later start rebuilds over a database that keeps its writes; rows written
-before the check can still be visible. The read-only overlay `Init.DiagnosticMode=ReadOnlyDb` gives, which keeps every
+The rebuild checks the database in three separate steps. Its deletion scan finds the old rows, and it reads back the
+first one it removed (with none, no deletion is shown). Its later snapshot scan, for which it requests key order, has
+each key compared with the one before (fewer than two keys show no order). It writes the unknown height alone and
+reads it back, and only then writes the stamp, in a batch of its own. A failed check logs one warning, writes no stamp,
+and leaves past entity reads unavailable until a later start rebuilds over a database that keeps its writes; rows
+written before the check can still be visible. The read-only overlay `Init.DiagnosticMode=ReadOnlyDb` gives, which keeps every
 write in memory over the rows on disk, is refused that way before any work. Its cost: a scan that deletes the old
 history rows; the header walk, decoding each cached result there; one write per recorded snapshot; and a second scan,
 of the snapshot keys, that prunes the rows at or above the unknown height and builds each entity's index in one pass.
@@ -204,12 +230,14 @@ Writes go in batches of at most 4,096 rows, which bounds the rows per batch, not
 recorded heights of one entity at a time, so memory grows with the most often changed entity, plus what each ordered
 scan of the database needs (RocksDB iterates in order; an in-memory database sorts all its keys for each scan). The
 rebuild logs at Info when it starts and every 100,000 blocks; at its end, at Info when the archive is complete, and at
-Warn, naming the block, when a gap remains. A rebuild that stops part-way leaves no stamp: the next such call, in the
-same run or after a restart, deletes the rows again and starts over. With `EntityHistory=false` such a database is not
-rebuilt: its entity history is unknown from block 1, with a warning when the start newly sets that height, or moves it
-down, to block 1 (one already there is kept without a message). When the store is past genesis but the `arkiv`
-database records no head past genesis, entity history is unknown from block 1 too, with a warning that names the
-missing head, whatever the setting. To recover complete history, rebuild from
+Warn, naming the block, when a gap remains. A rebuild that stops at any point before the stamp leaves none (a stop
+between the height and the stamp leaves the new height unstamped): the next such call, in the same run or after a
+restart, deletes the rows again, recomputes the height and starts over. With `EntityHistory=false` such a database is
+not rebuilt: its entity history is unknown from block 1, with a warning when the start newly sets that height, or moves
+it down, to block 1 (one already there is kept without a message). When the store is past genesis but the `arkiv`
+database records no head past genesis, entity history is unknown from block 1 too, whatever the setting, with a warning
+that names the missing head under the same condition: only when the start newly sets that height or moves it down to
+block 1. To recover complete history, rebuild from
 genesis or restore a verified matching native store and managed archive.
 
 Local account-trie roots are now indexed by block hash rather than by GolemDB root. Existing experimental plugin databases need replay or resync to rebuild historical local-root mappings.
@@ -239,14 +267,20 @@ by default); with state sync allowed, a value of 0 or less admits no copy and is
 Downloads require enough free disk space.
 
 A copy is used only when its block is past the sync pivot, its header is known and its block is on the chain the node
-follows, checked before the download and again before the install is published and finished. A copy that failed is
-not fetched from the same peer again for 5 minutes, unless the peer names another copy, and the node tries its other
-trusted peers meanwhile; a copy dropped because its block left the chain the node follows does not count as failed. An
-empty chunk is asked for up to 3 times, 2 s apart, before the copy is given up. A node that stops after an install was
-published but before it finished syncing from it finishes that install at its next start, before it asks any peer and
-without downloading again, once the block's header is known; if that block is no longer on the chain it follows, the
-store stays until a copy of a block on that chain replaces it. A store installed by an earlier version has no install
-record, so such a node downloads once more.
+follows. The node checks that chain before the download, as the install starts, once the install has gathered its
+writes just before it publishes them, and before it finishes syncing; the chain can move in between, and a store
+published at a block that has left it stays until a copy of a block on the followed chain replaces it. An empty chunk
+is asked for up to 3 times, 2 s apart (the peer replaced its copy, or each request expired in its queue) before the
+copy is given up. A copy that failed or was given up is not fetched from the same peer again for 5 minutes, unless the
+peer names another copy, and the node tries its other trusted peers meanwhile; the requests of a transfer given up end
+before the node moves on. A copy dropped because its block left the chain the node follows does not count as failed.
+
+A node that stops after an install was published but before it finished syncing from it settles that install at its
+next start, before anything else: it waits for the block's header, whatever state it reports and whatever its sync
+mode, and then finishes the install, without downloading again, if that block is on the chain it follows. If it is
+not, the store stays until a copy of a block on that chain replaces it, fetched once the node is in state-sync mode, as
+a first sync is. A store installed by an earlier version has no install record: such a node starts as any other, so it
+downloads again unless it already reports synced state.
 
 With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
 GolemDB store copy from a trusted peer running this plugin, over the `arkiv/1` devp2p capability. It makes the checks
@@ -279,11 +313,13 @@ refused. The native suite checks the live genesis, that a block reports every ac
 building Rabdi's blocks chooses the same purge keys and reaches the same state roots, that a store lists all its
 accounts, and which status each kind of failure returns.
 
-The Runner's Rabdi smoke cases start a node on each preset. Each case expects the node to start when the plugin finds
-its library (as `Arkiv.NativeLibrary`, or the `NETHERMIND_ARKIVCONFIG_NATIVELIBRARY` variable, names it, beside the
-plugin, in the application's directory or beside the executable, or by name on `LD_LIBRARY_PATH`), and the
-missing-library error otherwise; with `ARKIV_REQUIRE_NATIVE` set, a library the plugin would not find fails the case
-instead:
+The Runner's Rabdi smoke cases start a node on each preset. Each case expects the node to start when the plugin would
+find its library, and the missing-library error otherwise. It decides that by checking that a file exists where
+`Arkiv.NativeLibrary` (or the `NETHERMIND_ARKIVCONFIG_NATIVELIBRARY` variable) names it, beside the plugin, in the
+application's directory or beside the executable, and else that the loader loads the name (`LD_LIBRARY_PATH`, the ld
+cache, the system directories); a file found there that does not load counts as found, and the start then fails with
+the loader's reason. With `ARKIV_REQUIRE_NATIVE` set, a library the plugin would not find fails the case instead, and
+with `ARKIV_REQUIRE_NO_NATIVE` set, one it would find does:
 
 ```sh
 dotnet build src/Nethermind/Nethermind.Runner.Test -c Release -p:BuildArkivNative=true
@@ -291,9 +327,11 @@ ARKIV_REQUIRE_NATIVE=1 src/Nethermind/artifacts/bin/Nethermind.Runner.Test/relea
   --filter 'FullyQualifiedName~EthereumRunnerTests&FullyQualifiedName~rabdi'
 ```
 
-The Arkiv workflow (`.github/workflows/arkiv-tests.yml`) runs them with the library it built, found beside the plugin,
-by name and at `Arkiv.NativeLibrary`, each required to start, and once with no library anywhere, where every case must
-give the missing-library error.
+The Arkiv workflow (`.github/workflows/arkiv-tests.yml`) runs them with the library it built: beside the plugin in the
+build's own folder, then, in a copy of that folder without the library, by name and at `Arkiv.NativeLibrary`, each
+required to start; and once in that copy with nothing set and `ARKIV_REQUIRE_NO_NATIVE`, where every case must give
+the missing-library error. The main test workflows build no library: there `Nethermind.Arkiv.Test` skips the cases
+that need it, and the Runner's Rabdi cases expect the missing-library error.
 
 Block production against the reference client, on a devnet:
 
