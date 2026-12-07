@@ -60,7 +60,9 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
         {
             // The type byte and the payload are not contiguous here, so the hash cannot be deferred over one span.
-            decodedTransaction.Hash = NetworkPayloadFormHash.Calculate(txType, payload);
+            decodedTransaction.Hash = txType == TxType.FrameTx
+                ? FrameTxHash.Compute(decodedTransaction)
+                : NetworkPayloadFormHash.Calculate(txType, payload);
         }
 
         return new MempoolTransaction(decodedTransaction, wrapper);
@@ -133,7 +135,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         }
         else
         {
-            FrameTxDecoder.EncodePayload(transaction, ref writer, elideCanonicalSignatureBytes: false);
+            FrameTxDecoder.EncodePayload(transaction, ref writer, elideProofs: false);
         }
 
         writer.EndSequence(payloadSequence);

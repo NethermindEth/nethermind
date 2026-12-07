@@ -500,7 +500,6 @@ public class FrameTxBlockGasTests
             Nonce = nonce,
             SenderAddress = Sender,
             Frames = frames,
-            FrameSignatures = [],
             GasPrice = 1,
             MaxFee = 1.Ether,
         };

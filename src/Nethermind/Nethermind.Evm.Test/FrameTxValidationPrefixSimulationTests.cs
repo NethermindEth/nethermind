@@ -202,9 +202,10 @@ public class FrameTxValidationPrefixSimulationTests
         BinaryPrimitives.WriteUInt64BigEndian(deadline, ulong.MaxValue);
 
         Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Secp256k1Proof(Sender),
             new TxFrame(FrameMode.Verify, FrameFlags.None, Eip8141Constants.ExpiryVerifierAddress, expiryGasLimit, UInt256.Zero, deadline),
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, Eip8038Constants.WarmAccess, UInt256.Zero, default));
-        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, null);
+            FrameTxTestFrames.SelfVerify(Eip8038Constants.WarmAccess));
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
 
         AssertPrefixVerdictParity(tx, expectedValid);
     }
@@ -1293,7 +1294,7 @@ public class FrameTxValidationPrefixSimulationTests
         (_, FrameTxValidationTracer tracer) = SimulateAllowingAbort(DeployTx(deployed));
 
         Assert.That(tracer.ViolationReason, delegated
-            ? Does.Contain("is not an undelegated contract")
+            ? Does.Contain("is neither a precompile nor an undelegated contract")
             : Is.Null);
     }
 
@@ -1566,25 +1567,27 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
-    public void Simulate_PrefixCarriesAMismatchedSigner_RejectedByTheSignatureCheck()
+    public void Simulate_PrefixLedByAProofThatDoesNotHold_RejectedAsAnInvalidClaim()
     {
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [MismatchedSignerSignature()];
+        Transaction tx = FrameTx(nonce: 0, MismatchedSignerProof(), SelfVerifyFrame());
 
-        (TransactionResult result, _) = Simulate(tx);
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx);
 
-        Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxSignatureValidator.InvalidSecp256k1Signer));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
+            Assert.That(tracer.Payer, Is.Null);
+        }
     }
 
     [Test]
-    public void Simulate_CallerAssertsSignaturesPreValidated_SkipsTheDuplicateCheckAndResolvesThePayer()
+    public void Simulate_CallerAssertsProofsPreVerified_SkipsTheProtocolVerifierProofAndResolvesThePayer()
     {
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [MismatchedSignerSignature()];
+        Transaction tx = FrameTx(nonce: 0, MismatchedSignerProof(), SelfVerifyFrame());
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx, extraOptions: ExecutionOptions.FrameSignaturesPreValidated);
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(tx, extraOptions: ExecutionOptions.FrameProofsPreVerified);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1593,30 +1596,71 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+    /// <summary>The pool evaluates only protocol verifier claims directly, so a contract verifier's proof frame still runs
+    /// under <see cref="ExecutionOptions.FrameProofsPreVerified"/>.</summary>
     [Test]
-    public void Process_MainPathWithSignaturesPreValidated_VerifiesTheSignaturesAnyway()
+    public void Simulate_ContractVerifierProof_RunsWhetherOrNotProofsArePreVerified([Values] bool preVerified, [Values] bool holds)
+    {
+        Address verifier = TestItem.AddressC;
+        DeployContract(verifier, holds ? Prepare.EvmCode.Op(Instruction.STOP).Done : Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], gasLimit: 10_000),
+            SelfVerifyFrame());
+
+        (TransactionResult result, _) = Simulate(tx, extraOptions: preVerified ? ExecutionOptions.FrameProofsPreVerified : ExecutionOptions.None);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
+        if (!holds) Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
+    }
+
+    /// <summary>A proof frame's whole execution limit counts against <c>MAX_VERIFY_GAS</c>, whether it runs or the pool
+    /// already evaluated it.</summary>
+    [Test]
+    public void Simulate_ProofFrameLimit_CountsAgainstMaxVerifyGas([Values] bool preVerified, [Values] bool fits)
+    {
+        const ulong maxVerifyGas = 100_000;
+        DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
+        // Too little is left behind the larger limit for the VERIFY frame to approve.
+        ulong proofLimit = fits ? FrameTxTestFrames.Secp256k1ProofGas : maxVerifyGas - 10;
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(Sender, proofLimit),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 50_000, UInt256.Zero, default));
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
+        FrameTxValidationTracer tracer = new(tx.SenderAddress!, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec, maxVerifyGas: maxVerifyGas);
+
+        TransactionResult result = Run(tx, tracer, extraOptions: preVerified ? ExecutionOptions.FrameProofsPreVerified : ExecutionOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.EqualTo(fits), result.ErrorDescription);
+            Assert.That(tracer.Payer, Is.EqualTo(fits ? Sender : null));
+            if (!fits) Assert.That(result.ErrorDescription, Does.Contain("MAX_VERIFY_GAS"));
+        }
+    }
+
+    [Test]
+    public void Process_MainPathWithProofsPreVerified_VerifiesTheProofsAnyway()
     {
         // The assertion is only legible to the prefix simulation, so a caller that sets it on any other
         // path — block execution, eth_call, eth_estimateGas, eth_simulate, debug_traceCall — gains nothing.
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [MismatchedSignerSignature()];
+        Transaction tx = FrameTx(nonce: 0, MismatchedSignerProof(), SelfVerifyFrame());
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(0).WithTransactions(tx).WithGasLimit(30_000_000).TestObject;
         _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
 
-        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance, ExecutionOptions.FrameSignaturesPreValidated);
+        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance, ExecutionOptions.FrameProofsPreVerified);
 
-        Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxSignatureValidator.InvalidSecp256k1Signer));
+        Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
     }
 
-    /// <summary>A canonical SECP256K1 entry that recovers to an address other than the declared signer.</summary>
+    /// <summary>A canonical secp256k1 proof over the canonical signature hash that recovers to an address other than its key.</summary>
     /// <remarks><c>1^3 + 7</c> is a quadratic residue, so <c>r = 1</c> recovers rather than failing verification.</remarks>
-    private static TxFrameSignature MismatchedSignerSignature()
+    private static TxFrame MismatchedSignerProof()
     {
-        byte[] raw = new byte[TxFrameSignature.Secp256k1SignatureLength];
+        byte[] raw = new byte[Eip8141Constants.Secp256k1ProofLength];
         raw[32] = 1; // r = 1
         raw[64] = 1; // s = 1
-        return new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressB, default, raw);
+        return FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressB.Bytes, default, raw, FrameTxTestFrames.Secp256k1ProofGas);
     }
 
     private static TestCaseData ParityCase(string name, byte param, bool approveWhenZero, bool expectedValid) =>
@@ -1758,7 +1802,6 @@ public class FrameTxValidationPrefixSimulationTests
             Nonce = nonce,
             SenderAddress = Sender,
             Frames = frames,
-            FrameSignatures = [],
             GasPrice = 1,
             MaxFee = 1.Ether,
         };

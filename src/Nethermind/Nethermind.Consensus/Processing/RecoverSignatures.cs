@@ -12,8 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
-using Nethermind.Evm.Precompiles;
-using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -105,18 +104,12 @@ namespace Nethermind.Consensus.Processing
             }
         }
 
-        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, IReleaseSpec releaseSpec, out bool? p256Active)
+        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, bool checkAuthorities)
         {
-            bool checkAuthorities = releaseSpec.IsAuthorizationListEnabled;
-            p256Active = null;
             foreach (Transaction tx in txs)
             {
-                if (tx.SupportsFrames)
-                {
-                    p256Active ??= releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress);
-                    if (!FrameTxSignatureValidator.SignersRecovered(tx, p256Active.Value))
-                        return false;
-                }
+                if (!ZkEvmFlag.IsActive && tx.SupportsFrames && !Secp256k1ProofsRecovered(tx))
+                    return false;
 
                 if (!tx.IsSigned)
                     continue;
@@ -136,11 +129,6 @@ namespace Nethermind.Consensus.Processing
 
             return true;
         }
-
-        private static IPrecompile? ResolveP256Precompile(IReleaseSpec releaseSpec, bool? p256Active) =>
-            (p256Active ?? releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress))
-                ? SecP256r1Precompile.Instance
-                : null;
 
         /// <summary>
         /// Queues recovery of senders and EIP-7702 authorities on the thread pool and returns without waiting, so
@@ -170,7 +158,7 @@ namespace Nethermind.Consensus.Processing
         {
             ParallelUnbalancedWork.WorkerGroup? group = ParallelUnbalancedWork.GetCurrentGroup();
             if (group?.Concurrency == 1) return;
-            if (txs.Length == 0 || AllSendersRecovered(txs, releaseSpec, out bool? p256Active))
+            if (txs.Length == 0 || AllSendersRecovered(txs, checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
                 return;
 
             // A resent newPayload decodes its own transaction objects, so nothing else deduplicates this.
@@ -178,8 +166,7 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            IPrecompile? p256Precompile = ResolveP256Precompile(releaseSpec, p256Active);
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, p256Precompile, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
@@ -238,45 +225,44 @@ namespace Nethermind.Consensus.Processing
             if (start >= end)
                 return;
 
-            if (AllSendersRecovered(txs.AsSpan(start, end - start), releaseSpec, out bool? p256Active))
+            if (AllSendersRecovered(txs.AsSpan(start, end - start), checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
                 return;
 
-            IPrecompile? p256Precompile = ResolveP256Precompile(releaseSpec, p256Active);
             using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
             if (end - start > 3)
             {
                 ParallelUnbalancedWork.For(
                     start,
                     end,
-                    (recover: this, txs, encodedTransactions, releaseSpec, p256Precompile, skipErrors),
+                    (recover: this, txs, encodedTransactions, releaseSpec, skipErrors),
                     RecoverSingle);
             }
             else
             {
                 for (int i = start; i < end; i++)
                 {
-                    if (skipErrors) TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
-                    else Recover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
+                    if (skipErrors) TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
+                    else Recover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
                 }
             }
         }
 
-        private static (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, bool skipErrors) RecoverSingle(
+        private static (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, bool skipErrors) RecoverSingle(
             int i,
-            (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, bool skipErrors) state)
+            (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, bool skipErrors) state)
         {
-            if (state.skipErrors) state.recover.TryRecover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec, state.p256Precompile);
-            else state.recover.Recover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec, state.p256Precompile);
+            if (state.skipErrors) state.recover.TryRecover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec);
+            else state.recover.Recover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec);
             return state;
         }
 
         // An inclusion-list tx with valid RLP but an invalid signature is left with a null SenderAddress,
         // which makes it not-appendable, rather than failing the whole block.
-        private void TryRecover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec, IPrecompile? p256Precompile)
+        private void TryRecover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec)
         {
             try
             {
-                Recover(tx, encoded, releaseSpec, p256Precompile);
+                Recover(tx, encoded, releaseSpec);
             }
             catch (Exception e) when (e is InvalidDataException or ArgumentException or CryptographicException or RlpReaderException)
             {
@@ -290,13 +276,60 @@ namespace Nethermind.Consensus.Processing
         /// non-null <see cref="Transaction.SenderAddress"/> sees the recovered bytes with it. The only race left
         /// is reading a stale null, which each consumer handles by recovering inline or warming on a later pass.
         /// </remarks>
-        private void Recover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec, IPrecompile? p256Precompile)
+        private void Recover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec)
         {
             _ = tx.Hash;
             tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
-            if (tx.SupportsFrames) FrameTxSignatureValidator.RecoverSigners(tx, _ecdsa, p256Precompile, releaseSpec);
+            // The guest runs single-threaded, so recovering ahead of execution saves it nothing.
+            if (!ZkEvmFlag.IsActive && tx.SupportsFrames) RecoverSecp256k1Proofs(tx);
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
+        }
+
+        /// <summary>Recovers the signer of every <c>SECP256K1_VERIFIER</c> proof frame whose proof is a canonical
+        /// signature, so the proof frame settles without running the protocol verifier.</summary>
+        /// <remarks>Never decides validity: a proof that does not recover is left to the verifier.</remarks>
+        private void RecoverSecp256k1Proofs(Transaction tx)
+        {
+            ValueHash256? sigHash = null;
+            foreach (TxFrame frame in tx.Frames ?? [])
+            {
+                if (!IsRecoverableSecp256k1Proof(frame, tx.SenderAddress)) continue;
+
+                ReadOnlySpan<byte> proof = frame.Proof.Span;
+                ValueHash256 message = frame.ProvesSigHash
+                    ? sigHash ??= FrameTxSigHash.ComputeValue(tx)
+                    : new ValueHash256(frame.GetProofMsg());
+                if (frame.TryGetSecp256k1Recovery(in message, out _)) continue;
+
+                // Through the sender cache, so a proof the pool verified is not recovered again.
+                Address? signer = _ecdsa.RecoverAddressCached(proof[1..], proof[0], in message);
+                if (signer is not null) frame.SetSecp256k1Recovery(in message, signer);
+            }
+        }
+
+        private static bool Secp256k1ProofsRecovered(Transaction tx)
+        {
+            foreach (TxFrame frame in tx.Frames ?? [])
+            {
+                if (IsRecoverableSecp256k1Proof(frame, tx.SenderAddress) && !frame.HasSecp256k1Recovery()) return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>Whether <paramref name="frame"/> proves to <c>SECP256K1_VERIFIER</c> with a 65-byte proof that is a
+        /// canonical signature: a 0/1 recovery id and low <c>s</c>.</summary>
+        private static bool IsRecoverableSecp256k1Proof(TxFrame frame, Address? sender)
+        {
+            if (!frame.IsProof || (frame.Target ?? sender) != Eip8141Constants.Secp256k1VerifierAddress) return false;
+
+            ReadOnlySpan<byte> proof = frame.Proof.Span;
+            if (frame.Data.Length != TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength || proof[0] > 1) return false;
+
+            UInt256 r = new(proof[1..33], isBigEndian: true);
+            UInt256 s = new(proof[33..65], isBigEndian: true);
+            return !(r.IsZero || r >= SecP256k1Curve.N || s.IsZero || s > SecP256k1Curve.HalfN);
         }
 
         private void RecoverAuthorities(Transaction tx, IReleaseSpec releaseSpec)
@@ -340,7 +373,7 @@ namespace Nethermind.Consensus.Processing
         /// <see cref="ISenderRecoveryProgress.HelpUntilRecovered"/>) instead of recovering a transaction a worker holds.
         /// The recovery completes once its workers have finished and no helper is active.
         /// </remarks>
-        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
+        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
@@ -425,7 +458,7 @@ namespace Nethermind.Consensus.Processing
 
             private bool IsCancellationRequested => cancellationToken.IsCancellationRequested;
 
-            private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
+            private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
 
             /// <summary>Claims and recovers transactions until none is left or <paramref name="until"/> has its sender.</summary>
             /// <remarks>

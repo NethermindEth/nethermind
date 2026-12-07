@@ -53,8 +53,8 @@ namespace Nethermind.TxPool
         public static long PendingTransactionsFrameTxVerifyStateGasTooHigh { get; set; }
 
         [CounterMetric]
-        [Description("Number of pending EIP-8141 frame transactions received that were ignored because one of their protocol-validated signatures does not verify.")]
-        public static long PendingTransactionsFrameTxSignatureInvalid { get; set; }
+        [Description("Number of pending EIP-8141 frame transactions received that were ignored because the claim of one of their proof frames with a protocol verifier does not hold.")]
+        public static long PendingTransactionsFrameTxProofInvalid { get; set; }
 
         [CounterMetric]
         [Description("Number of pending EIP-8141 frame transactions received that were ignored because their validation prefix never approves a payer.")]
@@ -169,8 +169,12 @@ namespace Nethermind.TxPool
         public static long FrameTxSimulationsPreempted;
 
         [CounterMetric]
-        [Description("Number of EIP-8141 frame transaction signature verifications at admission stopped because block processing or building preempted them.")]
-        public static long FrameTxSignatureVerificationsPreempted;
+        [Description("Number of EIP-8141 frame transaction proof verifications at admission stopped because block processing or building preempted them.")]
+        public static long FrameTxProofVerificationsPreempted;
+
+        [CounterMetric]
+        [Description("Number of EIP-8141 frame transactions deferred at admission because this node could not run one of their proof verifiers.")]
+        public static long FrameTxProofVerificationsUnavailable;
 
         [CounterMetric]
         [Description("Number of pending EIP-8141 frame transactions received that were deferred because this node had spent its own validation-prefix simulation bounds, not because the prefix was judged.")]
