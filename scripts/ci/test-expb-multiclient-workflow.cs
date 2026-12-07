@@ -116,7 +116,7 @@ foreach (var (clientEnv, extraFlags, expected) in new[]
     ("", "", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"),
     ("DOTNET_GCgen0size=0x20000000", "", "DOTNET_GCgen0size=0x20000000, NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"),
     ("NETHERMIND_RECEIPTCONFIG_STORETXHASHES=true", "", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=true"),
-    ("", "--Receipt.StoreTxHashes=true", "")
+    ("", "--Receipt.StoreTxHashes=true", "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false")
 })
     tests.Case("receipt transaction hashes " + (clientEnv.Length > 0 ? "explicit env" : extraFlags.Length > 0 ? "explicit CLI" : "default"), () =>
     {
@@ -124,6 +124,14 @@ foreach (var (clientEnv, extraFlags, expected) in new[]
         Require(result.Code == 0, result.Log);
         Require(result.Values["client_env"] == expected, "receipt transaction hash default or override changed");
     });
+tests.Case("receipt transaction hashes in unrelated CLI value keep default", () =>
+{
+    const string extraFlags = "--Init.LogFileName=\"benchmark --Receipt.StoreTxHashes=true\"";
+    var result = Resolve(("DISPATCH_ADDITIONAL_EXTRA_FLAGS", extraFlags));
+    Require(result.Code == 0, result.Log);
+    Require(result.Values["additional_extra_flags"] == extraFlags, "unrelated CLI value changed");
+    Require(result.Values["client_env"] == "NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false", "receipt transaction hash default was suppressed by unrelated CLI value");
+});
 tests.Case("receipt transaction hashes are Nethermind-only", () =>
 {
     var result = Resolve(("DISPATCH_CLIENT", "reth"), ("DISPATCH_CLIENT_ENV", ""), ("DISPATCH_DOCKER_IMAGES", "vendor/reth:latest"));

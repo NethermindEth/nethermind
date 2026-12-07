@@ -171,7 +171,8 @@ on:
           Extra environment variables for the Nethermind client container (KEY=VALUE, comma-separated),
           injected into the scenario extra_env. Example: DOTNET_GCgen0size=0x20000000. Applied to every
           scenario, including each image of a multi-image run. Nethermind runs default
-          NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false unless this key or the corresponding CLI flag is supplied.
+          NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false unless this key is explicitly set in client_env.
+          Real CLI flags retain precedence over this environment default.
         required: false
         default: ""
       docker_cpu_overrides:
@@ -599,9 +600,9 @@ jobs:
           # Avoid storing transaction hashes in benchmark receipts by default. Keep this as a container
           # environment variable rather than a CLI flag: images predating Receipt.StoreTxHashes ignore the
           # unknown environment key, while they reject an unknown command-line option during startup.
-          # An explicit environment value or CLI flag remains authoritative for opt-in experiments.
+          # Emit the environment default unless client_env explicitly sets the key. Real CLI flags retain
+          # precedence over the environment, so explicit CLI opt-in experiments remain authoritative.
           if [[ "${client}" == "nethermind" ]] \
-            && ! printf '%s\n' "${additional_extra_flags}" | grep -Eq -- '(^|[[:space:],])--Receipt[.]StoreTxHashes([=[:space:]]|$)' \
             && ! printf '%s\n' "${client_env}" | tr '\r' '\n' | tr ',' '\n' | grep -Eq '^[[:space:]]*NETHERMIND_RECEIPTCONFIG_STORETXHASHES[[:space:]]*='; then
             if [[ -n "${client_env}" ]]; then
               client_env+=", "
