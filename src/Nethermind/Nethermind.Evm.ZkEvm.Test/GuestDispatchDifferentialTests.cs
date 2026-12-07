@@ -67,20 +67,22 @@ public class GuestDispatchDifferentialTests
     [TestCase("5b", "600101615b01505b61000056", 70, 1023, false)]
     [TestCase("5b", "600101615b01505b61000056", 70, 1, true)]
     [TestCase("5b", "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0161010001600056", 70, 1, false)]
-    [TestCase("5b", "605b50600a56", 70, 1, false)] // Back-edge into a PUSH immediate.
-    [TestCase("5b", "6001015b600c56", 70, 1, false)] // Back-edge to a different JUMPDEST.
+    [TestCase("5b", "600101600056", 0x0100, 1, false, 1000UL)] // A bound with a non-zero high byte.
+    [TestCase("6003565b", "600101600356", 70, 1, false)] // The loop head is analyzed before the guard first runs.
+    [TestCase("6003565b", "605b50600d56", 70, 1, false)] // Back-edge into a PUSH immediate.
+    [TestCase("6003565b", "6001015b600f56", 70, 1, false)] // Back-edge to a different JUMPDEST.
     [TestCase("605b", "600101600156", 70, 1, false)] // The byte just before the guard is PUSH data.
     [TestCase("5b", "600102600056", 70, 1, false)] // A non-additive update.
     [TestCase("5b", "8050600056", 70, 1, false)] // A body that opens with neither a PUSH nor a JUMPDEST.
-    [TestCase("5b", "7f", 70, 1, false)] // A truncated PUSH.
-    public void Additive_gas_loops_match_the_shared_handlers(string prefixHex, string bodyHex, byte bound, int head, bool badExit)
+    [TestCase("6003565b", "7f", 70, 1, false)] // A truncated PUSH.
+    public void Additive_gas_loops_match_the_shared_handlers(string prefixHex, string bodyHex, int bound, int head, bool badExit, ulong maxGas = 256)
     {
         byte[] prefix = Convert.FromHexString(prefixHex);
         byte[] body = Convert.FromHexString(bodyHex);
         byte exit = badExit ? byte.MaxValue : (byte)(prefix.Length + 8 + body.Length);
-        byte[] code = [.. prefix, (byte)Instruction.PUSH2, 0, bound, (byte)Instruction.GAS, (byte)Instruction.LT,
+        byte[] code = [.. prefix, (byte)Instruction.PUSH2, (byte)(bound >> 8), (byte)bound, (byte)Instruction.GAS, (byte)Instruction.LT,
             (byte)Instruction.PUSH1, exit, (byte)Instruction.JUMPI, .. body, (byte)Instruction.JUMPDEST, (byte)Instruction.STOP];
-        for (ulong gas = 0; gas <= 256; gas++)
+        for (ulong gas = 0; gas <= maxGas; gas++)
         {
             Outcome actual = Run(gas, [], head, new CodeInfo(code), Table.Untraced);
             Outcome reference = Run(gas, [], head, new CodeInfo(code), Table.Traced);
