@@ -437,7 +437,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static nint CachedHandlerAt(nint* bias, ref byte ip) => *HandlerSlot(bias, ref ip);
 
         /// <summary>Where an unresolved slot dispatches. Airbender installs its resolver at address zero.</summary>
-        internal static nint InitialSlot => ZiskFlag.IsActive ? Entry(&ExecuteUncachedTested) : 0;
+        internal static nint InitialSlot(bool readOnly)
+        {
+            if (!ZiskFlag.IsActive) return 0;
+            return readOnly ? Entry(&ExecuteUncachedReadOnly) : Entry(&ExecuteUncached);
+        }
 
         /// <summary>The handler the chain starts with at <paramref name="ip"/>, where it carries the handler cache.</summary>
         /// <param name="bias">The cache as the chain carries it.</param>
@@ -446,7 +450,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static nint FirstHandler(nint* bias, ref byte ip, nint uncached)
         {
             nint handler = CachedHandlerAt(bias, ref ip);
-            return handler != 0 ? handler : uncached;
+            return JumpsThroughZero && handler == 0 ? uncached : handler;
         }
 
         /// <summary>

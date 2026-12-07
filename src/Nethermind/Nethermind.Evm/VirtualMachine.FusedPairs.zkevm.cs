@@ -891,27 +891,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>
-        /// Resolves an unfilled ZisK slot. Both writable caches and the read-only template start with this handler.
-        /// </summary>
-        [SkipLocalsInit]
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static EvmExceptionType ExecuteUncachedTested(
-            ref EvmStack stack,
-            nuint gas,
-            ref DispatchState state,
-            ref byte ip,
-            nint head,
-            nint* handlers,
-            ref byte code,
-            ref byte sp)
-        {
-            nint next = ResolveHandler(state.PairedHandlers, ref ip);
-            if (state.HandlerCacheWritable)
-                *HandlerSlot(handlers, ref ip) = next;
-            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
-        }
-
-        /// <summary>
         /// Set in the paired table, where the chain carries the handler cache, on the entries whose handler
         /// <see cref="ResolveHandler"/> replaces with one for the code bytes after the opcode.
         /// </summary>

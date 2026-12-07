@@ -15,7 +15,7 @@ public class GuestCodeCacheTests
     [Test]
     public void Read_only_handler_cache_growth_bounds_retained_arrays([Values(0, 12345)] int emptySlot)
     {
-        CodeInfo.HandlerCaches caches = new(emptySlot);
+        CodeInfo.HandlerCaches caches = new(0, emptySlot);
         nint[] previous = caches.ReadOnly(0);
         long retainedSlots = previous.Length;
         for (int length = 1; length <= 49152; length++)
@@ -42,7 +42,7 @@ public class GuestCodeCacheTests
         nint[] table = new nint[1];
         nint[] otherTable = new nint[1];
 
-        CodeInfo.HandlerCaches caches = new(12345);
+        CodeInfo.HandlerCaches caches = new(12345, 23456);
         nint[]? cache = codeInfo.GetHandlerCache(table, caches);
         Assert.That(cache, Is.Not.Null);
         Assert.That(cache![^1], Is.EqualTo((nint)12345));
@@ -51,7 +51,7 @@ public class GuestCodeCacheTests
         {
             Assert.That(codeInfo.GetHandlerCache(otherTable, caches), Is.Null);
             Assert.That(codeInfo.GetHandlerCache(table, caches), Is.SameAs(cache));
-            Assert.That(caches.ReadOnly(codeInfo.CodeLength)[0], Is.EqualTo((nint)12345));
+            Assert.That(caches.ReadOnly(codeInfo.CodeLength)[0], Is.EqualTo((nint)23456));
         }
     }
 

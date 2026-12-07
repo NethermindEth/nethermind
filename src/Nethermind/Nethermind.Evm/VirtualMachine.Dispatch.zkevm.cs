@@ -108,7 +108,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <summary>The table <see cref="GetCheckedPairedHandlers"/> paired last.</summary>
     private static PairedHandlers? _checkedPairedHandlers;
 
-    private static CodeInfo.HandlerCaches HandlerCaches => field ??= new(RawCalliHelper.InitialSlot);
+    private static CodeInfo.HandlerCaches HandlerCaches => field ??= new(RawCalliHelper.InitialSlot(false), RawCalliHelper.InitialSlot(true));
 
     /// <summary>Whether the chain <see cref="RunDispatchLoop{TTracingInst, TCancelable}"/> entered last runs on <see cref="GetCheckedPairedHandlers"/>.</summary>
     private bool _chainTestsEveryCharge;

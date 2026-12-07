@@ -160,8 +160,9 @@ public sealed partial class CodeInfo
     }
 
     /// <summary>Allocates dispatch caches with the resolver of one guest gas policy.</summary>
-    internal sealed class HandlerCaches(nint emptySlot)
+    internal sealed class HandlerCaches(nint writableSlot, nint readOnlySlot)
     {
+        private nint[]? _writableTemplate;
         private nint[]? _readOnly;
 
         internal nint[]? TryCreate(int codeLength)
@@ -171,16 +172,17 @@ public sealed partial class CodeInfo
             if (s_handlerCacheBytes + bytes > HandlerCacheBudget) return null;
             s_handlerCacheBytes += bytes;
             nint[] cache = GC.AllocateArray<nint>(length, pinned: true);
-            if (emptySlot != 0)
-                ReadOnly(codeLength).AsSpan(0, length).CopyTo(cache);
+            if (writableSlot != 0)
+                Template(length, writableSlot, ref _writableTemplate).AsSpan(0, length).CopyTo(cache);
             return cache;
         }
 
         /// <summary>The unmodified slots shared by checked frames and by frames past the memory budget.</summary>
-        internal nint[] ReadOnly(int codeLength)
+        internal nint[] ReadOnly(int codeLength) => Template(HandlerCacheLength(codeLength), readOnlySlot, ref _readOnly);
+
+        private static nint[] Template(int length, nint emptySlot, ref nint[]? retained)
         {
-            int length = HandlerCacheLength(codeLength);
-            if (_readOnly is { } existing && existing.Length >= length) return existing;
+            if (retained is { } existing && existing.Length >= length) return existing;
 
             // The bump allocator retains earlier arrays. Geometric growth bounds their total size.
             int capacity = (int)BitOperations.RoundUpToPowerOf2((uint)length);
@@ -192,7 +194,7 @@ public sealed partial class CodeInfo
                 for (int filled = 1; filled < capacity; filled *= 2)
                     template.AsSpan(0, filled).CopyTo(template.AsSpan(filled));
             }
-            return _readOnly = template;
+            return retained = template;
         }
     }
 
