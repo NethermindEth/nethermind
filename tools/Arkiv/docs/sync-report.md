@@ -62,7 +62,7 @@ Same setup, fixed build, empty datadirs for both Nethermind and Lighthouse.
 | block headers of the vectors | 2 198 | 0 |
 | live, both at block 769 763: balances, nonces, `entityNonce` via `eth_call`, storage, code, entities, entity count, query pages | 37 | 0 |
 | `eth_getProof` against `eth_getBalance` | 30 | 0 |
-| **Total** | **27 474** | **0** |
+| **Total** | **26 924** | **0** |
 
 Historical `arkiv_query` / `arkiv_getEntityCount` (2 198 vectors each): the reference answered them when the block was its
 head; at a past block both clients refuse with `-32006` — GolemDB v1.0.0 reads at its head only. A capability
