@@ -305,6 +305,48 @@ namespace Nethermind.Synchronization.Test.FastSync
         }
 
         [Test]
+        public void Patricia_sync_rejects_mismatched_bytecode_before_publication(
+            [Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme keyScheme)
+        {
+            byte[] code = [1, 2, 3];
+            byte[] mismatchedCode = [4, 5, 6];
+            Hash256 codeHash = Keccak.Compute(code);
+
+            StateTree stateTree = new();
+            stateTree.Set(TestItem.KeccakA, Build.An.Account.WithBalance(1).WithCode(code).TestObject);
+            stateTree.UpdateRootHash();
+            Hash256 root = stateTree.RootHash;
+            byte[] rootData = stateTree.RootRef!.FullRlp.AsSpan().ToArray();
+
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            codeDb[codeHash.Bytes] = code;
+            INodeStorage nodeStorage = new NodeStorage(stateDb, keyScheme);
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, LimboLogs.Instance, codeDb, syncConfig);
+            BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(root).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, rootData);
+            bool verified = store.VerifyState(pivot, CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verified, Is.True);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, root.ValueHash256), Is.False);
+            }
+
+            codeDb[codeHash.Bytes] = mismatchedCode;
+
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.False);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => store.PublishVerifiedRoot(pivot), Throws.InvalidOperationException);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, root.ValueHash256), Is.False);
+            }
+        }
+
+        [Test]
         public void Patricia_sync_does_not_log_stats_for_failed_verification()
         {
             (Hash256 root, byte[] rootData) = CreateSingleAccountRoot(1);
