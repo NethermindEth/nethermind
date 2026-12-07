@@ -5,7 +5,6 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Tracing;
 using System.Globalization;
 using System.Reflection;
@@ -33,15 +32,16 @@ namespace Nethermind.Evm;
 /// profiler dynamically attached after startup that requests ReJIT will not redirect already-resolved table slots.
 /// Instruction-traced tables, filtered ones included, are not resolved, and the stubs of action-tracing tables do not keep
 /// the listener running. Within a resume cap, the process-wide EventPipe listener pauses while
-/// no live tracked dispatch table holds a stub whose target is unverified, resumes when one does, and is permanently disposed once <see cref="OnTransactionPrepared"/> has observed the
+/// no live tracked dispatch table holds a stub whose target is unverified, resumes when one does, and is permanently disposed once <see cref="OnTransactionPrepared"/> has observed more than the
 /// configured transaction limit (across all tracing modes, including instruction-traced chains such as Taiko); see
 /// <see cref="ListenerLifetime"/>. Resolution is opt-in through the
 /// <c>Nethermind.Evm.ResolvePrecodeStubs</c> runtime switch, which the Runner sets, so test and benchmark processes
-/// do not run the listener or perturb JIT tiering unless they enable it. Once a collectible assembly loads that is a
-/// copy of this one or references it, the listener stops verifying addresses: handlers that assembly compiles (a
-/// copy, or instantiations over its own gas policy types) report under the same names, and their code can be freed
-/// and the addresses reused. A collectible dynamic assembly that adds the reference after loading is not detected.
-/// Already-verified addresses remain cached for future tables. A handler that reaches its final tier while the listener
+/// do not run the listener or perturb JIT tiering unless they enable it. Once any collectible assembly loads, or a
+/// listener start throws, the listener stops for good and no further entries are resolved: handlers instantiated over
+/// collectible types report under the same names as permanent ones, need no reference from that assembly to this one,
+/// and their code can be freed and the addresses reused. Entries resolved before then stay valid, since a collectible
+/// handler's address cannot be a permanent stub's target while that handler is alive. After a budget stop,
+/// already-verified addresses remain cached for future tables. A handler that reaches its final tier while the listener
 /// is not running (paused, stopped, or not yet started because only action traces ran with warmup disabled) stays on its
 /// stub; unless the listener has stopped, it then keeps the listener running to the budget for as long as a live tracked
 /// table holds it.
@@ -111,7 +111,7 @@ internal static unsafe class PrecodeStubResolver
     // Initialized before JitMethodListener can be constructed, avoiding EventListener's base-ctor callback race.
     private static readonly ConcurrentDictionary<nint, byte> _verifiedFinalTierAddresses = new();
     private static int _verifiedVersion;
-    private static bool _collectibleCopyLoaded;
+    private static bool _verificationDisabled;
     private static bool _observingAssemblyLoads;
     private static readonly ListenerLifetime _lifetime = new(StartListening);
 
@@ -146,20 +146,48 @@ internal static unsafe class PrecodeStubResolver
     internal static bool TryObserveTransaction(int listenerState, ref long observedTransactions, long stopAfterTransactions) =>
         listenerState is ListenerActive or ListenerPaused && Interlocked.Increment(ref observedTransactions) > stopAfterTransactions;
 
-    // Runs under the lifetime lock, so the one-time subscription needs no further synchronization.
-    private static JitMethodListener StartListening()
+    // Runs under the lifetime lock, so the one-time subscription needs no further synchronization. Returns null, which
+    // stops the listener for good, once verification is disabled.
+    private static JitMethodListener? StartListening()
     {
-        if (!_observingAssemblyLoads)
+        JitMethodListener? listener = null;
+        try
         {
-            // Subscribe before scanning so an assembly loaded between the two steps is not missed. The subscription stays
-            // for the process lifetime, so a collectible copy that loads while the listener is paused still blocks it.
-            AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-                ObserveLoadedAssembly(assembly);
-            _observingAssemblyLoads = true;
+            if (!_observingAssemblyLoads)
+            {
+                // Subscribe before scanning so an assembly loaded between the two steps is not missed. The subscription stays
+                // until verification is disabled, so a collectible assembly that loads while the listener is paused or after
+                // its budget still disables resolution.
+                _observingAssemblyLoads = true;
+                AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (assembly.IsCollectible)
+                        Volatile.Write(ref _verificationDisabled, true);
+                }
+            }
+
+            if (!Volatile.Read(ref _verificationDisabled))
+            {
+                listener = new JitMethodListener();
+                listener.Enable();
+                // A collectible assembly can load while the listener is being built.
+                if (!Volatile.Read(ref _verificationDisabled))
+                    return listener;
+            }
+        }
+        catch (Exception)
+        {
+            // Assembly loads go unobserved from here, so addresses verified until now must not be used either.
+            Volatile.Write(ref _verificationDisabled, true);
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
+            listener?.Dispose();
+            throw;
         }
 
-        return new JitMethodListener();
+        AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
+        listener?.Dispose();
+        return null;
     }
 
     /// <summary>
@@ -174,13 +202,15 @@ internal static unsafe class PrecodeStubResolver
     /// Decisions run only when some table is scanned, so a stub backpatched after the last scan can keep the listener
     /// running until a later scan or the budget. A table that later shows pending stubs (such as an untraced table for a
     /// new fork) resumes the listener, at most <see cref="MaxListenerResumes"/> times; after that it no longer pauses and
-    /// runs to the budget. A restart that throws stops the listener for good rather than failing the scan.
+    /// runs to the budget. A start or restart that throws, or whose factory returns null, stops the listener for good
+    /// rather than failing the table build or scan.
     /// </remarks>
-    internal sealed class ListenerLifetime(Func<IDisposable> startListener)
+    internal sealed class ListenerLifetime(Func<IDisposable?> startListener)
     {
         private readonly Lock _lock = new();
         private readonly ConditionalWeakTable<object, Func<object, bool>> _tables = [];
         private bool _anyTableTracked;
+        private bool _starting;
         private int _state;
         private int _resumes;
         private long _observedTransactions;
@@ -205,8 +235,7 @@ internal static unsafe class PrecodeStubResolver
                 if (Volatile.Read(ref _state) != ListenerUninitialized)
                     return;
 
-                _listener = startListener();
-                Volatile.Write(ref _state, ListenerActive);
+                Start();
             }
         }
 
@@ -276,20 +305,40 @@ internal static unsafe class PrecodeStubResolver
             return false;
         }
 
-        private void Resume()
+        private void Resume() => Start(resuming: true);
+
+        private void Start(bool resuming = false)
         {
-            _resumes++;
+            // The lock is reentrant, so a table built by a callback while the factory runs must not start a second listener.
+            if (_starting)
+                return;
+
+            if (resuming)
+                _resumes++;
+
+            _starting = true;
             try
             {
                 _listener = startListener();
-                Volatile.Write(ref _state, ListenerActive);
             }
             catch (Exception)
             {
-                // Resolution is an optimization; a transaction must not fail because a restart did.
-                Volatile.Write(ref _state, ListenerStopped);
+                // Resolution is an optimization; a transaction must not fail because a start did.
+                _listener = null;
+            }
+            finally
+            {
+                _starting = false;
             }
 
+            // A stop that ran while the factory did (the lock is reentrant) is final.
+            if (_listener is null || Volatile.Read(ref _state) == ListenerStopped)
+            {
+                Release(ListenerStopped);
+                return;
+            }
+
+            Volatile.Write(ref _state, ListenerActive);
             if (!CanChangeState)
                 _tables.Clear();
         }
@@ -309,13 +358,13 @@ internal static unsafe class PrecodeStubResolver
             }
             catch (Exception)
             {
-                // As with a failed restart, a transaction must not fail because the listener did; it is not restarted.
+                // As with a failed start, a transaction must not fail because the listener did; it is not restarted.
                 Volatile.Write(ref _state, ListenerStopped);
                 _tables.Clear();
             }
         }
 
-        private void Stop()
+        public void Stop()
         {
             if (Volatile.Read(ref _state) == ListenerStopped)
                 return;
@@ -328,31 +377,26 @@ internal static unsafe class PrecodeStubResolver
         }
     }
 
-    private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args) => ObserveLoadedAssembly(args.LoadedAssembly);
-
-    private static void ObserveLoadedAssembly(Assembly assembly)
+    private static void OnAssemblyLoad(object? sender, AssemblyLoadEventArgs args)
     {
-        if (MayCompileCollectibleHandlers(assembly, typeof(PrecodeStubResolver).Assembly))
-            Volatile.Write(ref _collectibleCopyLoaded, true);
+        if (ObserveAssemblyLoad(args.LoadedAssembly, ref _verificationDisabled, StopListenerFromThreadPool))
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
     }
 
-    [UnconditionalSuppressMessage("Trimming", "IL2026:RequiresUnreferencedCode", Justification = "Only collectible assemblies reach the reference scan, and a host that trims away their references gets no worse than a missed match.")]
-    internal static bool MayCompileCollectibleHandlers(Assembly candidate, Assembly evm)
+    // The loading thread can hold runtime locks that a listener start under the lifetime lock waits for. Until the stop
+    // runs, the flag discards events and makes a start return null.
+    private static void StopListenerFromThreadPool() => ThreadPool.UnsafeQueueUserWorkItem(static _ => _lifetime.Stop(), null);
+
+    /// <summary>Disables verification and calls <paramref name="stopListener"/> when <paramref name="assembly"/> is collectible.</summary>
+    /// <returns>Whether <paramref name="assembly"/> is collectible, so assembly loads no longer need observing.</returns>
+    internal static bool ObserveAssemblyLoad(Assembly assembly, ref bool verificationDisabled, Action stopListener)
     {
-        if (!candidate.IsCollectible || candidate == evm)
+        if (!assembly.IsCollectible)
             return false;
 
-        string? evmName = evm.GetName().Name;
-        if (string.Equals(candidate.GetName().Name, evmName, StringComparison.Ordinal))
-            return true;
-
-        foreach (AssemblyName referenced in candidate.GetReferencedAssemblies())
-        {
-            if (string.Equals(referenced.Name, evmName, StringComparison.Ordinal))
-                return true;
-        }
-
-        return false;
+        Volatile.Write(ref verificationDisabled, true);
+        stopListener();
+        return true;
     }
 
     internal static void ResolveIfNeeded<TGasPolicy>(
@@ -416,7 +460,8 @@ internal static unsafe class PrecodeStubResolver
         delegate*<ref EvmStack, ref TGasPolicy, ref VirtualMachine<TGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] handlers)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
-        if (!IsSupported)
+        // An address verified just before a collectible load was noticed may belong to collectible code.
+        if (!IsSupported || Volatile.Read(ref _verificationDisabled))
             return false;
 
         EnsureInitialized();
@@ -433,6 +478,9 @@ internal static unsafe class PrecodeStubResolver
             nint resolved = ResolveEntry(entry, architecture, static addr => _verifiedFinalTierAddresses.ContainsKey(addr));
             if (resolved != entry)
             {
+                if (Volatile.Read(ref _verificationDisabled))
+                    return updated;
+
                 Volatile.Write(ref slot, resolved);
                 updated = true;
             }
@@ -624,9 +672,9 @@ internal static unsafe class PrecodeStubResolver
         ReadOnlyCollection<object?>? payload,
         ConcurrentDictionary<nint, byte> verifiedAddresses,
         ref int verifiedVersion,
-        bool collectibleCopyLoaded = false)
+        bool verificationDisabled = false)
     {
-        if (collectibleCopyLoaded || eventName != MethodLoadVerboseV2EventName)
+        if (verificationDisabled || eventName != MethodLoadVerboseV2EventName)
             return false;
 
         if (payload is null || names is null || payload.Count != names.Count)
@@ -753,12 +801,30 @@ internal static unsafe class PrecodeStubResolver
         internal const int MethodNamespaceIndex = 6;
         internal const int ReJitIdIndex = 10;
 
+        private EventSource? _runtimeSource;
+        private int _enabled;
+
+        /// <summary>Enables JIT events after construction, so a failure leaves a listener the caller can dispose.</summary>
+        public void Enable()
+        {
+            // Full fences on both sides, so a runtime source created concurrently is enabled by at least one of the two.
+            Interlocked.Exchange(ref _enabled, 1);
+            if (Volatile.Read(ref _runtimeSource) is { } source)
+                EnableJitEvents(source);
+        }
+
         protected override void OnEventSourceCreated(EventSource eventSource)
         {
-            // MethodLoadVerbose_V2 (which carries MethodNamespace) requires EventLevel.Verbose.
-            if (eventSource.Name == DotNetRuntimeEventSourceName)
-                EnableEvents(eventSource, EventLevel.Verbose, JitKeyword);
+            if (eventSource.Name != DotNetRuntimeEventSourceName)
+                return;
+
+            Interlocked.Exchange(ref _runtimeSource, eventSource);
+            if (Volatile.Read(ref _enabled) != 0)
+                EnableJitEvents(eventSource);
         }
+
+        // MethodLoadVerbose_V2 (which carries MethodNamespace) requires EventLevel.Verbose.
+        private void EnableJitEvents(EventSource source) => EnableEvents(source, EventLevel.Verbose, JitKeyword);
 
         protected override void OnEventWritten(EventWrittenEventArgs eventData) =>
             ProcessMethodEvent(
@@ -767,6 +833,6 @@ internal static unsafe class PrecodeStubResolver
                 eventData.Payload,
                 _verifiedFinalTierAddresses,
                 ref _verifiedVersion,
-                Volatile.Read(ref _collectibleCopyLoaded));
+                Volatile.Read(ref _verificationDisabled));
     }
 }

@@ -11,7 +11,6 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Loader;
 using System.Text.Json;
 using System.Threading;
 using Nethermind.Core;
@@ -874,7 +873,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void ProcessMethodEvent_filters_namespace_tiers_rejit_collectible_copies_and_reordered_payloads()
+    public void ProcessMethodEvent_filters_namespace_tiers_rejit_collectible_loads_and_reordered_payloads()
     {
         ConcurrentDictionary<nint, byte> verified = new();
         int version = 0;
@@ -937,14 +936,14 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             verified,
             ref version);
 
-        // A loaded collectible copy reports handlers under the same names, so no event can be attributed to this assembly
-        bool rejectedWithCollectibleCopy = PrecodeStubResolver.ProcessMethodEvent(
+        // Handlers instantiated over collectible types report under the same names, so no event can be attributed to permanent code
+        bool rejectedAfterCollectibleLoad = PrecodeStubResolver.ProcessMethodEvent(
             "MethodLoadVerbose_V2",
             StandardPayloadNames,
             BuildStandardPayload(0x8000UL, (4u << 7) | 0x8u, ValidRawCalliHelperNamespace, reJitId: 1UL),
             verified,
             ref version,
-            collectibleCopyLoaded: true);
+            verificationDisabled: true);
 
         // Malformed / mismatched / unknown events are safely ignored
         bool ignoredMismatch = PrecodeStubResolver.ProcessMethodEvent(
@@ -969,7 +968,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Assert.That(rejectedNamespace, Is.False);
             Assert.That(rejectedTier0, Is.False);
             Assert.That(addedReordered, Is.True);
-            Assert.That(rejectedWithCollectibleCopy, Is.False);
+            Assert.That(rejectedAfterCollectibleLoad, Is.False);
             Assert.That(ignoredMismatch, Is.False);
             Assert.That(ignoredEvent, Is.False);
             Assert.That(version, Is.EqualTo(3));
@@ -982,31 +981,161 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void MayCompileCollectibleHandlers_matches_collectible_copies_and_dependents_only()
+    public void Collectible_assembly_load_disables_verification_and_stops_the_listener_for_good([Values] bool paused)
     {
-        // A collectible assembly tied to Nethermind.Evm itself would disable verification for the whole test process,
-        // so Nethermind.Int256 stands in for it: Nethermind.Core references it and NUnit does not.
-        Assembly evm = typeof(UInt256).Assembly;
-        AssemblyLoadContext context = new(nameof(MayCompileCollectibleHandlers_matches_collectible_copies_and_dependents_only), isCollectible: true);
-        try
-        {
-            Assembly copy = context.LoadFromAssemblyPath(evm.Location);
-            Assembly dependent = context.LoadFromAssemblyPath(typeof(Address).Assembly.Location);
-            Assembly unrelated = context.LoadFromAssemblyPath(typeof(Assert).Assembly.Location);
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime lifetime = CreateLifetime(listeners);
+        HashSet<object> pending = [];
+        object table = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        bool verificationDisabled = false;
+        lifetime.EnsureStarted();
+        if (paused)
+            Scan(lifetime, pending, ref slot, table, 1);
+        bool pausedBeforeLoad = lifetime.IsPaused;
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(copy, evm), Is.True, "collectible copy");
-                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(dependent, evm), Is.True, "collectible dependent can instantiate handlers over its own types");
-                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(unrelated, evm), Is.False, "collectible assembly without a reference");
-                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(typeof(Address).Assembly, evm), Is.False, "non-collectible dependent");
-                Assert.That(PrecodeStubResolver.MayCompileCollectibleHandlers(evm, evm), Is.False, "the assembly itself");
-            }
-        }
-        finally
+        bool flaggedBeforeStop = false;
+        void Stop()
         {
-            context.Unload();
+            flaggedBeforeStop = verificationDisabled;
+            lifetime.Stop();
         }
+
+        bool disabledByPermanentLoad = PrecodeStubResolver.ObserveAssemblyLoad(new StubAssembly(collectible: false), ref verificationDisabled, Stop);
+        bool flaggedByPermanentLoad = verificationDisabled;
+        bool stoppedByPermanentLoad = lifetime.IsStopped;
+        bool disabledByCollectibleLoad = PrecodeStubResolver.ObserveAssemblyLoad(new StubAssembly(collectible: true), ref verificationDisabled, Stop);
+        pending.Add(table);
+        Scan(lifetime, pending, ref slot, table, 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pausedBeforeLoad, Is.EqualTo(paused));
+            Assert.That(disabledByPermanentLoad || flaggedByPermanentLoad || stoppedByPermanentLoad, Is.False, "a permanent assembly cannot free handler code");
+            Assert.That(disabledByCollectibleLoad, Is.True);
+            Assert.That(verificationDisabled, Is.True, "no address can be verified once handlers may be instantiated over collectible types");
+            Assert.That(flaggedBeforeStop, Is.True, "until the deferred stop runs, the flag is what discards events and declines starts");
+            Assert.That(lifetime.IsStopped, Is.True);
+            Assert.That(listeners, Has.Count.EqualTo(1), "a pending table must not restart the listener");
+            Assert.That(listeners[0].IsDisposed, Is.True);
+        }
+    }
+
+    [Test]
+    public void Listener_whose_first_start_fails_or_is_declined_stops_for_good([Values] bool throws)
+    {
+        int starts = 0;
+        PrecodeStubResolver.ListenerLifetime lifetime = new(() =>
+        {
+            starts++;
+            return throws ? throw new InvalidOperationException("EventPipe session unavailable") : (IDisposable?)null;
+        });
+        object table = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+
+        Assert.DoesNotThrow(lifetime.EnsureStarted, "a table build must not fail because the listener could not start");
+        lifetime.EnsureStarted();
+        Scan(lifetime, [table], ref slot, table, 1);
+        lifetime.OnTransactionPrepared(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lifetime.IsStopped, Is.True);
+            Assert.That(starts, Is.EqualTo(1), "later builds and scans must not retry the start");
+            Assert.That(lifetime.ObservedTransactions, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Start_while_the_listener_starts_keeps_one_listener()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        PrecodeStubResolver.ListenerLifetime? lifetime = null;
+        int calls = 0;
+        lifetime = new(() =>
+        {
+            if (calls++ == 0)
+                lifetime!.EnsureStarted();
+
+            Reactive.AnonymousDisposable listener = new(static () => { });
+            listeners.Add(listener);
+            return listener;
+        });
+
+        lifetime.EnsureStarted();
+        lifetime.OnTransactionPrepared(0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(listeners, Has.Count.EqualTo(1), "the lock is reentrant, so a table built inside the factory can start the listener again");
+            Assert.That(listeners[0].IsDisposed, Is.True, "a budget stop must dispose the only listener");
+        }
+    }
+
+    [Test]
+    public void Scan_while_the_listener_resumes_spends_no_resume()
+    {
+        List<Reactive.AnonymousDisposable> listeners = [];
+        HashSet<object> pending = [];
+        object table = new(), nested = new();
+        PrecodeStubResolver.ResolvedSlot? slot = null;
+        bool nestedPending = false;
+        PrecodeStubResolver.ListenerLifetime? lifetime = null;
+        lifetime = new(() =>
+        {
+            if (listeners.Count > 0 && !nestedPending)
+            {
+                nestedPending = true;
+                lifetime!.OnTableScanned(nested, _ => nestedPending);
+                nestedPending = false;
+            }
+
+            Reactive.AnonymousDisposable listener = new(static () => { });
+            listeners.Add(listener);
+            return listener;
+        });
+
+        lifetime.EnsureStarted();
+        for (int i = 0; i < 2 * PrecodeStubResolver.MaxListenerResumes; i++)
+        {
+            pending.Clear();
+            Scan(lifetime, pending, ref slot, table, 2 * i + 1);
+            pending.Add(table);
+            Scan(lifetime, pending, ref slot, table, 2 * i + 2);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(listeners, Has.Count.EqualTo(1 + PrecodeStubResolver.MaxListenerResumes), "a scan nested in a resume must neither start a listener nor spend a resume");
+            Assert.That(listeners.Take(PrecodeStubResolver.MaxListenerResumes).All(static l => l.IsDisposed), Is.True, "every listener but the last must be disposed when it pauses");
+            Assert.That(lifetime.IsActive, Is.True, "past the cap the last listener runs to the budget");
+            Assert.That(listeners[^1].IsDisposed, Is.False);
+        }
+    }
+
+    [Test]
+    public void Stop_while_the_listener_starts_is_final()
+    {
+        Reactive.AnonymousDisposable listener = new(static () => { });
+        PrecodeStubResolver.ListenerLifetime? lifetime = null;
+        lifetime = new(() =>
+        {
+            lifetime!.Stop();
+            return listener;
+        });
+
+        lifetime.EnsureStarted();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lifetime.IsStopped, Is.True, "the lock is reentrant, so a stop can run inside the factory");
+            Assert.That(listener.IsDisposed, Is.True);
+        }
+    }
+
+    private sealed class StubAssembly(bool collectible) : Assembly
+    {
+        public override bool IsCollectible => collectible;
     }
 
     [Test]
@@ -1063,6 +1192,8 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
             Thread.Sleep(5);
         }
 
+        IgnoreIfListenerSpentItsBudget();
+
         // Execute again AFTER resolution so the test exercises the resolved direct native handlers end to end.
         TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
         Execute(NullTxTracer.Instance, code);
@@ -1084,7 +1215,7 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         }
     }
 
-    /// <summary>Skips a test once the live listener has stopped for good, or when handlers cannot reach a final optimized tier.</summary>
+    /// <summary>Skips a test when handlers cannot reach a final optimized tier or the live listener has spent its budget, and fails it on any other permanent stop.</summary>
     /// <remarks>
     /// Without JIT optimizations handlers compile at MinOpts, which the resolver never accepts; the deterministic
     /// <see cref="PrecodeStubResolver.IsFinalOptimizedJitMethod"/> cases cover that rejection.
@@ -1097,9 +1228,23 @@ public class PrecodeStubResolverTests : VirtualMachineTestsBase
         if (typeof(VirtualMachine<EthereumGasPolicy>).Assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled == true)
             Assert.Ignore("JIT optimizations are disabled, so no handler reaches a final optimized tier.");
 
+        IgnoreIfListenerSpentItsBudget();
+    }
+
+    /// <summary>Skips a test once the live listener has spent its process-wide transaction budget, and fails it on any other permanent stop.</summary>
+    internal static void IgnoreIfListenerSpentItsBudget()
+    {
         PrecodeStubResolver.EnsureInitialized();
-        if (PrecodeStubResolver.IsListenerStopped)
-            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+        // A collectible load disables verification at once and stops the listener later, on the thread pool.
+        bool verificationDisabled = (bool)typeof(PrecodeStubResolver).GetField("_verificationDisabled", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        if (!PrecodeStubResolver.IsListenerStopped && !verificationDisabled)
+            return;
+
+        long limit = (long)typeof(VirtualMachine<EthereumGasPolicy>).GetField("OpcodeRefreshLimit", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        if (PrecodeStubResolver.ObservedTransactions <= limit)
+            Assert.Fail("Precode stub resolver listener stopped before its transaction budget: a collectible assembly loaded, a start threw, or a dispose failed.");
+
+        Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
     }
 
     private static unsafe void WriteSyntheticPrecodeStub(nint stubAddr, int pageStride, Architecture arch)
@@ -1147,9 +1292,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
         if (!PrecodeStubResolver.IsSupported)
             Assert.Ignore("Precode stub resolution is off: the opt-in switch is unset or the architecture/runtime is unsupported.");
 
-        PrecodeStubResolver.EnsureInitialized();
-        if (PrecodeStubResolver.IsListenerStopped)
-            Assert.Ignore("Precode stub resolver listener already reached its process-wide transaction budget.");
+        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
 
         long before = PrecodeStubResolver.ObservedTransactions;
         byte[] code = Prepare.EvmCode.PushData(1).Op(Instruction.POP).Op(Instruction.STOP).Done;
@@ -1198,6 +1341,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
         } while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !SourcesVerified());
 
         // A listener that was paused before this test never sees those events.
+        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
         Assume.That(SourcesVerified(), Is.True, "silent PUSH1 or traced ADDMOD did not reach a verified final tier");
 
         TestState.Set(new StorageCell(Recipient, UInt256.Zero), UInt256.Zero);
@@ -1248,6 +1392,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Thread.Sleep(5);
         } while (deadline.Elapsed < TimeSpan.FromSeconds(5) && !Push1Resolvable());
 
+        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
         Assume.That(Push1Resolvable(), Is.True, "untraced PUSH1 did not reach a verified final tier");
 
         Execute(new ActionOnlyTracer(), code);
@@ -1261,6 +1406,7 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             (ConditionalWeakTable<object, Func<object, bool>>)lifetime.GetType().GetField("_tables", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(lifetime)!;
 
         // Past the resume cap no table is tracked; the action table holds a pending stub, so it would block a pause if it were tracked.
+        PrecodeStubResolverTests.IgnoreIfListenerSpentItsBudget();
         Assume.That((bool)lifetime.GetType().GetProperty("CanChangeState", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(lifetime)!, Is.True, "the listener reached its resume cap or budget");
         Assume.That(PrecodeStubResolver.HasPendingStubs<EthereumGasPolicy>(actions), Is.True, "every dedicated action handler is already resolved");
         using (Assert.EnterMultipleScope())
