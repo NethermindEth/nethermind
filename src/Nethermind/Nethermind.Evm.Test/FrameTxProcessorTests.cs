@@ -1298,7 +1298,7 @@ public partial class FrameTxProcessorTests
     [TestCase((byte)0x07, 0UL, TestName = "Execute_TxParam_BlobHashCount")]
     [TestCase((byte)0x09, 2UL, TestName = "Execute_TxParam_FrameCount")]
     [TestCase((byte)0x0A, 1UL, TestName = "Execute_TxParam_CurrentFrameIndex")]
-    [TestCase((byte)0x0B, DefaultFrameStateGasLimit, TestName = "Execute_TxParam_StateGasLeft")]
+    [TestCase((byte)0x0C, DefaultFrameStateGasLimit, TestName = "Execute_TxParam_StateGasLeft")]
     public void Execute_TxParamIntrospection_ExposesTransactionField(byte param, ulong expected)
     {
         Transaction tx = TxParamObserverTx(param);
@@ -1309,11 +1309,11 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, (UInt256)expected);
     }
 
-    /// <summary><c>TXPARAM_STATE_GAS_LEFT</c> moved from 0x0C to 0x0B, so 0x0C is undefined and halts.</summary>
+    /// <summary><c>TXPARAM_PROOF_COUNT</c> (0x0B) is gone, so the index is undefined and halts.</summary>
     [Test]
-    public void Execute_TxParamFormerStateGasLeft_ExceptionallyHalts()
+    public void Execute_TxParamFormerProofCount_ExceptionallyHalts()
     {
-        Transaction tx = TxParamObserverTx(0x0C);
+        Transaction tx = TxParamObserverTx(0x0B);
         FrameReceiptTracer tracer = new();
 
         TransactionResult result = Process(tx, tracer: tracer);
