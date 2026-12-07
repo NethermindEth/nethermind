@@ -95,6 +95,9 @@ internal sealed class ArkivHost : IAsyncDisposable
 
     public IEngineRpcModule Engine => Container.Resolve<IEngineRpcModule>();
 
+    /// <summary>The testing namespace: <c>testing_buildBlockV1</c> and <c>testing_commitBlockV1</c>.</summary>
+    public ITestingRpcModule Testing => Container.Resolve<ITestingRpcModule>();
+
     public IBlockTree BlockTree => Container.Resolve<IBlockTree>();
 
     public ArkivChain Chain => Container.Resolve<ArkivChain>();
@@ -164,17 +167,19 @@ internal sealed class ArkivHost : IAsyncDisposable
     {
         BlockHeader parent = BlockTree.Head!.Header;
         _candidates.Next = candidates;
-        PayloadAttributes attributes = new()
-        {
-            Timestamp = parent.Timestamp + 2,
-            PrevRandao = Keccak.Compute(parent.Hash!.Bytes),
-            SuggestedFeeRecipient = FeeRecipient,
-            Withdrawals = [],
-            ParentBeaconBlockRoot = Keccak.Zero,
-        };
-        Block? block = await Container.Resolve<IBlockProducer>().BuildBlock(parent, payloadAttributes: attributes);
+        Block? block = await Container.Resolve<IBlockProducer>().BuildBlock(parent, payloadAttributes: NextAttributes(parent));
         return block ?? throw new InvalidOperationException($"no block was built on {parent.ToString(BlockHeader.Format.Short)}");
     }
+
+    /// <summary>The payload attributes of the block after <paramref name="parent"/>, as <see cref="Produce"/> builds it.</summary>
+    public static PayloadAttributes NextAttributes(BlockHeader parent) => new()
+    {
+        Timestamp = parent.Timestamp + 2,
+        PrevRandao = Keccak.Compute(parent.Hash!.Bytes),
+        SuggestedFeeRecipient = FeeRecipient,
+        Withdrawals = [],
+        ParentBeaconBlockRoot = Keccak.Zero,
+    };
 
     /// <summary>
     /// <c>engine_newPayloadV4</c> for <paramref name="block"/>; on <c>VALID</c> it also waits for the block to leave the
