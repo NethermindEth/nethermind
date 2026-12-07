@@ -65,7 +65,7 @@ namespace Nethermind.Core.Collections
 
             T[] ts = new T[Count];
             CopyTo(ts, 0);
-            HashSet<T> set = other.ToHashSet();
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
             foreach (T t in ts)
             {
                 if (!set.Contains(t))
@@ -79,57 +79,24 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            int contains = 0;
-            int noContains = 0;
-            foreach (T t in other)
-            {
-                if (Contains(t))
-                {
-                    contains++;
-                }
-                else
-                {
-                    noContains++;
-                }
-            }
-
-            return contains == Count && noContains > 0;
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
+            return Count < set.Count && set.IsSupersetOf(this);
         }
 
         public bool IsProperSupersetOf(IEnumerable<T>? other)
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            HashSet<T> set = other.ToHashSet();
-            int otherCount = set.Count;
-            if (Count > otherCount)
-            {
-                int contains = 0;
-                int noContains = 0;
-                foreach (T t in this)
-                {
-                    if (set.Contains(t))
-                    {
-                        contains++;
-                    }
-                    else
-                    {
-                        noContains++;
-                    }
-                }
-
-                return contains == otherCount && noContains > 0;
-            }
-
-            return false;
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
+            return Count > set.Count && IsSupersetOf(set);
         }
 
         public bool IsSubsetOf(IEnumerable<T>? other)
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            HashSet<T> set = other.ToHashSet();
-            return this.All(t => set.Contains(t));
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
+            return set.IsSupersetOf(this);
         }
 
         public bool IsSupersetOf(IEnumerable<T>? other)
@@ -150,7 +117,7 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            HashSet<T> set = other.ToHashSet();
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
             return Count == set.Count && IsSupersetOf(set);
         }
 
@@ -161,7 +128,7 @@ namespace Nethermind.Core.Collections
             T[] ts = new T[Count];
             CopyTo(ts, 0);
 
-            HashSet<T> set = other.ToHashSet();
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
             for (int index = 0; index < ts.Length; index++)
             {
                 T t = ts[index];

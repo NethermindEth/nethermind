@@ -125,7 +125,23 @@ namespace Nethermind.Core.Test.Collections
         public void intersect_with() => ChangeSetTest(_defaultSet.Intersect(_testSet), s => s.IntersectWith(_testSet));
 
         [Test]
+        public void intersect_with_uses_comparer_and_preserves_order()
+        {
+            LinkedHashSet<string> linkedHashSet = [with(StringComparer.OrdinalIgnoreCase), "B", "A", "D", "C"];
+            linkedHashSet.IntersectWith(["c", "a", "A"]);
+            Assert.That(linkedHashSet, Is.EqualTo(new[] { "A", "C" }));
+        }
+
+        [Test]
         public void symmetric_except_with() => ChangeSetTest(_defaultSet.Concat(_testSet).Except(_defaultSet.Intersect(_testSet)), s => s.SymmetricExceptWith(_testSet));
+
+        [Test]
+        public void symmetric_except_with_uses_comparer_and_preserves_order()
+        {
+            LinkedHashSet<string> linkedHashSet = [with(StringComparer.OrdinalIgnoreCase), "B", "A", "D", "C"];
+            linkedHashSet.SymmetricExceptWith(["a", "C", "x", "X", "y"]);
+            Assert.That(linkedHashSet, Is.EqualTo(new[] { "B", "D", "x", "y" }));
+        }
 
         [Test]
         public void union_with() => ChangeSetTest(_defaultSet.Union(_testSet), s => s.UnionWith(_testSet));
@@ -182,6 +198,8 @@ namespace Nethermind.Core.Test.Collections
         [TestCase(new[] { 1, 3, 4 }, ExpectedResult = false)]
         [TestCase(new[] { 1, 2 }, ExpectedResult = false)]
         [TestCase(new[] { 5, 4, 3, 2, 1 }, ExpectedResult = true)]
+        [TestCase(new[] { 1, 1, 2, 4 }, ExpectedResult = false)]
+        [TestCase(new[] { 1, 1, 2, 3, 4 }, ExpectedResult = true)]
         public bool is_proper_subset_of(IEnumerable<int> set)
         {
             LinkedHashSet<int> linkedHashSet = [.. _defaultSet];
@@ -196,6 +214,21 @@ namespace Nethermind.Core.Test.Collections
         {
             LinkedHashSet<int> linkedHashSet = [.. _defaultSet];
             return linkedHashSet.IsProperSupersetOf(set);
+        }
+
+        [Test]
+        public void set_relationships_use_comparer()
+        {
+            LinkedHashSet<string> linkedHashSet = [with(StringComparer.OrdinalIgnoreCase), "A", "B"];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(linkedHashSet.IsSubsetOf(["a", "b"]), Is.True);
+                Assert.That(linkedHashSet.IsProperSubsetOf(["a", "A", "b", "C"]), Is.True);
+                Assert.That(linkedHashSet.IsProperSubsetOf(["a", "A", "b"]), Is.False);
+                Assert.That(linkedHashSet.IsProperSupersetOf(["a", "A"]), Is.True);
+                Assert.That(linkedHashSet.SetEquals(["a", "A", "b"]), Is.True);
+            }
         }
     }
 }
