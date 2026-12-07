@@ -36,10 +36,12 @@ namespace Nethermind.Arkiv.Sync;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A copy is fetched and installed only while its block is on the chain this node follows (<see cref="ArkivChain.IsCanonical"/>):
-/// that is checked before the download, by the install itself, and again before the node finishes syncing from it. An
-/// install published before the node stopped (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new
-/// download once its header is known, if its block is still on that chain; otherwise a copy of a block that is replaces it.
+/// A copy is fetched and installed only in state sync mode, and only while its block is on the chain this node follows
+/// (<see cref="ArkivChain.IsCanonical"/>): that is checked before the download, by the install itself, and again before
+/// the node finishes syncing from it. An install published before the node stopped (<see cref="ArkivChain.PublishedInstall"/>)
+/// is finished without a new download once its header is known, if its block is still on that chain, in any sync mode;
+/// otherwise a copy of a block that is replaces it. Its block can come back to that chain while the node waits for state
+/// sync mode or fetches the replacement: the install is then finished, and the replacement abandoned.
 /// </para>
 /// <para>
 /// Only the copy's head commit is checked: its tag and the root the block's header carries. That does not authenticate
@@ -97,9 +99,9 @@ public sealed class ArkivStateSyncRunner(
         {
             if (!config.AllowUnverifiedStateSync) return;
 
-            // A store installed before the node stopped is settled before the full-state shortcut and the sync-mode gate:
-            // the state the node reports can be an earlier block's (it is searched back from the head), and the mode chosen
-            // from it need not be state sync again, while the store is the install's.
+            // A store installed before the node stopped is settled before the full-state shortcut and before the node waits
+            // for state sync mode: the state the node reports can be an earlier block's (it is searched back from the
+            // head), and the mode chosen from it need not be state sync again, while the store is the install's.
             InstallResume resume;
             while ((resume = ResumeInstall()) == InstallResume.Waiting)
             {
@@ -114,11 +116,24 @@ public sealed class ArkivStateSyncRunner(
                 return;
             }
 
-            await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
-            if (_logger.IsWarn) _logger.Warn("Arkiv state sync is enabled: only peers whose authenticated public keys are listed in --Init.TrustedNodesPath may provide unverified native state files.");
-            if (_logger.IsInfo) _logger.Info("Arkiv state sync: fetching a peer's GolemDB store (arkiv/1).");
-            while (!await TrySync(token))
+            bool started = false;
+            while (true)
             {
+                // Copies are fetched and installed only in state sync mode. Outside it the installed store's block can
+                // come back to the chain this node follows, and the install is then finished as at a start.
+                if (!InStateSyncMode)
+                {
+                    if (ResumeInstall() == InstallResume.Finished) return;
+                    await WaitForStateSyncMode(token);
+                    continue;
+                }
+                if (!started)
+                {
+                    started = true;
+                    if (_logger.IsWarn) _logger.Warn("Arkiv state sync is enabled: only peers whose authenticated public keys are listed in --Init.TrustedNodesPath may provide unverified native state files.");
+                    if (_logger.IsInfo) _logger.Info("Arkiv state sync: fetching a peer's GolemDB store (arkiv/1).");
+                }
+                if (await TrySync(token)) return;
                 LogProgress();
                 await Task.Delay(Retry, token);
             }
@@ -141,6 +156,39 @@ public sealed class ArkivStateSyncRunner(
             : $"Arkiv state sync: waiting for a peer serving a store copy past block {blockTree.SyncPivot.BlockNumber} ({peers} arkiv/1 peers)");
         _lastProgressLog = DateTime.UtcNow;
     }
+
+    private bool InStateSyncMode => (syncModeSelector.Current & SyncMode.StateNodes) != 0;
+
+    /// <summary>Waits until the node is in state sync mode, for at most <see cref="Retry"/>: the caller looks again.</summary>
+    private async Task WaitForStateSyncMode(CancellationToken token)
+    {
+        using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(Retry);
+        try
+        {
+            await syncModeSelector.WaitUntilMode(static m => (m & SyncMode.StateNodes) != 0, wait.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            // Not in state sync mode yet.
+        }
+    }
+
+    /// <summary>
+    /// Throws <see cref="CopyNotWantedException"/> when no copy is to be fetched or installed any more: the node left state
+    /// sync mode, in which it processes blocks on the store a copy would replace, or the store installed before the node
+    /// stopped is of a block on the chain this node follows again, and is finished instead (<see cref="ResumeInstall"/>).
+    /// </summary>
+    private void ThrowIfCopyNotWanted()
+    {
+        if (!InStateSyncMode) throw new CopyNotWantedException("the node is no longer in state sync mode");
+        if (chain.PublishedInstall is { } installed && chain.IsCanonical(installed.Number, installed.Hash))
+        {
+            throw new CopyNotWantedException($"block {installed.Number} ({installed.Hash}), whose store was installed before the node stopped, is on the chain this node follows again");
+        }
+    }
+
+    private sealed class CopyNotWantedException(string reason) : Exception(reason);
 
     public Task RunStateSyncRounds(CancellationToken token) => Task.CompletedTask;
 
@@ -175,8 +223,9 @@ public sealed class ArkivStateSyncRunner(
     /// Settles a store installed before the node stopped (<see cref="ArkivChain.PublishedInstall"/>) once its block's
     /// header is known: the node finishes syncing from it if the block is on the chain this node follows, and otherwise
     /// fetches a copy of a block that is, whose install replaces the store. <see cref="Run"/> waits for the header before
-    /// anything else, and every round of <see cref="TrySync"/> asks again, so a block that comes back to the chain before
-    /// a replacement is installed is finished.
+    /// anything else and asks again while it waits for state sync mode, and every round of <see cref="TrySync"/> asks
+    /// again. A replacement is abandoned once the block is followed again (<see cref="ThrowIfCopyNotWanted"/>, checked
+    /// before the download, after each chunk, and before and after the local trie is built), and the install finished.
     /// </summary>
     private InstallResume ResumeInstall()
     {
@@ -255,6 +304,7 @@ public sealed class ArkivStateSyncRunner(
             string incoming = chain.IncomingStoreDirectory;
             try
             {
+                ThrowIfCopyNotWanted();
                 if (Directory.Exists(incoming)) Directory.Delete(incoming, recursive: true);
                 if (!await Download(peer, manifest, incoming, token))
                 {
@@ -263,13 +313,24 @@ public sealed class ArkivStateSyncRunner(
                     if (_logger.IsInfo) _logger.Info($"Arkiv state sync: {peer} stopped serving the store copy at block {manifest.Number} ({manifest.Hash}) part-way, and it is not fetched from that peer again for {FailedCopyRetryDelay} unless it changes");
                     continue;
                 }
+                ThrowIfCopyNotWanted();
                 Stopwatch install = Stopwatch.StartNew();
+                // Checked again around the local trie, the longest step before the install publishes; a refusal there
+                // leaves the store as it was.
                 IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = chain.InstallStore(
                     header,
-                    BuildAccountTrie);
+                    held =>
+                    {
+                        ThrowIfCopyNotWanted();
+                        Hash256 trieRoot = BuildAccountTrie(held);
+                        ThrowIfCopyNotWanted();
+                        return trieRoot;
+                    });
                 // The chain is sampled before the download, as the install starts, before it publishes, and here, before the
                 // node finishes syncing; it can move in between. A store published at a block that left the chain stays
                 // published, and a copy of a block on the chain the node now follows replaces it (InstallResume.Replace).
+                // A store published as the node left state sync mode is finished here, as one published before a stop
+                // would be at the next start, in any mode.
                 if (!chain.IsCanonical(manifest.Number, manifest.Hash))
                 {
                     if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: block {manifest.Number} ({manifest.Hash}) left the chain this node follows as its store was installed: fetching a copy of a block on that chain");
@@ -278,6 +339,11 @@ public sealed class ArkivStateSyncRunner(
                 Finish(header);
                 if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}: GolemDB root {header.StateRoot} verified, {accounts.Count} accounts in the local trie (root {chain.TrieRootOf(header.Hash)}), installed in {install.Elapsed.TotalSeconds:N1} s");
                 return true;
+            }
+            catch (CopyNotWantedException e)
+            {
+                if (_logger.IsInfo) _logger.Info($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) is not fetched or installed: {e.Message}");
+                return ResumeInstall() == InstallResume.Finished;
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
@@ -302,7 +368,8 @@ public sealed class ArkivStateSyncRunner(
 
     /// <remarks>
     /// A file's requests end with it: on any way out, the ones still in flight and their pending re-asks are cancelled and
-    /// awaited, so none reaches the peer once the runner has moved on.
+    /// awaited, so none reaches the peer once the runner has moved on. That includes a copy no longer wanted, which is
+    /// checked as each chunk arrives (<see cref="ThrowIfCopyNotWanted"/>).
     /// </remarks>
     /// <returns>
     /// False when a chunk came back empty <see cref="EmptyChunkAttempts"/> times: the peer no longer serves the copy (a
@@ -347,6 +414,7 @@ public sealed class ArkivStateSyncRunner(
                     Task<(long Offset, int Attempt, byte[] Data)> done = await Task.WhenAny(inFlight);
                     inFlight.Remove(done);
                     (long at, int attempt, byte[] data) = await done;
+                    ThrowIfCopyNotWanted();
                     int expected = (int)Math.Min(ChunkSize, size - at);
                     if (data.Length != expected)
                     {
