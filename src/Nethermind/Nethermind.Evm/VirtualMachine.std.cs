@@ -125,8 +125,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         where TTracingInst : struct, IFlag
     {
         _topLevelSlabAttached = false;
-        // Traced transactions, tracers that may dynamically enable mid-dispatch reporting, custom IGasPolicy hooks,
-        // frame code runners, and non-stock VM subclasses stay on managed StackPool backing.
+        // Traced transactions, tracers that may dynamically enable mid-dispatch reporting or poll cancellation through
+        // unknown code, custom IGasPolicy hooks, frame code runners, and non-stock VM subclasses stay on managed
+        // StackPool backing.
         bool skipSlab = typeof(TGasPolicy) != typeof(EthereumGasPolicy)
             || TTracingInst.IsActive
             || _tracerFlags.IsTracingInstructions
@@ -136,7 +137,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             || _tracerFlags.IsTracingOpLevelStorage
             || _txTracer.IsTracingBlockHash
             || _txTracer.IsTracingCallOutputMemory
-            || !SlabTracerSupport.IsCompatible(_txTracer, ref _lastSlabSafeTxTracerType)
+            || !SlabTracerSupport.IsCompatible(_txTracer, _tracerFlags.IsCancelable, ref _lastSlabSafeTxTracerType)
             || HasOpcodeHooks
             || HasFrameCodeRunner
             || IsNonStockVirtualMachine();
@@ -255,22 +256,38 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
 
 file static class SlabTracerSupport
 {
+    [Flags]
+    private enum StockSlots : byte
+    {
+        None = 0,
+        BlockHash = 1,
+        CancellationPoll = 2,
+        All = BlockHash | CancellationPoll,
+    }
+
     private sealed class BaseTxTracer : TxTracer;
 
     private static readonly ITxTracer BaseTxTracerInstance = new BaseTxTracer();
     private static readonly ITxTracer BaseCancellationTracerInstance = new CancellationTxTracer(NullTxTracer.Instance);
-    private static readonly ConcurrentDictionary<Type, bool> StaticBlockHashCache = new();
+    private static readonly ConcurrentDictionary<Type, StockSlots> StockSlotsCache = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool IsCompatible(ITxTracer tracer, ref Type? lastSafeTxTracerType) =>
+    internal static bool IsCompatible(ITxTracer tracer, bool isCancelable, ref Type? lastSafeTxTracerType) =>
         ReferenceEquals(tracer, NullTxTracer.Instance)
-            || IsCompatibleSlow(tracer, ref lastSafeTxTracerType);
+            || IsCompatibleSlow(tracer, isCancelable, ref lastSafeTxTracerType);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool IsCompatibleSlow(ITxTracer tracer, ref Type? lastSafeTxTracerType)
+    private static bool IsCompatibleSlow(ITxTracer tracer, bool isCancelable, ref Type? lastSafeTxTracerType)
+    {
+        // The VM polls IsCancelled during dispatch only when the tracer is cancelable.
+        int budget = 16;
+        return IsCompatibleChain(tracer, isCancelable ? StockSlots.All : StockSlots.BlockHash, ref lastSafeTxTracerType, ref budget);
+    }
+
+    private static bool IsCompatibleChain(ITxTracer tracer, StockSlots required, ref Type? lastSafeTxTracerType, ref int budget)
     {
         ITxTracer current = tracer;
-        for (int depth = 0; depth < 8; depth++)
+        while (budget-- > 0)
         {
             if (ReferenceEquals(current, NullTxTracer.Instance))
             {
@@ -279,7 +296,7 @@ file static class SlabTracerSupport
 
             if (current is CancellationTxTracer cancelWrapper)
             {
-                if (!HasSameBlockHashSlots(cancelWrapper, BaseCancellationTracerInstance))
+                if (!HasStockSlots(cancelWrapper, BaseCancellationTracerInstance, required))
                 {
                     return false;
                 }
@@ -288,6 +305,13 @@ file static class SlabTracerSupport
                 if (ReferenceEquals(inner, current))
                 {
                     return false;
+                }
+
+                // The wrapper's own poll answers IsCancelled, so the inner tracer is never polled.
+                required &= ~StockSlots.CancellationPoll;
+                if (required == StockSlots.None)
+                {
+                    return true;
                 }
 
                 current = inner;
@@ -309,7 +333,20 @@ file static class SlabTracerSupport
             if (current.GetType() == typeof(CompositeTxTracer))
             {
                 // CompositeTxTracer.IsTracingBlockHash is a readonly property computed once in its constructor
-                // (already checked false at entry), so its children cannot enable block-hash reporting mid-tx.
+                // (already checked false at entry), but its IsCancelled polls every child, cancelable or not.
+                if ((required & StockSlots.CancellationPoll) == 0)
+                {
+                    return true;
+                }
+
+                foreach (ITxTracer child in ((CompositeTxTracer)current)._txTracers)
+                {
+                    if (!IsCompatibleChain(child, StockSlots.CancellationPoll, ref lastSafeTxTracerType, ref budget))
+                    {
+                        return false;
+                    }
+                }
+
                 return true;
             }
 
@@ -321,13 +358,14 @@ file static class SlabTracerSupport
                     return true;
                 }
 
-                bool safe = HasSameBlockHashSlots(current, BaseTxTracerInstance);
-                if (safe)
+                StockSlots stock = GetStockSlots(current, BaseTxTracerInstance);
+                // Only a type that is safe under every requirement may skip classification on a later transaction.
+                if (stock == StockSlots.All && !type.IsCollectible)
                 {
                     lastSafeTxTracerType = type;
                 }
 
-                return safe;
+                return (stock & required) == required;
             }
 
             // Unknown custom ITxTracer implementation: keep on managed StackPool backing so dynamic
@@ -338,18 +376,36 @@ file static class SlabTracerSupport
         return false;
     }
 
-    private static bool HasSameBlockHashSlots(ITxTracer tracer, ITxTracer baseline)
+    private static bool HasStockSlots(ITxTracer tracer, ITxTracer baseline, StockSlots required) =>
+        (GetStockSlots(tracer, baseline) & required) == required;
+
+    private static StockSlots GetStockSlots(ITxTracer tracer, ITxTracer baseline)
     {
         Type type = tracer.GetType();
-        if (StaticBlockHashCache.TryGetValue(type, out bool cached))
+        if (StockSlotsCache.TryGetValue(type, out StockSlots cached))
         {
             return cached;
         }
 
-        bool safe = GetReportBlockHashSlot(tracer) == GetReportBlockHashSlot(baseline)
-            && GetIsTracingBlockHashSlot(tracer) == GetIsTracingBlockHashSlot(baseline);
-        StaticBlockHashCache[type] = safe;
-        return safe;
+        StockSlots stock = StockSlots.None;
+        if (GetReportBlockHashSlot(tracer) == GetReportBlockHashSlot(baseline)
+            && GetIsTracingBlockHashSlot(tracer) == GetIsTracingBlockHashSlot(baseline))
+        {
+            stock |= StockSlots.BlockHash;
+        }
+
+        if (tracer is IStackIndependentCancellationPoll || GetIsCancelledSlot(tracer) == GetIsCancelledSlot(baseline))
+        {
+            stock |= StockSlots.CancellationPoll;
+        }
+
+        // A cached collectible type would keep its assembly from unloading.
+        if (!type.IsCollectible)
+        {
+            StockSlotsCache[type] = stock;
+        }
+
+        return stock;
     }
 
     private static nint GetReportBlockHashSlot(ITxTracer tracer)
@@ -363,6 +419,13 @@ file static class SlabTracerSupport
     {
         IL.Emit.Ldarg(nameof(tracer));
         IL.Emit.Ldvirtftn(MethodRef.PropertyGet(typeof(ITxTracer), nameof(ITxTracer.IsTracingBlockHash)));
+        return IL.Return<nint>();
+    }
+
+    private static nint GetIsCancelledSlot(ITxTracer tracer)
+    {
+        IL.Emit.Ldarg(nameof(tracer));
+        IL.Emit.Ldvirtftn(MethodRef.PropertyGet(typeof(ITxTracer), nameof(ITxTracer.IsCancelled)));
         return IL.Return<nint>();
     }
 }

@@ -1049,7 +1049,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// processing has finished the run's transaction: its reads then help nobody.
     /// </summary>
     private sealed class InFlightCancellationTracer(ITxTracer innerTracer, BlockCachePreWarmer preWarmer, int txIndex, CancellationToken token)
-        : CancellationTxTracer(innerTracer, token), ITxTracer
+        : CancellationTxTracer(innerTracer, token), ITxTracer, IStackIndependentCancellationPoll
     {
         bool ITxTracer.IsCancelled => base.IsCancelled || preWarmer.MainThreadTxIndex > txIndex;
     }

@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -126,7 +128,7 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         const int depth = 64;
         StackRecordingTracer? tracer = traced ? new StackRecordingTracer() : null;
-        TransactionSubstate substate = ExecuteContract(RecursiveContract, ((UInt256)depth).ToBigEndian(), tracer ?? (ITxTracer)NullTxTracer.Instance);
+        TopLevelOutcome substate = ExecuteContract(RecursiveContract, ((UInt256)depth).ToBigEndian(), tracer ?? (ITxTracer)NullTxTracer.Instance);
 
         using (Assert.EnterMultipleScope())
         {
@@ -160,7 +162,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         if (traced)
         {
             // A subsequent untraced transaction reclaims cached fallback arrays back to StackPool and runs on the slab.
-            TransactionSubstate followUp = ExecuteContract(RecursiveContract, ((UInt256)depth).ToBigEndian(), NullTxTracer.Instance);
+            TopLevelOutcome followUp = ExecuteContract(RecursiveContract, ((UInt256)depth).ToBigEndian(), NullTxTracer.Instance);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(followUp.IsError || followUp.ShouldRevert, Is.False);
@@ -202,14 +204,14 @@ public class StackSlabTests : VirtualMachineTestsBase
                 peakSlab = slab;
             }
         });
-        TransactionSubstate substate = ExecuteOnMachine(vm, DeepWideContract, ((UInt256)depth).ToBigEndian(), NullTxTracer.Instance);
+        TopLevelOutcome substate = ExecuteOnMachine(vm, DeepWideContract, ((UInt256)depth).ToBigEndian(), NullTxTracer.Instance);
         StackSlab? slabAfterFirstDeep = StackSlab.CurrentThreadSlab;
         int committedAfterFirstDeep = slabAfterFirstDeep?.CommittedBytes ?? 0;
 
         // A consecutive shallow burst of DefaultTrimHysteresis transactions trims (or retires on Linux) the oversized slab.
         for (int i = 0; i < StackSlab.DefaultTrimHysteresis; i++)
         {
-            TransactionSubstate shallow = ExecuteContract(DeepWideContract, ((UInt256)1).ToBigEndian(), NullTxTracer.Instance);
+            TopLevelOutcome shallow = ExecuteContract(DeepWideContract, ((UInt256)1).ToBigEndian(), NullTxTracer.Instance);
             Assert.That(shallow.IsError || shallow.ShouldRevert, Is.False);
         }
 
@@ -244,7 +246,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         }
 
         // Follow-up shallow transaction executes cleanly (re-allocating a fresh 64 KiB slab on Linux).
-        TransactionSubstate followUp = ExecuteContract(DeepWideContract, ((UInt256)1).ToBigEndian(), NullTxTracer.Instance);
+        TopLevelOutcome followUp = ExecuteContract(DeepWideContract, ((UInt256)1).ToBigEndian(), NullTxTracer.Instance);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(followUp.IsError || followUp.ShouldRevert, Is.False);
@@ -272,7 +274,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             {
                 triggered = true;
                 innerSawSlabInUse = StackSlab.CurrentThreadSlab?.IsInUse == true;
-                TransactionSubstate innerSub = ExecuteOnMachine(innerVm, RecursiveContract, ((UInt256)3).ToBigEndian(), NullTxTracer.Instance);
+                TopLevelOutcome innerSub = ExecuteOnMachine(innerVm, RecursiveContract, ((UInt256)3).ToBigEndian(), NullTxTracer.Instance);
                 Assert.That(innerSub.IsError || innerSub.ShouldRevert, Is.False);
                 innerResult = new UInt256(innerSub.Output.Span, isBigEndian: true);
             }
@@ -280,7 +282,7 @@ public class StackSlabTests : VirtualMachineTestsBase
 
         try
         {
-            TransactionSubstate outerSub = ExecuteOnMachine(outerVm, RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
+            TopLevelOutcome outerSub = ExecuteOnMachine(outerVm, RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(innerSawSlabInUse, Is.True, "outer transaction should own the thread slab during nested callback");
@@ -294,7 +296,7 @@ public class StackSlabTests : VirtualMachineTestsBase
             // Inner VM's cached child frames used the fallback StackPool; verify a later normal tx on innerVm
             // releases the cached fallback array back to StackPool and puts cached child frames back on the slab.
             Assert.That(innerVm.FrameCache[1]?.DataStack, Is.Not.Null, "re-entrant inner VM populated cached fallback DataStack");
-            TransactionSubstate followUp = ExecuteOnMachine(innerVm, RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
+            TopLevelOutcome followUp = ExecuteOnMachine(innerVm, RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(followUp.IsError, Is.False);
@@ -335,7 +337,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         }
 
         // Subsequent transaction on the same thread reuses the slab cleanly.
-        TransactionSubstate next = ExecuteContract(RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
+        TopLevelOutcome next = ExecuteContract(RecursiveContract, ((UInt256)4).ToBigEndian(), NullTxTracer.Instance);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(next.IsError || next.ShouldRevert, Is.False);
@@ -1206,7 +1208,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         DeployContract(parentAddr, parentCode.ToArray());
 
         PrepareMachineContexts(Machine);
-        TransactionSubstate untraced = ExecuteContract(parentAddr, [], NullTxTracer.Instance);
+        TopLevelOutcome untraced = ExecuteContract(parentAddr, [], NullTxTracer.Instance);
 
         using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(parentAddr);
         VmState<EthereumGasPolicy> parent = parentScope.State;
@@ -1712,7 +1714,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         }
 
         // Subsequent transaction on the same thread reuses the slab cleanly.
-        TransactionSubstate next = ExecuteContract(RecursiveContract, ((UInt256)3).ToBigEndian(), NullTxTracer.Instance);
+        TopLevelOutcome next = ExecuteContract(RecursiveContract, ((UInt256)3).ToBigEndian(), NullTxTracer.Instance);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(next.IsError || next.ShouldRevert, Is.False);
@@ -2020,6 +2022,16 @@ public class StackSlabTests : VirtualMachineTestsBase
         Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(slot), value);
     }
 
+    private void DeployConstantReturn(Address address) =>
+        DeployContract(address, Prepare.EvmCode
+            .PushData((UInt256)0x1111)
+            .PushData((UInt256)0)
+            .Op(Instruction.MSTORE)
+            .PushData((UInt256)32)
+            .PushData((UInt256)0)
+            .Op(Instruction.RETURN)
+            .Done);
+
     private void DeployContract(Address address, byte[] code)
     {
         if (!TestState.AccountExists(address))
@@ -2030,7 +2042,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         TestState.Commit(Spec);
     }
 
-    private TransactionSubstate ExecuteContract(Address target, byte[] input, ITxTracer tracer) =>
+    private TopLevelOutcome ExecuteContract(Address target, byte[] input, ITxTracer tracer) =>
         ExecuteOnMachine(Machine, target, input, tracer);
 
     private void PrepareMachineContexts<TGasPolicy>(VirtualMachine<TGasPolicy> vm)
@@ -2041,14 +2053,18 @@ public class StackSlabTests : VirtualMachineTestsBase
         vm.SetTxExecutionContext(new TxExecutionContext(TestItem.AddressA, CodeInfoRepository, null, 0));
     }
 
-    private TransactionSubstate ExecuteOnMachine(VirtualMachine<EthereumGasPolicy> vm, Address target, byte[] input, ITxTracer tracer)
+    private readonly record struct TopLevelOutcome(bool IsError, bool ShouldRevert, ReadOnlyMemory<byte> Output);
+
+    private TopLevelOutcome ExecuteOnMachine(VirtualMachine<EthereumGasPolicy> vm, Address target, byte[] input, ITxTracer tracer)
     {
         PrepareMachineContexts(vm);
         using TopLevelScope<EthereumGasPolicy> scope = RentTopLevel(target, gas: 30_000_000, input: input);
 
-        return tracer.IsTracingInstructions
+        TransactionSubstate substate = tracer.IsTracingInstructions
             ? vm.ExecuteTransaction<OnFlag>(scope.State, TestState, tracer)
             : vm.ExecuteTransaction<OffFlag>(scope.State, TestState, tracer);
+        // Disposing the scope recycles the journals behind the substate's logs and destroy list.
+        return new TopLevelOutcome(substate.IsError, substate.ShouldRevert, substate.Output.ToArray());
     }
 
     private TopLevelScope<EthereumGasPolicy> RentTopLevel(
@@ -2438,6 +2454,9 @@ public class StackSlabTests : VirtualMachineTestsBase
         LogsOnlyTracer,
         PrecompileDirectCheckOverride,
         FrameCodeRunner,
+        CustomCancelableTracer,
+        CompositeWithCustomPollChild,
+        CancellationSubclassWithCustomPoll,
         OneShotOpLevelStorageTracer,
     }
 
@@ -2528,6 +2547,57 @@ public class StackSlabTests : VirtualMachineTestsBase
                 vm = ownedVm;
                 break;
 
+            case ManagedFallbackHook.CustomCancelableTracer:
+            case ManagedFallbackHook.CompositeWithCustomPollChild:
+            case ManagedFallbackHook.CancellationSubclassWithCustomPoll:
+                {
+                    // Loop > CancellationPollInterval (1024 opcodes) so IsCancelled is polled mid-dispatch.
+                    gas = 5_000_000;
+                    List<byte> code = [];
+                    PushUint(code, 0x1111);
+                    PushUint(code, 300);
+                    int loopStart = code.Count;
+                    code.Add((byte)Instruction.JUMPDEST);
+                    PushUint(code, 1);
+                    code.Add((byte)Instruction.SWAP1);
+                    code.Add((byte)Instruction.SUB);
+                    code.Add((byte)Instruction.DUP1);
+                    code.Add((byte)Instruction.PUSH1);
+                    code.Add((byte)loopStart);
+                    code.Add((byte)Instruction.JUMPI);
+                    code.Add((byte)Instruction.POP);
+                    AppendReturnTopWord(code);
+                    DeployContract(contractAddr, code.ToArray());
+                    int pollCount = 0;
+                    void OnPoll()
+                    {
+                        if (++pollCount == 2)
+                        {
+                            hookInvoked = true;
+                            observedSlabBacked = topRef!.IsSlabBacked;
+                            WriteSlabWord(topRef.MemoryStacks(1).Span, 0, expectedOutput);
+                        }
+                    }
+
+                    switch (hook)
+                    {
+                        case ManagedFallbackHook.CustomCancelableTracer:
+                            // A non-cancelable instance of the same type is admitted first; its verdict must not admit the cancelable one.
+                            Assert.That(ExecuteContract(contractAddr, [], new CustomPollEditTracer(FailOnPoll, isCancelable: false)).IsError, Is.False);
+                            tracer = new CustomPollEditTracer(OnPoll, isCancelable: true);
+                            break;
+                        case ManagedFallbackHook.CompositeWithCustomPollChild:
+                            // A cancelable composite polls every child, including one that is not cancelable itself.
+                            tracer = new CompositeTxTracer(new CancellationTxTracer(NullTxTracer.Instance), new CustomPollEditTracer(OnPoll, isCancelable: false));
+                            break;
+                        default:
+                            tracer = new CustomPollCancellationTracer(OnPoll);
+                            break;
+                    }
+
+                    break;
+                }
+
             case ManagedFallbackHook.OneShotOpLevelStorageTracer:
                 DeployContract(contractAddr, Prepare.EvmCode
                     .PushData((UInt256)0x1111)
@@ -2583,20 +2653,16 @@ public class StackSlabTests : VirtualMachineTestsBase
         BlockReceiptsTracerWithCancellation,
         CallOutputTracer,
         CompositeTxTracer,
+        CancelableCompositeTxTracer,
+        NonCancelableCustomPollTxTracer,
+        CancellationTxTracerOverCustomPoll,
     }
 
     [Test]
     public void Stock_untraced_tracers_remain_eligible_for_StackSlab([Values] StockSlabTracerKind kind)
     {
         Address contractAddr = TestItem.AddressD;
-        DeployContract(contractAddr, Prepare.EvmCode
-            .PushData((UInt256)0x1111)
-            .PushData((UInt256)0)
-            .Op(Instruction.MSTORE)
-            .PushData((UInt256)32)
-            .PushData((UInt256)0)
-            .Op(Instruction.RETURN)
-            .Done);
+        DeployConstantReturn(contractAddr);
 
         ITxTracer tracer = kind switch
         {
@@ -2608,6 +2674,11 @@ public class StackSlabTests : VirtualMachineTestsBase
                 CreateBlockReceiptsTracer(new CancellationBlockTracer(NullBlockTracer.Instance, CancellationToken.None)),
             StockSlabTracerKind.CallOutputTracer => new CallOutputTracer(),
             StockSlabTracerKind.CompositeTxTracer => new CompositeTxTracer(new FeesTracer(), new CallOutputTracer()),
+            StockSlabTracerKind.CancelableCompositeTxTracer =>
+                new CompositeTxTracer(new CancellationTxTracer(NullTxTracer.Instance, CancellationToken.None), new CallOutputTracer()),
+            StockSlabTracerKind.NonCancelableCustomPollTxTracer => new CustomPollEditTracer(FailOnPoll, isCancelable: false),
+            StockSlabTracerKind.CancellationTxTracerOverCustomPoll =>
+                new CancellationTxTracer(new CustomPollEditTracer(FailOnPoll, isCancelable: true), CancellationToken.None),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
 
@@ -2628,6 +2699,46 @@ public class StackSlabTests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void Collectible_tracer_type_is_not_retained_after_slab_classification()
+    {
+        Address contractAddr = TestItem.AddressD;
+        DeployConstantReturn(contractAddr);
+
+        WeakReference tracerType = ExecuteWithCollectibleTracer(contractAddr);
+        // The next transaction replaces the VM's reference to the previous tracer.
+        Assert.That(ExecuteContract(contractAddr, [], NullTxTracer.Instance).IsError, Is.False);
+
+        for (int i = 0; i < 10 && tracerType.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.That(tracerType.IsAlive, Is.False, "slab tracer classification must not keep a collectible tracer type alive");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private WeakReference ExecuteWithCollectibleTracer(Address contractAddr)
+    {
+        AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("CollectibleSlabTracer"), AssemblyBuilderAccess.RunAndCollect);
+        TypeBuilder typeBuilder = assembly.DefineDynamicModule("CollectibleSlabTracer")
+            .DefineType("CollectibleTxTracer", TypeAttributes.Public | TypeAttributes.Sealed, typeof(TxTracer));
+        typeBuilder.DefineDefaultConstructor(MethodAttributes.Public);
+        Type type = typeBuilder.CreateType();
+        using ITxTracer tracer = (ITxTracer)Activator.CreateInstance(type)!;
+
+        TopLevelOutcome outcome = ExecuteContract(contractAddr, [], tracer);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(type.IsCollectible, Is.True);
+            Assert.That(outcome.IsError || outcome.ShouldRevert, Is.False);
+            Assert.That(new UInt256(outcome.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
+        }
+
+        return new WeakReference(type);
+    }
+
     public enum LateBlockHashMode
     {
         TxTracerProtectedSetter,
@@ -2637,6 +2748,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         CancellationSubclassReimplementation,
         WrappedInBlockReceiptsTracer,
         DirectITxTracer,
+        ComputedGetterAfterCompositeChildAdmission,
     }
 
     [Test]
@@ -2666,6 +2778,7 @@ public class StackSlabTests : VirtualMachineTestsBase
         UInt256 observedWord0 = default;
         EthereumVirtualMachine? vmRef = null;
         Action? enableAfterEntry = null;
+        ITxTracer? earlierTracer = null;
 
         void OnInspectStack()
         {
@@ -2728,6 +2841,12 @@ public class StackSlabTests : VirtualMachineTestsBase
                     break;
                 }
 
+            case LateBlockHashMode.ComputedGetterAfterCompositeChildAdmission:
+                // A cancelable composite checks only its children's polls, so admitting this type there must not admit it alone.
+                earlierTracer = new CompositeTxTracer(new CancellationTxTracer(NullTxTracer.Instance), new ComputedBlockHashTxTracer(FailOnPoll));
+                tracer = new ComputedBlockHashTxTracer(OnInspectStack);
+                break;
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(mode));
         }
@@ -2735,6 +2854,12 @@ public class StackSlabTests : VirtualMachineTestsBase
         using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(() => enableAfterEntry?.Invoke()), SpecProvider, LimboLogs.Instance);
         vmRef = vm;
         PrepareMachineContexts(vm);
+        if (earlierTracer is not null)
+        {
+            using TopLevelScope<EthereumGasPolicy> earlierScope = RentTopLevel(contractAddr);
+            Assert.That(vm.ExecuteTransaction<OffFlag>(earlierScope.State, TestState, earlierTracer).IsError, Is.False);
+        }
+
         using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
         TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(topScope.State, TestState, tracer);
 
@@ -3597,6 +3722,35 @@ public class StackSlabTests : VirtualMachineTestsBase
         public override void ReportOperationError(EvmExceptionType error) => onError();
     }
 
+    private static void FailOnPoll() => Assert.Fail("a tracer that is never polled was polled");
+
+    private sealed class CustomPollCancellationTracer(Action onPoll)
+        : CancellationTxTracer(NullTxTracer.Instance, CancellationToken.None), ITxTracer
+    {
+        bool ITxTracer.IsCancelled
+        {
+            get
+            {
+                onPoll();
+                return false;
+            }
+        }
+    }
+
+    private sealed class CustomPollEditTracer(Action onPoll, bool isCancelable) : TxTracer, ITxTracer
+    {
+        bool ITxTracer.IsCancelable => isCancelable;
+
+        bool ITxTracer.IsCancelled
+        {
+            get
+            {
+                onPoll();
+                return false;
+            }
+        }
+    }
+
     private sealed class ChildCompletedVirtualMachine(
         IBlockhashProvider? blockHashProvider,
         ISpecProvider? specProvider,
@@ -3779,12 +3933,12 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     private sealed class PreWarmCancellationSubclassTracer(ITxTracer inner, CancellationToken token)
-        : CancellationTxTracer(inner, token), ITxTracer
+        : CancellationTxTracer(inner, token), ITxTracer, IStackIndependentCancellationPoll
     {
         bool ITxTracer.IsCancelled => base.IsCancelled;
     }
 
-    private sealed class PreWarmCancelableTxTracer : TxTracer, ITxTracer
+    private sealed class PreWarmCancelableTxTracer : TxTracer, ITxTracer, IStackIndependentCancellationPoll
     {
         public PreWarmCancelableTxTracer() => IsTracingReceipt = true;
 
