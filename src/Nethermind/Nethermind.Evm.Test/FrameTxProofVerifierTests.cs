@@ -13,6 +13,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
+using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -102,6 +103,31 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         {
             Assert.That(succeeded, Is.False);
             Assert.That(spentWithMoreGas - spent, Is.EqualTo(CallGasSlack), "every unit given is consumed");
+        }
+    }
+
+    /// <summary>EIP-8141 § Protocol Verifiers: a call to one halts regardless of the code at its address, so a delegation
+    /// stored there is not followed and the delegate is not charged.</summary>
+    [Test]
+    public void CallToProtocolVerifierHoldingADelegation_HaltsAtTheCostWithoutIt(
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
+    {
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        ulong callGas = Eip8141Constants.Secp256k1VerifierGasCost + CallGasSlack;
+        (_, _, ulong spentWithoutDelegation) = CallVerifier(verifier, Secp256k1Input(), callGas, call);
+        // A delegation to code that succeeds, so only following it could let the call succeed.
+        byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressC.Bytes];
+        TestState.CreateAccount(TestItem.AddressC, UInt256.Zero);
+        TestState.InsertCode(TestItem.AddressC, Prepare.EvmCode.STOP().Done, SpecProvider.GenesisSpec);
+        TestState.CreateAccount(verifier, UInt256.Zero);
+        TestState.InsertCode(verifier, delegation, SpecProvider.GenesisSpec);
+
+        (bool succeeded, _, ulong spent) = CallVerifier(verifier, Secp256k1Input(), callGas, call);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(succeeded, Is.False);
+            Assert.That(spent, Is.EqualTo(spentWithoutDelegation));
         }
     }
 
