@@ -1979,8 +1979,9 @@ public sealed class ArkivChain : IDisposable
 
         string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
         string stagingParent = Path.GetDirectoryName(staging)!;
-        // Refused before any copy is checked or staged: a backup is an earlier restore's, which only the operator
-        // removes, and is never this restore's predecessor (RestoreCheckpoint checks again just before the journal).
+        // Refused once the copies on the new branch's ancestry are found, before any of them is sized, staged, opened or
+        // swapped in: a backup is an earlier restore's, which only the operator removes, and is never this restore's
+        // predecessor (RestoreCheckpoint checks again just before the journal).
         string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
         if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
         // A staging directory left by a stopped restore takes the space the copies below are checked against.
@@ -2571,9 +2572,10 @@ public sealed class ArkivChain : IDisposable
     /// though preparing the target can already have removed an unlabelled or unfinished copy under its name and created
     /// the copies' directory. One refused because the recorded head is neither the canonical tip nor the parent of a held
     /// one is not charged, as nothing was tried: the charge before it stays, that recorded head and canonical tip are not
-    /// checked again, and a request once either has changed can start one. Any other refusal by the head checks keeps its
-    /// queued charge. That gate lives as long as the process: the first serving request after a restart rebuilds it from
-    /// the newest labelled copy on disk alone, so a failed attempt before the restart does not delay the next.
+    /// checked again, and a request once either has changed can start one if it passes the other gates (the block asked
+    /// for, the interval, no copy running). Any other refusal by the head checks keeps its queued charge. That gate lives
+    /// as long as the process: the first serving request after a restart rebuilds it from the newest labelled copy on
+    /// disk alone, so a failed attempt before the restart does not delay the next.
     /// </remarks>
     public ArkivStoreCopy? ServedCopy(ulong minNumber)
     {
@@ -2655,7 +2657,7 @@ public sealed class ArkivChain : IDisposable
             lock (_lock)
             {
                 // The execution lock keeps native writes out while the files are copied; the checks below make sure
-                // they are the recorded head's before the copy is labelled with it.
+                // they hold a block the copy may be offered for, which the copy is then named and labelled after.
                 (ulong number, Hash256 hash) = Head;
                 if (number < minNumber)
                 {
@@ -2687,8 +2689,10 @@ public sealed class ArkivChain : IDisposable
                 if (refusal is not null)
                 {
                     if (_logger.IsInfo) _logger.Info($"Arkiv: not copying the store to serve: {refusal}");
-                    // Nothing was tried, and the check refuses again until a block or a forkchoice change moves the
-                    // recorded head or the canonical tip: not charged, and not checked again at that view.
+                    // Only a refusal off the canonical view gives back the charge: nothing was tried, and the same check
+                    // refuses again until a block or a forkchoice change moves the recorded head or the canonical tip, so
+                    // that view is not checked again. A later request still needs the minimum, the interval and no copy
+                    // running. Any other refusal keeps the charge at the head it was queued at.
                     if (offView) refusedView = (number, hash, tip?.Hash);
                     return;
                 }
