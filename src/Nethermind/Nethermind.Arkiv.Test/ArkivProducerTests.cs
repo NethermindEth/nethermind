@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Arkiv.Execution;
@@ -13,6 +14,7 @@ using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Serialization.Rlp;
+using Nethermind.TxPool;
 using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
@@ -28,6 +30,7 @@ public sealed class ArkivProducerTests
 {
     private static readonly PrivateKey Sender = ArkivHost.Keys[0];
     private static readonly PrivateKey Other = ArkivHost.Keys[1];
+    private static readonly PrivateKey Third = ArkivHost.Keys[2];
     private static readonly Address Recipient = ArkivHost.Keys[8].Address;
 
     /// <summary>The protocol purge's key, which arkiv-reth publishes as protocol material; the dev genesis does not fund its account.</summary>
@@ -142,6 +145,33 @@ public sealed class ArkivProducerTests
         Assert.That(host.Receipts(block).Single(r => r.TxHash == own.Hash).StatusCode, Is.EqualTo(StatusCode.Success));
     }
 
+    /// <summary>
+    /// The byte budget counts what the block already holds: with 1 KiB, the purge and a transfer in, a candidate filling
+    /// the rest exactly goes in, and one a byte longer (still within an empty block's budget) is skipped as the core
+    /// picker skips it (its gas above a transfer's), so a later transfer that fits still goes in.
+    /// </summary>
+    [TestCase(0, true)]
+    [TestCase(1, false)]
+    public async Task A_candidate_counts_against_the_bytes_already_in_the_block(int over, bool taken)
+    {
+        await using ArkivHost host = await ArkivHost.Start(static blocks => blocks.BlockProductionMaxTxKilobytes = 1);
+        Transaction first = Transfer(Sender, 0, Recipient, 1);
+        Transaction last = Transfer(Third, 0, Recipient, 1);
+        long purge = ArkivPurge.Create(ArkivHost.ChainId, 1, []).GetLength();
+        Transaction filler = Filler(Other, 1024 - purge - first.GetLength() + over);
+
+        Block block = await host.Produce(first, filler, last);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(purge + filler.GetLength(), Is.LessThanOrEqualTo(1024), "it fits beside the purge alone");
+            Assert.That(block.Transactions.Contains(first), Is.True);
+            Assert.That(block.Transactions.Contains(filler), Is.EqualTo(taken));
+            Assert.That(block.Transactions.Contains(last), Is.EqualTo(!taken));
+        }
+        await host.Import(block);
+    }
+
     // Helpers ---------------------------------------------------------------------------------------------------------
 
     private static Transaction Transfer(PrivateKey from, ulong nonce, Address to, UInt256 value, byte[]? data = null) => Build.A.Transaction
@@ -176,5 +206,19 @@ public sealed class ArkivProducerTests
             .WithBlobVersionedHashes([hash])
             .SignedAndResolved(ArkivHost.Ecdsa, from)
             .TestObject;
+    }
+
+    /// <summary>A transfer from <paramref name="from"/>'s first nonce, padded with zero bytes to <paramref name="length"/> bytes.</summary>
+    private static Transaction Filler(PrivateKey from, long length)
+    {
+        int data = (int)length - Transfer(from, 0, Recipient, 1).GetLength();
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            Transaction tx = Transfer(from, 0, Recipient, 1, new byte[data]);
+            long missing = length - tx.GetLength();
+            if (missing == 0) return tx;
+            data += (int)missing;
+        }
+        throw new InvalidOperationException($"no transfer of {length} bytes");
     }
 }
