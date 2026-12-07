@@ -120,7 +120,8 @@ public class GethGenesisDevnetTests
         // Where several entries share a timestamp the loader applies the one with the highest precedence.
         foreach (IGrouping<ulong, string> atTime in times.GroupBy(static t => t.Value, static t => t.Key))
         {
-            string key = atTime.MaxBy(k => GethGenesisLoader.BlobScheduleOrder(forksByKey[k + "Time"]))!;
+            // Ranked by the blobSchedule key itself, since an alias label maps to a fork class without a blob rank.
+            string key = atTime.MaxBy(static k => GethGenesisLoader.BlobScheduleOrder(k))!;
             JsonElement entry = blobSchedule.GetProperty(key);
             IReleaseSpec spec = provider.GetSpec(new ForkActivation(1, atTime.Key));
             Assert.That((spec.TargetBlobCount, spec.MaxBlobCount, spec.BlobBaseFeeUpdateFraction),
@@ -151,12 +152,20 @@ public class GethGenesisDevnetTests
     }
 
     /// <summary>Runs the devnet checks on a synthetic bogota-devnet genesis, which labels its fork <c>bogotaTime</c>.</summary>
+    /// <param name="bpo5AtBogota">Whether <c>bpo5Time</c> shares the Bogota timestamp, with its own blobSchedule entry that the bogota entry overrides.</param>
     [Test]
-    public void Synthetic_bogota_devnet_genesis_passes_devnet_checks()
+    public void Synthetic_bogota_devnet_genesis_passes_devnet_checks([Values] bool bpo5AtBogota)
     {
+        const ulong bogotaTime = 0x10000;
         JsonNode genesis = JsonNode.Parse(GethGenesisParityTests.BuildGethGenesis(Amsterdam.Instance))!;
-        genesis["config"]!["bogotaTime"] = 0x10000;
+        genesis["config"]!["bogotaTime"] = bogotaTime;
         genesis["config"]!["blobSchedule"]!["bogota"] = JsonNode.Parse("""{ "target": 7, "max": 11, "baseFeeUpdateFraction": 1234567 }""");
+        if (bpo5AtBogota)
+        {
+            genesis["config"]!["bpo5Time"] = bogotaTime;
+            genesis["config"]!["blobSchedule"]!["bpo5"] = JsonNode.Parse("""{ "target": 3, "max": 6, "baseFeeUpdateFraction": 111 }""");
+        }
+
         string path = Path.Combine(Path.GetTempPath(), $"{nameof(GethGenesisDevnetTests)}-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, genesis.ToJsonString());
         try
