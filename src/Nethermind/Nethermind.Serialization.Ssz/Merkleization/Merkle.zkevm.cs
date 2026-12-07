@@ -189,6 +189,10 @@ public static partial class Merkle
     }
 
     /// <summary>Compresses the SSZ node pair followed by the padding for its 64-byte message.</summary>
+    /// <remarks>
+    /// Defined in the ZisK and OpenVM guests' <c>merkle.S</c>; reachable only behind <see cref="ZiskSha256FFlag"/> or
+    /// <see cref="OpenVmSha256Flag"/>.
+    /// </remarks>
     [DllImport("__Internal", EntryPoint = "nethermind_sha256_merkle_pair", ExactSpelling = true), SuppressGCTransition]
     private static extern unsafe void CompressMerklePair(ulong* state, ulong* input, ulong* padding);
 

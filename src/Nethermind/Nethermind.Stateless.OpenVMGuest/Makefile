@@ -16,7 +16,9 @@ GUEST_LIBC := openvm
 # moves.
 GUEST_PACKAGE := Nethermind.OpenVM.Runtime
 
-GUEST_OBJECTS := mul.o merkle.o
+# MUL on the bigint extension without the frame a call from managed code takes.
+GUEST_OBJECTS := mul.o
+GUEST_OBJECTS += merkle.o
 
 # ere-server runs the guest through rvr, which traps on an indirect jump to code it
 # did not find statically; the script lists the code addresses NativeAOT can form,
