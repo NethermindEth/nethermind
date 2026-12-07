@@ -31,6 +31,8 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
     private readonly Hash256? _txHash;
     private readonly int _position;
     private GethLikeTxTrace? _result;
+    private int _activeActions;
+    private int _skippedActions;
 
     internal NativeFlatCallTracer(Transaction tx, Block block, IReleaseSpec spec, GethTraceOptions options) : base(options)
     {
@@ -52,7 +54,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
     }
 
     internal static JsonConfig ParseConfig(JsonElement? config) =>
-        GethLikeNativeTracerFactory.ParseConfig<JsonConfig>(config, EthereumJsonSerializer.JsonOptions) ?? new();
+        GethLikeNativeTracerFactory.ParseConfig<JsonConfig>(config, EthereumJsonSerializer.JsonOptions, "flatCallTracerConfig") ?? new();
 
     internal sealed class JsonConfig
     {
@@ -62,18 +64,62 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
 
     public override bool IsTracingInstructions => false;
 
-    public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false) =>
-        _inner.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
+    public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
+    {
+        if (Skip(callType, to)) _skippedActions++;
+        else _inner.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
+        _activeActions++;
+    }
 
-    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false) =>
-        _inner.ReportRejectedAction(gas, gasLeft, value, from, to, input, callType, error, isPrecompileCall);
+    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
+    {
+        // Rejected actions report both entry and exit in this single callback.
+        if (!Skip(callType, to))
+            _inner.ReportRejectedAction(gas, gasLeft, value, from, to, input, callType, error, isPrecompileCall);
+    }
 
-    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode) => _inner.ReportActionEnd(gas, deploymentAddress, deployedCode);
-    public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => _inner.ReportActionEnd(gas, output);
-    public override void ReportActionError(EvmExceptionType error) => _inner.ReportActionError(error);
-    public override void ReportActionErrorDetails(string error) => _inner.ReportActionErrorDetails(error);
-    public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output) => _inner.ReportActionRevert(gas, output);
-    public override void ReportSelfDestruct(Address address, UInt256 balance, Address refundAddress) => _inner.ReportSelfDestruct(address, balance, refundAddress);
+    private bool Skip(ExecutionType callType, Address to) => _skippedActions > 0
+        || (_activeActions > 0 && _config.IncludePrecompiles != true
+            && callType is (ExecutionType.CALL or ExecutionType.STATICCALL) && _spec.IsPrecompile(to));
+
+    private bool SkipExit()
+    {
+        _activeActions--;
+        if (_skippedActions == 0) return false;
+        _skippedActions--;
+        return true;
+    }
+
+    public override void ReportActionEnd(ulong gas, Address deploymentAddress, ReadOnlyMemory<byte> deployedCode)
+    {
+        if (!SkipExit()) _inner.ReportActionEnd(gas, deploymentAddress, deployedCode);
+    }
+
+    public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output)
+    {
+        if (!SkipExit()) _inner.ReportActionEnd(gas, output);
+    }
+
+    public override void ReportActionError(EvmExceptionType error)
+    {
+        if (!SkipExit()) _inner.ReportActionError(error);
+    }
+
+    public override void ReportActionErrorDetails(string error)
+    {
+        if (_skippedActions == 0) _inner.ReportActionErrorDetails(error);
+    }
+
+    public override void ReportActionRevert(ulong gas, ReadOnlyMemory<byte> output)
+    {
+        if (!SkipExit()) _inner.ReportActionRevert(gas, output);
+    }
+
+    public override void ReportSelfDestruct(Address address, UInt256 balance, Address refundAddress)
+    {
+        if (_skippedActions == 0) _inner.ReportSelfDestruct(address, balance, refundAddress);
+    }
+
     public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) => _inner.MarkAsSuccess(recipient, gasSpent, output, logs, stateRoot);
     public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null) => _inner.MarkAsFailed(recipient, gasSpent, output, error, stateRoot);
     public void ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts) => _inner.ReportFrameTxReceipt(payer, frameReceipts);
@@ -96,34 +142,25 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             {
                 _options.ExecutionCancellationToken.ThrowIfCancellationRequested();
                 _options.DeadlineScope?.Current?.Token.ThrowIfCancellationRequested();
-                int children = 0;
-                foreach (NativeCallTracerCallFrame child in item.Frame.CallsSpan)
-                    if (!Skip(child)) children++;
-                WriteFrame(writer, item.Frame, item.Path, children);
                 ReadOnlySpan<NativeCallTracerCallFrame> calls = item.Frame.CallsSpan;
+                WriteFrame(writer, item.Frame, item.Path, calls.Length);
                 for (int i = calls.Length - 1; i >= 0; i--)
                 {
                     NativeCallTracerCallFrame child = calls[i];
-                    if (Skip(child)) continue;
                     int[] path = new int[item.Path.Length + 1];
                     item.Path.CopyTo(path, 0);
-                    path[^1] = --children;
+                    path[^1] = i;
                     pending.Push((child, path));
                 }
             }
             writer.WriteEndArray();
         }
-        using JsonDocument document = JsonDocument.Parse(buffer.WrittenMemory);
         return _result = new GethLikeTxTrace
         {
             TxHash = trace.TxHash,
-            CustomTracerResult = new GethLikeCustomTrace { Value = document.RootElement.Clone() }
+            CustomTracerResult = new GethLikeCustomTrace { Value = JsonElement.Parse(buffer.WrittenSpan) }
         };
     }
-
-    private bool Skip(NativeCallTracerCallFrame frame) => _config.IncludePrecompiles != true
-        && frame.Type is Instruction.CALL or Instruction.STATICCALL
-        && frame.To is { } to && _spec.IsPrecompile(to);
 
     private void WriteFrame(Utf8JsonWriter writer, NativeCallTracerCallFrame frame, int[] path, int children)
     {
@@ -147,7 +184,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             writer.WriteString("gas", Quantity(frame.Gas));
             WriteBytes(writer, create ? "init" : "input", frame.Input);
             if (!create && frame.To is { } to) writer.WriteString("to", to.ToString());
-            writer.WriteString("value", Quantity(frame.Value ?? UInt256.Zero));
+            if (frame.Value is { } value) writer.WriteString("value", Quantity(value));
         }
         writer.WriteEndObject();
         writer.WriteString("blockHash", _blockHash?.ToString());
@@ -187,7 +224,6 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         "return data out of bounds" => "Out of bounds",
         "stack limit reached 1024 (1023)" => "Out of stack",
         "precompiled failed" or "invalid input length" => "Built-in failed",
-        _ when error.StartsWith("out of gas:", StringComparison.Ordinal) => "Out of gas",
         _ when error.StartsWith("invalid opcode:", StringComparison.Ordinal) => "Bad instruction",
         _ when error.StartsWith("stack underflow", StringComparison.Ordinal) => "Stack underflow",
         _ => error

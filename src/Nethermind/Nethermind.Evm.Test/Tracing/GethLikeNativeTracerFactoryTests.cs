@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Linq;
 using System.Text.Json;
 using Nethermind.Specs.Forks;
@@ -134,6 +135,99 @@ public class GethLikeNativeTracerFactoryTests
 
         Assert.That(() => GethLikeNativeTracerFactory.ValidateTracerConfig(options),
             Throws.TypeOf<NativeTracerConfigException>().With.Message.EqualTo(message));
+    }
+
+    [TestCase("out of gas", "Out of gas")]
+    [TestCase("out of gas: not enough gas for reentrancy sentry", "out of gas: not enough gas for reentrancy sentry")]
+    public void FlatCallTracer_converts_only_geth_error_mappings(string error, string expected)
+    {
+        using JsonDocument config = JsonDocument.Parse("{\"convertParityErrors\":true}");
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance,
+            new() { TracerConfig = config.RootElement });
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportActionErrorDetails(error);
+        tracer.ReportActionError(EvmExceptionType.OutOfGas);
+        tracer.MarkAsFailed(TestItem.AddressB, new GasConsumed(100, 100), [], error);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        Assert.That(rows[0].GetProperty("error").GetString(), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void FlatCallTracer_preserves_nullable_action_value(
+        [Values(ExecutionType.CALL, ExecutionType.STATICCALL, ExecutionType.DELEGATECALL, ExecutionType.CALLCODE)] ExecutionType callType)
+    {
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportAction(50, 1, TestItem.AddressB, TestItem.AddressC, default, callType);
+        tracer.ReportActionEnd(25, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        JsonElement action = rows[1].GetProperty("action");
+        if (callType == ExecutionType.STATICCALL)
+            Assert.That(action.TryGetProperty("value", out _), Is.False);
+        else
+            Assert.That(action.GetProperty("value").GetString(), Is.EqualTo("0x1"));
+    }
+
+    [Test]
+    public void FlatCallTracer_skips_precompile_payloads_and_balances_callbacks(
+        [Values(ExecutionType.CALL, ExecutionType.STATICCALL)] ExecutionType callType,
+        [Values("end", "createEnd", "revert", "error", "rejected")] string exit)
+    {
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
+        using UnreadableMemory payload = new();
+        Address precompile = new("0x0000000000000000000000000000000000000004");
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        if (exit == "rejected")
+        {
+            tracer.ReportRejectedAction(50, 50, 0, TestItem.AddressB, precompile, payload.Memory,
+                callType, EvmExceptionType.NotEnoughBalance);
+        }
+        else
+        {
+            tracer.ReportAction(50, 0, TestItem.AddressB, precompile, payload.Memory, callType);
+            tracer.ReportRejectedAction(25, 25, 0, precompile, TestItem.AddressC, payload.Memory,
+                ExecutionType.CALL, EvmExceptionType.CallDepthExceeded);
+            tracer.ReportActionErrorDetails("excluded error");
+            switch (exit)
+            {
+                case "end": tracer.ReportActionEnd(25, payload.Memory); break;
+                case "createEnd": tracer.ReportActionEnd(25, precompile, payload.Memory); break;
+                case "revert": tracer.ReportActionRevert(25, payload.Memory); break;
+                case "error": tracer.ReportActionError(EvmExceptionType.OutOfGas); break;
+            }
+        }
+        // A rejected retained sibling is atomic too; the following sibling must still attach to the root.
+        tracer.ReportRejectedAction(50, 50, 0, TestItem.AddressB, TestItem.AddressC, default,
+            ExecutionType.CALL, EvmExceptionType.NotEnoughBalance);
+        tracer.ReportAction(50, 0, TestItem.AddressB, TestItem.AddressC, new byte[] { 0x12 }, ExecutionType.CALL);
+        tracer.ReportActionEnd(25, new byte[] { 0x34 });
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rows.GetArrayLength(), Is.EqualTo(3));
+            Assert.That(rows[0].GetProperty("subtraces").GetInt32(), Is.EqualTo(2));
+            Assert.That(rows[0].TryGetProperty("error", out _), Is.False);
+            Assert.That(rows[1].GetProperty("traceAddress")[0].GetInt32(), Is.Zero);
+            Assert.That(rows[1].GetProperty("error").GetString(), Is.EqualTo("insufficient balance for transfer"));
+            Assert.That(rows[2].GetProperty("traceAddress")[0].GetInt32(), Is.EqualTo(1));
+            Assert.That(rows[2].GetProperty("action").GetProperty("input").GetString(), Is.EqualTo("0x12"));
+            Assert.That(rows[2].GetProperty("result").GetProperty("output").GetString(), Is.EqualTo("0x34"));
+            Assert.That(rows[2].GetProperty("result").GetProperty("gasUsed").GetString(), Is.EqualTo("0x19"));
+        }
+    }
+
+    private sealed class UnreadableMemory : MemoryManager<byte>
+    {
+        public override Memory<byte> Memory => CreateMemory(1);
+        public override Span<byte> GetSpan() => throw new InvalidOperationException("Excluded payload must not be read");
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) { }
     }
 
     private sealed class DisposeTrackingTracer(GethTraceOptions options) : GethLikeNativeTxTracer(options)

@@ -3289,7 +3289,7 @@ public partial class DebugRpcModuleTests
             if (includePrecompiles)
             {
                 Assert.That(rows[1]!["action"]!["value"]!.Value<string>(), Is.EqualTo("0x1"));
-                Assert.That(rows[2]!["action"]!["value"]!.Value<string>(), Is.EqualTo("0x0"));
+                Assert.That(rows[2]!["action"]!["value"], Is.Null);
             }
         }
     }
@@ -3301,6 +3301,23 @@ public partial class DebugRpcModuleTests
         const string pointEvaluation = "0x000000000000000000000000000000000000000a";
         JToken rows = await TraceFlatCall(ctx, FlatCall(pointEvaluation, "f1") + "00", new { });
         Assert.That(rows.Count(), Is.EqualTo(cancun ? 1 : 2));
+    }
+
+    [Test]
+    public async Task Debug_traceCall_flatCallTracer_preserves_precompile_failure_detail(
+        [Values("f1", "f4")] string opcode, [Values] bool convert)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        const string pointEvaluation = "0x000000000000000000000000000000000000000a";
+        JToken rows = await TraceFlatCall(ctx, FlatCall(pointEvaluation, opcode) + "00",
+            new { includePrecompiles = opcode == "f1", convertParityErrors = convert });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rows.Count(), Is.EqualTo(2));
+            Assert.That(rows[0]!["error"], Is.Null);
+            Assert.That(rows[1]!["error"]!.Value<string>(), Is.EqualTo(convert ? "Built-in failed" : "invalid input length"));
+            Assert.That(rows[1]!["result"], Is.Null);
+        }
     }
 
     [Test]
@@ -3468,6 +3485,7 @@ public partial class DebugRpcModuleTests
         {
             Assert.That(response["result"], Is.Null);
             Assert.That(response["error"]?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That(response["error"]?["message"]?.Value<string>(), Does.Contain("flatCallTracerConfig"));
         }
     }
 
