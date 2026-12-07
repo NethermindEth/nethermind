@@ -17,11 +17,12 @@ tests.Case("spawned Nethermind nodes take sync_source, auto by default", () =>
     var options = ((YamlDotNet.RepresentationModel.YamlSequenceNode)WorkflowTest.Get(input, "options")!).Children.Select(node => node.ToString());
     RpcScriptTests.Assert(WorkflowTest.Text(input, "default") == "auto" && options.SequenceEqual(["auto", "network"]), "sync_source must offer auto (default) and network");
     foreach (var job in new[] { "create_main_node", "create_reference_node" })
-    {
-        var with = WorkflowTest.Get(comparison.Job(job), "with");
-        var json = WorkflowTest.Expand(WorkflowTest.Text(with, "additional_options"), new() { ["inputs.sync_source"] = "auto", ["toJSON(inputs.ssh_keys)"] = "\"\"" });
-        RpcScriptTests.Assert(JsonNode.Parse(json)!["sync_source"]!.ToString() == "auto", job + " must pass sync_source to the node");
-    }
+        foreach (var source in new[] { "auto", "network" })
+        {
+            var with = WorkflowTest.Get(comparison.Job(job), "with");
+            var json = WorkflowTest.Expand(WorkflowTest.Text(with, "additional_options"), new() { ["inputs.sync_source"] = source, ["toJSON(inputs.ssh_keys)"] = "\"\"" });
+            RpcScriptTests.Assert(JsonNode.Parse(json)!["sync_source"]!.ToString() == source, $"{job} must pass sync_source={source} to the node");
+        }
 });
 
 foreach (var (given, expected) in new[] { ("auto", "auto"), ("network", "network"), (null, "") })
@@ -43,13 +44,18 @@ foreach (var (given, expected) in new[] { ("auto", "auto"), ("network", "network
         RpcScriptTests.Assert(forwarded["sync_source"]!.ToString() == expected, "dispatched additional_options lose sync_source");
     });
 
-// The fake node serves each stage in turn; its head is stale until the last stage, then recent.
-foreach (var (name, stages, headAge, expected) in new[]
+// The fake node serves each stage in turn, and an eth_syncing poll counts every stage as served. Its head is the early
+// one (number, and a recent, stale or literal timestamp) until every stage is served and more than earlySyncing polls
+// have been answered, then a recent block.
+foreach (var (name, stages, earlyNumber, earlyTimestamp, earlySyncing, expected, forbidden) in new[]
 {
-    ("restored node already at head", "Full, FastBodies", 20, "restored from a snapshot"),
-    ("restored node waiting for blocks", "WaitingForBlock", 20, "restored from a snapshot"),
-    ("stale head keeps waiting for snap sync", "WaitingForBlock;FastHeaders;SnapSync", 5000, "SnapSync/StateNodes stage reached"),
-    ("snap-syncing node", "FastHeaders;SnapSync", 20, "SnapSync/StateNodes stage reached"),
+    ("restored node already at head", "Full, FastBodies", "0x10", "recent", 0, "restored from a snapshot", null),
+    ("restored node waiting for blocks", "WaitingForBlock", "0x10", "recent", 0, "restored from a snapshot", null),
+    ("stale head keeps waiting for snap sync", "WaitingForBlock;FastHeaders;SnapSync", "0x10", "stale", 0, "SnapSync/StateNodes stage reached", "restored from a snapshot"),
+    ("genesis head keeps waiting for snap sync", "WaitingForBlock;SnapSync", "0x0", "recent", 0, "SnapSync/StateNodes stage reached", "restored from a snapshot"),
+    ("malformed timestamp keeps waiting for snap sync", "WaitingForBlock;SnapSync", "0x10", "soon", 0, "SnapSync/StateNodes stage reached", "restored from a snapshot"),
+    ("snap-syncing node", "FastHeaders;SnapSync", "0x10", "recent", 0, "SnapSync/StateNodes stage reached", null),
+    ("eth_syncing check rejects a malformed timestamp", "SnapSync", "0x10", "soon", 1, "unreadable", null),
 })
     tests.Case("sync-stage gate: " + name, () =>
     {
@@ -59,24 +65,35 @@ foreach (var (name, stages, headAge, expected) in new[]
             while [ $# -gt 0 ]; do [ "$1" = --data ] && payload=$2; shift; done
             IFS=';' read -ra stages <<< "$FAKE_STAGES"
             calls=$(cat "$FAKE_STATE" 2>/dev/null || echo 0)
-            age=$FAKE_HEAD_AGE; [ "$calls" -ge "${#stages[@]}" ] && age=20
+            polls=$(cat "$FAKE_STATE.syncing" 2>/dev/null || echo 0)
             case "$payload" in
               *debug_getSyncStage*)
                 stage=${stages[$(( calls < ${#stages[@]} ? calls : ${#stages[@]} - 1 ))]}
                 echo $(( calls + 1 )) > "$FAKE_STATE"
                 printf '{"result":{"currentStage":"%s"}}' "$stage" ;;
-              *eth_getBlockByNumber*) printf '{"result":{"number":"0x10","timestamp":"0x%x"}}' $(( $(date +%s) - age )) ;;
-              *eth_syncing*) echo '{"result":false}' ;;
+              *eth_getBlockByNumber*)
+                number=0x10; timestamp=$(printf '0x%x' $(( $(date +%s) - 20 )))
+                if [ "$calls" -lt "${#stages[@]}" ] || [ "$polls" -le "$FAKE_EARLY_SYNCING" ]; then
+                  number=$FAKE_EARLY_NUMBER
+                  case "$FAKE_EARLY_TIMESTAMP" in
+                    recent) ;;
+                    stale) timestamp=$(printf '0x%x' $(( $(date +%s) - 5000 ))) ;;
+                    *) timestamp=$FAKE_EARLY_TIMESTAMP ;;
+                  esac
+                fi
+                printf '{"result":{"number":"%s","timestamp":"%s"}}' "$number" "$timestamp" ;;
+              *eth_syncing*) echo 99 > "$FAKE_STATE"; echo $(( polls + 1 )) > "$FAKE_STATE.syncing"; echo '{"result":false}' ;;
             esac
             """);
         var result = comparison.Run(WorkflowTest.Text(comparison.Step("compare", "Wait for the nodes to sync"), "run"), new()
         {
             ["PATH"] = bin + ":" + Environment.GetEnvironmentVariable("PATH"),
             ["SPAWN_NM"] = "true", ["NM_URL"] = "http://node:8545", ["SPAWN_GETH"] = "false", ["GETH_URL"] = "", ["REFERENCE_REF"] = "", ["REFERENCE_NM_URL"] = "",
-            ["FAKE_STAGES"] = stages, ["FAKE_HEAD_AGE"] = headAge.ToString(System.Globalization.CultureInfo.InvariantCulture), ["FAKE_STATE"] = Path.Combine(bin, "calls"),
+            ["FAKE_STAGES"] = stages, ["FAKE_STATE"] = Path.Combine(bin, "calls"), ["FAKE_EARLY_NUMBER"] = earlyNumber, ["FAKE_EARLY_TIMESTAMP"] = earlyTimestamp,
+            ["FAKE_EARLY_SYNCING"] = earlySyncing.ToString(System.Globalization.CultureInfo.InvariantCulture),
         }, tests.DirectoryPath);
         RpcScriptTests.Assert(result.Code == 0 && result.Output.Contains(expected, StringComparison.Ordinal) && result.Output.Contains("reports synced", StringComparison.Ordinal), result.ToString());
-        if (headAge > 600) RpcScriptTests.Assert(!result.Output.Contains("restored from a snapshot", StringComparison.Ordinal), "a stale head passed the restored-node gate");
+        RpcScriptTests.Assert(forbidden is null || !result.Output.Contains(forbidden, StringComparison.Ordinal), result.ToString());
     });
 
 tests.Complete();

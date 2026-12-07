@@ -89,7 +89,7 @@ on:
         required: false
       sync_source:
         type: choice
-        description: "How spawned Nethermind nodes get their state. 'auto' restores a published database snapshot where one applies (mainnet, hoodi, sepolia, gnosis) and snap-syncs otherwise; 'network' always snap-syncs."
+        description: "How spawned Nethermind nodes get their state. 'auto' restores a published database snapshot where one applies (mainnet, hoodi, sepolia, gnosis) and snap-syncs otherwise; 'network' always snap-syncs; use it when 'reference_ref' predates the snapshot's database format."
         default: "auto"
         required: false
         options:
@@ -422,12 +422,13 @@ jobs:
                  -X POST --data "$payload" "$url"
           }
 
+          # True when the head is a non-genesis block at most 600s old. Leaves its number in head_hex.
           head_is_recent() {
-            local head head_hex head_ts_hex
+            local head head_ts_hex
+            head_hex=""
             head="$(rpc_post "$1" '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["latest",false],"id":1}')" || return 1
-            head_hex="$(echo "$head" | jq -r '.result.number // empty' 2>/dev/null)"
-            head_ts_hex="$(echo "$head" | jq -r '.result.timestamp // empty' 2>/dev/null)"
-            [ -n "$head_hex" ] && [ "$head_hex" != "0x0" ] && [[ "$head_ts_hex" =~ ^0x[0-9a-fA-F]+$ ]] \
+            IFS='|' read -r head_hex head_ts_hex < <(echo "$head" | jq -r '"\(.result.number // "")|\(.result.timestamp // "")"' 2>/dev/null)
+            [[ "$head_hex" =~ ^0x[0-9a-fA-F]+$ ]] && [ "$head_hex" != "0x0" ] && [[ "$head_ts_hex" =~ ^0x[0-9a-fA-F]+$ ]] \
               && [ "$(( $(date +%s) - $(( head_ts_hex )) ))" -le 600 ]
           }
 
@@ -495,16 +496,8 @@ jobs:
                 # eth_syncing=false is ambiguous post-merge: it also means "idle at genesis"
                 # (an EL not yet driven by the CL), not "synced". Require a non-genesis,
                 # recent head before declaring the node synced, else keep waiting.
-                head="$(rpc_post "$rpc_url" '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["latest",false],"id":1}')" || head=""
-                head_hex="$(echo "$head" | jq -r '.result.number // empty' 2>/dev/null)"
-                head_ts_hex="$(echo "$head" | jq -r '.result.timestamp // empty' 2>/dev/null)"
-                if [ -z "$head_hex" ] || [ "$head_hex" = "0x0" ]; then
-                  echo "eth_syncing=false but still at genesis (block ${head_hex:-?}) at $rpc_url — CL not driving yet. Retrying in 60s..."
-                  sleep 60
-                  continue
-                fi
-                if [[ "$head_ts_hex" =~ ^0x[0-9a-fA-F]+$ ]] && [ "$(( $(date +%s) - $(( head_ts_hex )) ))" -gt 600 ]; then
-                  echo "eth_syncing=false at block $head_hex but head is stale (>600s old) at $rpc_url — not at tip yet. Retrying in 60s..."
+                if ! head_is_recent "$rpc_url"; then
+                  echo "eth_syncing=false but head ${head_hex:-?} at $rpc_url is genesis, older than 600s or unreadable — not at tip yet. Retrying in 60s..."
                   sleep 60
                   continue
                 fi
