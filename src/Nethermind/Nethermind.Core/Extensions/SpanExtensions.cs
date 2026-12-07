@@ -676,7 +676,7 @@ namespace Nethermind.Core.Extensions
 
         [Conditional("DEBUG")]
         private static void AssertSeeded() =>
-            Debug.Assert(AddressSeeds is not null, $"{nameof(SeedHashes)} must run before the guest hashes a key.");
+            Debug.Assert(ShortHashSeeds is not null, $"{nameof(SeedHashes)} must run before the guest hashes a key.");
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int FastHashFallback(ReadOnlySpan<byte> input)
