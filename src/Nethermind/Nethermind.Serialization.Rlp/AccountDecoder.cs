@@ -4,7 +4,6 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -468,14 +467,16 @@ namespace Nethermind.Serialization.Rlp
                 return [Rlp.EmptyListByte];
             }
 
-            int contentLength = GetContentLength(account);
+            int nonceLength = Rlp.LengthOf(account.Nonce);
+            int balanceLength = Rlp.LengthOf(account.Balance);
+            int contentLength = nonceLength + balanceLength + GetHashFieldsLength(account);
             byte[] bytes = GC.AllocateUninitializedArray<byte>(Rlp.LengthOfSequence(contentLength));
             // The fixed shape is written straight into the array, keeping the position in a register rather than in a
             // writer, which stores it back after every item.
             Span<byte> destination = bytes;
             int position = Rlp.StartSequence(destination, 0, contentLength);
-            position = EncodeWord(destination, position, account.Nonce);
-            position = EncodeWord(destination, position, account.Balance);
+            position = EncodeWord(destination, position, account.Nonce, nonceLength);
+            position = EncodeWord(destination, position, account.Balance, balanceLength);
             position = _slimFormat && !account.HasStorage
                 ? EncodeEmptyByteArray(destination, position)
                 : Rlp.Encode(destination, position, account.StorageRoot);
@@ -500,25 +501,15 @@ namespace Nethermind.Serialization.Rlp
         /// <summary>Encodes <paramref name="value"/> as the RLP of its big-endian bytes without leading zeros.</summary>
         /// <remarks>The length comes from the top non-zero limb, rather than from a byte-wise scan for the first non-zero byte.</remarks>
         [SkipLocalsInit]
-        private static int EncodeWord(Span<byte> destination, int position, in UInt256 value)
+        private static int EncodeWord(Span<byte> destination, int position, in UInt256 value, int encodedLength)
         {
-            ulong top;
-            int lowerLimbs;
-            if (value.u3 != 0) { top = value.u3; lowerLimbs = 3; }
-            else if (value.u2 != 0) { top = value.u2; lowerLimbs = 2; }
-            else if (value.u1 != 0) { top = value.u1; lowerLimbs = 1; }
-            else
+            if (encodedLength == 1)
             {
-                top = value.u0;
-                lowerLimbs = 0;
-                if (top < Rlp.EmptyByteArrayByte)
-                {
-                    destination[position] = top == 0 ? Rlp.EmptyByteArrayByte : (byte)top;
-                    return position + 1;
-                }
+                destination[position] = value.u0 == 0 ? Rlp.EmptyByteArrayByte : (byte)value.u0;
+                return position + 1;
             }
 
-            int length = (lowerLimbs + 1) * sizeof(ulong) - BitOperations.LeadingZeroCount(top) / 8;
+            int length = encodedLength - 1;
             EvmWord bigEndian = value.ToBigEndianWord();
             ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(new ReadOnlySpan<EvmWord>(in bigEndian));
             destination[position] = (byte)(Rlp.EmptyByteArrayByte + length);
@@ -560,29 +551,12 @@ namespace Nethermind.Serialization.Rlp
                 return 0;
             }
 
-            int contentLength = Rlp.LengthOf(item.Nonce);
-            contentLength += Rlp.LengthOf(item.Balance);
-
-            if (_slimFormat && !item.HasStorage)
-            {
-                contentLength++;
-            }
-            else
-            {
-                contentLength += Rlp.LengthOfKeccakRlp;
-            }
-
-            if (_slimFormat && !item.HasCode)
-            {
-                contentLength++;
-            }
-            else
-            {
-                contentLength += Rlp.LengthOfKeccakRlp;
-            }
-
-            return contentLength;
+            return Rlp.LengthOf(item.Nonce) + Rlp.LengthOf(item.Balance) + GetHashFieldsLength(item);
         }
+
+        private int GetHashFieldsLength(Account account) => !_slimFormat
+            ? 2 * Rlp.LengthOfKeccakRlp
+            : (account.HasStorage ? Rlp.LengthOfKeccakRlp : 1) + (account.HasCode ? Rlp.LengthOfKeccakRlp : 1);
 
         public int GetLength(in AccountStruct item) => Rlp.LengthOfSequence(GetContentLength(item));
 
