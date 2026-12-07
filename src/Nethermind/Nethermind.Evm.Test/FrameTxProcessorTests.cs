@@ -22,6 +22,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Crypto;
@@ -530,6 +531,23 @@ public partial class FrameTxProcessorTests
 
         Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
         if (!holds) AssertProofClaimDoesNotHold(result);
+    }
+
+    /// <summary>EIP-8141 § Pure Context: a STATICCALL to a precompile that reads state halts, as ECRECOVER does under EIP-8151.</summary>
+    [Test]
+    public void Execute_ContractVerifierStaticCallsEcRecover_HaltsOnlyUnderEip8151([Values] bool eip8151)
+    {
+        _spec.IsEip8151Enabled = eip8151;
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(PrecompiledAddresses.ECRecover)
+            .PushData(10_000).Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 100_000), SelfVerifyFrame());
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(!eip8151), result.ErrorDescription);
+        if (eip8151) AssertProofClaimDoesNotHold(result);
     }
 
     private static IEnumerable<TestCaseData> PureContextCases()
