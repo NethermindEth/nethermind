@@ -363,6 +363,55 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [TestCase(false, TestName = "A_swap_whose_archive_scan_fails_writes_none_of_its_publication(restore)")]
+    [TestCase(true, TestName = "A_swap_whose_archive_scan_fails_writes_none_of_its_publication(install)")]
+    public void A_swap_whose_archive_scan_fails_writes_none_of_its_publication(bool install)
+    {
+        // The swap goes back to the block before the first entity's: its publication removes that entity's history,
+        // over a database whose batches write each change at once, and the scan of the archive fails just after it.
+        int created = RabdiFixture.EntityBlockIndexes.First() + 1;
+        ArkivStoreCopy? copy = install ? ServedCopyAt(created - 1) : null;
+        ScanFaultingDb db = new();
+        string node = Path.Combine(_directory, "node");
+        ulong interval = install ? 0 : (ulong)(created - 2);
+        Hash256 entity = null!;
+        string[] managed;
+        (Hash256 Tag, string Json) kept;
+        using (ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree), checkpointInterval: interval))
+        {
+            for (int n = 1; n <= created + 1; n++)
+            {
+                ArkivBlockResult result = chain.Execute(B(n), commit: true);
+                if (n == created) entity = result.Entities[0].Key;
+            }
+            (managed, kept) = (Contents(db), (NativeTag(chain), chain.EntityAt(entity, (ulong)created).Entity!.Value.GetRawText()));
+
+            db.FailScanAfterEntityIndex = entity;
+            Block fork = RabdiFixture.Sibling(B(created - 1));
+            _tree[fork.Hash!] = fork;
+            if (install) ArkivChain.CopyDirectory(copy!.Directory, chain.IncomingStoreDirectory);
+            Action swap = install
+                ? () => chain.InstallStore(B(created - 1).Header, _ => Keccak.Compute("trie root"))
+                : () => chain.Execute(fork, commit: true);
+            Assert.That(() => swap(), Throws.TypeOf<IOException>().With.Message.EqualTo("injected scan failure"));
+            AssertKept(chain, "in process");
+        }
+        using ArkivChain reopened = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree), checkpointInterval: interval);
+        AssertKept(reopened, "after a restart");
+        reopened.Execute(B(created + 2), commit: true);
+        Assert.That(reopened.EntityAt(entity, (ulong)created).Entity?.GetRawText(), Is.EqualTo(kept.Json), "after the next block");
+
+        void AssertKept(ArkivChain chain, string when)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Contents(db), Is.EqualTo(managed), $"the entity row and index, the unknown-history marker and the head {when}");
+                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo((((ulong)created + 1, B(created + 1).Hash!), kept.Tag)), when);
+                Assert.That(chain.EntityAt(entity, (ulong)created).Entity?.GetRawText(), Is.EqualTo(kept.Json), when);
+            }
+        }
+    }
+
     /// <summary>
     /// Opens a node over <paramref name="db"/> with the store in <c>store</c>, copies every 50 blocks and
     /// <paramref name="probe"/> as its free-space probe.
@@ -417,6 +466,9 @@ public sealed class ArkivChainCopyTests
         return new Block(header, [], [], []);
     }
 
+    private static string[] Contents(IDb db) =>
+        db.GetAll().Select(e => $"{Convert.ToHexString(e.Key)}={Convert.ToHexString(e.Value)}").Order(StringComparer.Ordinal).ToArray();
+
     /// <summary>The free-space probe a copy consults just before it starts: counts its calls and can run a step there.</summary>
     private sealed class SpaceProbe
     {
@@ -448,6 +500,29 @@ public sealed class ArkivChainCopyTests
             if (!FailNextWal) return;
             FailNextWal = false;
             throw new IOException("injected WAL failure");
+        }
+    }
+
+    /// <summary>
+    /// A database whose batches write each change at once, as MemDb's do, and whose next scan can fail just after it
+    /// returns one entity's history index.
+    /// </summary>
+    private sealed class ScanFaultingDb : MemDb, IDb
+    {
+        public Hash256? FailScanAfterEntityIndex { get; set; }
+
+        IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
+        {
+            Hash256? entity = FailScanAfterEntityIndex;
+            foreach (KeyValuePair<byte[], byte[]> entry in GetAll(ordered))
+            {
+                yield return entry;
+                if (entity is not null && entry.Key.Length == 1 + Hash256.Size && entry.Key[0] == 0x03 && new Hash256(entry.Key.AsSpan(1)) == entity)
+                {
+                    FailScanAfterEntityIndex = null;
+                    throw new IOException("injected scan failure");
+                }
+            }
         }
     }
 

@@ -2628,12 +2628,17 @@ public sealed class ArkivChain : IDisposable
     private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason)
     {
         ulong? unknownBefore = UnknownEntityHistoryFrom();
+        // Every read the publication needs (the scan of the entity archive) runs before its batch opens: a batch some
+        // databases give (MemDb's, the read-only overlay's) writes each change at once and cannot drop it, so a read
+        // failing inside the batch would leave part of the publication written.
+        GatheredWrites writes = new();
+        ApplyEntityHistoryRepair(writes, historyRepair);
+        WriteHead(writes, number, hash, truncateEntityHistory: false);
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             try
             {
-                ApplyEntityHistoryRepair(batch, historyRepair);
-                WriteHead(batch, number, hash, truncateEntityHistory: false);
+                writes.WriteTo(batch);
                 if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
                 // A peer install records its block (PublishedInstall); a restored copy replaces any earlier install.
                 batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
@@ -2649,6 +2654,29 @@ public sealed class ArkivChain : IDisposable
         if (trieRoot is not null) _roots.Set(hash, trieRoot);
         _publishedRestorePending = true;
         ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
+    }
+
+    /// <summary>
+    /// Writes gathered in memory for one batch, so that the reads they come from all succeed before the batch opens.
+    /// Used by store swaps only, which rewrite at most the entity archive's changed rows: the list is worth its memory.
+    /// </summary>
+    private sealed class GatheredWrites : IWriteBatch
+    {
+        private readonly List<(byte[] Key, byte[]? Value, WriteFlags Flags)> _writes = [];
+
+        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => _writes.Add((key.ToArray(), value, flags));
+
+        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) =>
+            throw new NotSupportedException("Arkiv: a store swap merges nothing");
+
+        public void Clear() => _writes.Clear();
+
+        public void Dispose() { }
+
+        public void WriteTo(IWriteBatch batch)
+        {
+            foreach ((byte[] key, byte[]? value, WriteFlags flags) in _writes) batch.Set(key, value, flags);
+        }
     }
 
     private void WriteHead(
