@@ -15,14 +15,16 @@ the account trie's root is `0x385d7382…bd58`, which would make block 0 a diffe
 ## Method
 
 `tools/benchmark.sh` starts one client from an empty datadir with networking off and `tools/engine_feed.py` sends it
-the same `engine_newPayloadV4` stream, one `engine_forkchoiceUpdatedV3` (head = safe = finalized) after each payload.
-The payloads are Rabdi's own blocks (from `eth_getBlockByNumber`, converted by `src/native/arkiv-ffi/examples/payloads.rs`,
-each re-hashed to its block hash). A run fails at the first payload not answered `VALID`, so every block was fully
-executed and validated by both clients. Reported: wall time, newPayload latency percentiles (round trip from the
-feeder), peak RSS (`VmHWM`, sampled every 5 s), datadir size at the end.
+the same `engine_newPayloadV4` stream, one `engine_forkchoiceUpdatedV3` after each payload. The payloads are Rabdi's
+own blocks (from `eth_getBlockByNumber`, converted by `src/native/arkiv-ffi/examples/payloads.rs`, each re-hashed to
+its block hash). A run fails at the first payload not answered `VALID`, so every block was fully executed and validated
+by both clients. Reported: wall time, newPayload latency percentiles (round trip from the feeder), peak RSS (`VmHWM`,
+sampled every 5 s), datadir size at the end.
 
-Host: 24 cores, 125 GiB RAM, NVMe (md RAID). The live archive sync ran on the same host throughout, so absolute
-numbers carry that load equally for both clients.
+Host: 24 cores, 125 GiB RAM, NVMe (md RAID). The two series ran under different conditions, the same for both clients
+within each: the preliminary run sent head = safe = finalized and shared the host, unpinned, with the live archive
+sync; the full-chain series pinned each client to its own cores, sent Lighthouse's forkchoice lags (safe 31 and
+finalized 63 blocks behind the head), and ran with the live node stopped.
 
 ## Preliminary: blocks 1 – 103 000
 
