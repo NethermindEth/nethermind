@@ -157,6 +157,15 @@ public static partial class KeccakCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteSlotKeyFixed(ref ulong slot, ref byte inputRef, nuint length)
     {
+        if (ZiskFlag.IsActive)
+        {
+            if ((length & 7) != 0)
+                Unsafe.Add(ref slot, length >> 3) = 0;
+            Unsafe.CopyBlockUnaligned(ref Unsafe.As<ulong, byte>(ref slot), ref inputRef, (uint)length);
+            Unsafe.Add(ref slot, MemoLengthWord) = length;
+            return;
+        }
+
         nuint keyWords = (length + 7) >> 3;
         if (keyWords > 0) Unsafe.Add(ref slot, 0) = KeyWord(ref inputRef, length, 0);
         if (keyWords > 1) Unsafe.Add(ref slot, 1) = KeyWord(ref inputRef, length, 1);
@@ -346,6 +355,14 @@ public static partial class KeccakCache
         ulong k6 = KeyWord(ref inputRef, length, 6);
         ulong k7 = KeyWord(ref inputRef, length, 7);
         ref ulong slot = ref SlotOf(ref memo, length ^ k0 ^ k1 ^ k2 ^ k3 ^ k4 ^ k5 ^ k6 ^ k7);
+
+        if (ZiskFlag.IsActive)
+        {
+            hit = Unsafe.Add(ref slot, MemoLengthWord) == length &&
+                MemoryMarshal.CreateReadOnlySpan(ref inputRef, (int)length).SequenceEqual(
+                    MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<ulong, byte>(ref slot), (int)length));
+            return ref slot;
+        }
 
         nuint keyWords = (length + 7) >> 3;
         ulong difference = Unsafe.Add(ref slot, MemoLengthWord) ^ length;
