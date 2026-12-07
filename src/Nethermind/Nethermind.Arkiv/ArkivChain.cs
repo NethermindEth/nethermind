@@ -1648,6 +1648,7 @@ public sealed class ArkivChain : IDisposable
             {
                 throw NativeHeadError(expectedNativeHead);
             }
+            if (heldBlockHash is not null) HoldAgain(heldBlockHash);
             response = ArkivNative.Call(_handle, payload);
         }
         return JsonDocument.Parse(response).RootElement.Clone();
@@ -1684,6 +1685,34 @@ public sealed class ArkivChain : IDisposable
             return canonicalHash;
         }
         throw CallHeadError(header, committedNumber, committedHash);
+    }
+
+    /// <summary>
+    /// Holds the canonical child over the store's head again when the store no longer does: native holds live in
+    /// memory, so after the store was opened again (a restart, a restore) the first call at that child executes it once
+    /// more over its parent, in hold mode, whatever result is cached for it, and checks its hash, parent and root (the
+    /// execution refuses another root). The caller holds the execution lock and has checked that the block is the
+    /// canonical tip right over the recorded head, and that the store's head is its parent.
+    /// </summary>
+    private void HoldAgain(Hash256 blockHash)
+    {
+        if (_held.ContainsKey(blockHash)) return;
+        Block block = _blockTree.Value.FindBlock(blockHash, BlockTreeLookupOptions.None) is { } found && found.Hash == blockHash && found.ParentHash == Head.Hash
+            ? found
+            : throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The held block {blockHash} is not in the block tree over the store's head {Head.Hash}.");
+        HeldBlock held;
+        try
+        {
+            held = HoldOnHead(block);
+        }
+        catch (InvalidBlockException e)
+        {
+            throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The held block {block.ToString(Block.Format.Short)} did not execute again over its parent: {e.Message}");
+        }
+        // The canonical tip: its import was accepted before the store was opened again.
+        held.Accepted = true;
+        _db.PutSpan(Key(ResultPrefix, blockHash.Bytes), held.Encoded);
+        if (_logger.IsInfo) _logger.Info($"Arkiv: block {block.ToString(Block.Format.Short)}, the canonical tip over the store's head, held again for a call after the store was opened again");
     }
 
     private static byte[] SerializeCallRequest(object request, Hash256? heldBlockHash)

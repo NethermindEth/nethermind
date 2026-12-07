@@ -414,6 +414,69 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// A call at the canonical tip held over the store's head runs before a restart and after it: the first call after
+    /// the restart holds that block again (executed over its parent, its cached result notwithstanding), reads the
+    /// parent's state and leaves the store's tag where it was. A call at a sibling of the tip is still refused, and
+    /// the next block adopts the tip from that hold without executing it again.
+    /// </summary>
+    [Test]
+    public void A_call_at_the_held_tip_runs_across_a_restart()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(20));
+        using (ArkivChain chain = Open(holdHeadBlock: true, blockTree: tree))
+        {
+            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+            AssertCallRuns(chain, B(20), "before the restart");
+        }
+
+        LevelLogger logger = new();
+        using ArkivChain reopened = Open(holdHeadBlock: true, blockTree: tree, logs: logger.Manager);
+        AssertCallRuns(reopened, B(20), "after the restart");
+        AssertCallRuns(reopened, B(20), "again");
+        Block sibling = RabdiFixture.Sibling(B(20));
+        Assert.That(() => reopened.Call(sibling.Header, CallAt(sibling.Header)), Throws.TypeOf<ArkivNativeException>(), "a sibling of the tip");
+
+        _db.Syncs.Clear();
+        reopened.Execute(B(21), commit: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(logger.LevelsOf("held again"), Is.EqualTo(new[] { "Info" }), "held again once, at the first call");
+            Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash!)));
+            Assert.That(NativeTag(reopened), Is.EqualTo(B(20).Hash!));
+            Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 20 }));
+            Assert.That(logger.Containing("from the block tree"), Is.Empty, "21 adopted 20 from the call's hold");
+        }
+    }
+
+    private static void AssertCallRuns(ArkivChain chain, Block tip, string when)
+    {
+        JsonElement response = chain.Call(tip.Header, CallAt(tip.Header));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.GetProperty("status").GetString(), Is.EqualTo("success"), when);
+            Assert.That(NativeTag(chain), Is.EqualTo(tip.ParentHash!), $"{when}: the store's tag stays the committed parent");
+        }
+    }
+
+    /// <summary>A plain value-less call in the environment of the block <paramref name="header"/> describes.</summary>
+    private static object CallAt(BlockHeader header) => new
+    {
+        from = Address.Zero.ToString(),
+        to = new Address("0x00000000000000000000000000000000000000c0").ToString(),
+        data = "0x",
+        value = "0x0",
+        gas = 100_000UL,
+        gasPrice = 0UL,
+        nonce = 0UL,
+        blockNumber = header.Number,
+        timestamp = header.Timestamp,
+        baseFee = 0UL,
+        blockGasLimit = header.GasLimit,
+        beneficiary = (header.Beneficiary ?? Address.Zero).ToString(),
+    };
+
+    /// <summary>
     /// A held tip is lost with a restart, so the next block runs it again from the block tree. In hold mode, for the
     /// single canonical child of the recorded head, that is expected: logged at Info, with no warning. A longer
     /// recovery still warns.
