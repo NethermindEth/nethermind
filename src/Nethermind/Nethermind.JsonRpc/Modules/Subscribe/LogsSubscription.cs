@@ -163,7 +163,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             {
                 TxReceipt receipt = e.TxReceipts[location.Receipt];
                 int logIndex = e.LogIndexPerReceipt ? location.Log : location.Position;
-                using JsonRpcResult result = CreateLogMessage(payloads, location.Position, e, logIndex, receipt, receipt.Logs![location.Log]);
+                using JsonRpcResult result = CreateLogMessage(payloads, location.Position, e, matches.BlockTimestampMs, logIndex, receipt, receipt.Logs![location.Log]);
                 await JsonRpcDuplexClient.SendJsonRpcResult(result);
             }
         }
@@ -184,11 +184,11 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             }
         }
 
-        private JsonRpcResult CreateLogMessage(EventPayloads payloads, int position, ReceiptsEventArgs e, long logIndex, TxReceipt receipt, LogEntry log)
+        private JsonRpcResult CreateLogMessage(EventPayloads payloads, int position, ReceiptsEventArgs e, ulong? blockTimestampMs, long logIndex, TxReceipt receipt, LogEntry log)
         {
             if (payloads.TryGet(position, out SerializedJson payload)) return CreateSubscriptionMessage(payload);
 
-            FilterLog filterLog = new(logIndex, receipt, log, e.BlockHeader.Timestamp, e.WasRemoved);
+            FilterLog filterLog = new(logIndex, receipt, log, e.BlockHeader.Timestamp, e.WasRemoved, blockTimestampMs);
             return payloads.Stores ? CreateSubscriptionMessage(payloads.Store(position, filterLog)) : CreateSubscriptionMessage(filterLog);
         }
 

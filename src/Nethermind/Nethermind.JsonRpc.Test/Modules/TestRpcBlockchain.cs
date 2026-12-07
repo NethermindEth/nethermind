@@ -228,7 +228,8 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IHistoryPruner>()),
             @this.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(),
             @this.Container.ResolveOptional<HashesOnlyBlockReader>(),
-            @this.ReceiptFinder);
+            @this.ReceiptFinder,
+            @this.Container.ResolveOptional<IBlockTimestampMsProvider>());
 
         protected override async Task<TestBlockchain> Build(Action<ContainerBuilder>? configurer = null)
         {

@@ -28,6 +28,7 @@ using Nethermind.Db;
 using Nethermind.History;
 using Nethermind.Logging;
 using Nethermind.Db.LogIndex;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Find;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.FluentRlp;
@@ -116,6 +117,23 @@ public class LogFinderTests
         int[] indexes = logs.Select(static l => (int)l.LogIndex).ToArray();
         Assert.That(indexes, Is.EqualTo(new[] { 0, 1, 0, 1, 2 }));
         AssertSerializedAsFilterLogs(_logFinder.FindLogs(logFilter));
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void filter_all_logs_reports_the_providers_millisecond_timestamp([Values] bool allowReceiptIterator, [Values] bool indexed)
+    {
+        SetUp(allowReceiptIterator);
+        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + 600);
+        LogFinder finder = indexed
+            ? CreateIndexedLogFinder(CreateLogIndexStorage(0, 4), provider)
+            : CreateLogFinder(blockTimestampMsProvider: provider);
+
+        IEnumerable<FilterLog> logs = finder.FindLogs(AllBlockFilter().Build());
+
+        Assert.That(logs.Select(static l => (l.BlockNumber, l.BlockTimestampMs)),
+            Is.EqualTo(new (ulong, ulong?)[] { (1, 1_600), (1, 1_600), (4, 4_600), (4, 4_600), (4, 4_600) }));
+        AssertSerializedAsFilterLogs(logs);
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -1386,7 +1404,7 @@ public class LogFinderTests
                 Disposed = 0;
             }
 
-            public readonly void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
+            public readonly void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
                 ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator) =>
                 _cancellation!.Cancel();
 
@@ -1400,11 +1418,13 @@ public class LogFinderTests
         }
     }
 
-    private LogFinder CreateLogFinder(IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null) =>
-        new(blockFinder ?? _blockTree, receiptStorage ?? _receiptStorage, receiptStorage ?? _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance);
+    private LogFinder CreateLogFinder(IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
+        new(blockFinder ?? _blockTree, receiptStorage ?? _receiptStorage, receiptStorage ?? _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance,
+            blockTimestampMsProvider: blockTimestampMsProvider);
 
-    private IndexedLogFinder CreateIndexedLogFinder(ILogIndexStorage logIndexStorage) =>
-        new(_blockTree, _receiptStorage, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, logIndexStorage, minBlocksToUseIndex: 1);
+    private IndexedLogFinder CreateIndexedLogFinder(ILogIndexStorage logIndexStorage, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
+        new(_blockTree, _receiptStorage, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, logIndexStorage, minBlocksToUseIndex: 1,
+            blockTimestampMsProvider: blockTimestampMsProvider);
 
     private static ILogIndexStorage CreateLogIndexStorage(int? indexFrom, int? indexTo)
     {

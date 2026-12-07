@@ -38,7 +38,8 @@ public class RegisterRpcModules(
     IRlpxHost rlpxHost,
     IBlockForRpcFactory blockForRpcFactory,
     IBlocksConfig blocksConfig,
-    ILogManager logManager
+    ILogManager logManager,
+    IBlockTimestampMsProvider? blockTimestampMsProvider = null
 ) : IStep
 {
     public virtual Task Execute(CancellationToken cancellationToken)
@@ -66,7 +67,8 @@ public class RegisterRpcModules(
             peerPool,
             rlpxHost,
             blockForRpcFactory,
-            blocksConfig.SecondsPerSlot);
+            blocksConfig.SecondsPerSlot,
+            blockTimestampMsProvider);
 
         // the following line needs to be called in order to make sure that the CLI library is referenced from runner and built alongside
         ILogger logger = logManager.GetClassLogger<RegisterRpcModules>();

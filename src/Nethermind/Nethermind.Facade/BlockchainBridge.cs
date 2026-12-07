@@ -64,7 +64,8 @@ namespace Nethermind.Facade
         IBlockAccessListStore balStore,
         ISpecProvider specProvider,
         IBlocksConfig blocksConfig,
-        ICallTransactionProcessorDecorator? callProcessorDecorator = null)
+        ICallTransactionProcessorDecorator? callProcessorDecorator = null,
+        IBlockTimestampMsProvider? blockTimestampMsProvider = null)
         : IBlockchainBridge
     {
         private readonly SimulateBridgeHelper _simulateBridgeHelper = new(blocksConfig, specProvider);
@@ -202,7 +203,8 @@ namespace Nethermind.Facade
                     baseFee: header.BaseFeePerGas,
                     receipt: txReceipt,
                     spec: specProvider.GetSpec(header),
-                    excessBlobGas: header.ExcessBlobGas);
+                    excessBlobGas: header.ExcessBlobGas,
+                    blockTimestampMs: blockTimestampMsProvider?.GetTimestampMs(header));
 
 
                 result = new TransactionLookupResult(tx, extraData, null);

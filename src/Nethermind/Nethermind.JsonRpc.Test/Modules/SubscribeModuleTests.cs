@@ -19,6 +19,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
@@ -1000,6 +1001,65 @@ namespace Nethermind.JsonRpc.Test.Modules
 
             string[] logIndexes = [.. results.Select(static r => JToken.Parse(RpcTest.SerializeResponse(r.Response))["params"]!["result"]!["logIndex"]!.Value<string>()!)];
             Assert.That(logIndexes, Is.EqualTo(eip8116Enabled ? new[] { "0x0", "0x0", "0x1" } : new[] { "0x0", "0x1", "0x2" }));
+        }
+
+        [Test]
+        public void Subscriptions_report_millisecond_timestamps_only_when_the_provider_supplies_them([Values] bool withProvider)
+        {
+            const ulong timestampMs = 1_700_000_000_600;
+            Block block = Build.A.Block.WithNumber(55555).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
+            _receiptStorage.Get(block).Returns([Build.A.Receipt.WithBlockNumber(block.Number).WithTransactionHash(block.Transactions[0].Hash)
+                .WithLogs(Build.A.LogEntry.TestObject, Build.A.LogEntry.TestObject).TestObject]);
+            IBlockTimestampMsProvider? provider = null;
+            if (withProvider)
+            {
+                provider = Substitute.For<IBlockTimestampMsProvider>();
+                provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns(timestampMs);
+            }
+
+            SubscriptionFactory factory = new();
+            factory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, _receiptCanonicalityMonitor, _filterStore,
+                _txPool, _ethSyncingInfo, new BlockForRpcFactory(provider), new BlocksConfig().SecondsPerSlot, provider);
+            ConcurrentDictionary<string, ConcurrentQueue<JToken>> results = new();
+            // newHeads, one logs notification per log, and transactionReceipts.
+            using CountdownEvent received = new(4);
+            _jsonRpcDuplexClient.SendJsonRpcResult(Arg.Do<JsonRpcResult>(r =>
+            {
+                JToken notification = JToken.Parse(RpcTest.SerializeResponse(r.Response))["params"]!;
+                results.GetOrAdd(notification["subscription"]!.Value<string>()!, static _ => new()).Enqueue(notification["result"]!);
+                received.Signal();
+            }));
+
+            using Subscription newHeads = factory.CreateSubscription(_jsonRpcDuplexClient, SubscriptionType.EthSubscription.NewHeads, "true");
+            using Subscription logs = factory.CreateSubscription(_jsonRpcDuplexClient, SubscriptionType.EthSubscription.Logs);
+            using Subscription receipts = factory.CreateSubscription(_jsonRpcDuplexClient, SubscriptionType.EthSubscription.TransactionReceipts);
+            _blockTree.BlockAddedToMain += Raise.EventWith(new object(), new BlockReplacementEventArgs(block));
+            _receiptStorage.NewCanonicalReceipts += Raise.EventWith(new object(), new BlockReplacementEventArgs(block));
+            Assert.That(received.Wait(AllDeliveriesTimeout), Is.True);
+
+            JToken head = results[newHeads.Id].Single();
+            JToken receipt = results[receipts.Id].Single().Single();
+            List<(string Surface, JToken? Field)> fields =
+            [
+                ("newHeads", head["timestampMs"]),
+                ("newHeads transaction", head["transactions"]![0]!["blockTimestampMs"]),
+                .. results[logs.Id].Select(static log => ("logs", log["blockTimestampMs"])),
+                .. receipt["logs"]!.Select(static log => ("transactionReceipts log", log["blockTimestampMs"])),
+            ];
+            string? expected = withProvider ? $"\"{timestampMs.ToHexString(true)}\"" : null;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(receipt["logs"]!.Count(), Is.EqualTo(2), "transactionReceipts log count");
+                foreach ((string surface, JToken? field) in fields)
+                {
+                    Assert.That(field?.ToString(Newtonsoft.Json.Formatting.None), Is.EqualTo(expected), surface);
+                }
+
+                Assert.That(receipt["blockTimestampMs"], Is.Null, "transactionReceipts receipt");
+            }
+
+            // Once per block event for each of newHeads, logs and transactionReceipts, however many logs the block has.
+            provider?.Received(3).GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == block.Hash));
         }
 
         [Test]

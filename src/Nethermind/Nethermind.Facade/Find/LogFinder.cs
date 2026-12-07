@@ -16,6 +16,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Facade.Eth;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Autofac.Features.AttributeFilters;
@@ -30,7 +31,8 @@ namespace Nethermind.Facade.Find
         IReceiptsRecovery? receiptsRecovery,
         ISpecProvider specProvider,
         IReceiptConfig? receiptConfig = null,
-        IPrunedLogsRetention? prunedLogsRetention = null)
+        IPrunedLogsRetention? prunedLogsRetention = null,
+        IBlockTimestampMsProvider? blockTimestampMsProvider = null)
         : ILogFinder
     {
         // The parallel scan's fixed setup cost (thread-pool hops) outweighs scanning a few blocks per worker inline.
@@ -439,7 +441,7 @@ namespace Nethermind.Facade.Find
                 if (nextMatch < matches.Length && matches[nextMatch].Number == number)
                 {
                     BlockHeader header = matches[nextMatch++];
-                    return FindLogsInBlock<TBlockLogs, TLog>(filter, header.Hash, header.Number, header.Timestamp, cancellationToken);
+                    return FindLogsInBlock<TBlockLogs, TLog>(filter, header.Hash, header.Number, header.Timestamp, blockTimestampMsProvider?.GetTimestampMs(header), cancellationToken);
                 }
 
                 return [];
@@ -451,10 +453,11 @@ namespace Nethermind.Facade.Find
         private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, BlockHeader? block, CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog> =>
             block is not null && filter.Matches(block.Bloom!)
-                ? FindLogsInBlock<TBlockLogs, TLog>(filter, block.Hash, block.Number, block.Timestamp, cancellationToken)
+                ? FindLogsInBlock<TBlockLogs, TLog>(filter, block.Hash, block.Number, block.Timestamp, blockTimestampMsProvider?.GetTimestampMs(block), cancellationToken)
                 : [];
 
-        private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, Hash256? blockHash, ulong blockNumber, ulong blockTimestamp, CancellationToken cancellationToken)
+        private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, Hash256? blockHash, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs,
+            CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
         {
             if (blockHash is not null)
@@ -462,14 +465,14 @@ namespace Nethermind.Facade.Find
                 // EIP-8116: logIndex counts within the receipt.
                 bool logIndexPerReceipt = _eip8116.IsEnabled(blockNumber, blockTimestamp);
                 return _receiptFinder.TryGetReceiptsIterator(blockNumber, blockHash, out ReceiptsIterator iterator)
-                    ? FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(filter, ref iterator, blockHash, blockNumber, blockTimestamp, logIndexPerReceipt, cancellationToken)
-                    : TBlockLogs.FromBlock(FilterLogsInBlockHighMemoryAllocation(filter, blockHash, blockNumber, blockTimestamp, logIndexPerReceipt, cancellationToken));
+                    ? FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(filter, ref iterator, blockHash, blockNumber, blockTimestamp, blockTimestampMs, logIndexPerReceipt, cancellationToken)
+                    : TBlockLogs.FromBlock(FilterLogsInBlockHighMemoryAllocation(filter, blockHash, blockNumber, blockTimestamp, blockTimestampMs, logIndexPerReceipt, cancellationToken));
             }
 
             return Array.Empty<TLog>();
         }
 
-        private static IEnumerable<TLog> FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(LogFilter filter, ref ReceiptsIterator iterator, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, bool logIndexPerReceipt, CancellationToken cancellationToken)
+        private static IEnumerable<TLog> FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(LogFilter filter, ref ReceiptsIterator iterator, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, bool logIndexPerReceipt, CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
         {
             TBlockLogs logs = new();
@@ -497,7 +500,7 @@ namespace Nethermind.Facade.Find
                                     ? recoveredTransactionHash.Bytes
                                     : receipt.TxHash.Bytes;
 
-                                logs.Add(logIndexInBlock, blockNumber, blockTimestamp, blockHash, receipt, transactionHashBytes, ref txHash, log, in iterator);
+                                logs.Add(logIndexInBlock, blockNumber, blockTimestamp, blockTimestampMs, blockHash, receipt, transactionHashBytes, ref txHash, log, in iterator);
                             }
 
                             logIndexInBlock++;
@@ -526,7 +529,7 @@ namespace Nethermind.Facade.Find
             return logs.Complete();
         }
 
-        private IEnumerable<FilterLog> FilterLogsInBlockHighMemoryAllocation(LogFilter filter, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, bool logIndexPerReceipt, CancellationToken cancellationToken)
+        private IEnumerable<FilterLog> FilterLogsInBlockHighMemoryAllocation(LogFilter filter, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, bool logIndexPerReceipt, CancellationToken cancellationToken)
         {
             TxReceipt[]? GetReceipts(Hash256 hash, ulong number)
             {
@@ -586,7 +589,7 @@ namespace Nethermind.Facade.Find
                                     receiptsRecovered = true;
                                 }
 
-                                yield return new FilterLog(logIndexInBlock, receipt, log, blockTimestamp);
+                                yield return new FilterLog(logIndexInBlock, receipt, log, blockTimestamp, blockTimestampMs: blockTimestampMs);
                             }
 
                             logIndexInBlock++;
@@ -618,7 +621,7 @@ namespace Nethermind.Facade.Find
         /// <summary>Collects the logs of one block that the filter accepts, in the shape <typeparamref name="TLog"/>.</summary>
         private protected interface IBlockLogs<TSelf, TLog> : IDisposable where TSelf : struct, IBlockLogs<TSelf, TLog>
         {
-            void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
+            void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
                 ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator);
 
             IEnumerable<TLog> Complete();
@@ -634,7 +637,7 @@ namespace Nethermind.Facade.Find
         {
             private List<FilterLog>? _logs;
 
-            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
+            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
                 ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator)
             {
                 byte[] data = log.DataLength == 0 ? [] : new byte[log.DataLength];
@@ -650,7 +653,8 @@ namespace Nethermind.Facade.Find
                     transactionHash ??= new Hash256(transactionHashBytes),
                     log.Address.ToAddress(),
                     data,
-                    topics));
+                    topics,
+                    blockTimestampMs: blockTimestampMs));
             }
 
             public readonly IEnumerable<FilterLog> Complete() => _logs ?? (IEnumerable<FilterLog>)[];
@@ -666,12 +670,13 @@ namespace Nethermind.Facade.Find
         {
             private SerializedLogs? _logs;
 
-            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
+            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
                 ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator) =>
                 (_logs ??= new SerializedLogs()).Add(
                     logIndex,
                     blockNumber,
                     blockTimestamp,
+                    blockTimestampMs,
                     blockHash,
                     receipt.Index,
                     transactionHashBytes,

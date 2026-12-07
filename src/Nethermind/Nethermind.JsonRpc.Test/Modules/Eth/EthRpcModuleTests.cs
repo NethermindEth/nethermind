@@ -1659,6 +1659,81 @@ public partial class EthRpcModuleTests
         Assert.That(serialized, Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":4444,"message":"Pruned history unavailable"},"id":67}"""));
     }
 
+    [Test]
+    public async Task Millisecond_timestamps_are_reported_only_when_the_provider_supplies_them([Values] bool withProvider, [Values] bool logsStreamMode)
+    {
+        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => TimestampMsOf(call.Arg<BlockHeader>().Number));
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig { EnableLogsStreamMode = logsStreamMode })
+            .Build(builder =>
+            {
+                builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Bogota.Instance));
+                if (withProvider) builder.AddSingleton(provider);
+            });
+
+        string filterId = (await RpcResult(chain, "eth_newFilter", new { fromBlock = "latest" })).GetString()!;
+        Block block = await AddLogsBlock(chain);
+        string number = block.Number.ToHexString(true);
+        string hash = block.Hash!.ToString();
+        string txHash = block.Transactions[0].Hash!.ToString();
+
+        JsonElement fullBlock = await RpcResult(chain, "eth_getBlockByNumber", number, true);
+        List<(string Surface, JsonElement Element, string Property)> fields =
+        [
+            ("eth_getBlockByNumber", fullBlock, "timestampMs"),
+            .. fullBlock.GetProperty("transactions").EnumerateArray().Select(static tx => ("eth_getBlockByNumber transaction", tx, "blockTimestampMs")),
+            ("eth_getBlockByHash", await RpcResult(chain, "eth_getBlockByHash", hash, false), "timestampMs"),
+            ("eth_getHeaderByNumber", await RpcResult(chain, "eth_getHeaderByNumber", number), "timestampMs"),
+            ("eth_getHeaderByHash", await RpcResult(chain, "eth_getHeaderByHash", hash), "timestampMs"),
+            ("eth_getTransactionByHash", await RpcResult(chain, "eth_getTransactionByHash", txHash), "blockTimestampMs"),
+            ("eth_getTransactionByBlockNumberAndIndex", await RpcResult(chain, "eth_getTransactionByBlockNumberAndIndex", number, "0x0"), "blockTimestampMs"),
+            ("eth_getTransactionByBlockHashAndIndex", await RpcResult(chain, "eth_getTransactionByBlockHashAndIndex", hash, "0x0"), "blockTimestampMs"),
+        ];
+
+        Dictionary<string, JsonElement[]> logs = new()
+        {
+            ["eth_getTransactionReceipt"] = [.. (await RpcResult(chain, "eth_getTransactionReceipt", txHash)).GetProperty("logs").EnumerateArray()],
+            ["eth_getBlockReceipts"] = [.. (await RpcResult(chain, "eth_getBlockReceipts", number)).EnumerateArray().SelectMany(static receipt => receipt.GetProperty("logs").EnumerateArray())],
+            ["eth_getLogs"] = [.. (await RpcResult(chain, "eth_getLogs", new { fromBlock = number, toBlock = number })).EnumerateArray()],
+            ["eth_getFilterChanges"] = [.. (await RpcResult(chain, "eth_getFilterChanges", filterId)).EnumerateArray()],
+            ["eth_getFilterLogs"] = [.. (await RpcResult(chain, "eth_getFilterLogs", filterId)).EnumerateArray()],
+        };
+        foreach ((string surface, JsonElement[] surfaceLogs) in logs)
+        {
+            fields.AddRange(surfaceLogs.Select(log => (surface, log, "blockTimestampMs")));
+        }
+
+        JsonElement simulated = (await RpcResult(chain, "eth_simulateV1",
+            new { blockStateCalls = new[] { new { calls = new[] { new { from = TestItem.AddressA, to = TestItem.AddressB } } } }, returnFullTransactions = true },
+            "latest"))[0];
+
+        string? expected = withProvider ? $"\"{TimestampMsOf(block.Number).ToHexString(true)}\"" : null;
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((string surface, JsonElement[] surfaceLogs) in logs)
+            {
+                Assert.That(surfaceLogs, Has.Length.EqualTo(surface == "eth_getTransactionReceipt" ? Eip8116LogsPerTx : Eip8116TxsPerBlock * Eip8116LogsPerTx), $"{surface} log count");
+            }
+
+            foreach ((string surface, JsonElement element, string property) in fields)
+            {
+                Assert.That(element.TryGetProperty(property, out JsonElement value) ? value.GetRawText() : null, Is.EqualTo(expected), surface);
+            }
+
+            Assert.That(simulated.TryGetProperty("timestampMs", out _), Is.False, "eth_simulateV1");
+            Assert.That(simulated.GetProperty("transactions")[0].TryGetProperty("blockTimestampMs", out _), Is.False, "eth_simulateV1 transaction");
+        }
+
+        static ulong TimestampMsOf(ulong blockNumber) => blockNumber * 1_000 + 600;
+    }
+
+    private static async Task<JsonElement> RpcResult(TestRpcBlockchain chain, string method, params object[] parameters)
+    {
+        using JsonDocument response = JsonDocument.Parse(await chain.TestEthRpc(method, parameters));
+        return response.RootElement.GetProperty("result").Clone();
+    }
+
     private static Block SuggestUnprocessedBlock(TestRpcBlockchain chain, bool aheadOfHead)
     {
         Block head = chain.BlockTree.Head!;
