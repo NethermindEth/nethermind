@@ -179,6 +179,23 @@ public class ArkivStartupTests
         pruner?.Dispose();
     }
 
+    [TestCase(false, false, false)]
+    [TestCase(true, false, true)]
+    [TestCase(false, true, true)]
+    [TestCase(true, true, true)]
+    public async Task Arkiv1_is_advertised_as_the_node_is_composed(bool serveState, bool allowStateSync, bool advertised)
+    {
+        string sync = allowStateSync.ToString();
+        IConfigProvider config = Preset("rabdi", ("Arkiv.ServeState", serveState.ToString()), ("Arkiv.AllowUnverifiedStateSync", sync),
+            ("Sync.FastSync", sync), ("Sync.SnapSync", sync));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        using IContainer node = Compose(config, plugin);
+        HashSet<Capability> capabilities = [];
+        node.Resolve<ArkivCapabilityResolver>().Resolve(capabilities);
+        Assert.That(capabilities.Contains(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version)), Is.EqualTo(advertised));
+    }
+
     /// <summary>The configuration as the runner reads it for <c>--config <paramref name="preset"/></c>: the command line first, then the built-in preset.</summary>
     private IConfigProvider Preset(string preset, params (string Key, string Value)[] args) =>
         Configure(BuiltInConfigs.Open(preset) ?? throw new ArgumentException($"no built-in configuration {preset}"), args);

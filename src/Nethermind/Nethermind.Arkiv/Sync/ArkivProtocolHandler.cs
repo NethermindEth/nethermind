@@ -139,10 +139,24 @@ public sealed class ArkivProtocolHandler(
     }
 }
 
-/// <summary>Advertises <c>arkiv/1</c> to every peer.</summary>
+/// <summary>
+/// Advertises <c>arkiv/1</c> when this node serves its store (<see cref="IArkivConfig.ServeState"/>) or may fetch a
+/// trusted peer's (<see cref="IArkivConfig.AllowUnverifiedStateSync"/>): the protocol is negotiated only when both sides
+/// advertise it, so a download-only node advertises it too.
+/// </summary>
 public sealed class ArkivCapabilityResolver : IP2PCapabilityResolver
 {
+    private readonly bool _advertise;
+
+    /// <summary>Advertises <c>arkiv/1</c> whatever the configuration.</summary>
+    public ArkivCapabilityResolver() => _advertise = true;
+
+    public ArkivCapabilityResolver(IArkivConfig config) => _advertise = config.ServeState || config.AllowUnverifiedStateSync;
+
     public event Action? Changed { add { } remove { } }
 
-    public void Resolve(ISet<Capability> capabilities) => capabilities.Add(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version));
+    public void Resolve(ISet<Capability> capabilities)
+    {
+        if (_advertise) capabilities.Add(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version));
+    }
 }
