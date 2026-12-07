@@ -342,12 +342,11 @@ public static partial class Merkle
 
     /// <summary>Hashes the block in the first sixteen slots of <paramref name="schedule"/> and the padding block after it into <paramref name="state"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void CompressSp1Sha256Block(ulong* schedule, ulong* state)
-    {
-        Accelerators.Sha256Extend(schedule);
-        Accelerators.Sp1Sha256Compress(schedule, state);
-        Accelerators.Sp1Sha256Compress((ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sp1Sha256PaddingSchedule)), state);
-    }
+    private static unsafe void CompressSp1Sha256Block(ulong* schedule, ulong* state) =>
+        CompressSp1MerklePair(schedule, state, (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sp1Sha256PaddingSchedule)));
+
+    [DllImport("__Internal", EntryPoint = "nethermind_sp1_sha256_merkle_pair", ExactSpelling = true), SuppressGCTransition]
+    private static extern unsafe void CompressSp1MerklePair(ulong* schedule, ulong* state, ulong* padding);
 
     /// <summary>
     /// Writes the message words of the block <paramref name="left"/> || <paramref name="right"/> into the first
