@@ -8,6 +8,10 @@ using Org.BouncyCastle.Crypto.Digests;
 
 namespace Nethermind.State.ZkEvm.Test;
 
+/// <remarks>
+/// <see cref="StorageTree.TryGetCachedKey"/> also returns <see langword="true"/> on a guest Keccak memo hit,
+/// so these checks assume a cold memo: no test in this assembly seeds a slot preimage.
+/// </remarks>
 public class GuestStorageKeyTests
 {
     [Test]
