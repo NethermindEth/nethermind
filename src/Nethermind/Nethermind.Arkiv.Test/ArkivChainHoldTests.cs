@@ -9,11 +9,13 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
+using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
@@ -49,8 +51,9 @@ public class ArkivChainHoldTests
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
     }
 
-    private ArkivChain Open(ulong checkpointInterval = 0, bool holdHeadBlock = false, IBlockTree? blockTree = null) =>
-        RabdiFixture.OpenChain(_directory, _db, blockTree ?? RabdiFixture.BlockTreeOver(_tree), checkpointInterval, holdHeadBlock);
+    private ArkivChain Open(ulong checkpointInterval = 0, bool holdHeadBlock = false, IBlockTree? blockTree = null, ILogManager? logs = null) =>
+        RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval, holdHeadBlock), new InitConfig { BaseDbPath = _directory }, _db,
+            blockTree ?? RabdiFixture.BlockTreeOver(_tree), logs);
 
     private static Block B(int number) => RabdiFixture.Blocks[number - 1];
 
@@ -363,6 +366,49 @@ public class ArkivChainHoldTests
             Assert.That(afterClose.Status, Is.EqualTo(ArkivStatus.Internal));
             Assert.That(afterClose.NativeMessage, Does.Contain("is over: the store was closed"));
             Assert.That(closed.Dispose, Throws.Nothing);
+        }
+    }
+
+    /// <summary>
+    /// A read-only run on a parent other than the store's committed head (a child of the held block, a fork below the
+    /// head) is refused as local unavailability (<see cref="ArkivStatus.NotOnHead"/>), not as an invalid block, and moves
+    /// nothing: the store's tag, the recorded head, the archived results and the held block stay as they were. A
+    /// read-only run on the committed parent still runs.
+    /// </summary>
+    [Test]
+    public void A_read_only_run_off_the_head_moves_nothing()
+    {
+        Block fork52 = RabdiFixture.Sibling(B(52)), sibling60 = RabdiFixture.Sibling(B(60));
+        _tree[fork52.Hash!] = fork52;
+        _tree[sibling60.Hash!] = sibling60;
+        LevelLogger logger = new();
+        using ArkivChain chain = Open(checkpointInterval: 50, holdHeadBlock: true, logs: logger.Manager);
+        for (int n = 1; n <= 60; n++) chain.Execute(B(n), commit: true);
+
+        ArkivNativeException? overHeld = Assert.Catch<ArkivNativeException>(() => chain.Execute(B(61), commit: false));
+        ArkivNativeException? belowHead = Assert.Catch<ArkivNativeException>(() => chain.Execute(fork52, commit: false));
+        ArkivBlockResult atHead = chain.Execute(sibling60, commit: false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(overHeld?.Status, Is.EqualTo(ArkivStatus.NotOnHead), "a child of the held block");
+            Assert.That(belowHead?.Status, Is.EqualTo(ArkivStatus.NotOnHead), "a fork below the store's head");
+            Assert.That(atHead.StateRoot, Is.EqualTo(B(60).StateRoot!), "a read-only run over the committed parent runs");
+            Assert.That(chain.Head, Is.EqualTo((59UL, B(59).Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(B(59).Hash!));
+            Assert.That(Enumerable.Range(51, 10).All(n => chain.TryGetResult(B(n).Hash!, out _)), Is.True, "every archived result stays");
+            Assert.That(chain.TryGetResult(fork52.Hash!, out _), Is.False);
+            Assert.That(chain.TryGetResult(sibling60.Hash!, out _), Is.False);
+        }
+
+        // The hold of 60 is intact: 61 adopts it without executing it again.
+        _db.Syncs.Clear();
+        chain.Execute(B(61), commit: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head, Is.EqualTo((60UL, B(60).Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(B(60).Hash!));
+            Assert.That(_db.Syncs, Is.EqualTo(new ulong?[] { 60 }));
+            Assert.That(logger.Containing("from the block tree"), Is.Empty, "nothing was executed again");
         }
     }
 

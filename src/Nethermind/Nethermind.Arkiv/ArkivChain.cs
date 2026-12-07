@@ -615,6 +615,11 @@ public sealed class ArkivChain : IDisposable
         return held;
     }
 
+    /// <summary>
+    /// A read-only run over the store's committed head. The store moves only forward, so a block on any other parent
+    /// is not served by adopting, replaying or restoring toward it: that state is not at hand here, reported as
+    /// <see cref="ArkivStatus.NotOnHead"/>, a local unavailability, not a refusal of the block.
+    /// </summary>
     private ArkivBlockResult DryRun(Block block)
     {
         try
@@ -623,8 +628,8 @@ public sealed class ArkivChain : IDisposable
         }
         catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
         {
-            BringHeadTo(block.Header);
-            return ArkivBlockResult.Decode(ExecuteOnHead(block, ArkivApply.DryRun));
+            throw new ArkivNativeException(ArkivStatus.NotOnHead,
+                $"the state block {block.ToString(Block.Format.Short)} builds on is not available for a read-only run, which executes only over the store's committed head: {e.NativeMessage}");
         }
     }
 
