@@ -1112,22 +1112,43 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Rebuilds, once, the archive of a database kept before the history-tracking stamp existed. What that archive holds
     /// is not trusted: an earlier version could leave behind an abandoned branch's snapshots, at heights the recorded
-    /// branch never touched. So every entity-history row is removed, and the blocks from the recorded head down to 1 are
-    /// recorded again from their cached results: those below the lowest block whose cached result is missing or does
-    /// not reach its header's state root (below 1, so none, when a header is missing). History stays unknown from that
-    /// block. The stamp is written last, in one batch with that height: a rebuild that stops halfway leaves no stamp, and
-    /// the next start removes the rows again and starts over. Past entity reads are refused until then. The work is
-    /// linear in the rows: snapshots are written as the walk finds them, and each entity's index is built afterwards in
-    /// one pass over them in key order. Writes go in batches of at most a few thousand rows (rows, not bytes); the pass
-    /// holds one entity's recorded heights at a time, so its memory grows with the most often changed entity, besides
-    /// what the database's ordered scan holds (an in-memory database sorts all its keys). The rebuild relies on the
-    /// database: a removed row must read back absent and a key scan must come in strictly ascending order. A database
-    /// that does neither (the read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>) gets no stamp and one Warn,
-    /// and past entity reads stay refused. The caller holds the execution lock.
+    /// branch never touched. So every entity-history row is removed, and the blocks from the recorded head down to 1, by
+    /// the headers reached by parent hash from the managed head, are recorded again from their cached results: those
+    /// below the lowest block whose cached result is missing or does not reach its header's state root (below 1, so
+    /// none, when a header is missing). History stays unknown from that block. It runs before the first change of the
+    /// store (see <see cref="AcceptImport"/> and <see cref="BringHeadTo"/>) or the first registered read admitted by
+    /// <see cref="TryReadAtCanonical{T}"/>, whichever comes first; a call that changes nothing leaves it for later. The
+    /// stamp is written last, in one batch with that height: a rebuild that stops halfway leaves no stamp, and the next
+    /// eligible call, in this run or after a restart, removes the rows again and starts over. Past entity reads are
+    /// refused until then.
+    /// <para>
+    /// The work: the old history rows are deleted (a scan of their keys), the headers walked and the cached results
+    /// there are decoded, their snapshots written, and then the snapshot keys scanned once more to prune the rows at or
+    /// above the unknown height and build each entity's index, in one pass. Writes go in batches of at most a few
+    /// thousand rows (rows, not bytes); the index pass holds one entity's recorded heights at a time, so its memory
+    /// grows with the most often changed entity, besides what each ordered scan of the database holds (an in-memory
+    /// database sorts all its keys).
+    /// </para>
+    /// <para>
+    /// What it checks of the database: it issues null writes for the old history rows and reads one of them back when
+    /// there was one; it compares consecutive keys of the snapshot scan, for which it requests an ordered scan (an empty
+    /// or one-key scan proves neither property); and it reads back the unknown height it wrote. A failed check gives one
+    /// Warn and refuses past entity reads for this instance, with the stamp withheld or withdrawn; rows written before
+    /// it can still be visible. The read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>, which keeps every
+    /// write in memory over the rows on disk, is refused that way before any work. The caller holds the execution lock.
+    /// </para>
     /// </summary>
     private void CheckUnstampedEntityHistory()
     {
         if (!_unstampedHistoryCheck) return;
+        if (_db is IReadOnlyDb)
+        {
+            // Its writes stay in memory over the rows on disk, so a null write removes neither an old row nor an older
+            // writer's unknown-history height: nothing rebuilt over it can be certified, whatever keys it holds.
+            RefuseHistoryRebuild($"it is the read-only overlay of Init.{nameof(IInitConfig.DiagnosticMode)}={nameof(DiagnosticMode.ReadOnlyDb)}, which keeps every write in memory over the rows on disk");
+            return;
+        }
+
         (ulong head, Hash256 headHash) = Head;
         if (_logger.IsInfo) _logger.Info($"Arkiv: the arkiv database predates entity-history tracking; rebuilding the entity history of blocks 1 to {head} from the cached block results");
         if (RemoveEntityHistory() is { } removed && _db.Get(removed) is not null)
@@ -1178,6 +1199,19 @@ public sealed class ArkivChain : IDisposable
             batch.Set(UnknownEntityHistoryKey, unproven is { } from ? HeightValue(from) : null);
             batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
         }
+        // The stamp certifies the height that reads back, not the one written: a database that kept an older height
+        // would refuse reads the log calls complete, or serve heights whose rows were just removed. Withdrawn, the
+        // stamp leaves the check to a later start.
+        ulong? effective = UnknownEntityHistoryFrom();
+        if (effective != unproven)
+        {
+            using (IWriteBatch batch = _db.StartWriteBatch())
+            {
+                batch.Set(HistoryTrackingKey, null);
+            }
+            RefuseHistoryRebuild($"the unknown-history height it wrote does not read back: it wrote {DescribeHeight(unproven)} and reads {DescribeHeight(effective)}");
+            return;
+        }
         _unstampedHistoryCheck = false;
         if (unproven is { } gap)
         {
@@ -1199,8 +1233,10 @@ public sealed class ArkivChain : IDisposable
     {
         _historyRebuildRefused = true;
         _unstampedHistoryCheck = false;
-        if (_logger.IsWarn) _logger.Warn($"Arkiv: the entity history of the arkiv database cannot be rebuilt: {reason}, as in a read-only database. Past arkiv_getEntity and arkiv_debugEntityExists reads answer -32006 until the node runs over a writable database; reads at the committed head are unaffected.");
+        if (_logger.IsWarn) _logger.Warn($"Arkiv: the entity history of the arkiv database cannot be rebuilt: {reason}. Past arkiv_getEntity and arkiv_debugEntityExists reads answer -32006 until a later start rebuilds it over a database that keeps its writes; reads at the committed head are unaffected.");
     }
+
+    private static string DescribeHeight(ulong? height) => height is { } number ? $"block {number}" : "none";
 
     /// <summary>Removes every entity-history row: the indexes and the snapshots. Returns the first removed key, if any.</summary>
     private byte[]? RemoveEntityHistory()

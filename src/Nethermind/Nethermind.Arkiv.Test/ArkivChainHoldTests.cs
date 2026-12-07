@@ -712,6 +712,77 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
+    /// The read-only overlay of Init.DiagnosticMode=ReadOnlyDb keeps its writes in memory over the rows on disk, so it
+    /// can remove neither an older writer's history rows nor its unknown-history height. Whatever keys the database
+    /// holds (here no history row, with or without history unknown from block 1), the rebuild is refused before any
+    /// work, with one warning: no stamp, nothing called complete, and past reads answer -32006.
+    /// </summary>
+    [TestCase(true, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(history unknown from 1)")]
+    [TestCase(false, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(no unknown height)")]
+    public void A_read_only_overlay_refuses_the_rebuild_before_any_work(bool olderCutoff)
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n <= 3; n++) chain.Execute(B(n), commit: true);
+        }
+        // As an older writer could leave it: no stamp and no history row.
+        _db[HistoryTrackingKey] = null;
+        foreach (byte[] key in _db.GetAllKeys().Where(k => k[0] is 0x03 or 0x04).ToArray()) _db[key] = null;
+        if (olderCutoff) _db[UnknownHistoryKey] = HeightBytes(1);
+        tree.Head.Returns(B(3));
+
+        LevelLogger logger = new();
+        using ReadOnlyDb overlay = new(_db, createInMemWriteStore: true);
+        using ArkivChain reader = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, overlay, tree, logger.Manager);
+        ArkivRpcModule rpc = new(reader, tree);
+        ResultWrapper<JsonElement?> past = rpc.arkiv_debugEntityExists(Keccak.Zero, "1");
+        ResultWrapper<JsonElement?> latest = rpc.arkiv_debugEntityExists(Keccak.Zero);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.ErrorCode, Is.EqualTo(-32006));
+            Assert.That(latest.Result.ResultType, Is.EqualTo(ResultType.Success), "reads at the committed head are unaffected");
+            Assert.That(overlay.Get(HistoryTrackingKey), Is.Null, "nothing claims the archive complete");
+            Assert.That(logger.LevelsOf("cannot be rebuilt: it is the read-only overlay"), Is.EqualTo(new[] { "Warn" }));
+            Assert.That(logger.Containing("is complete"), Is.Empty);
+            Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Is.Empty, "refused before any work");
+        }
+    }
+
+    /// <summary>
+    /// A database that keeps an unknown-history height the rebuild removes: every cached result reaches its header's root,
+    /// but history unknown from block 1, left by an older writer, still reads back. Nothing calls the archive complete:
+    /// one warning, the stamp withdrawn so that a later start checks again, and past reads answer -32006.
+    /// </summary>
+    [Test]
+    public void A_rebuild_whose_unknown_height_does_not_read_back_is_not_certified()
+    {
+        CutoffKeepingDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
+        {
+            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        }
+        db[HistoryTrackingKey] = null;
+        db[UnknownHistoryKey] = HeightBytes(1);
+        db.KeepUnknownHeight = true;
+        tree.Head.Returns(B(4));
+
+        LevelLogger logger = new();
+        using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
+        ResultWrapper<JsonElement?> past = new ArkivRpcModule(upgraded, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.ErrorCode, Is.EqualTo(-32006));
+            Assert.That(db[HistoryTrackingKey], Is.Null, "nothing claims the archive complete");
+            Assert.That(logger.Containing("is complete"), Is.Empty);
+            Assert.That(logger.LevelsOf("it wrote none and reads block 1"), Is.EqualTo(new[] { "Warn" }));
+        }
+    }
+
+    /// <summary>
     /// Blocks 1-4 imported, then the history-tracking stamp removed, as an earlier version left the database. After the
     /// restart the block tree is behind, at 1, and the header of 3 is not there yet.
     /// </summary>
@@ -819,6 +890,18 @@ public class ArkivChainHoldTests
             if (!_failNextSync) return;
             _failNextSync = false;
             throw new IOException("injected stop after an adoption intent");
+        }
+    }
+
+    /// <summary>A database that, once told to, drops every removal of the unknown-history height.</summary>
+    private sealed class CutoffKeepingDb : MemDb
+    {
+        public bool KeepUnknownHeight { get; set; }
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (KeepUnknownHeight && value is null && key.SequenceEqual(UnknownHistoryKey)) return;
+            base.Set(key, value, flags);
         }
     }
 }
