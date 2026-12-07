@@ -143,7 +143,7 @@ namespace Nethermind.Core.Crypto
     }
 
     [DebuggerStepThrough]
-    public sealed class Hash256 : IEquatable<Hash256>, IComparable<Hash256>
+    public sealed partial class Hash256 : IEquatable<Hash256>, IComparable<Hash256>
     {
         public const int Size = 32;
         public static readonly Hash256 Zero = new(default(ValueHash256));
@@ -152,7 +152,11 @@ namespace Nethermind.Core.Crypto
             MemorySizes.ObjectHeaderMethodTable +
             Size;
 
+#if ZK_EVM
+        private ValueHash256 _hash256;
+#else
         private readonly ValueHash256 _hash256;
+#endif
 
         [ThreadStatic]
         private static byte[]? _threadStaticBuffer;
@@ -166,9 +170,6 @@ namespace Nethermind.Core.Crypto
             : this(Extensions.Bytes.FromHexString(hexString)) { }
 
         public Hash256(in ValueHash256 hash256) => _hash256 = hash256;
-
-        /// <summary>A zero hash, for a caller that writes the digest into <see cref="ValueHash256"/> in place.</summary>
-        internal Hash256() { }
 
         public Hash256(byte[] bytes)
         {

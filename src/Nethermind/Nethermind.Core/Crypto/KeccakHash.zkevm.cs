@@ -552,18 +552,20 @@ public sealed partial class KeccakHash
     /// <summary>Computes the Keccak-256 digest of <paramref name="input"/> into <paramref name="output"/>.</summary>
     /// <remarks>On ZisK the library routine writes the digest to <paramref name="output"/> directly, with no stack temporary.</remarks>
     [SkipLocalsInit]
-    internal static unsafe void ComputeHash256(ReadOnlySpan<byte> input, ValueHash256* output)
+    internal static unsafe void ComputeHash256(ReadOnlySpan<byte> input, out ValueHash256 output)
     {
         if (ZiskFlag.IsActive)
         {
+            Unsafe.SkipInit(out output);
             fixed (byte* data = input)
+            fixed (ValueHash256* digest = &output)
             {
-                Accelerators.ZiskKeccak256(data, (nuint)(uint)input.Length, (byte*)output);
+                Accelerators.ZiskKeccak256(data, (nuint)(uint)input.Length, (byte*)digest);
             }
             return;
         }
 
-        *output = ValueKeccak.Compute(input);
+        output = ValueKeccak.Compute(input);
     }
 
     /// <summary>Computes the Keccak-256 digest of a node re-encoded from <paramref name="previous"/>.</summary>
@@ -578,7 +580,7 @@ public sealed partial class KeccakHash
     /// <paramref name="tag"/> names. Anything else, a stale tag included, hashes <paramref name="input"/> whole. An RLP
     /// list's first block holds its length, so an encoding of another length shares no block with it.</remarks>
     [SkipLocalsInit]
-    internal static unsafe void ComputeHash256OfEdited(ReadOnlySpan<byte> input, byte[]? previous, nint tag, int unchanged, ValueHash256* output)
+    internal static unsafe void ComputeHash256OfEdited(ReadOnlySpan<byte> input, byte[]? previous, nint tag, int unchanged, out ValueHash256 output)
     {
         byte[][]? nodes = WitnessNodes.Nodes;
         nuint index = (nuint)(tag - 1);
@@ -588,7 +590,7 @@ public sealed partial class KeccakHash
             || !ReferenceEquals(Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(nodes), index), previous)
             || previous!.Length != input.Length || !IsResumable(input.Length))
         {
-            ComputeHash256(input, output);
+            ComputeHash256(input, out output);
             return;
         }
 
@@ -600,7 +602,7 @@ public sealed partial class KeccakHash
             // Airbender reads lanes as two plain words (ReadLane), so the input must be word aligned, as an array's data is.
             if (AirbenderFlag.IsActive && ((nuint)data & 3) != 0)
             {
-                ComputeHash256(input, output);
+                ComputeHash256(input, out output);
                 return;
             }
 
@@ -609,14 +611,14 @@ public sealed partial class KeccakHash
                 : TryAbsorbEdited(ref lane, data, original, index, length, unchanged);
             if (!absorbed)
             {
-                ComputeHash256(input, output);
+                ComputeHash256(input, out output);
                 return;
             }
         }
 
         Unsafe.Add(ref lane, HASH_DATA_AREA / sizeof(ulong) - 1) = Unsafe.Add(ref lane, HASH_DATA_AREA / sizeof(ulong) - 1) ^ (0x80UL << 56);
         PermuteKept(ref lane);
-        *output = Unsafe.As<ulong, ValueHash256>(ref lane);
+        output = Unsafe.As<ulong, ValueHash256>(ref lane);
     }
 
     /// <summary>Absorbs all of the <paramref name="length"/>-byte node <paramref name="data"/> but its pad byte into

@@ -222,16 +222,13 @@ namespace Nethermind.Trie
         /// <remarks>A branch re-encoded from a witness node resumes from the sponge state of its unchanged leading
         /// rate blocks; see <see cref="KeccakHash.ComputeHash256OfEdited"/>.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static unsafe Hash256 ComputeKeccak(ReadOnlySpan<byte> rlp, in PreviousRlp previous)
+        private static Hash256 ComputeKeccak(ReadOnlySpan<byte> rlp, in PreviousRlp previous)
         {
             Hash256 hash = new();
-            fixed (ValueHash256* output = &Unsafe.AsRef(in hash.ValueHash256))
-            {
-                if (KeccakHash.IsResumable(rlp.Length))
-                    KeccakHash.ComputeHash256OfEdited(rlp, previous.Array, previous.Tag, TakeUnchangedLength(rlp), output);
-                else
-                    KeccakHash.ComputeHash256(rlp, output);
-            }
+            if (KeccakHash.IsResumable(rlp.Length))
+                KeccakHash.ComputeHash256OfEdited(rlp, previous.Array, previous.Tag, TakeUnchangedLength(rlp), out hash.WritableValueHash256);
+            else
+                KeccakHash.ComputeHash256(rlp, out hash.WritableValueHash256);
 
             return hash;
         }
