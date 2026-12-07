@@ -2794,9 +2794,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 {
                     if (gas - (nuint)readGas >= value)
                     {
-                        gas -= (nuint)fallGas;
-                        ip = ref Unsafe.Add(ref ip, 8);
-                        goto Dispatch;
+                        nint loop = Entry(&ExecuteGasGuardFallThrough);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, loop);
                     }
 
                     nuint destination = Unsafe.Add(ref opcode, 6);
@@ -2834,6 +2833,81 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         Shared:
             nint shared = Entry(&ExecuteOpcode<Push2Opcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
+        }
+
+        /// <summary>Executes a fall-through gas guard, including whole iterations of a constant-cost additive loop.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteGasGuardFallThrough(
+            ref EvmStack stack, nuint gas, ref DispatchState state, ref byte ip, nint head, nint* handlers, ref byte code, ref byte sp)
+        {
+            nuint readGas = (nuint)(VeryLowGasCost.GasCost + BaseGasCost.GasCost);
+            nuint guardGas = readGas + (nuint)(2 * VeryLowGasCost.GasCost + JumpIGasCost.GasCost);
+            nint start = Unsafe.ByteOffset(ref code, ref ip);
+            if (head != 0 && start > 0 && AlignedStack(ref stack).IsAnalyzedJumpDestination((nuint)(start - 1)))
+            {
+                // Bound the lookahead even for a long sequence that ultimately fails to close the loop.
+                int length = (int)Math.Min(64, AlignedStack(ref stack).CodeLength - start - 8);
+                ReadOnlySpan<byte> body = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref ip, 8), length);
+                if (TryReadAdditiveLoop(body, (nuint)(start - 1), guardGas, out nuint iterationGas, out UInt256 addend))
+                {
+                    nuint bound = ReadBigEndianUInt16(ref Unsafe.Add(ref ip, 1));
+                    // The last guard may pass with too little gas to reach the back-edge. Run that iteration normally.
+                    nuint iterations = Math.Min(gas / iterationGas, 1 + (gas - readGas - bound) / iterationGas);
+                    if (iterations != 0)
+                    {
+                        ref UInt256 counter = ref Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 1));
+                        counter += addend * (ulong)iterations;
+                        gas -= iterations * iterationGas;
+                        nint guard = NextHandler(handlers, ref ip);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, guard);
+                    }
+                }
+            }
+
+            gas -= guardGas;
+            ip = ref Unsafe.Add(ref ip, 8);
+            nint next = NextHandler(handlers, ref ip);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+        }
+
+        private static bool TryReadAdditiveLoop(ReadOnlySpan<byte> body, nuint destination, nuint guardGas,
+            out nuint iterationGas, out UInt256 addend)
+        {
+            iterationGas = guardGas;
+            addend = default;
+            while (!body.IsEmpty)
+            {
+                Instruction opcode = (Instruction)body[0];
+                if (opcode == Instruction.JUMPDEST)
+                {
+                    iterationGas += (nuint)JumpDestGasCost.GasCost;
+                    body = body[1..];
+                    continue;
+                }
+
+                int width = (int)opcode - (int)Instruction.PUSH1 + 1;
+                if (width is < 1 or > 32 || body.Length <= width + 1)
+                    return false;
+
+                iterationGas += (nuint)VeryLowGasCost.GasCost;
+                switch ((Instruction)body[width + 1])
+                {
+                    case Instruction.ADD:
+                        addend += new UInt256(body.Slice(1, width), isBigEndian: true);
+                        iterationGas += (nuint)VeryLowGasCost.GasCost;
+                        break;
+                    case Instruction.POP:
+                        iterationGas += (nuint)BaseGasCost.GasCost;
+                        break;
+                    case Instruction.JUMP:
+                        iterationGas += (nuint)(JumpGasCost.GasCost + JumpDestGasCost.GasCost);
+                        return new UInt256(body.Slice(1, width), isBigEndian: true) == (ulong)destination;
+                    default:
+                        return false;
+                }
+                body = body[(width + 2)..];
+            }
+            return false;
         }
 
         /// <summary>MSTORE of a word that needs no new backing, growing the active memory over it when it has to.</summary>
