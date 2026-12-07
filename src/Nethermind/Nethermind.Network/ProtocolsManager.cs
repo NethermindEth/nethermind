@@ -181,7 +181,7 @@ namespace Nethermind.Network
             Capability[] capabilities = GetAdvertisedCapabilities();
             for (int i = 0; i < capabilities.Length; i++)
             {
-                session.AddSupportedCapability(capabilities[i]);
+                handler.AddSupportedCapability(capabilities[i]);
             }
         }
 

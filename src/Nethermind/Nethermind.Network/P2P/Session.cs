@@ -149,18 +149,6 @@ namespace Nethermind.Network.P2P
             void TraceEnablingSnappy() => _logger.Trace($"Enabling Snappy compression and disabling framing in {this:hide}");
         }
 
-        public void AddSupportedCapability(Capability capability)
-        {
-            if (!_protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol))
-            {
-                return;
-            }
-            if (protocol is IP2PProtocolHandler p2PProtocol)
-            {
-                p2PProtocol.AddSupportedCapability(capability);
-            }
-        }
-
         public bool HasAvailableCapability(Capability capability)
             => _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
                && protocol is IP2PProtocolHandler p2PProtocol
