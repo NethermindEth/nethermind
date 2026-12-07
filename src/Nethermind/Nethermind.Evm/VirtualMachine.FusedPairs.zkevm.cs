@@ -166,6 +166,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             if (CachesHandlers)
             {
+                Debug.Assert(!CompactsHandlers, "Resolution tags and the base-row reads below need full-width entries.");
                 if (handlers[(int)Instruction.POP] == Entry(&ExecutePop<TestedShape>))
                     SetEntry(paired, FollowerHandlersLength + ((int)Instruction.POP | (int)Instruction.POP << 8), Entry(&ExecutePop<PopShape>));
                 if (handlers[(int)Instruction.DUP1] == Entry(&ExecuteDup1<TestedShape>))
