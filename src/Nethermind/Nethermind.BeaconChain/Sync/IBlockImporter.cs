@@ -116,9 +116,12 @@ public interface IBlockImporter
     /// <exception cref="System.InvalidOperationException">The engine notifier returned no verdict; a local fault, not a rejection.</exception>
     ExecutionPayloadEnvelopeImportResult ImportEnvelope(SignedExecutionPayloadEnvelope envelope);
 
-    /// <summary>Checks the signature of a gossip envelope against the post-state of the block it names, without its data or execution payload.</summary>
-    /// <returns><c>null</c> when that block's state is not held; otherwise whether the builder, or the self-building proposer, signed it.</returns>
-    bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope);
+    /// <summary>Checks a gossip envelope's payload fields and signature against the post-state of the block it names, without its data or execution payload.</summary>
+    /// <returns>
+    /// <c>null</c> when that block's state is not held; otherwise whether the payload's slot, parent hash, timestamp and withdrawals agree with
+    /// that state and the builder, or the self-building proposer, signed it.
+    /// </returns>
+    bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope);
 
     /// <summary>Advances fork-choice time to the start of <paramref name="slot"/>; call at least once per slot.</summary>
     void OnSlotTick(ulong slot);
@@ -155,6 +158,10 @@ public interface IBlockImporter
 
     /// <inheritdoc cref="OnGossipAggregate(SignedAggregateAndProof)"/>
     bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate);
+
+    /// <summary>Feeds an unaggregated attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks to fork choice; refused ones are counted and dropped.</summary>
+    /// <returns>True when accepted, false for a gossip rejection, or null when validation cannot decide or must ignore.</returns>
+    bool? OnGossipAttestation(Attestation attestation);
 
     /// <summary>Feeds a gossip attester slashing to fork choice; invalid slashings are counted and dropped.</summary>
     /// <returns>True when accepted, false for a gossip rejection, or null when validation cannot decide or must ignore.</returns>

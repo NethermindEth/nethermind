@@ -19,15 +19,19 @@ namespace Nethermind.JsonRpc.Modules.Trace;
 /// Zero-priced is the condition under which the processor skips gas validation and charges no fee;
 /// <see cref="UnpricedBlobFeeCalculator"/> charges no blob fee under the same condition as the blob base fee here.
 /// </remarks>
-internal sealed class UnpricedCallTraceAdapter(ITransactionProcessor transactionProcessor) : ITransactionProcessorAdapter
+/// <param name="transactionProcessor">The processor that runs each transaction.</param>
+/// <param name="extraOptions">Options ORed into the mode of every run, e.g. <see cref="ExecutionOptions.SkipRollupFees"/> for calls built from call arguments.</param>
+internal sealed class UnpricedCallTraceAdapter(ITransactionProcessor transactionProcessor, ExecutionOptions extraOptions = ExecutionOptions.None)
+    : ITransactionProcessorAdapter
 {
     private BlockExecutionContext _blockExecutionContext;
 
     public TransactionResult Execute(Transaction transaction, ITxTracer txTracer)
     {
+        ExecutionOptions options = ExecutionOptions.SkipValidationAndCommit | extraOptions;
         bool unpricedGas = transaction.MaxFeePerGas.IsZero && transaction.MaxPriorityFeePerGas.IsZero;
         bool unpricedBlobs = HasUnpricedBlobs(transaction);
-        if (!unpricedGas && !unpricedBlobs) return transactionProcessor.Trace(transaction, txTracer);
+        if (!unpricedGas && !unpricedBlobs) return transactionProcessor.Process(transaction, txTracer, options);
 
         BlockHeader header = _blockExecutionContext.Header;
         UInt256 baseFee = header.BaseFeePerGas;
@@ -40,7 +44,7 @@ internal sealed class UnpricedCallTraceAdapter(ITransactionProcessor transaction
 
         try
         {
-            return transactionProcessor.Trace(transaction, txTracer);
+            return transactionProcessor.Process(transaction, txTracer, options);
         }
         finally
         {

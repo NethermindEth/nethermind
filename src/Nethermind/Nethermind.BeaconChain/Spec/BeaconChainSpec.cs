@@ -79,6 +79,17 @@ public partial record BeaconChainSpec
     public required ulong GloasForkEpoch { get; init; }
     /// <summary>The Gloas <c>fork_version</c>, meaningless while <see cref="GloasForkEpoch"/> is unscheduled.</summary>
     public required byte[] GloasForkVersion { get; init; }
+    /// <summary>
+    /// Whether this network activated Gloas under the <c>upgrade_to_gloas</c> of consensus-specs v1.7.0-beta.3 and
+    /// beta.4, which v1.7.0-beta.5 changed: every <c>execution_payload_availability</c> bit stays set, the fork slot's
+    /// included (ethereum/consensus-specs#5808), and builder onboarding checks the validator and builder registries
+    /// before the withdrawal credentials (ethereum/consensus-specs#5736).
+    /// </summary>
+    /// <remarks>
+    /// The upgrade runs once, at the fork, so replaying a network that already crossed it needs the rules it used then.
+    /// Only Sepolia: every network that activates Gloas later uses the beta.5 rules.
+    /// </remarks>
+    public bool PreBeta5GloasUpgrade { get; init; }
     /// <summary>The consensus-layer bootnode records for this network.</summary>
     /// <remarks>Held here rather than in a second switch keyed on chain id, which drifted:
     /// Sepolia was added to the spec and not to the bootnodes, and discovery threw on a
@@ -192,10 +203,31 @@ public partial record BeaconChainSpec
     /// <exception cref="InvalidConfigurationException">The execution schedule has no beacon genesis time, activates a
     /// fork off an epoch boundary or out of order, changes blob parameters between Prague and Osaka, or schedules
     /// Amsterdam without a usable Gloas fork version.</exception>
-    public static BeaconChainSpec ForExecution(ISpecProvider execution, string? gloasForkVersion = null, IEnumerable<ulong>? blobScheduleTimestamps = null)
+    public static BeaconChainSpec ForExecution(ISpecProvider execution, string? gloasForkVersion = null, IEnumerable<ulong>? blobScheduleTimestamps = null) =>
+        ForExecution(BeaconNetwork.ForChainId(execution.ChainId), execution, gloasForkVersion, blobScheduleTimestamps);
+
+    /// <summary>The spec of the network <paramref name="networkConfigFile"/> defines, with its fork timing read from <paramref name="execution"/>.</summary>
+    /// <remarks>
+    /// Resolved as <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> resolves a built-in network, with the
+    /// file standing in for the built-in definition; the file must then agree with the spec that results (see <see cref="BeaconNetworkConfig"/>).
+    /// </remarks>
+    /// <param name="networkConfigFile"><c>BeaconChain.NetworkConfigFile</c>: the network's consensus <c>config.yaml</c>, beside its <c>genesis.ssz</c>.</param>
+    /// <param name="execution">The execution-layer fork schedule.</param>
+    /// <param name="gloasForkVersion"><c>BeaconChain.GloasForkVersion</c>, or <c>null</c> for the file's <c>GLOAS_FORK_VERSION</c>.</param>
+    /// <param name="blobScheduleTimestamps">The activation timestamps of the chainspec's <c>blobSchedule</c> entries, or <c>null</c>.</param>
+    /// <exception cref="InvalidConfigurationException">The file or its <c>genesis.ssz</c> is unreadable or contradicts the resolved spec, or
+    /// <see cref="ForExecution(ISpecProvider, string?, IEnumerable{ulong}?)"/> refuses the execution schedule.</exception>
+    public static BeaconChainSpec ForNetworkConfig(string networkConfigFile, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
     {
-        BeaconNetwork network = BeaconNetwork.ForChainId(execution.ChainId);
-        ulong genesisTime = execution.BeaconChainGenesisTimestamp
+        BeaconNetworkConfig config = BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId);
+        BeaconChainSpec spec = ForExecution(config.Network, execution, gloasForkVersion, blobScheduleTimestamps);
+        config.ThrowIfContradicts(spec, execution);
+        return spec;
+    }
+
+    private static BeaconChainSpec ForExecution(BeaconNetwork network, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
+    {
+        ulong genesisTime = network.GenesisTime ?? execution.BeaconChainGenesisTimestamp
             ?? throw Conflict("The execution chainspec has no beaconChainGenesisTimestamp; the beacon chain fork schedule is derived from it.");
         ulong epochSeconds = network.SecondsPerSlot * network.SlotsPerEpoch;
 
@@ -242,7 +274,7 @@ public partial record BeaconChainSpec
             foreach (ForkScheduleEntry fork in forks)
             {
                 if (fork.Version.AsSpan().SequenceEqual(gloasVersion))
-                    throw Conflict($"BeaconChain.GloasForkVersion {gloasVersion.ToHexString(withZeroX: true)} repeats an earlier fork version of this network.");
+                    throw Conflict($"{(gloasForkVersion is not null ? "BeaconChain.GloasForkVersion" : "The Gloas fork version")} {gloasVersion.ToHexString(withZeroX: true)} repeats an earlier fork version of this network.");
             }
 
             forks.Add(new ForkScheduleEntry(gloasVersion, gloasEpoch));
@@ -274,6 +306,7 @@ public partial record BeaconChainSpec
             MaxBlobsPerBlockElectra = specs[electra].MaxBlobCount,
             GloasForkEpoch = gloasEpoch,
             GloasForkVersion = gloasVersion,
+            PreBeta5GloasUpgrade = network.PreBeta5GloasUpgrade,
         };
 
         int Activation(Func<IReleaseSpec, bool> enabled, string fork)
@@ -288,7 +321,7 @@ public partial record BeaconChainSpec
             if (timestamp <= genesisTime) return 0;
             ulong elapsed = timestamp - genesisTime;
             return elapsed % epochSeconds == 0 ? elapsed / epochSeconds
-                : throw Conflict($"The execution chainspec activates {fork} at timestamp {timestamp}, which is not on a beacon epoch boundary ({epochSeconds} s epochs from beaconChainGenesisTimestamp {genesisTime}).");
+                : throw Conflict($"The execution chainspec activates {fork} at timestamp {timestamp}, which is not on a beacon epoch boundary ({epochSeconds} s epochs from the beacon genesis time {genesisTime}).");
         }
 
         static bool SameBlobParameters(IReleaseSpec left, IReleaseSpec right) =>

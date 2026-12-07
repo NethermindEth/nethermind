@@ -188,7 +188,7 @@ public class ConsensusJournalTests
             new(current, currentJournal, spec, clock, gate, () => published++, () => stopped++, _logger, CancellationToken.None);
 
         LightClientUpdate strong = ConsensusTests.Update(1, 3, 4, 1, participants: 300);
-        await Processor(store, journal).ProcessAsync(AsOptimistic(strong), CancellationToken.None);
+        Assert.That(await Processor(store, journal).ProcessAsync(AsOptimistic(strong), CancellationToken.None), Is.True);
         if (!keepCandidate) File.Delete(Directory.GetFiles(_directory, "*.best").Single());
         journal = Journal(spec, checkpoint);
         store = (await journal.LoadAsync(6, CancellationToken.None))!;
@@ -232,6 +232,14 @@ public class ConsensusJournalTests
             Assert.That(replay.BestUpdate, Is.Null);
             Assert.That(stopped, Is.Zero);
             Assert.That(published, Is.EqualTo(replaySlot == 8196 ? 4 : 3));
+            string[] committeeEvents = _logger.Entries
+                .Where(static entry => entry.Level == LogLevel.Information &&
+                    (entry.Message.StartsWith("Verified next sync committee", StringComparison.Ordinal) ||
+                     entry.Message.StartsWith("Sync committee rotated", StringComparison.Ordinal)))
+                .Select(static entry => entry.Message).ToArray();
+            Assert.That(committeeEvents, Is.EqualTo(!keepCandidate && carriesCommittee
+                ? new[] { "Verified next sync committee for period 1", "Sync committee rotated from period 0 to 1", "Verified next sync committee for period 2" }
+                : Array.Empty<string>()));
             Assert.That(gate.CurrentCount, Is.EqualTo(1));
             Assert.That(_logger.Entries.Where(entry => entry.Level >= LogLevel.Warning), Is.EqualTo(new[]
             {
@@ -760,6 +768,8 @@ public class ConsensusJournalTests
             Assert.That(store.FinalizedHeader.Beacon!.Slot, Is.EqualTo(advances ? 5UL : 4UL));
             Assert.That(store.OptimisticHeader.Beacon!.Slot, Is.EqualTo(7));
             Assert.That(resumed.HasSameAuthenticatedState(store), Is.True);
+            Assert.That(_logger.Entries.Where(static entry => entry.Level == LogLevel.Information).Select(static entry => entry.Message),
+                Is.EqualTo(new[] { $"Verified beacon head (342/512 sync committee participants, optimistic slot 7, finalized slot {(advances ? 5 : 4)})" }));
         }
     }
 
@@ -783,6 +793,7 @@ public class ConsensusJournalTests
             Assert.That(published, Is.Zero);
             Assert.That(gate.CurrentCount, Is.EqualTo(1));
             Assert.That(_logger.Entries.Count(static entry => entry.Level == LogLevel.Critical), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Any(static entry => entry.Level == LogLevel.Information), Is.False);
         }
     }
 

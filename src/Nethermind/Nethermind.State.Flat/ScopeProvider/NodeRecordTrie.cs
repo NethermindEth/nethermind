@@ -23,6 +23,8 @@ namespace Nethermind.State.Flat.ScopeProvider;
 /// <param name="root">The trie's root, as <see cref="NodeRecordBufferExtensions.ResolveRoot"/> returns it.</param>
 internal sealed class NodeRecordTrie(SnapshotBundle bundle, Hash256? addressHash, (ValueHash256 Hash, ulong Pointer) root) : INodeRecordStore
 {
+    // Account leaves carry the full account RLP, so fewer entries amortize the first worker split.
+    private const int MinAccountsForFirstParallelSplit = 64;
     private Hash256 _rootHash = new(root.Hash);
     private bool _rootDirty;
 
@@ -35,7 +37,8 @@ internal sealed class NodeRecordTrie(SnapshotBundle bundle, Hash256? addressHash
 
     /// <inheritdoc cref="NodeRecordBulkSet.BulkSet"/>
     public void BulkSet(in ArrayPoolListRef<PatriciaTree.BulkSetEntry> entries, bool canParallelize) =>
-        SetRoot(NodeRecordBulkSet.BulkSet(this, addressHash, Root, entries, canParallelize));
+        SetRoot(NodeRecordBulkSet.BulkSet(this, addressHash, Root, entries, canParallelize,
+            addressHash is null ? MinAccountsForFirstParallelSplit : PatriciaTree.MinEntriesToParallelizeThreshold));
 
     /// <summary>Adopts the root of a completed private update.</summary>
     internal void Adopt(in (ValueHash256 Hash, ulong Pointer) root) => SetRoot(root);

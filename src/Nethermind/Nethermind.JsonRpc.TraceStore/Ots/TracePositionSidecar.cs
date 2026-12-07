@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -23,7 +25,7 @@ internal sealed class TracePositionSidecar(
     ITraceSerializer<ParityLikeTxTrace> serializer,
     IBlockFinder blocks,
     ITraceStoreConfig config,
-    ILogger logger)
+    ILogger logger) : IDisposable
 {
     internal const string Switch = "Nethermind.Experimental.OtsPositionSidecarP1";
     internal static ReadOnlySpan<byte> Prefix => "ots-pos-p1/"u8;
@@ -33,6 +35,7 @@ internal sealed class TracePositionSidecar(
     private const int SerializerFormatVersion = 1;
     private readonly IDb _meta = db.GetColumnDb(LogIndexColumns.Meta);
     private readonly JsonSerializerOptions _options = EthereumJsonSerializer.JsonOptions;
+    private GZipDecoder? _gzipDecoder;
     private volatile bool _ready;
     private bool _loaded;
     private bool _disabled;
@@ -200,25 +203,38 @@ internal sealed class TracePositionSidecar(
         && blocks.FindBlockHash((ulong)coverage.To) == coverage.Hash
         && blocks.FindBlockHash(block.Number) == block.Hash && blocks.IsMainChain(block.Header);
 
-    private static unsafe bool FitsInflatedLimit(ReadOnlySpan<byte> blob, CancellationToken ct)
+    [SkipLocalsInit]
+    private bool FitsInflatedLimit(ReadOnlySpan<byte> blob, CancellationToken ct)
     {
-        // The caller retains the source lease, and the pin outlives both streams and every synchronous read.
-        fixed (byte* bufferStart = blob)
+        GZipDecoder decoder = _gzipDecoder ??= new();
+        decoder.Reset();
+        // Validate before deserializing: the serializer has no inflated-byte limit, and oversized input skips proof publication.
+        Span<byte> buffer = stackalloc byte[4096];
+        ReadOnlySpan<byte> remaining = blob;
+        int total = 0;
+        while (true)
         {
-            using UnmanagedMemoryStream input = new(bufferStart, blob.Length);
-            using GZipStream gzip = new(input, CompressionMode.Decompress);
-            // Validate before deserializing: the serializer has no inflated-byte limit, and oversized input skips proof publication.
-            Span<byte> buffer = stackalloc byte[4096];
-            int total = 0;
-            while (true)
+            ct.ThrowIfCancellationRequested();
+            OperationStatus status = decoder.Decompress(remaining, buffer, out int consumed, out int written);
+            total += written;
+            if (total > TracePositionRecord.MaxBlobBytes) return false;
+            remaining = remaining[consumed..];
+            if (status == OperationStatus.Done)
             {
-                ct.ThrowIfCancellationRequested();
-                int count = gzip.Read(buffer);
-                if (count == 0) return true;
-                total += count;
-                if (total > TracePositionRecord.MaxBlobBytes) return false;
+                if (remaining.IsEmpty) return true;
+                decoder.Reset();
+                continue;
             }
+
+            if (status == OperationStatus.DestinationTooSmall && (consumed > 0 || written > 0)) continue;
+            throw new InvalidDataException($"Invalid gzip trace blob ({status}).");
         }
+    }
+
+    public void Dispose()
+    {
+        _gzipDecoder?.Dispose();
+        _gzipDecoder = null;
     }
 
     internal static byte[] Key(byte kind, Hash256? hash = null)

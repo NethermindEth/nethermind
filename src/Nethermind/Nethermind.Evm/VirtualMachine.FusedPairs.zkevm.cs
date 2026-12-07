@@ -94,19 +94,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             paired = GC.AllocateUninitializedArray<nint>(length * sizeof(uint) / sizeof(ulong), pinned: true);
             Span<uint> entries = MemoryMarshal.Cast<nint, uint>(paired.AsSpan());
             entries[..FollowerHandlersLength].Fill(CompactEntry(handlers[(int)Instruction.PUSH1]));
-            Span<uint> first = entries.Slice(FollowerHandlersLength, byte.MaxValue + 1);
+            Span<uint> pairs = entries[FollowerHandlersLength..];
             for (int opcode = 0; opcode <= byte.MaxValue; opcode++)
-                first[opcode] = CompactEntry(handlers[opcode]);
-            for (int block = FollowerHandlersLength + byte.MaxValue + 1; block < length; block += byte.MaxValue + 1)
-                first.CopyTo(entries[block..]);
+                pairs[opcode] = CompactEntry(handlers[opcode]);
+            for (int filled = byte.MaxValue + 1; filled < pairs.Length; filled *= 2)
+                pairs[..filled].CopyTo(pairs[filled..]);
         }
         else
         {
             paired = GC.AllocateUninitializedArray<nint>(length, pinned: true);
             paired.AsSpan(0, FollowerHandlersLength).Fill(handlers[(int)Instruction.PUSH1]);
             ReadOnlySpan<nint> byOpcode = RawCalliHelper.CachesHandlers ? RawCalliHelper.TagResolved(handlers) : handlers;
-            for (int block = FollowerHandlersLength; block < paired.Length; block += byte.MaxValue + 1)
-                byOpcode.CopyTo(paired.AsSpan(block));
+            byOpcode.CopyTo(paired.AsSpan(FollowerHandlersLength));
+            // Each copy doubles the blocks filled: few long copies, which a zkVM's memcpy moves a block at a time.
+            for (int filled = byte.MaxValue + 1; filled < PairedHandlersLength; filled *= 2)
+                paired.AsSpan(FollowerHandlersLength, filled).CopyTo(paired.AsSpan(FollowerHandlersLength + filled));
         }
 
         RawCalliHelper.ConfigurePairs(handlers, paired);
@@ -1327,6 +1329,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    CopyWord(ref Unsafe.Add(ref end, source), ref end);
+                    return;
+                }
+
                 end = Unsafe.Add(ref end, source);
                 Unsafe.Add(ref end, 1) = Unsafe.Add(ref end, source + 1);
                 Unsafe.Add(ref end, 2) = Unsafe.Add(ref end, source + 2);
@@ -1355,6 +1363,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (AirbenderFlag.IsActive)
                 {
                     AirbenderArithmetic.Copy(Unsafe.AsPointer(ref end), Unsafe.AsPointer(ref Unsafe.Add(ref end, source)));
+                }
+                else if (ZiskFlag.IsActive)
+                {
+                    CopyWord(ref Unsafe.Add(ref end, source), ref end);
                 }
                 else
                 {

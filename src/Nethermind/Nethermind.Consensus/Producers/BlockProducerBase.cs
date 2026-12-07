@@ -49,6 +49,7 @@ namespace Nethermind.Consensus.Producers
         private CancellationToken _abandonToken;
         protected ILogger Logger { get; }
         protected readonly IBlocksConfig _blocksConfig;
+        internal virtual bool SupportsIncrementalPayloads => false;
 
         protected BlockProducerBase(
             ITxSource? txSource,
@@ -141,6 +142,20 @@ namespace Nethermind.Consensus.Producers
         {
             BlockToProduce block = PrepareBlock(parent, payloadAttributes, flags);
             block.AbandonToken = _abandonToken;
+            if (SupportsIncrementalPayloads && _blocksConfig.BuildPayloadsIncrementally && !_blocksConfig.BuildBlocksOnMainState &&
+                payloadAttributes?.GetType() == typeof(PayloadAttributes) && blockTracer is PayloadImprovementTracer improvement)
+            {
+                improvement.Discarded = false;
+                improvement.DiscardedWatermark = null;
+                block.PayloadRound = improvement.Round;
+                TxPoolTxSource? pool = TxSource as TxPoolTxSource ?? (TxSource as CompositeTxSource)?.StandardPoolWithoutInclusionList;
+                if ((flags & IBlockProducer.Flags.EmptyBlock) == 0 && payloadAttributes.InclusionListTransactions is not { Length: > 0 } &&
+                    pool is { UsesStandardFeeOrder: true })
+                {
+                    block.ArrivalWatermark = new(block.Header, _specProvider.GetSpec(block.Header), _blocksConfig);
+                    block.Transactions = pool.GetTransactions(parent, block.Header, block.GasLimit, filterSource: true, block.ArrivalWatermark);
+                }
+            }
             if (StateProvider.HasStateForTargetBlock(block.Header))
             {
                 if (PreparedBlockCanBeMined(block))
@@ -148,6 +163,7 @@ namespace Nethermind.Consensus.Producers
                     Block? processedBlock = ProcessPreparedBlock(block, blockTracer, token);
                     if (processedBlock is null)
                     {
+                        if (blockTracer is PayloadImprovementTracer { Discarded: true }) return Task.FromResult<Block?>(null);
                         if (Logger.IsError) Logger.Error("Block prepared by block producer was rejected by processor.");
                         Metrics.FailedBlockSeals++;
                     }
@@ -247,11 +263,14 @@ namespace Nethermind.Consensus.Producers
         {
             BlockHeader header = PrepareBlockHeader(parent, payloadAttributes);
 
-            IEnumerable<Transaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
-                Array.Empty<Transaction>() :
+            IEnumerable<MempoolTransaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
+                Array.Empty<MempoolTransaction>() :
                 TxSource.GetTransactions(parent, header, header.GasLimit, payloadAttributes, filterSource: true);
 
-            return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals);
+            return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals)
+            {
+                PreparedWithdrawalsRoot = payloadAttributes?.PreparedWithdrawalsRoot
+            };
         }
 
         private ProcessingOptions GetProcessingOptions()
