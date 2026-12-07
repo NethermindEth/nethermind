@@ -66,8 +66,6 @@ public class P2PProtocolHandler(
     private readonly PublicKey _localNodeId = enode.PublicKey;
     private string RemoteClientId { get; set; }
 
-    public bool HasAvailableCapability(Capability capability) => _availableCapabilities.Contains(capability);
-    public bool HasAgreedCapability(Capability capability) => _agreedCapabilities.Contains(capability);
     public void AddSupportedCapability(Capability capability)
     {
         if (_supportedCapabilities.Contains(capability))
