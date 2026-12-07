@@ -171,9 +171,9 @@ public sealed partial class CodeInfo
             long bytes = (long)length * IntPtr.Size;
             if (s_handlerCacheBytes + bytes > HandlerCacheBudget) return null;
             s_handlerCacheBytes += bytes;
-            nint[] cache = GC.AllocateArray<nint>(length, pinned: true);
-            if (writableSlot != 0)
-                Template(length, writableSlot, ref _writableTemplate).AsSpan(0, length).CopyTo(cache);
+            if (writableSlot == 0) return GC.AllocateArray<nint>(length, pinned: true);
+            nint[] cache = GC.AllocateUninitializedArray<nint>(length, pinned: true);
+            Template(length, writableSlot, ref _writableTemplate).AsSpan(0, length).CopyTo(cache);
             return cache;
         }
 
@@ -186,14 +186,13 @@ public sealed partial class CodeInfo
 
             // The bump allocator retains earlier arrays. Geometric growth bounds their total size.
             int capacity = (int)BitOperations.RoundUpToPowerOf2((uint)length);
-            nint[] template = GC.AllocateArray<nint>(capacity, pinned: true);
-            if (emptySlot != 0)
-            {
-                // ZisK moves a whole span by DMA. Double the initialized prefix with non-overlapping copies.
-                template[0] = emptySlot;
-                for (int filled = 1; filled < capacity; filled *= 2)
-                    template.AsSpan(0, filled).CopyTo(template.AsSpan(filled));
-            }
+            if (emptySlot == 0) return retained = GC.AllocateArray<nint>(capacity, pinned: true);
+
+            nint[] template = GC.AllocateUninitializedArray<nint>(capacity, pinned: true);
+            // ZisK moves a whole span by DMA. Double the initialized prefix with non-overlapping copies.
+            template[0] = emptySlot;
+            for (int filled = 1; filled < capacity; filled *= 2)
+                template.AsSpan(0, filled).CopyTo(template.AsSpan(filled));
             return retained = template;
         }
     }
