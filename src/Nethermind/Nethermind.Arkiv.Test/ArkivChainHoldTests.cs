@@ -14,6 +14,7 @@ using Nethermind.Arkiv.Native;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
@@ -512,6 +513,129 @@ public class ArkivChainHoldTests
             Assert.That(healthy.Containing("Arkiv").Where(e => e.Level == "Warn"), Is.Empty, "no warning at all");
             Assert.That(longer.Containing("from the block tree").Select(e => e.Level), Is.EqualTo(new[] { "Warn" }));
         }
+    }
+
+    /// <summary>
+    /// Two store copies at one height, the other branch's sorting first: a fork restore takes the copy on its own
+    /// ancestry and never tries the other.
+    /// </summary>
+    [Test]
+    public void A_restore_takes_the_copy_on_its_ancestry_over_a_same_height_sibling()
+    {
+        Block sibling50 = SiblingSortingAbove(B(50)), fork52 = RabdiFixture.Sibling(B(52));
+        _tree[sibling50.Hash!] = sibling50;
+        _tree[fork52.Hash!] = fork52;
+        string other = Path.Combine(_directory, "other");
+        using (ArkivChain side = RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree), checkpointInterval: 50))
+        {
+            for (int n = 1; n < 50; n++) side.Execute(B(n), commit: true);
+            side.Execute(sibling50, commit: true);
+        }
+        string siblingCopy = Path.Combine(other, "store.checkpoints", $"{50:D12}-{sibling50.Hash}");
+        string ownCopy = $"{50:D12}-{B(50).Hash}";
+
+        LevelLogger logger = new();
+        using ArkivChain chain = Open(checkpointInterval: 50, logs: logger.Manager);
+        for (int n = 1; n <= 60; n++) chain.Execute(B(n), commit: true);
+        string checkpoints = Path.Combine(_directory, "store.checkpoints");
+        CopyDirectory(siblingCopy, Path.Combine(checkpoints, Path.GetFileName(siblingCopy)));
+        Assert.That(Directory.GetDirectories(checkpoints).Select(Path.GetFileName).OrderByDescending(d => d, StringComparer.Ordinal).First(),
+            Is.EqualTo(Path.GetFileName(siblingCopy)), "the other branch's copy comes first by name");
+
+        chain.Execute(fork52, commit: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head, Is.EqualTo((52UL, fork52.Hash!)));
+            Assert.That(NativeTag(chain), Is.EqualTo(fork52.Hash!));
+            Assert.That(logger.Containing(sibling50.Hash!.ToString()), Is.Empty, "the other branch's copy is never tried");
+            Assert.That(logger.Containing(ownCopy).Length + logger.Containing("restoring a store copy").Length, Is.GreaterThan(0), "a copy was restored");
+        }
+    }
+
+    /// <summary>
+    /// Two sibling blocks, one GolemDB root under two hashes, each keep their own local trie root, read from disk after
+    /// an import, a restore and a reopen.
+    /// </summary>
+    [Test]
+    public void Sibling_trie_roots_are_read_from_disk_after_import_restore_and_reopen()
+    {
+        Block sibling55 = RabdiFixture.Sibling(B(55)), fork52 = RabdiFixture.Sibling(B(52));
+        _tree[sibling55.Hash!] = sibling55;
+        _tree[fork52.Hash!] = fork52;
+        Hash256 root55 = Keccak.Compute("block 55's trie root"), rootSibling = Keccak.Compute("block 55' trie root");
+        using (ArkivChain chain = Open(checkpointInterval: 50))
+        {
+            for (int n = 1; n <= 60; n++)
+            {
+                using ArkivImport import = chain.BeginImport(B(n), commit: true);
+                if (n == 55) import.MapRoot(B(55).Hash!, root55);
+                import.Accept();
+            }
+            chain.MapRoot(sibling55.Hash!, rootSibling);
+            chain.Execute(fork52, commit: true);
+            Assert.That(chain.Head, Is.EqualTo((52UL, fork52.Hash!)), "restored onto 52'");
+        }
+
+        using ArkivChain reopened = Open(checkpointInterval: 50);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(B(55).StateRoot, Is.EqualTo(sibling55.StateRoot), "one GolemDB root");
+            Assert.That(reopened.TrieRootOf(B(55).Hash), Is.EqualTo(root55));
+            Assert.That(reopened.TrieRootOf(sibling55.Hash), Is.EqualTo(rootSibling));
+        }
+    }
+
+    /// <summary>
+    /// Entities tied on expiry, created out of key order, are named by the purge through the managed entry in
+    /// arkiv-reth's order (expiry, then key); before they expire the selection is empty. Rabdi's own 100-block
+    /// creations, signed again on the dev chain and taken in one block, make the tie.
+    /// </summary>
+    [Test]
+    public async Task The_purge_names_keys_tied_on_expiry_in_key_order()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Transaction[] creates = [.. new[] { 539, 547, 563, 567, 569 }.Select((n, i) => SignedAgain(RabdiFixture.Blocks[n - 1].Transactions[1], (ulong)i))];
+        Block created = await host.ProduceAndImport(creates);
+        // The next block commits the held one, so its entities are in the store's committed index.
+        await host.ProduceAndImport();
+        Hash256[] inCreationOrder = [.. host.Receipts(created).Skip(1)
+            .Select(r => r.Logs!.First(l => l.Address == RabdiFixture.ArkivAddress && l.Topics.Length > 1).Topics[1])];
+        Hash256[] inKeyOrder = [.. inCreationOrder.OrderBy(k => k.ToString(), StringComparer.Ordinal)];
+        ulong expiry = created.Number + 100;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(created.Transactions, Has.Length.EqualTo(creates.Length + 1), "the purge, then every creation");
+            Assert.That(inCreationOrder, Is.Not.EqualTo(inKeyOrder), "created out of key order");
+            Assert.That(host.Chain.PurgeKeys(expiry - 1), Is.Empty, "nothing has expired before");
+            Assert.That(host.Chain.PurgeKeys(expiry), Is.EqualTo(inKeyOrder));
+        }
+    }
+
+    private static Transaction SignedAgain(Transaction original, ulong nonce) => Build.A.Transaction
+        .WithType(TxType.EIP1559)
+        .WithChainId(ArkivHost.ChainId)
+        .WithNonce(nonce)
+        .WithTo(original.To)
+        .WithData(original.Data.ToArray())
+        .WithGasLimit(original.GasLimit)
+        .WithMaxFeePerGas(10 * Unit.GWei)
+        .WithMaxPriorityFeePerGas(Unit.GWei)
+        .SignedAndResolved(ArkivHost.Ecdsa, ArkivHost.Keys[0])
+        .TestObject;
+
+    /// <summary>A sibling of <paramref name="block"/> whose hash sorts above its own.</summary>
+    private static Block SiblingSortingAbove(Block block)
+    {
+        Block sibling = RabdiFixture.Sibling(block);
+        while (string.CompareOrdinal(sibling.Hash!.ToString(), block.Hash!.ToString()) <= 0) sibling = RabdiFixture.Sibling(sibling);
+        return sibling;
+    }
+
+    private static void CopyDirectory(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (string file in Directory.GetFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
+        foreach (string directory in Directory.GetDirectories(from)) CopyDirectory(directory, Path.Combine(to, Path.GetFileName(directory)));
     }
 
     private static byte[] Apply(ArkivBuildSession build, Transaction tx) =>
