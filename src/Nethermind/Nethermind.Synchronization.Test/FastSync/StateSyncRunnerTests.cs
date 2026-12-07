@@ -91,7 +91,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     }
 
     [Test]
-    public async Task Does_not_start_requests_after_state_nodes_mode_drops_while_polling_the_pivot()
+    public async Task Handles_state_nodes_mode_drop_while_polling_the_pivot([Values] bool staticPivot)
     {
         int waitCount = 0;
         TaskCompletionSource secondWaitEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -103,10 +103,15 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         }
 
         using IContainer container = BuildRunnerContainer(builder => builder
+            .AddDecorator<ISyncConfig>((_, config) =>
+            {
+                config.StaticSnapPivot = staticPivot;
+                return config;
+            })
             .AddSingleton<ISyncModeSelector>(_ =>
             {
                 ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) == 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.FastSync : SyncMode.StateNodes);
                 selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
                     .Returns(call => Interlocked.Increment(ref waitCount) == 1
                         ? Task.CompletedTask
@@ -123,8 +128,16 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         Task round = runner.RunStateSyncRounds(cts.Token);
         try
         {
-            await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.That(treeSync.GetDetailedProgress().RequestedNodesCount, Is.Zero);
+            if (staticPivot)
+            {
+                await round.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.FastSync));
+            }
+            else
+            {
+                await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(treeSync.GetDetailedProgress().RequestedNodesCount, Is.Zero);
+            }
         }
         finally
         {
@@ -133,7 +146,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     }
 
     [Test]
-    public async Task Does_not_dispatch_snap_when_state_nodes_mode_drops_after_lag_poll()
+    public async Task Handles_state_nodes_mode_drop_after_lag_poll([Values] bool staticPivot)
     {
         int waitCount = 0;
         TaskCompletionSource secondWaitEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -145,10 +158,15 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         }
 
         using IContainer container = BuildRunnerContainer(builder => builder
+            .AddDecorator<ISyncConfig>((_, config) =>
+            {
+                config.StaticSnapPivot = staticPivot;
+                return config;
+            })
             .AddSingleton<ISyncModeSelector>(_ =>
             {
                 ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
-                selector.Current.Returns(_ => Volatile.Read(ref waitCount) == 1 ? SyncMode.FastSync : SyncMode.StateNodes);
+                selector.Current.Returns(_ => Volatile.Read(ref waitCount) <= 1 ? SyncMode.FastSync : SyncMode.StateNodes);
                 selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>())
                     .Returns(call => Interlocked.Increment(ref waitCount) == 1
                         ? Task.CompletedTask
@@ -157,20 +175,28 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             }));
         StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
         BlockHeader pivot = container.Resolve<IBlockTree>().FindHeader(10)!;
+        _snapSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            secondWaitEntered.TrySetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
+        });
 
         using CancellationTokenSource cts = new();
         Task snap = runner.RunSnapSyncWithBalHealing(pivot, cts.Token);
         try
         {
             await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            _ = _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+            if (staticPivot)
+            {
+                Assert.That(container.Resolve<ISyncModeSelector>().Current, Is.EqualTo(SyncMode.FastSync));
+            }
         }
         finally
         {
             await CancelAndDrain(cts, snap);
         }
 
-        _ = _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+        _ = _snapSyncRunner.Received(staticPivot ? 1 : 0).Run(Arg.Any<CancellationToken>());
     }
 
     private static async Task CancelAndDrain(CancellationTokenSource cancellation, Task task)
