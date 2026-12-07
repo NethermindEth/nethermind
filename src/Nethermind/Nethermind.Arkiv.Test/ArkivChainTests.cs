@@ -439,7 +439,7 @@ public class ArkivChainTests
     [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_staged_store_whose_directory_takes_no_new_file_ends_the_restore_with_the_open_failure() =>
-        AssertAStagedRootTakingNoNewFileEndsTheRestore(fileInCopy: null);
+        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: null, unlistable: false);
 
     // Creating a name that exists fails with "already exists" before the directory's permissions are looked at: a write
     // check under a name the copy can carry would meet the copy's file, not the refusal.
@@ -447,10 +447,22 @@ public class ArkivChainTests
     [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_file_in_the_copy_named_like_the_staging_check_does_not_hide_a_staged_root_that_takes_no_new_file() =>
-        AssertAStagedRootTakingNoNewFileEndsTheRestore(fileInCopy: ".arkiv-write-check");
+        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: ".arkiv-write-check", unlistable: false);
 
+    // The staged root takes the test file, so only the listing fails: the message names the listing, not a write.
+    [Test]
+    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
-    private void AssertAStagedRootTakingNoNewFileEndsTheRestore(string? fileInCopy)
+    public void A_staged_store_whose_directory_cannot_be_listed_ends_the_restore_naming_the_listing() =>
+        AssertAFailedStagingCheckEndsTheRestore(fileInCopy: null, unlistable: true);
+
+    /// <summary>
+    /// Restores with the staged store unable to open and its root taking no new file or, when
+    /// <paramref name="unlistable"/>, its data file unreadable and its root taking files but not listable: the restore
+    /// ends with the open's failure, naming the step of the staging check that failed, and tries no older copy.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    private void AssertAFailedStagingCheckEndsTheRestore(string? fileInCopy, bool unlistable)
     {
         LevelLogger logger = new();
         SpaceProbe probe = new();
@@ -467,13 +479,15 @@ public class ArkivChainTests
             Libc.MakeFifo(pipe);
             int callsBefore = probe.Calls;
             // Then the staged root takes no new file: the copy completes, and opening the staged store, which creates
-            // its lock file there, fails, as on a drive out of space or inodes.
+            // its lock file there, fails, as on a drive out of space or inodes. Or the store's data file cannot be read,
+            // which fails the open, and the root takes files but cannot be listed.
             using ManualResetEventSlim over = new();
             Task release = Task.Run(() =>
             {
                 string filling = Path.Combine(staging, "immutable-data");
                 if (!SpinWait.SpinUntil(() => over.IsSet || Directory.Exists(filling), TimeSpan.FromMinutes(1)) || !Directory.Exists(filling)) return;
-                File.SetUnixFileMode(staging, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                if (unlistable) File.SetUnixFileMode(Path.Combine(staging, "mdbx.dat"), UnixFileMode.None);
+                File.SetUnixFileMode(staging, unlistable ? UnixFileMode.UserWrite | UnixFileMode.UserExecute : UnixFileMode.UserRead | UnixFileMode.UserExecute);
                 using FileStream writer = new(pipe, FileMode.Open, FileAccess.Write);
             });
             IOException failure;
@@ -491,9 +505,10 @@ public class ArkivChainTests
                 File.Delete(pipe);
             }
 
+            string step = unlistable ? $"the directories under {staging} could not be listed (" : $"a test file could not be created in {staging} (";
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and a test file could not be written in {staging} ("));
+                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and {step}"));
                 Assert.That(failure.InnerException, Is.TypeOf<ArkivNativeException>(), "the native open's own error is the cause");
                 Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
                 Assert.That(logger.Containing("could not be prepared"), Is.Empty, "not taken as the copy's failure");
@@ -598,7 +613,8 @@ public class ArkivChainTests
     public void A_file_in_the_copy_named_like_the_staging_check_does_not_stop_the_fallback()
     {
         LevelLogger logger = new();
-        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
         using (chain)
         {
             // The newest copy is another network's store, with a file under the staging check's earlier fixed name.
@@ -610,6 +626,10 @@ public class ArkivChainTests
             ArkivChain.CopyDirectory(other.StoreDirectory!, newest);
             string sidecar = Path.Combine(newest, ".arkiv-write-check");
             File.WriteAllText(sidecar, "kept");
+            // The replay through block 100 copies the store there again, and that copy takes the unusable one's place:
+            // the file is read before each copy starts, the last time just before that one.
+            List<string?> seen = [];
+            probe.OnProbe = _ => seen.Add(File.Exists(sidecar) ? File.ReadAllText(sidecar) : null);
 
             ArkivBlockResult restored = chain.Execute(fork101, commit: true);
 
@@ -618,7 +638,8 @@ public class ArkivChainTests
                 Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
                 Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
                 Assert.That(logger.Containing($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy"), Has.Length.EqualTo(1));
-                Assert.That(File.ReadAllText(sidecar), Is.EqualTo("kept"));
+                Assert.That(seen, Is.EqualTo(new[] { "kept", "kept", "kept" }), "before the copy at 100 is staged, before the one at 50 is, and before the replay copies block 100");
+                Assert.That(File.Exists(sidecar), Is.False, "the replay's copy at 100 replaced the unusable one");
             }
         }
     }
@@ -2373,6 +2394,11 @@ public class ArkivChainTests
         Directory.CreateDirectory(notes);
         File.WriteAllText(Path.Combine(notes, "readme.txt"), "kept");
         File.WriteAllText(Path.Combine(root, "operator.label"), "kept");
+        // Names a copy's would have but for one character: a hash digit that is not hex, and a staging name's label.
+        string nearCopy = $"{4:D12}-{B(4).Hash!.ToString()[..^1]}g";
+        string stagingLabel = $"{4:D12}-{B(4).Hash}.partial.label";
+        Directory.CreateDirectory(Path.Combine(root, nearCopy));
+        File.WriteAllText(Path.Combine(root, stagingLabel), "kept");
         using ArkivChain chain = OpenServing(new SpaceProbe(), servedCopyAge: 0);
         for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
 
@@ -2390,7 +2416,7 @@ public class ArkivChainTests
             Assert.That(keptByTheFirstRequest, Is.True);
             Assert.That(ServedEntries(), Is.EquivalentTo(new[]
             {
-                "operator-notes", "operator.label",
+                "operator-notes", "operator.label", nearCopy, stagingLabel,
                 $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", $"{7:D12}-{B(7).Hash}", $"{7:D12}-{B(7).Hash}.label",
             }), "the rotation removed the copy at 5 and nothing else");
             Assert.That(File.ReadAllText(Path.Combine(notes, "readme.txt")), Is.EqualTo("kept"));
@@ -2756,12 +2782,16 @@ public class ArkivChainTests
                 InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(config, init); return 0; }))!;
             bool defaultBaseCreated = Directory.Exists(Path.GetDirectoryName(at.Preferred));
             config.StoreDirectory = at.Former;
+            // The default location set explicitly is a choice too, though a former store is still there.
+            ArkivConfig preferred = RabdiFixture.Config(at.Relative);
+            preferred.StoreDirectory = at.Preferred;
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(refused.Message, Does.Contain($"left a store at {at.Former}").And.Contain($"the default store directory is now {at.Preferred}, which holds no store"));
                 Assert.That(defaultBaseCreated, Is.False, "nothing is created at the default location");
                 Assert.That(() => InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(config, init); return 0; }), Throws.Nothing, "a store directory the operator sets is theirs");
+                Assert.That(() => InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(preferred, init); return 0; }), Throws.Nothing, "the default one set explicitly too");
             }
         }
         finally

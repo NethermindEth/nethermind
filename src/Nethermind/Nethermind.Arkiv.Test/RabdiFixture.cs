@@ -51,7 +51,8 @@ public static class RabdiFixture
 
     /// <summary>
     /// Makes <paramref name="tree"/>'s canonical tip the block <paramref name="chain"/> records as its head, looked up in
-    /// <paramref name="blocks"/>, as a node's block tree is once it has processed that block.
+    /// <paramref name="blocks"/>: a forkchoice that has caught up and selects the recorded block. A node can also process
+    /// a block before its consensus client selects it, or keep a selected sibling; tests that need that set the tip.
     /// </summary>
     public static ArkivChain FollowedBy(this ArkivChain chain, IBlockTree tree, Dictionary<Hash256, Block> blocks)
     {
@@ -155,4 +156,24 @@ public static class RabdiFixture
     /// <summary>Blocks with a user call to the entity engine (<c>execute(Operation[])</c>, selector 0x49650044).</summary>
     public static IEnumerable<int> EntityBlockIndexes => Enumerable.Range(0, 700).Where(i =>
         Blocks[i].Transactions.Any(tx => tx.To == ArkivAddress && tx.Data.Span.StartsWith((ReadOnlySpan<byte>)[0x49, 0x65, 0x00, 0x44])));
+
+    /// <summary>
+    /// Makes <paramref name="tree"/> answer canonical lookups (<see cref="BlockTreeLookupOptions.RequireCanonical"/>) as
+    /// a node's block tree does: only for block 0 and the blocks of <paramref name="blocks"/> on the ancestry of the
+    /// block <paramref name="tip"/> names when asked, which a test can move to another branch.
+    /// </summary>
+    public static IBlockTree WithCanonicalTip(this IBlockTree tree, Dictionary<Hash256, Block> blocks, Func<Hash256?> tip)
+    {
+        tree.FindHeader(Arg.Any<Hash256>(), Arg.Is<BlockTreeLookupOptions>(o => (o & BlockTreeLookupOptions.RequireCanonical) != 0), Arg.Any<ulong?>())
+            .Returns(c =>
+            {
+                Hash256 hash = c.ArgAt<Hash256>(0);
+                if (hash == GenesisHash) return tree.FindHeader(hash, BlockTreeLookupOptions.None);
+                if (!blocks.TryGetValue(hash, out Block? wanted)) return null;
+                Block? cursor = tip() is { } tipHash ? blocks.GetValueOrDefault(tipHash) : null;
+                while (cursor is not null && cursor.Number > wanted.Number) cursor = blocks.GetValueOrDefault(cursor.ParentHash!);
+                return cursor?.Hash == hash ? wanted.Header : null;
+            });
+        return tree;
+    }
 }
