@@ -1717,7 +1717,7 @@ public class EvmExecutorTests
         IReleaseSpec effective = spec.GetSpec(source.Head.Number + 1, null);
         Assert.That(effective.IsEip7928Enabled && effective.IsEip8298Enabled, Is.True, "EIP-7928 and EIP-8298");
         using EvmExecutor call = new(source, spec, NullLogManager.Instance);
-        using RpcBackend rpc = new(source, () => source.Head, 1, call, spec, () => source.Head);
+        using RpcBackend rpc = new(source, () => source.Head, 1, call, spec, () => source.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         var transaction = new { from = sender.ToString(), to = identity.ToString(), gas = "0x30d40", gasPrice = "0x0" };
         object payload = new
         {
