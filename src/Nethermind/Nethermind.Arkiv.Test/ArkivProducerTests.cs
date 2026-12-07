@@ -120,9 +120,9 @@ public sealed class ArkivProducerTests
     }
 
     /// <summary>
-    /// The protocol purge's address may send an ordinary transfer, which goes in beside the block's one purge. A copy of
-    /// that purge among the candidates is dropped, and a purgeExpired call from another sender is an ordinary candidate,
-    /// refused by Arkiv's executor.
+    /// The protocol purge's address may send an ordinary transfer, which goes in beside the block's one purge. Another
+    /// protocol purge for the block among the candidates (one naming a key, and a copy of the block's own) is dropped, and
+    /// a purgeExpired call from another sender is an ordinary candidate, refused by Arkiv's executor.
     /// </summary>
     [Test]
     public async Task Takes_a_transfer_from_the_purge_sender_beside_the_one_purge()
@@ -132,6 +132,7 @@ public sealed class ArkivProducerTests
         await host.ProduceAndImport(Transfer(Sender, 0, ArkivPurge.Sender, Unit.Ether));
 
         Transaction copy = ArkivPurge.Create(ArkivHost.ChainId, 2, []);
+        Transaction another = ArkivPurge.Create(ArkivHost.ChainId, 2, [Keccak.Compute("no such entity")]);
         Transaction impostor = Build.A.Transaction
             .WithType(TxType.EIP1559)
             .WithChainId(ArkivHost.ChainId)
@@ -145,7 +146,7 @@ public sealed class ArkivProducerTests
             .TestObject;
         Transaction own = Transfer(PurgeKey, 0, Recipient, 1);
 
-        Block block = await host.Produce(copy, impostor, own);
+        Block block = await host.Produce(another, copy, impostor, own);
 
         Assert.That(block.Transactions.Select(static tx => tx.Hash), Is.EqualTo(new[] { copy.Hash, own.Hash }));
         await host.Import(block);
