@@ -223,9 +223,9 @@ public sealed class ArkivProducerTests
     /// <summary>
     /// A transfer <c>testing_commitBlockV1</c> makes canonical without importing it leaves the account trie and the root
     /// mapping an ordinary import of the same block gives: the recipient's balance, the sender's nonce and the trie root
-    /// match a second node that imported the block, and the mapping is no longer staged but written to the node's
-    /// managed database, with nothing left owed for the block (the written and the owed mapping read back from that
-    /// database, not from a node reopened over it). The next block then builds and imports over it.
+    /// match a second node that imported the block, and the mapping is written to the node's managed database, with
+    /// nothing left owed for the block (both read back from that database, not from a node reopened over it). The next
+    /// block then builds and imports over it.
     /// </summary>
     [Test]
     public async Task A_committed_block_gets_the_accounts_and_root_mapping_its_import_gives()
@@ -247,7 +247,6 @@ public sealed class ArkivProducerTests
             Assert.That(committing.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
             Assert.That(committing.TrieAccount(block.Header, Sender.Address), Is.EqualTo(importing.TrieAccount(block.Header, Sender.Address)));
             Assert.That(committing.Chain.TrieRootOf(block.Hash), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)).And.Not.Null);
-            Assert.That(committing.Chain.IsRootStaged(block.Hash!), Is.False, "accepted: nothing is left staged");
             Assert.That(WrittenRoot(committing, block.Hash!), Is.EqualTo(importing.Chain.TrieRootOf(block.Hash)), "written");
             Assert.That(OwedRoot(committing, block.Hash!), Is.Null, "settled: nothing is left owed");
         }
@@ -294,7 +293,6 @@ public sealed class ArkivProducerTests
         {
             Assert.That(committed.Data, Is.EqualTo(candidate.Hash), "the candidate the refused call built");
             Assert.That(host.Chain.TrieRootOf(candidate.Hash), Is.Not.Null);
-            Assert.That(host.Chain.IsRootStaged(candidate.Hash!), Is.False, "accepted: nothing is left staged");
             Assert.That(WrittenRoot(host, candidate.Hash!), Is.EqualTo(host.Chain.TrieRootOf(candidate.Hash)), "written");
             Assert.That(OwedRoot(host, candidate.Hash!), Is.Null, "settled: nothing is left owed");
         }

@@ -1161,12 +1161,6 @@ public sealed class ArkivChain : IDisposable
     /// <summary><see cref="DiscardRoot(Hash256, object)"/> for the owner of the overloads without one.</summary>
     public bool DiscardRoot(Hash256 blockHash) => DiscardRoot(blockHash, _ownerless);
 
-    /// <summary>Whether any owner has a mapping staged for <paramref name="blockHash"/>.</summary>
-    internal bool IsRootStaged(Hash256 blockHash)
-    {
-        lock (_stagedLock) return _stagedRoots.ContainsKey(blockHash);
-    }
-
     // Under _stagedLock.
     private void Unstage(Hash256 blockHash, List<StagedRoot> staged, int index)
     {
