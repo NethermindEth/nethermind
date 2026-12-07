@@ -35,6 +35,13 @@ namespace Nethermind.Arkiv.Sync;
 /// executes the blocks from the next one on.
 /// </summary>
 /// <remarks>
+/// <para>
+/// A copy is fetched and installed only while its block is on the chain this node follows (<see cref="ArkivChain.IsCanonical"/>):
+/// that is checked before the download, by the install itself, and again before the node finishes syncing from it. An
+/// install published before the node stopped (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new
+/// download once its header is known, if its block is still on that chain; otherwise a copy of a block that is replaces it.
+/// </para>
+/// <para>
 /// Only the copy's head commit is checked: its tag and the root the block's header carries. That does not authenticate
 /// the records the copy holds, and executing later blocks cannot either: a record no later block reads is never checked,
 /// and the accounts that seed the local trie (<see cref="BuildAccountTrie"/>) are taken as the copy holds them before any
@@ -43,6 +50,7 @@ namespace Nethermind.Arkiv.Sync;
 /// as a whole, and taken only from peers whose authenticated keys the operator lists (<see cref="IArkivConfig.AllowUnverifiedStateSync"/>,
 /// <c>Init.TrustedNodesPath</c>; see "Joining by state sync" in <c>tools/Arkiv/README.md</c>). arkiv-reth installs its
 /// published snapshots without any check.
+/// </para>
 /// </remarks>
 public sealed class ArkivStateSyncRunner(
     ArkivChain chain,
@@ -77,11 +85,15 @@ public sealed class ArkivStateSyncRunner(
 
     private readonly long _maxStateSyncBytes = StateSyncLimit(config);
 
+    // The block of a published install that waits for its header (ResumeInstall), for the progress log.
+    private ulong? _installAwaitingHeader;
+
     public async Task Run(CancellationToken token)
     {
         try
         {
             if (!config.AllowUnverifiedStateSync) return;
+            if (ResumeInstall() == InstallResume.Finished) return;
             if (syncProgressResolver.FindBestFullState() != 0)
             {
                 if (_logger.IsInfo) _logger.Info("Arkiv state sync unnecessary - already have state.");
@@ -97,7 +109,9 @@ public sealed class ArkivStateSyncRunner(
                 if (DateTime.UtcNow - lastWaitLog > TimeSpan.FromSeconds(30) && _logger.IsInfo)
                 {
                     int peers = ArkivPeers().Count;
-                    _logger.Info(peers == 0
+                    _logger.Info(_installAwaitingHeader is { } installed
+                        ? $"Arkiv state sync: the store installed at block {installed} before the node stopped waits for that block's header"
+                        : peers == 0
                         ? "Arkiv state sync: no trusted peer serves Arkiv state (arkiv/1): add its authenticated enode to --Init.TrustedNodesPath and connect it with --Network.StaticPeers, or sync from genesis with --config rabdi_archive"
                         : $"Arkiv state sync: waiting for a peer serving a store copy past block {blockTree.SyncPivot.BlockNumber} ({peers} arkiv/1 peers)");
                     lastWaitLog = DateTime.UtcNow;
@@ -128,8 +142,60 @@ public sealed class ArkivStateSyncRunner(
     internal static bool IsTrustedPeer(ITrustedNodesManager trustedNodesManager, ISyncPeer peer) =>
         trustedNodesManager.IsTrusted(new Enode(peer.Node.Id, peer.Node.Address.Address, peer.Node.Port, peer.Node.DiscoveryPort));
 
+    private enum InstallResume
+    {
+        /// <summary>No published install to finish: the normal path.</summary>
+        None,
+        /// <summary>A published install waits for its header: nothing is fetched meanwhile.</summary>
+        Waiting,
+        /// <summary>The node has finished syncing from a published install.</summary>
+        Finished,
+    }
+
+    /// <summary>
+    /// Finishes syncing from a store installed before the node stopped (<see cref="ArkivChain.PublishedInstall"/>), once
+    /// its header is known and if its block is still on the chain this node follows. A block that left that chain takes
+    /// the normal path, whose install replaces the store.
+    /// </summary>
+    private InstallResume ResumeInstall()
+    {
+        _installAwaitingHeader = null;
+        if (chain.PublishedInstall is not { } installed) return InstallResume.None;
+        BlockHeader? header = blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.None);
+        if (header is null || header.Number != installed.Number)
+        {
+            _installAwaitingHeader = installed.Number;
+            if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: the store installed at block {installed.Number} ({installed.Hash}) waits for that block's header");
+            return InstallResume.Waiting;
+        }
+        if (!chain.IsCanonical(installed.Number, installed.Hash))
+        {
+            if (_logger.IsInfo) _logger.Info($"Arkiv state sync: block {installed.Number} ({installed.Hash}), whose store was installed before the node stopped, is no longer on the chain this node follows: fetching a copy of a block that is");
+            return InstallResume.None;
+        }
+        Finish(header);
+        if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}, whose store was installed before the node stopped (local trie root {installed.TrieRoot})");
+        return InstallResume.Finished;
+    }
+
+    /// <summary>
+    /// Ends state sync at <paramref name="header"/>, whose store is installed: the sync store is finalized, then the
+    /// install record dropped. After a stop between the two, the next start finalizes again.
+    /// </summary>
+    private void Finish(BlockHeader header)
+    {
+        treeSyncStore.FinalizeSync(header);
+        chain.FinishInstall(header.Hash!);
+    }
+
     private async Task<bool> TrySync(CancellationToken token)
     {
+        switch (ResumeInstall())
+        {
+            case InstallResume.Finished: return true;
+            case InstallResume.Waiting: return false;
+        }
+
         // Nethermind's forward sync starts after its sync pivot, so the state has to be at a block past it.
         ulong minNumber = blockTree.SyncPivot.BlockNumber + 1;
         foreach ((PublicKey key, IArkivSyncPeer peer) in ArkivPeers())
@@ -151,11 +217,16 @@ public sealed class ArkivStateSyncRunner(
                 continue;
             }
 
-            // The copy must be of a block on this node's chain: its header is what the store is checked against.
+            // The copy must be of a block on the chain this node follows: its header is what the store is checked against.
             BlockHeader? header = blockTree.FindHeader(manifest.Hash, BlockTreeLookupOptions.None);
             if (header is null || header.Number != manifest.Number)
             {
                 if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), whose header this node does not have yet");
+                continue;
+            }
+            if (!chain.IsCanonical(manifest.Number, manifest.Hash))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), which is not on the chain this node follows");
                 continue;
             }
 
@@ -168,14 +239,29 @@ public sealed class ArkivStateSyncRunner(
                 IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = chain.InstallStore(
                     header,
                     BuildAccountTrie);
-                treeSyncStore.FinalizeSync(header);
+                // The install checked the block last just before publishing it; the chain can have moved since. The store
+                // stays published, and a copy of a block on the chain the node now follows replaces it.
+                if (!chain.IsCanonical(manifest.Number, manifest.Hash))
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: block {manifest.Number} ({manifest.Hash}) left the chain this node follows as its store was installed: fetching a copy of a block on that chain");
+                    continue;
+                }
+                Finish(header);
                 if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}: GolemDB root {header.StateRoot} verified, {accounts.Count} accounts in the local trie (root {chain.TrieRootOf(header.Hash)}), installed in {install.Elapsed.TotalSeconds:N1} s");
                 return true;
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
-                _failedCopies.Record(key, manifest, DateTime.UtcNow);
-                if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable, and is not fetched from {peer} again for {FailedCopyRetryDelay} unless it changes: {e.Message}");
+                if (!chain.IsCanonical(manifest.Number, manifest.Hash))
+                {
+                    // Not the copy's fault: its block left the chain this node follows, and may come back to it.
+                    if (_logger.IsInfo) _logger.Info($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not installed, as the block is no longer on the chain this node follows: {e.Message}");
+                }
+                else
+                {
+                    _failedCopies.Record(key, manifest, DateTime.UtcNow);
+                    if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable, and is not fetched from {peer} again for {FailedCopyRetryDelay} unless it changes: {e.Message}");
+                }
             }
             finally
             {

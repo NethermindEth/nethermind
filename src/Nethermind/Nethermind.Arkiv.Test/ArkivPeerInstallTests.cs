@@ -11,6 +11,7 @@ using Autofac;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Config;
@@ -69,8 +70,9 @@ public class ArkivPeerInstallTests
         BlockHeader genesis = replayed.BlockTree.Genesis!;
 
         await using ArkivHost installed = await ArkivHost.Start();
-        // The joiner has the headers up to the copy's block, as header sync brings them, and no state past genesis.
-        foreach (Block block in blocks.Where(b => b.Number <= at.Number)) installed.BlockTree.Insert(block.Header.Clone());
+        // The joiner has the headers up to the copy's block, as beacon header sync inserts them (on the beacon main chain,
+        // the chain it follows before it has processed a block there), and no state past genesis.
+        foreach (Block block in blocks.Where(b => b.Number <= at.Number)) installed.BlockTree.Insert(block.Header.Clone(), BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
         string trustedNodesPath = Path.Combine(Path.GetTempPath(), $"arkiv-install-trusted-{Guid.NewGuid():N}.json");
         TrustedNodesManager trustedNodes = new(trustedNodesPath, LimboLogs.Instance);
         await trustedNodes.AddAsync(new Enode(TestItem.PublicKeyA, IPAddress.Loopback, 30303), updateFile: false);
