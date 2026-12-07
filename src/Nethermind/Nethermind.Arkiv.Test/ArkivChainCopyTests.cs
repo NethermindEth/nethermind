@@ -85,38 +85,91 @@ public sealed class ArkivChainCopyTests
         }
     }
 
-    [TestCase(false, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(before the install)")]
-    [TestCase(true, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(before its publication)")]
-    public void An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(bool duringInstall)
+    [Test]
+    public void A_served_copy_made_before_a_newer_one_at_a_lower_block_is_still_offered()
+    {
+        Block lower = RabdiFixture.Sibling(B(7));
+        _tree[lower.Hash!] = lower;
+        Hash256 tip = B(10).Hash!;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip);
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip));
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        using ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, new MemDb(), tree);
+        for (int n = 1; n <= 10; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy atTen = WaitForCopy(server, 10);
+        for (int n = 11; n <= 12; n++) server.Execute(B(n), commit: true);
+
+        // A copy queued at 12 waits for the execution lock while a reorg to a sibling of 7 lands: it is made at 7, after
+        // the copy at 10.
+        tip = lower.Hash!;
+        lock (ExecutionLock(server))
+        {
+            Assert.That(server.ServedCopy(5), Is.Null, "the copy at 10 is off the followed chain");
+            server.Execute(lower, commit: true);
+        }
+        AwaitWorker(server);
+        ArkivStoreCopy? atSeven = server.ServedCopy(5);
+
+        // The branch of 10 is followed again.
+        tip = B(10).Hash!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(atSeven?.Hash, Is.EqualTo(lower.Hash), "the newest copy, at 7");
+            Assert.That(server.ServedCopy(10), Is.SameAs(atTen), "the copy before it, at the block asked for");
+            Assert.That(server.ServedCopy(8), Is.SameAs(atTen), "and above the newest");
+            Assert.That(server.ServedCopy(5), Is.SameAs(atTen), "the newest is off the followed chain again");
+            Assert.That(Directory.Exists(atTen.Directory) && Directory.Exists(atSeven!.Directory), Is.True, "both kept");
+        }
+    }
+
+    private const string BeforeTheInstall = "before the install", WhileItsTrieIsBuilt = "while its trie is built",
+        DuringItsPublicationScan = "during its publication scan";
+
+    [TestCase(BeforeTheInstall, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(before the install)")]
+    [TestCase(WhileItsTrieIsBuilt, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(while its trie is built)")]
+    [TestCase(DuringItsPublicationScan, TestName = "An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(during its publication scan)")]
+    public void An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(string when)
     {
         ArkivStoreCopy copy = ServedCopyAt(20);
         Block sibling = RabdiFixture.Sibling(B(20));
         _tree[sibling.Hash!] = sibling;
         Hash256 tip = B(20).Hash!;
-        MemDb db = new();
+        ScanFaultingDb db = new();
         string node = Path.Combine(_directory, "node");
         using ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip));
         chain.Execute(B(1), commit: true);
         Hash256 nativeTag = NativeTag(chain);
         ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
-        if (!duringInstall) tip = sibling.Hash!;
+        if (when == BeforeTheInstall) tip = sibling.Hash!;
 
-        // During the install, a forkchoice change lands while the local trie is built, after the first check.
+        // During the install, a forkchoice change lands while the local trie is built, after the first check, or as the
+        // publication scans the managed database for the entity history it rewrites, after every other step.
+        bool scanned = false;
         Assert.That(() => chain.InstallStore(B(20).Header, _ =>
         {
-            if (duringInstall) tip = sibling.Hash!;
+            if (when == WhileItsTrieIsBuilt) tip = sibling.Hash!;
+            if (when == DuringItsPublicationScan)
+            {
+                db.OnScan = () =>
+                {
+                    (tip, scanned) = (sibling.Hash!, true);
+                    db.OnScan = null;
+                };
+            }
             return Keccak.Compute("trie root");
         }), Throws.InvalidOperationException.With.Message.Contains("is no longer on the chain this node follows"));
 
         string store = Path.Combine(node, "store");
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(scanned, Is.EqualTo(when == DuringItsPublicationScan), "the change landed during the scan");
             Assert.That(chain.Head, Is.EqualTo((1UL, B(1).Hash!)));
             Assert.That(NativeTag(chain), Is.EqualTo(nativeTag));
             Assert.That(chain.TrieRootOf(B(20).Hash), Is.Null);
             Assert.That(db[InstallKey], Is.Null);
             Assert.That(Directory.Exists(store + ".restore-backup") || Directory.Exists(store + ".restore-staging"), Is.False);
-            Assert.That(Directory.Exists(chain.IncomingStoreDirectory), Is.EqualTo(!duringInstall), "refused before it was moved, or moved and removed with the rolled-back swap");
+            Assert.That(Directory.Exists(chain.IncomingStoreDirectory), Is.EqualTo(when == BeforeTheInstall), "refused before it was moved, or moved and removed with the rolled-back swap");
             Assert.That(chain.Execute(B(2), commit: true).StateRoot, Is.EqualTo(B(2).StateRoot!));
         }
     }
@@ -292,7 +345,10 @@ public sealed class ArkivChainCopyTests
     {
         using ArkivChain chain = OpenNode(new MemDb());
         for (int n = 1; n <= 149; n++) chain.Execute(B(n), commit: true);
-        // A copy at 100 of another branch, as earlier versions kept, whose name sorts after the copy of block 100.
+        // A copy at 100 of another branch, as earlier versions kept, whose name sorts after the copy of block 100. The
+        // copy at 50 goes, so two copies are there before the next one, and the rotation after it makes the choice
+        // (with a third, the one before the next copy does).
+        Directory.Delete(CheckpointAt(50), recursive: true);
         string other = Path.Combine(_directory, "store.checkpoints", $"{100:D12}-0x{new string('f', 2 * Hash256.Size)}");
         ArkivChain.CopyDirectory(CheckpointAt(100), other);
 
@@ -502,6 +558,94 @@ public sealed class ArkivChainCopyTests
             Assert.That(Directory.GetFileSystemEntries(served).Select(Path.GetFileName), Is.EquivalentTo(new[]
             {
                 $"{5:D12}-{B(5).Hash}", $"{5:D12}-{B(5).Hash}.label", $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", Path.GetFileName(label),
+            }));
+        }
+    }
+
+    private const string NoStop = "no stop", StopBeforeRotation = "a stop before the rotation",
+        StopWithAnotherBranchOnTop = "a stop before the rotation, with a copy of another branch on top";
+
+    [TestCase(NoStop, TestName = "Checkpoint_copies_a_stop_left_beyond_the_two_kept_are_removed_before_the_next_copy(no stop)")]
+    [TestCase(StopBeforeRotation, TestName = "Checkpoint_copies_a_stop_left_beyond_the_two_kept_are_removed_before_the_next_copy(a stop before the rotation)")]
+    [TestCase(StopWithAnotherBranchOnTop, TestName = "Checkpoint_copies_a_stop_left_beyond_the_two_kept_are_removed_before_the_next_copy(with another branch on top)")]
+    public void Checkpoint_copies_a_stop_left_beyond_the_two_kept_are_removed_before_the_next_copy(string stop)
+    {
+        MemDb db = new();
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        InitConfig init = new() { BaseDbPath = _directory };
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        string saved = Path.Combine(_directory, "copy-at-5");
+        using (ArkivChain chain = RabdiFixture.OpenChain(config, init, db, tree))
+        {
+            for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
+            ArkivChain.CopyDirectory(CheckpointAt(5), saved);
+            for (int n = 11; n <= 15; n++) chain.Execute(B(n), commit: true);
+        }
+
+        // A stop after the copy at 15 took its name and before the rotation removed the one at 5; with a copy at 15 of a
+        // block on a branch the node left, whose name sorts above the followed one's.
+        string checkpoints = Path.Combine(_directory, "store.checkpoints");
+        if (stop != NoStop) Directory.Move(saved, Path.Combine(checkpoints, $"{5:D12}-{B(5).Hash}"));
+        if (stop == StopWithAnotherBranchOnTop) ArkivChain.CopyDirectory(CheckpointAt(15), Path.Combine(checkpoints, $"{15:D12}-0x{new string('f', 64)}"));
+
+        // Room for three copies: the two kept and the next one.
+        List<string> seen = [];
+        long? RoomForThree(string root)
+        {
+            string[] names = CheckpointNames();
+            seen.Add(string.Join(",", names.Select(Label)));
+            return names.Length < 3 ? long.MaxValue : 0;
+        }
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree, availableSpace: RoomForThree);
+        for (int n = 16; n <= 25; n++) reopened.Execute(B(n), commit: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(seen, Is.EqualTo(new[] { "10,15", "15,20" }), "the copies there at the space checks of the copies at 20 and 25");
+            Assert.That(CheckpointNames().Select(Label), Is.EqualTo(new[] { "20", "25" }));
+        }
+
+        // A copy's height, marked when it is not of the block the followed chain has there.
+        static string Label(string name)
+        {
+            int height = int.Parse(name[..12]);
+            return name == $"{height:D12}-{B(height).Hash}" ? height.ToString() : height + "'";
+        }
+    }
+
+    [Test]
+    public void A_served_copy_a_stop_left_beyond_the_two_kept_is_removed_at_the_first_request()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = Path.Combine(_directory, "store.served"), saved = Path.Combine(_directory, "copy-at-5");
+        string atFive = $"{5:D12}-{B(5).Hash}";
+        using (ArkivChain server = RabdiFixture.OpenChain(config, init, db, tree).FollowedBy(tree, _tree))
+        {
+            for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
+            WaitForCopy(server, 5);
+            ArkivChain.CopyDirectory(Path.Combine(served, atFive), saved);
+            File.Copy(Path.Combine(served, atFive + ".label"), saved + ".label");
+            for (int n = 6; n <= 7; n++)
+            {
+                server.Execute(B(n), commit: true);
+                WaitForCopy(server, (ulong)n);
+            }
+        }
+
+        // A stop after the copy at 7 was labelled and before the rotation removed the one at 5.
+        Directory.Move(saved, Path.Combine(served, atFive));
+        File.Move(saved + ".label", Path.Combine(served, atFive + ".label"));
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree).FollowedBy(tree, _tree);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.ServedCopy(5)?.Number, Is.EqualTo(7UL));
+            Assert.That(Directory.GetFileSystemEntries(served).Select(Path.GetFileName), Is.EquivalentTo(new[]
+            {
+                $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", $"{7:D12}-{B(7).Hash}", $"{7:D12}-{B(7).Hash}.label",
             }));
         }
     }
@@ -836,15 +980,17 @@ public sealed class ArkivChainCopyTests
     }
 
     /// <summary>
-    /// A database whose batches write each change at once, as MemDb's do, and whose next scan can fail just after it
-    /// returns one entity's history index.
+    /// A database whose batches write each change at once, as MemDb's do, whose next scan can fail just after it
+    /// returns one entity's history index, and that can run a step as a scan starts.
     /// </summary>
     private sealed class ScanFaultingDb : MemDb, IDb
     {
         public Hash256? FailScanAfterEntityIndex { get; set; }
+        public Action? OnScan { get; set; }
 
         IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
         {
+            OnScan?.Invoke();
             Hash256? entity = FailScanAfterEntityIndex;
             foreach (KeyValuePair<byte[], byte[]> entry in GetAll(ordered))
             {
@@ -883,6 +1029,10 @@ public sealed class ArkivChainCopyTests
         Task worker = (Task)typeof(ArkivChain).GetField("_copying", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
         Assert.That(worker.Wait(TimeSpan.FromMinutes(1)), Is.True, "the copy worker finished");
     }
+
+    /// <summary>The lock every store operation takes; a test holding it keeps a queued copy from starting.</summary>
+    private static object ExecutionLock(ArkivChain chain) =>
+        typeof(ArkivChain).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
 
     private static Hash256 NativeTag(ArkivChain chain) => new(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
 }
