@@ -970,7 +970,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
-        /// <summary><see cref="ExecuteUncached"/> for the shared cache past the caches' memory bound, which stays empty.</summary>
+        /// <summary><see cref="ExecuteUncached"/> for the shared cache that dispatch does not write: it serves checked frames and frames past the caches' memory bound.</summary>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ExecuteUncachedReadOnly(
@@ -984,28 +984,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
         {
             nint next = ResolveHandler(state.PairedHandlers, ref ip);
-            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
-        }
-
-        /// <summary>
-        /// <see cref="ExecuteUncached"/> where an empty slot is tested for rather than jumped through (see
-        /// <see cref="JumpsThroughZero"/>), for a writable cache and the read-only shared one alike.
-        /// </summary>
-        [SkipLocalsInit]
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static EvmExceptionType ExecuteUncachedTested(
-            ref EvmStack stack,
-            nuint gas,
-            ref DispatchState state,
-            ref byte ip,
-            nint head,
-            nint* handlers,
-            ref byte code,
-            ref byte sp)
-        {
-            nint next = ResolveHandler(state.PairedHandlers, ref ip);
-            if (state.HandlerCacheWritable)
-                *HandlerSlot(handlers, ref ip) = next;
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
