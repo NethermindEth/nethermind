@@ -290,9 +290,12 @@ public class FlatDbManagerTests
                 publishDuringAssembly = false;
                 using ReadOnlySnapshotBundle winner = manager.GatherReadOnlySnapshotBundle(head);
             }
-            SnapshotPooledList layers = new(2);
-            layers.Add(pool.CreateSnapshot(CreateStateId(8), CreateStateId(9), ResourcePool.Usage.MainBlockProcessing));
-            layers.Add(pool.CreateSnapshot(CreateStateId(9), head, ResourcePool.Usage.MainBlockProcessing));
+            SnapshotPooledList layers =
+            [
+                with(2),
+                pool.CreateSnapshot(CreateStateId(8), CreateStateId(9), ResourcePool.Usage.MainBlockProcessing),
+                pool.CreateSnapshot(CreateStateId(9), head, ResourcePool.Usage.MainBlockProcessing)
+            ];
             return new AssembledSnapshotResult(layers, PersistedSnapshotList.Empty());
         });
 
