@@ -416,10 +416,9 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCase((ulong)long.MaxValue)]
-    [TestCase(FullWidthGasLimit)]
-    [TestCase(ulong.MaxValue)]
-    public void Untraced_dispatch_preserves_full_width_gas_for_gas_opcode(ulong gasLimit)
+    [Test]
+    public void Untraced_dispatch_preserves_full_width_gas_for_gas_opcode(
+        [Values((ulong)long.MaxValue, FullWidthGasLimit, ulong.MaxValue)] ulong gasLimit)
     {
         byte[] code = Prepare.EvmCode
             .Op(Instruction.GAS)
@@ -557,16 +556,24 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         "5b600161000057",   // JUMPDEST PUSH1 1 PUSH2 0 JUMPI
     ];
 
+    private static readonly byte[][] FiniteCancellationJumps =
+    [
+        CreateFiniteCancellationCode(pushSize: 1, conditional: false),
+        CreateFiniteCancellationCode(pushSize: 2, conditional: false),
+        CreateFiniteCancellationCode(pushSize: 1, conditional: true),
+        CreateFiniteCancellationCode(pushSize: 2, conditional: true),
+    ];
+
     [Test]
-    public void Cancellation_is_polled_at_a_taken_jump_once_the_loop_passes_the_interval(
-        [ValueSource(nameof(EndlessLoops))] string loop,
+    public void Cancellation_is_polled_at_a_taken_jump_once_the_program_passes_the_interval(
+        [ValueSource(nameof(FiniteCancellationJumps))] byte[] code,
         [Values] bool traceInstructions,
         [Values(100_000UL, FullWidthGasLimit, ulong.MaxValue)] ulong gasLimit)
     {
         CountingCancellationTracer tracer = new(cancelAtPoll: 2, traceInstructions);
 
-        Assert.Throws<OperationCanceledException>(() => ExecuteCancellation(tracer, gasLimit, Bytes.FromHexString(loop)),
-            "an endless loop must reach a cancellation poll");
+        Assert.Throws<OperationCanceledException>(() => ExecuteCancellation(tracer, gasLimit, code),
+            "a finite branch must reach a cancellation poll");
         Assert.That(tracer.PollCount, Is.EqualTo(2), "the first poll is at frame entry and the second at a taken jump");
     }
 
@@ -619,6 +626,48 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             code[0] = (byte)opcode;
         if (appendStop)
             code[^1] = (byte)Instruction.STOP;
+        return code;
+    }
+
+    private static byte[] CreateFiniteCancellationCode(int pushSize, bool conditional)
+    {
+        const int stopDestination = 5;
+        const int prefixStart = 7;
+        const int prefixLengthBeforeBranch = 1018;
+        // Keep the taken branch at the first 1024-opcode interval and make a missed poll land on STOP.
+        int prefixLength = conditional ? prefixLengthBeforeBranch - 1 : prefixLengthBeforeBranch;
+        int branchLength = conditional ? pushSize + 4 : pushSize + 2;
+        int branchOffset = prefixStart + prefixLength;
+        byte[] code = new byte[branchOffset + branchLength];
+
+        code[0] = (byte)Instruction.PUSH1;
+        code[1] = stopDestination;
+        code[2] = (byte)Instruction.PUSH1;
+        code[3] = (byte)prefixStart;
+        code[4] = (byte)Instruction.JUMP;
+        code[stopDestination] = (byte)Instruction.JUMPDEST;
+        code[stopDestination + 1] = (byte)Instruction.STOP;
+        code.AsSpan(prefixStart, prefixLength).Fill((byte)Instruction.JUMPDEST);
+
+        int offset = branchOffset;
+        if (conditional)
+        {
+            code[offset++] = (byte)Instruction.PUSH1;
+            code[offset++] = 1;
+        }
+
+        code[offset++] = (byte)((int)Instruction.PUSH1 + pushSize - 1);
+        if (pushSize == 1)
+        {
+            code[offset++] = stopDestination;
+        }
+        else
+        {
+            code[offset++] = 0;
+            code[offset++] = stopDestination;
+        }
+
+        code[offset] = (byte)(conditional ? Instruction.JUMPI : Instruction.JUMP);
         return code;
     }
 

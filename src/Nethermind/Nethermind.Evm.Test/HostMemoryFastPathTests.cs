@@ -327,9 +327,7 @@ public class HostMemoryFastPathTests
     {
         // MLOAD is a host fast path on either side of SSTORE's state-charging slow body.
         byte[] code = [PUSH0, MLOAD, PUSH1, 1, PUSH0, SSTORE, PUSH0, MLOAD, STOP];
-        // This direct table harness exercises the scalar checked table at long.MaxValue; the full-width fallback
-        // is selected by the VM driver.
-        EthereumGasPolicy initial = SentinelPolicy((ulong)long.MaxValue, outOfGas: false);
+        EthereumGasPolicy initial = SentinelPolicy(ulong.MaxValue, outOfGas: false);
 
         (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: true);
 
@@ -347,7 +345,7 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
-    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries([Values(0UL, 1UL, (ulong)long.MaxValue)] ulong value)
+    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries([Values(0UL, 1UL, ulong.MaxValue)] ulong value)
     {
         byte[] code = [PUSH0, MLOAD, PUSH0, MLOAD, STOP];
         EthereumGasPolicy initial = SentinelPolicy(value, outOfGas: true);
@@ -385,9 +383,9 @@ public class HostMemoryFastPathTests
         }
     }
 
-    [TestCase((ulong)long.MaxValue + GasCostOf.VeryLow + 1)]
-    [TestCase(ulong.MaxValue)]
-    public void Fixed_dispatch_accepts_unsigned_gas_for_checked_body(ulong gas)
+    [Test]
+    public void Fixed_dispatch_accepts_unsigned_gas_for_checked_body(
+        [Values((ulong)long.MaxValue + GasCostOf.VeryLow + 1, ulong.MaxValue)] ulong gas)
     {
         byte[] stack = new byte[2 * EvmStack.WordSize];
         stack[0] = 1;
