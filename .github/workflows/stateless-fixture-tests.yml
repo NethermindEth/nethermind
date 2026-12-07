@@ -12,6 +12,7 @@ name: Stateless fixture tests
 # and the shard count sets the wall-clock time. SP1 runs only the invalid blocks either way.
 
 on:
+  pull_request:
   schedule:
     - cron: '0 4 * * *'
   workflow_call:
