@@ -11,11 +11,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
+using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using NSubstitute;
@@ -33,6 +35,8 @@ namespace Nethermind.Arkiv.Test;
 public class ArkivChainHoldTests
 {
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
+    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
+    private static readonly byte[] UnknownHistoryKey = [0x05, (byte)'U'];
 
     private string _directory = null!;
     private IntentDb _db = null!;
@@ -609,6 +613,126 @@ public class ArkivChainHoldTests
             Assert.That(host.Chain.PurgeKeys(expiry - 1), Is.Empty, "nothing has expired before");
             Assert.That(host.Chain.PurgeKeys(expiry), Is.EqualTo(inKeyOrder));
         }
+    }
+
+    /// <summary>
+    /// A database kept before the history-tracking stamp is rebuilt only before a call changes the store. While the
+    /// block tree is behind the recorded head and a header below it is briefly missing, a cached block run again, a
+    /// read-only run, or a preparation over the current head or over an unknown parent changes nothing, and leaves the
+    /// database unstamped: once every header is back, the rebuild finds the history complete.
+    /// </summary>
+    [TestCase("cached import")]
+    [TestCase("cached read-only run")]
+    [TestCase("read-only run on the head")]
+    [TestCase("preparation over the head")]
+    [TestCase("preparation over an unknown parent")]
+    public void A_call_that_changes_nothing_leaves_a_legacy_archive_unstamped(string call)
+    {
+        IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
+        LevelLogger logger = new();
+        using (ArkivChain restarted = Open(blockTree: tree, logs: logger.Manager))
+        {
+            switch (call)
+            {
+                case "cached import":
+                    Assert.That(restarted.Execute(B(2), commit: true).StateRoot, Is.EqualTo(B(2).StateRoot));
+                    break;
+                case "cached read-only run":
+                    Assert.That(restarted.Execute(B(2), commit: false).StateRoot, Is.EqualTo(B(2).StateRoot));
+                    break;
+                case "read-only run on the head":
+                    Assert.That(restarted.Execute(B(5), commit: false).StateRoot, Is.EqualTo(B(5).StateRoot));
+                    break;
+                case "preparation over the head":
+                    restarted.PrepareBuild(B(5).Header);
+                    break;
+                default:
+                    _tree.Remove(B(5).Hash!);
+                    Assert.Throws<InvalidOperationException>(() => restarted.PrepareBuild(B(6).Header));
+                    break;
+            }
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restarted.Head, Is.EqualTo((4UL, B(4).Hash!)));
+                Assert.That(NativeTag(restarted), Is.EqualTo(B(4).Hash));
+                Assert.That(_db[HistoryTrackingKey], Is.Null, "nothing changed, so nothing was rebuilt");
+                Assert.That(_db[UnknownHistoryKey], Is.Null);
+                Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Is.Empty);
+            }
+        }
+
+        // Every header back and the block tree caught up: the first admitted read rebuilds over the whole ancestry.
+        _tree[B(3).Hash!] = B(3);
+        tree.Head.Returns(B(4));
+        using ArkivChain reopened = Open(blockTree: tree);
+        ResultWrapper<JsonElement?> past = new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
+            Assert.That(past.Data?.GetBoolean(), Is.False);
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.Null);
+        }
+    }
+
+    /// <summary>
+    /// A call that changes the store rebuilds an older database's entity history first. A header below the recorded
+    /// head is missing, so nothing below it is tied to the recorded branch: history stays unknown from block 1. With
+    /// holding on, an accepted import changes nothing until its child adopts it.
+    /// </summary>
+    [TestCase(false, "import")]
+    [TestCase(false, "preparation")]
+    [TestCase(true, "import")]
+    public void A_call_that_moves_the_store_rebuilds_a_legacy_archive_first(bool holdHeadBlock, string call)
+    {
+        IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
+        LevelLogger logger = new();
+        using ArkivChain restarted = Open(holdHeadBlock: holdHeadBlock, blockTree: tree, logs: logger.Manager);
+        if (call == "preparation")
+        {
+            restarted.PrepareBuild(B(6).Header);
+        }
+        else
+        {
+            restarted.Execute(B(5), commit: true);
+            if (holdHeadBlock)
+            {
+                Assert.That(_db[HistoryTrackingKey], Is.Null, "a held block changes nothing yet");
+                restarted.Execute(B(6), commit: true);
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.Head, Is.EqualTo((5UL, B(5).Hash!)));
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(1)), "nothing below a missing header is tied to the recorded branch");
+            Assert.That(logger.LevelsOf("a header between its recorded head and genesis is missing"), Is.EqualTo(new[] { "Warn" }));
+        }
+    }
+
+    /// <summary>
+    /// Blocks 1-4 imported, then the history-tracking stamp removed, as an earlier version left the database. After the
+    /// restart the block tree is behind, at 1, and the header of 3 is not there yet.
+    /// </summary>
+    private IBlockTree WriteLegacyArchiveWithAHeaderMissing()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        }
+        _db[HistoryTrackingKey] = null;
+        tree.Head.Returns(B(1));
+        _tree.Remove(B(3).Hash!);
+        return tree;
+    }
+
+    private static byte[] HeightBytes(ulong height)
+    {
+        byte[] bytes = new byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(bytes, height);
+        return bytes;
     }
 
     private static Transaction SignedAgain(Transaction original, ulong nonce) => Build.A.Transaction

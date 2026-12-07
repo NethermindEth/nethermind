@@ -514,8 +514,9 @@ public sealed class ArkivChain : IDisposable
         RefuseWithdrawals(block);
         lock (_lock)
         {
+            // An older database's entity history is rebuilt only before the store changes (AcceptImport, BringHeadTo): a
+            // cached result or a read-only run changes nothing, and must not fix a cutoff while a header is missing.
             RecoverPending();
-            CheckUnstampedEntityHistory();
             if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return new ArkivImport(this, block, replayed, held: false);
             if (!commit) return new ArkivImport(this, block, DryRun(block), held: false);
             return new ArkivImport(this, block, HoldForImport(block).Result, held: true);
@@ -544,6 +545,9 @@ public sealed class ArkivChain : IDisposable
         {
             RecoverPending();
             if (Head.Hash == block.Hash) return;
+            // With holding off the block commits now, so its archive rows follow a rebuilt history; a held block commits
+            // later, through BringHeadTo.
+            if (!_config.HoldHeadBlock) CheckUnstampedEntityHistory();
             HeldBlock held = HoldForImport(block);
             held.Accepted = true;
             // Kept beside the store, not durably, until a child adopts the block (TryAdopt stages it then).
@@ -575,7 +579,6 @@ public sealed class ArkivChain : IDisposable
         lock (_lock)
         {
             RecoverPending();
-            CheckUnstampedEntityHistory();
             if (Head.Hash != header.ParentHash) BringHeadTo(header);
         }
     }
@@ -802,6 +805,9 @@ public sealed class ArkivChain : IDisposable
                 ?? throw new InvalidOperationException($"Arkiv: missing ancestor {cursor.ParentHash}");
         }
 
+        // The store moves from here on (a restore, a replay, an adoption), so an older database's entity history is
+        // rebuilt first. A target with an unknown ancestor has thrown above, with nothing rebuilt.
+        CheckUnstampedEntityHistory();
         bool restored = cursor.Hash != headHash;
         if (restored)
         {
@@ -1561,10 +1567,15 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>Reads Arkiv state only while the managed store head is the canonical tip (or its held parent).</summary>
     /// <remarks>
-    /// The callback runs under the execution lock and receives the committed store height, which is also returned, read
-    /// or refused. When the canonical tip is a held block, that height is its direct parent, whose state the native store
-    /// still serves. A refused read changes nothing: the one-time rebuild of an older database's entity history runs only
-    /// for a read that is answered, so a block tree that is briefly behind cannot fix a cutoff in the archive.
+    /// The callback runs under the execution lock and receives the recorded managed height (an explicitly selected native
+    /// store can hold another block), which is also returned, read or refused. When the canonical tip is a held block,
+    /// that height is its direct parent, whose state the native store still serves. When the managed-head and
+    /// pending-marker check admits the read, the one-time rebuild of an older database's entity history runs first,
+    /// synchronously, and the callback can still return an error; other callers that need the execution lock wait for
+    /// it. A read that check refuses rebuilds nothing, so a block tree that is briefly behind cannot fix a cutoff in the
+    /// archive. Imports and build preparations rebuild only before they change the store (a commit with holding off, a
+    /// replay, a restore, the adoption of a held block); a cached result, a read-only run or a preparation over the
+    /// current head rebuilds nothing.
     /// </remarks>
     internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
     {
