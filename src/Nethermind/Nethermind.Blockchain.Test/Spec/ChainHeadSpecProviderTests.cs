@@ -95,7 +95,7 @@ public class ChainHeadSpecProviderTests
         ChainHeadSpecProvider provider = new(new CustomSpecProvider(((ForkActivation)0, Cancun.Instance)), new HeadStub(header));
 
         const int iterations = 5_000;
-        RunOnDedicatedThreads(workers: 8, () =>
+        RunOnDedicatedThreads(workers: 8, _ =>
         {
             for (int i = 0; i < iterations; i++)
             {
@@ -129,14 +129,33 @@ public class ChainHeadSpecProviderTests
         HeadStub blockFinder = new(headers[0]);
         ChainHeadSpecProvider provider = new(specProvider, blockFinder);
 
-        // Dedicated threads and fixed iteration counts: the run length does not depend on thread-pool fairness.
+        // The rotator first sets two new heads in lockstep with the readers: after each one it waits until every
+        // reader has read once after it was published, so every reader observes both heads. It then sets heads
+        // back to back until the readers finish a fixed number of reads, so those reads race with rotations.
+        // A reader that observes fewer than two activations means SetHead never reached it, so the test fails
+        // instead of passing on the initial head alone.
+        const int readers = 4;
+        const int coordinatedRounds = 2;
         const int iterations = 50_000;
+        int round = 0;
+        int[] acknowledged = new int[readers];
         using CancellationTokenSource stop = new();
         Thread rotator = new(() =>
         {
-            for (int round = 1; !stop.IsCancellationRequested; round++)
+            for (int r = 1; r <= coordinatedRounds; r++)
             {
-                blockFinder.SetHead(headers[round % headers.Length]);
+                blockFinder.SetHead(headers[r % headers.Length]);
+                Volatile.Write(ref round, r);
+                for (int reader = 0; reader < readers; reader++)
+                {
+                    SpinWait spin = default;
+                    while (Volatile.Read(ref acknowledged[reader]) < r) spin.SpinOnce();
+                }
+            }
+
+            for (int next = 0; !stop.IsCancellationRequested; next = (next + 1) % headers.Length)
+            {
+                blockFinder.SetHead(headers[next]);
             }
         })
         { IsBackground = true };
@@ -144,19 +163,41 @@ public class ChainHeadSpecProviderTests
 
         try
         {
-            RunOnDedicatedThreads(workers: 4, () =>
+            RunOnDedicatedThreads(readers, reader =>
             {
-                for (int i = 0; i < iterations; i++)
+                bool[] observed = new bool[headers.Length];
+                int distinct = 0;
+                try
                 {
-                    IReleaseSpec spec = provider.GetCurrentHeadSpec();
-                    BlockHeader seen = HeadStub.LastReturned!;
-                    if (!ReferenceEquals(spec, specs[Array.IndexOf(headers, seen)]))
+                    // Reads count toward the fixed total only once the coordinated rounds are over.
+                    for (int racing = 0; racing < iterations;)
                     {
-                        return $"torn pair: header {seen.Number} returned {spec?.Name ?? "null"}";
+                        int r = Volatile.Read(ref round);
+                        IReleaseSpec spec = provider.GetCurrentHeadSpec();
+                        BlockHeader seen = HeadStub.LastReturned!;
+                        int index = Array.IndexOf(headers, seen);
+                        if (!ReferenceEquals(spec, specs[index]))
+                        {
+                            return $"torn pair: header {seen.Number} returned {spec?.Name ?? "null"}";
+                        }
+
+                        if (!observed[index])
+                        {
+                            observed[index] = true;
+                            distinct++;
+                        }
+
+                        Volatile.Write(ref acknowledged[reader], r);
+                        if (r == coordinatedRounds) racing++;
                     }
                 }
+                finally
+                {
+                    // A reader that stops early must not leave the rotator waiting for it.
+                    Volatile.Write(ref acknowledged[reader], int.MaxValue);
+                }
 
-                return null;
+                return distinct >= 2 ? null : $"reader {reader} observed {distinct} head activation(s), expected at least 2";
             });
         }
         finally
@@ -166,7 +207,7 @@ public class ChainHeadSpecProviderTests
         }
     }
 
-    private static void RunOnDedicatedThreads(int workers, Func<string?> body)
+    private static void RunOnDedicatedThreads(int workers, Func<int, string?> body)
     {
         string?[] failures = new string?[workers];
         Thread[] threads = new Thread[workers];
@@ -178,7 +219,7 @@ public class ChainHeadSpecProviderTests
             {
                 try
                 {
-                    failures[index] = body();
+                    failures[index] = body(index);
                 }
                 catch (Exception e)
                 {
