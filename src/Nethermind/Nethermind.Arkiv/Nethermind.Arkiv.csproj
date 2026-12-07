@@ -6,10 +6,21 @@
     <!--
       The native shim (src/native/arkiv-ffi, Rust) is Arkiv's own executor and GolemDB behind a C ABI. A normal build
       does not need Rust: the library is packaged when it has been built, and `-p:BuildArkivNative=true` builds it.
+      Without a runtime identifier that is the host's build (target/release). With one, it is the build for that RID's
+      Cargo target (target/<triple>/release), and only linux-x64 and linux-arm64 have one: another RID gets no library,
+      and refuses `-p:BuildArkivNative=true`.
+      The Runner's RIDs are listed so that a RID-specific publish of the Runner passes its RID to this project (the SDK
+      builds a reference that lists none without it) and so that restore covers them; keep them in step.
     -->
+    <RuntimeIdentifiers>linux-arm64;linux-x64;osx-arm64;osx-x64;win-arm64;win-x64</RuntimeIdentifiers>
     <ArkivNativeDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'native', 'arkiv-ffi'))</ArkivNativeDir>
     <ArkivNativeTargetDir Condition="'$(ArkivNativeTargetDir)' == ''">$(ArkivNativeDir)target</ArkivNativeTargetDir>
-    <ArkivNativeLibrary Condition="'$(ArkivNativeLibrary)' == ''">$(ArkivNativeTargetDir)/release/libarkiv_ffi.so</ArkivNativeLibrary>
+    <ArkivNativeCargoTarget Condition="'$(RuntimeIdentifier)' == 'linux-x64'">x86_64-unknown-linux-gnu</ArkivNativeCargoTarget>
+    <ArkivNativeCargoTarget Condition="'$(RuntimeIdentifier)' == 'linux-arm64'">aarch64-unknown-linux-gnu</ArkivNativeCargoTarget>
+    <ArkivNativeOutputDir Condition="'$(RuntimeIdentifier)' == ''">$(ArkivNativeTargetDir)/release</ArkivNativeOutputDir>
+    <ArkivNativeOutputDir Condition="'$(ArkivNativeCargoTarget)' != ''">$(ArkivNativeTargetDir)/$(ArkivNativeCargoTarget)/release</ArkivNativeOutputDir>
+    <ArkivNativeCargoArguments Condition="'$(ArkivNativeCargoTarget)' != ''">--target $(ArkivNativeCargoTarget)</ArkivNativeCargoArguments>
+    <ArkivNativeLibrary Condition="'$(ArkivNativeLibrary)' == '' And '$(ArkivNativeOutputDir)' != ''">$(ArkivNativeOutputDir)/libarkiv_ffi.so</ArkivNativeLibrary>
   </PropertyGroup>
 
   <ItemGroup>
@@ -28,13 +39,14 @@
   </ItemGroup>
 
   <Target Name="BuildArkivNative" BeforeTargets="AssignTargetPaths" Condition="'$(BuildArkivNative)' == 'true'">
-    <Exec Command="cargo build --release --locked" WorkingDirectory="$(ArkivNativeDir)" EnvironmentVariables="CARGO_TARGET_DIR=$(ArkivNativeTargetDir)" />
+    <Error Condition="'$(ArkivNativeOutputDir)' == ''" Text="BuildArkivNative builds libarkiv_ffi only for linux-x64 and linux-arm64, not for $(RuntimeIdentifier). Build without -p:BuildArkivNative=true for a package without the library." />
+    <Exec Command="cargo build --release --locked $(ArkivNativeCargoArguments)" WorkingDirectory="$(ArkivNativeDir)" EnvironmentVariables="CARGO_TARGET_DIR=$(ArkivNativeTargetDir)" />
     <ItemGroup>
       <None Include="$(ArkivNativeLibrary)" Link="libarkiv_ffi.so" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
   </Target>
 
-  <ItemGroup Condition="'$(BuildArkivNative)' != 'true' And Exists('$(ArkivNativeLibrary)')">
+  <ItemGroup Condition="'$(BuildArkivNative)' != 'true' And '$(ArkivNativeLibrary)' != '' And Exists('$(ArkivNativeLibrary)')">
     <None Include="$(ArkivNativeLibrary)" Link="libarkiv_ffi.so" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

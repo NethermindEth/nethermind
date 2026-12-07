@@ -59,6 +59,13 @@ RUNNER=src/Nethermind/artifacts/bin/Nethermind.Runner/release
 Without `-p:BuildArkivNative=true` Nethermind builds as usual, with no Rust needed, and an Arkiv node fails at start
 for want of `libarkiv_ffi.so`. A library already built in `src/native/arkiv-ffi/target/release` is picked up either way.
 
+That is the host's build, for a build or publish without a runtime identifier. A publish for `-r linux-x64` or
+`-r linux-arm64` takes the library built for that runtime's Cargo target instead, from
+`target/x86_64-unknown-linux-gnu/release` or `target/aarch64-unknown-linux-gnu/release`, and with
+`-p:BuildArkivNative=true` cargo builds it with `--target`. For the other architecture that needs the Rust target and a
+cross C toolchain and linker, set through cargo's and the `cc` crate's environment variables. Other runtimes get no
+library, and refuse `-p:BuildArkivNative=true`.
+
 The plugin and its library must come from the same source. Before it opens the store, the node checks the library's
 ABI version and refuses to start when it differs, or when the library predates the check; the message names the
 library, the version found and the one needed. Rebuild `src/native/arkiv-ffi` from this checkout (for example with
