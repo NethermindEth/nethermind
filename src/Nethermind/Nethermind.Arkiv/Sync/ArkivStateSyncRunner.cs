@@ -14,6 +14,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -34,6 +35,13 @@ namespace Nethermind.Arkiv.Sync;
 /// executes the blocks from the next one on.
 /// </summary>
 /// <remarks>
+/// <para>
+/// A copy is fetched and installed only while its block is on the chain this node follows (<see cref="ArkivChain.IsCanonical"/>):
+/// that is checked before the download, by the install itself, and again before the node finishes syncing from it. An
+/// install published before the node stopped (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new
+/// download once its header is known, if its block is still on that chain; otherwise a copy of a block that is replaces it.
+/// </para>
+/// <para>
 /// Only the copy's head commit is checked: its tag and the root the block's header carries. That does not authenticate
 /// the records the copy holds, and executing later blocks cannot either: a record no later block reads is never checked,
 /// and the accounts that seed the local trie (<see cref="BuildAccountTrie"/>) are taken as the copy holds them before any
@@ -42,6 +50,7 @@ namespace Nethermind.Arkiv.Sync;
 /// as a whole, and taken only from peers whose authenticated keys the operator lists (<see cref="IArkivConfig.AllowUnverifiedStateSync"/>,
 /// <c>Init.TrustedNodesPath</c>; see "Joining by state sync" in <c>tools/Arkiv/README.md</c>). arkiv-reth installs its
 /// published snapshots without any check.
+/// </para>
 /// </remarks>
 public sealed class ArkivStateSyncRunner(
     ArkivChain chain,
@@ -61,14 +70,30 @@ public sealed class ArkivStateSyncRunner(
     private const int ChunksInFlight = 2;
     private static readonly TimeSpan Retry = TimeSpan.FromSeconds(2);
 
+    // A copy that failed from a peer is not fetched from it again for this long: other trusted peers are tried meanwhile,
+    // and a failure of this node's own (disk space) clears with time.
+    private static readonly TimeSpan FailedCopyRetryDelay = TimeSpan.FromMinutes(5);
+    private const int FailedCopiesKept = 64;
+
+    // An empty chunk means the peer no longer serves the copy, or dropped a request that expired in its queue (its
+    // background work waits while it processes a block): a chunk is asked for this many times before the copy is given up.
+    private const int EmptyChunkAttempts = 3;
+
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivStateSyncRunner>();
     private readonly ILogManager _logManager = logManager;
+    private readonly FailedCopies _failedCopies = new(FailedCopyRetryDelay, FailedCopiesKept);
+
+    private readonly long _maxStateSyncBytes = StateSyncLimit(config);
+
+    // The block of a published install that waits for its header (ResumeInstall), for the progress log.
+    private ulong? _installAwaitingHeader;
 
     public async Task Run(CancellationToken token)
     {
         try
         {
             if (!config.AllowUnverifiedStateSync) return;
+            if (ResumeInstall() == InstallResume.Finished) return;
             if (syncProgressResolver.FindBestFullState() != 0)
             {
                 if (_logger.IsInfo) _logger.Info("Arkiv state sync unnecessary - already have state.");
@@ -84,7 +109,9 @@ public sealed class ArkivStateSyncRunner(
                 if (DateTime.UtcNow - lastWaitLog > TimeSpan.FromSeconds(30) && _logger.IsInfo)
                 {
                     int peers = ArkivPeers().Count;
-                    _logger.Info(peers == 0
+                    _logger.Info(_installAwaitingHeader is { } installed
+                        ? $"Arkiv state sync: the store installed at block {installed} before the node stopped waits for that block's header"
+                        : peers == 0
                         ? "Arkiv state sync: no trusted peer serves Arkiv state (arkiv/1): add its authenticated enode to --Init.TrustedNodesPath and connect it with --Network.StaticPeers, or sync from genesis with --config rabdi_archive"
                         : $"Arkiv state sync: waiting for a peer serving a store copy past block {blockTree.SyncPivot.BlockNumber} ({peers} arkiv/1 peers)");
                     lastWaitLog = DateTime.UtcNow;
@@ -100,13 +127,14 @@ public sealed class ArkivStateSyncRunner(
 
     public Task RunStateSyncRounds(CancellationToken token) => Task.CompletedTask;
 
-    private List<IArkivSyncPeer> ArkivPeers()
+    /// <summary>The trusted peers speaking <c>arkiv/1</c>, with their authenticated keys.</summary>
+    private List<(PublicKey Key, IArkivSyncPeer Peer)> ArkivPeers()
     {
-        List<IArkivSyncPeer> peers = [];
+        List<(PublicKey, IArkivSyncPeer)> peers = [];
         foreach (PeerInfo peer in syncPeerPool.InitializedPeers)
         {
             if (!IsTrustedPeer(trustedNodesManager, peer.SyncPeer)) continue;
-            if (peer.SyncPeer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out IArkivSyncPeer arkiv)) peers.Add(arkiv);
+            if (peer.SyncPeer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out IArkivSyncPeer arkiv)) peers.Add((peer.SyncPeer.Node.Id, arkiv));
         }
         return peers;
     }
@@ -114,11 +142,63 @@ public sealed class ArkivStateSyncRunner(
     internal static bool IsTrustedPeer(ITrustedNodesManager trustedNodesManager, ISyncPeer peer) =>
         trustedNodesManager.IsTrusted(new Enode(peer.Node.Id, peer.Node.Address.Address, peer.Node.Port, peer.Node.DiscoveryPort));
 
+    private enum InstallResume
+    {
+        /// <summary>No published install to finish: the normal path.</summary>
+        None,
+        /// <summary>A published install waits for its header: nothing is fetched meanwhile.</summary>
+        Waiting,
+        /// <summary>The node has finished syncing from a published install.</summary>
+        Finished,
+    }
+
+    /// <summary>
+    /// Finishes syncing from a store installed before the node stopped (<see cref="ArkivChain.PublishedInstall"/>), once
+    /// its header is known and if its block is still on the chain this node follows. A block that left that chain takes
+    /// the normal path, whose install replaces the store.
+    /// </summary>
+    private InstallResume ResumeInstall()
+    {
+        _installAwaitingHeader = null;
+        if (chain.PublishedInstall is not { } installed) return InstallResume.None;
+        BlockHeader? header = blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.None);
+        if (header is null || header.Number != installed.Number)
+        {
+            _installAwaitingHeader = installed.Number;
+            if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: the store installed at block {installed.Number} ({installed.Hash}) waits for that block's header");
+            return InstallResume.Waiting;
+        }
+        if (!chain.IsCanonical(installed.Number, installed.Hash))
+        {
+            if (_logger.IsInfo) _logger.Info($"Arkiv state sync: block {installed.Number} ({installed.Hash}), whose store was installed before the node stopped, is no longer on the chain this node follows: fetching a copy of a block that is");
+            return InstallResume.None;
+        }
+        Finish(header);
+        if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}, whose store was installed before the node stopped (local trie root {installed.TrieRoot})");
+        return InstallResume.Finished;
+    }
+
+    /// <summary>
+    /// Ends state sync at <paramref name="header"/>, whose store is installed: the sync store is finalized, then the
+    /// install record dropped. After a stop between the two, the next start finalizes again.
+    /// </summary>
+    private void Finish(BlockHeader header)
+    {
+        treeSyncStore.FinalizeSync(header);
+        chain.FinishInstall(header.Hash!);
+    }
+
     private async Task<bool> TrySync(CancellationToken token)
     {
+        switch (ResumeInstall())
+        {
+            case InstallResume.Finished: return true;
+            case InstallResume.Waiting: return false;
+        }
+
         // Nethermind's forward sync starts after its sync pivot, so the state has to be at a block past it.
         ulong minNumber = blockTree.SyncPivot.BlockNumber + 1;
-        foreach (IArkivSyncPeer peer in ArkivPeers())
+        foreach ((PublicKey key, IArkivSyncPeer peer) in ArkivPeers())
         {
             StoreManifestMessage manifest;
             try
@@ -131,12 +211,22 @@ public sealed class ArkivStateSyncRunner(
                 continue;
             }
             if (manifest.Number < minNumber) continue;
+            if (_failedCopies.IsWaiting(key, manifest, DateTime.UtcNow))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: not fetching the copy at block {manifest.Number} ({manifest.Hash}) from {peer} again yet: it failed less than {FailedCopyRetryDelay} ago");
+                continue;
+            }
 
-            // The copy must be of a block on this node's chain: its header is what the store is checked against.
+            // The copy must be of a block on the chain this node follows: its header is what the store is checked against.
             BlockHeader? header = blockTree.FindHeader(manifest.Hash, BlockTreeLookupOptions.None);
             if (header is null || header.Number != manifest.Number)
             {
                 if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), whose header this node does not have yet");
+                continue;
+            }
+            if (!chain.IsCanonical(manifest.Number, manifest.Hash))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), which is not on the chain this node follows");
                 continue;
             }
 
@@ -149,13 +239,29 @@ public sealed class ArkivStateSyncRunner(
                 IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = chain.InstallStore(
                     header,
                     BuildAccountTrie);
-                treeSyncStore.FinalizeSync(header);
+                // The install checked the block last just before publishing it; the chain can have moved since. The store
+                // stays published, and a copy of a block on the chain the node now follows replaces it.
+                if (!chain.IsCanonical(manifest.Number, manifest.Hash))
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: block {manifest.Number} ({manifest.Hash}) left the chain this node follows as its store was installed: fetching a copy of a block on that chain");
+                    continue;
+                }
+                Finish(header);
                 if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}: GolemDB root {header.StateRoot} verified, {accounts.Count} accounts in the local trie (root {chain.TrieRootOf(header.Hash)}), installed in {install.Elapsed.TotalSeconds:N1} s");
                 return true;
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
-                if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable: {e.Message}");
+                if (!chain.IsCanonical(manifest.Number, manifest.Hash))
+                {
+                    // Not the copy's fault: its block left the chain this node follows, and may come back to it.
+                    if (_logger.IsInfo) _logger.Info($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not installed, as the block is no longer on the chain this node follows: {e.Message}");
+                }
+                else
+                {
+                    _failedCopies.Record(key, manifest, DateTime.UtcNow);
+                    if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) was not usable, and is not fetched from {peer} again for {FailedCopyRetryDelay} unless it changes: {e.Message}");
+                }
             }
             finally
             {
@@ -168,7 +274,7 @@ public sealed class ArkivStateSyncRunner(
     /// <returns>False when the peer stopped serving the copy part-way (a newer one replaced it): ask again.</returns>
     private async Task<bool> Download(IArkivSyncPeer peer, StoreManifestMessage manifest, string directory, CancellationToken token)
     {
-        long total = ValidateManifest(manifest, config.MaxStateSyncBytes);
+        long total = ValidateManifest(manifest, _maxStateSyncBytes);
         long available = GetAvailableFreeSpace(fileSystem, directory);
         if (total > available) throw new InvalidDataException($"the store copy needs {total} bytes, but only {available} are available");
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetching the store copy at block {manifest.Number} ({manifest.Hash}), {manifest.Files.Count} files, {total / (1024 * 1024)} MiB");
@@ -190,25 +296,25 @@ public sealed class ArkivStateSyncRunner(
             stream.SetLength(size);
 
             long nextOffset = 0;
-            List<Task<(long Offset, byte[] Data)>> inFlight = [];
+            List<Task<(long Offset, int Attempt, byte[] Data)>> inFlight = [];
             while (nextOffset < size || inFlight.Count > 0)
             {
                 while (nextOffset < size && inFlight.Count < ChunksInFlight)
                 {
                     long offset = nextOffset;
-                    int length = (int)Math.Min(ChunkSize, size - offset);
-                    nextOffset += length;
-                    int index = file;
-                    inFlight.Add(Task.Run(async () => (offset, await peer.GetStoreChunk(manifest.Hash, index, offset, length, token)), token));
+                    nextOffset += Math.Min(ChunkSize, size - offset);
+                    inFlight.Add(FetchChunk(peer, manifest.Hash, file, offset, (int)Math.Min(ChunkSize, size - offset), 1, token));
                 }
-                Task<(long Offset, byte[] Data)> done = await Task.WhenAny(inFlight);
+                Task<(long Offset, int Attempt, byte[] Data)> done = await Task.WhenAny(inFlight);
                 inFlight.Remove(done);
-                (long at, byte[] data) = await done;
+                (long at, int attempt, byte[] data) = await done;
                 int expected = (int)Math.Min(ChunkSize, size - at);
                 if (data.Length != expected)
                 {
-                    if (data.Length == 0) return false;
-                    throw new InvalidDataException($"chunk at {at} of {path} has {data.Length} bytes, {expected} expected");
+                    if (data.Length != 0) throw new InvalidDataException($"chunk at {at} of {path} has {data.Length} bytes, {expected} expected");
+                    if (attempt == EmptyChunkAttempts) return false;
+                    inFlight.Add(FetchChunk(peer, manifest.Hash, file, at, expected, attempt + 1, token));
+                    continue;
                 }
                 stream.Seek(at, SeekOrigin.Begin);
                 await stream.WriteAsync(data, token);
@@ -223,6 +329,63 @@ public sealed class ArkivStateSyncRunner(
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetched {total / (1024 * 1024)} MiB in {elapsed.Elapsed.TotalSeconds:N1} s");
         return true;
     }
+
+    /// <summary>One chunk; a re-ask (<paramref name="attempt"/> past the first) waits <see cref="Retry"/> first.</summary>
+    private static async Task<(long Offset, int Attempt, byte[] Data)> FetchChunk(
+        IArkivSyncPeer peer, Hash256 hash, int file, long offset, int length, int attempt, CancellationToken token)
+    {
+        if (attempt > 1) await Task.Delay(Retry, token);
+        return (offset, attempt, await peer.GetStoreChunk(hash, file, offset, length, token));
+    }
+
+    /// <summary>
+    /// The copies that failed to download or install, by the peer that served them and the manifest that named them: such
+    /// a copy is not fetched from that peer again until <c>retryDelay</c> has passed, unless the peer names another copy.
+    /// At most <c>capacity</c> are kept; the oldest goes first.
+    /// </summary>
+    internal sealed class FailedCopies(TimeSpan retryDelay, int capacity)
+    {
+        private readonly List<(PublicKey Peer, StoreManifestMessage Manifest, DateTime FailedAt)> _failed = [];
+
+        public bool IsWaiting(PublicKey peer, StoreManifestMessage manifest, DateTime now)
+        {
+            bool waiting = false;
+            for (int i = _failed.Count - 1; i >= 0; i--)
+            {
+                (PublicKey failedPeer, StoreManifestMessage failedManifest, DateTime failedAt) = _failed[i];
+                if (now - failedAt >= retryDelay) _failed.RemoveAt(i);
+                else if (failedPeer.Equals(peer) && SameCopy(failedManifest, manifest)) waiting = true;
+            }
+            return waiting;
+        }
+
+        public void Record(PublicKey peer, StoreManifestMessage manifest, DateTime now)
+        {
+            for (int i = _failed.Count - 1; i >= 0; i--)
+            {
+                if (_failed[i].Peer.Equals(peer) && SameCopy(_failed[i].Manifest, manifest)) _failed.RemoveAt(i);
+            }
+            if (_failed.Count >= capacity) _failed.RemoveAt(0);
+            _failed.Add((peer, manifest, now));
+        }
+
+        private static bool SameCopy(StoreManifestMessage a, StoreManifestMessage b) =>
+            a.Number == b.Number && a.Hash == b.Hash && a.Files.SequenceEqual(b.Files);
+    }
+
+    /// <summary>The most bytes a store copy may hold (<see cref="IArkivConfig.MaxStateSyncBytes"/>).</summary>
+    /// <remarks>
+    /// Checked as the node is composed (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>) and as the runner is made,
+    /// before any peer is asked: a limit no manifest can meet is the operator's setting, not a fault of every peer the
+    /// copy would otherwise be refused from.
+    /// </remarks>
+    /// <exception cref="InvalidConfigurationException">State sync from peers is allowed and the limit is not positive.</exception>
+    internal static long StateSyncLimit(IArkivConfig config) =>
+        config.AllowUnverifiedStateSync && config.MaxStateSyncBytes <= 0
+            ? throw new InvalidConfigurationException(
+                $"Arkiv.MaxStateSyncBytes={config.MaxStateSyncBytes} admits no store copy: with Arkiv.AllowUnverifiedStateSync=true it must be a positive number of bytes (by default 68719476736, 64 GiB).",
+                ExitCodes.ForbiddenOptionValue)
+            : config.MaxStateSyncBytes;
 
     internal static long ValidateManifest(StoreManifestMessage manifest, long maximumBytes)
     {

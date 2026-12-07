@@ -42,6 +42,8 @@ public sealed class ArkivProtocolHandler(
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
 
     private readonly ConcurrentDictionary<long, TaskCompletionSource<ArkivSyncMessage>> _pending = new();
+    // Made once per handler, not per chunk served.
+    private readonly Func<Hash256, int, long, int, byte[]?> _readServedChunk = chain.ReadServedChunk;
 
     public static byte Version => ArkivSyncProtocol.Version;
     public static string Code => ArkivSyncProtocol.Code;
@@ -74,10 +76,15 @@ public sealed class ArkivProtocolHandler(
         }
     }
 
+    // A request runs with an already cancelled token when it waited in the background queue past its deadline, or when
+    // block processing started meanwhile; the requester has then often given up on it (RequestTimeout). The wrapper
+    // always sends what is returned, and throwing would disconnect the peer, so such a request is answered empty: a
+    // manifest that names no copy, or a chunk with no data, which the requester asks again for. A copy this starts is
+    // shared by every peer and is not tied to the token: it finishes for the others.
     private ValueTask<StoreManifestMessage> ServeManifest(GetStoreManifestMessage request, CancellationToken token)
     {
         using GetStoreManifestMessage _ = request;
-        ArkivStoreCopy? copy = chain.ServedCopy(request.MinNumber);
+        ArkivStoreCopy? copy = token.IsCancellationRequested ? null : chain.ServedCopy(request.MinNumber);
         StoreManifestMessage response = copy is null
             ? new StoreManifestMessage()
             : new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = copy.Files };
@@ -88,9 +95,23 @@ public sealed class ArkivProtocolHandler(
     private ValueTask<StoreChunkMessage> ServeChunk(GetStoreChunkMessage request, CancellationToken token)
     {
         using GetStoreChunkMessage _ = request;
-        int length = Math.Clamp(request.Length, 0, ArkivSyncProtocol.MaxChunk);
-        StoreChunkMessage response = new() { Data = chain.ReadServedChunk(request.Hash, request.File, request.Offset, length) ?? [], RequestId = request.RequestId };
-        return ValueTask.FromResult(response);
+        return ValueTask.FromResult(AnswerChunk(request, token, _readServedChunk));
+    }
+
+    /// <summary>
+    /// The answer to <paramref name="request"/>: the chunk <paramref name="read"/> returns, or no data when the request was
+    /// cancelled before the read, or during it (a read of up to <see cref="ArkivSyncProtocol.MaxChunk"/> bytes from disk can
+    /// outlast the request's deadline): the data read for a request given up on is dropped.
+    /// </summary>
+    internal static StoreChunkMessage AnswerChunk(GetStoreChunkMessage request, CancellationToken token, Func<Hash256, int, long, int, byte[]?> read)
+    {
+        byte[]? data = null;
+        if (!token.IsCancellationRequested)
+        {
+            data = read(request.Hash, request.File, request.Offset, Math.Clamp(request.Length, 0, ArkivSyncProtocol.MaxChunk));
+            if (token.IsCancellationRequested) data = null;
+        }
+        return new StoreChunkMessage { Data = data ?? [], RequestId = request.RequestId };
     }
 
     private void Complete(ArkivSyncMessage response)
@@ -139,10 +160,24 @@ public sealed class ArkivProtocolHandler(
     }
 }
 
-/// <summary>Advertises <c>arkiv/1</c> to every peer.</summary>
+/// <summary>
+/// Advertises <c>arkiv/1</c> when this node serves its store (<see cref="IArkivConfig.ServeState"/>) or may fetch a
+/// trusted peer's (<see cref="IArkivConfig.AllowUnverifiedStateSync"/>): the protocol is negotiated only when both sides
+/// advertise it, so a download-only node advertises it too.
+/// </summary>
 public sealed class ArkivCapabilityResolver : IP2PCapabilityResolver
 {
+    private readonly bool _advertise;
+
+    /// <summary>Advertises <c>arkiv/1</c> whatever the configuration.</summary>
+    public ArkivCapabilityResolver() => _advertise = true;
+
+    public ArkivCapabilityResolver(IArkivConfig config) => _advertise = config.ServeState || config.AllowUnverifiedStateSync;
+
     public event Action? Changed { add { } remove { } }
 
-    public void Resolve(ISet<Capability> capabilities) => capabilities.Add(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version));
+    public void Resolve(ISet<Capability> capabilities)
+    {
+        if (_advertise) capabilities.Add(new Capability(ArkivSyncProtocol.Code, ArkivSyncProtocol.Version));
+    }
 }

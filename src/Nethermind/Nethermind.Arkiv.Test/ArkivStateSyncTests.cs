@@ -18,6 +18,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Int256;
@@ -41,6 +42,9 @@ namespace Nethermind.Arkiv.Test;
 [NonParallelizable]
 public class ArkivStateSyncTests
 {
+    // The install record's key in the arkiv database (ArkivChain.PublishedInstall).
+    private static readonly byte[] InstallKey = [0x05, (byte)'S'];
+
     private string _directory = null!;
     private Dictionary<Hash256, Block> _tree = null!;
 
@@ -174,6 +178,475 @@ public class ArkivStateSyncTests
             Assert.That(trusted.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IArkivSyncPeer.GetStoreChunk)), Is.Positive);
         }
     }
+
+    /// <summary>
+    /// A copy that cannot be installed is not fetched again from the peer that served it while the copy is unchanged:
+    /// peer A offers block 20's copy as block 19's (refused at every install), peer B has no copy on the first poll and
+    /// block 20's from the second on. A is downloaded once, and B's copy is installed on the second poll.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_that_failed_is_not_fetched_again_from_its_peer_while_another_trusted_peer_serves_one()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        if (node.TrieRootOf(node.GenesisHash) is null) node.MapRoot(node.GenesisHash, Keccak.EmptyTreeHash);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA, TestItem.PublicKeyB);
+        IArkivSyncPeer failing = Substitute.For<IArkivSyncPeer>();
+        failing.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new StoreManifestMessage { Number = 19, Hash = B(19).Hash!, Files = copy.Files });
+        failing.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => server.ReadServedChunk(copy.Hash, c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
+        IArkivSyncPeer late = Substitute.For<IArkivSyncPeer>();
+        late.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new StoreManifestMessage(), _ => new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = copy.Files });
+        late.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => server.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
+        ArkivStateSyncRunner runner = Runner(node, new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
+            Pool(SyncPeer(TestItem.PublicKeyA, failing), SyncPeer(TestItem.PublicKeyB, late)), trustedNodes);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await runner.Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the second peer's copy is installed");
+            Assert.That(Calls(failing, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(2), "the failing peer is asked at both polls");
+            Assert.That(Calls(failing, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "and its copy is downloaded once");
+        }
+    }
+
+    /// <summary>
+    /// When a failed copy may be fetched from its peer again: after the retry delay, when the peer names another copy, or
+    /// from another peer; only the newest failures are kept.
+    /// </summary>
+    [Test]
+    public void A_failed_copy_waits_out_its_retry_delay_unless_the_peer_or_the_copy_differ()
+    {
+        ArkivStateSyncRunner.FailedCopies failed = new(TimeSpan.FromMinutes(5), capacity: 2);
+        DateTime start = new(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        StoreManifestMessage copy = Manifest(19, "19", 4096);
+        failed.Record(TestItem.PublicKeyA, copy, start);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(19, "19", 4096), start.AddMinutes(4)), Is.True, "the same copy from the same peer");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(19, "19", 8192), start.AddMinutes(4)), Is.False, "the same block with other files");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(19, "other", 4096), start.AddMinutes(4)), Is.False, "another hash");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(20, "19", 4096), start.AddMinutes(4)), Is.False, "another block");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyB, copy, start.AddMinutes(4)), Is.False, "another peer");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, copy, start.AddMinutes(5)), Is.False, "the retry delay has passed");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, copy, start.AddMinutes(4)), Is.False, "and the failure is forgotten");
+        }
+
+        failed.Record(TestItem.PublicKeyA, Manifest(1, "1", 1), start);
+        failed.Record(TestItem.PublicKeyA, Manifest(2, "2", 1), start);
+        failed.Record(TestItem.PublicKeyA, Manifest(1, "1", 1), start.AddSeconds(1));
+        failed.Record(TestItem.PublicKeyA, Manifest(3, "3", 1), start.AddSeconds(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(2, "2", 1), start.AddSeconds(3)), Is.False, "the oldest failure is dropped at capacity");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(1, "1", 1), start.AddSeconds(3)), Is.True, "a failure recorded again counts from then");
+            Assert.That(failed.IsWaiting(TestItem.PublicKeyA, Manifest(3, "3", 1), start.AddSeconds(3)), Is.True);
+        }
+    }
+
+    /// <summary>
+    /// An empty chunk is what a serving node sends for a request it gave up on (it waited past its deadline while the node
+    /// processed a block): the chunk is asked for again, and the copy completes in the same download.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_empty_chunk_is_asked_for_again_within_the_same_download()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        if (node.TrieRootOf(node.GenesisHash) is null) node.MapRoot(node.GenesisHash, Keccak.EmptyTreeHash);
+        int file = copy.Files.ToList().FindIndex(static f => f.Size > 0);
+        int emptied = 0;
+        IArkivSyncPeer peer = Serving(server, copy);
+        peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => c.ArgAt<int>(1) == file && c.ArgAt<long>(2) == 0 && Interlocked.Increment(ref emptied) <= 2
+                ? []
+                : server.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
+        ArkivStateSyncRunner runner = Runner(node, new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
+            Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA));
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await runner.Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "one download");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy) + 2), "the emptied chunk asked three times");
+        }
+    }
+
+    [TestCase(0L)]
+    [TestCase(-1L)]
+    public void A_state_sync_limit_that_admits_no_copy_is_refused_before_any_peer_is_asked(long limit)
+    {
+        ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
+        // Refused as the runner is made: no chain, peer or file is touched.
+        InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() => Runner(null!,
+            new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true, MaxStateSyncBytes = limit }, peers, Substitute.For<ITrustedNodesManager>()))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ForbiddenOptionValue));
+            Assert.That(refused.Message, Does.Contain($"Arkiv.MaxStateSyncBytes={limit}").And.Contain("Arkiv.AllowUnverifiedStateSync=true"));
+            Assert.That(peers.ReceivedCalls(), Is.Empty);
+            // Without state sync from peers the limit is never used.
+            Assert.That(() => Runner(null!, new ArkivConfig { Enabled = true, MaxStateSyncBytes = limit }, peers, Substitute.For<ITrustedNodesManager>()), Throws.Nothing);
+        }
+    }
+
+    /// <summary>A positive limit starts the runner, and a copy larger than it is still refused before any chunk is asked for.</summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_positive_state_sync_limit_starts_and_still_refuses_a_larger_copy()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        IArkivSyncPeer peer = Serving(server, copy);
+        ArkivStateSyncRunner runner = Runner(node, new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true, MaxStateSyncBytes = 1 },
+            Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA));
+
+        using CancellationTokenSource stop = new(TimeSpan.FromSeconds(3));
+        await runner.Run(stop.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head.Number, Is.Zero, "nothing installed");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Positive);
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero);
+        }
+    }
+
+    /// <summary>
+    /// A copy of a block the node knows but does not follow (a sibling of the block it follows at that height) is not
+    /// fetched; once the chain the node follows moves to that block, the same copy is fetched and installed, and the node
+    /// finishes syncing from it.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_of_a_block_the_node_does_not_follow_is_fetched_only_once_the_node_follows_it()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 tip = sibling.Hash!;
+        using ArkivChain node = Joiner("node", new MemDb(), () => tip);
+        IArkivSyncPeer peer = Serving(server, copy);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA), RabdiFixture.BlockTreeOver(_tree), store);
+
+        await RunUntil(runner, () => Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) >= 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "the copy of the sibling the node does not follow is not fetched");
+            Assert.That(node.Head.Number, Is.Zero);
+        }
+
+        tip = B(20).Hash!;
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        await runner.Run(timeout.Token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)));
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            Assert.That(node.PublishedInstall, Is.Null, "finished");
+        }
+    }
+
+    /// <summary>
+    /// The chain the node follows moves off the copy's block while the copy downloads: the install refuses it and the
+    /// store is not replaced. That is not held against the copy: once the node follows its block again, the same peer's
+    /// copy is fetched again and installed.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_forkchoice_change_during_the_download_keeps_the_copy_from_being_installed()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 tip = B(20).Hash!;
+        using ArkivChain node = Joiner("node", new MemDb(), () => tip);
+        IArkivSyncPeer peer = Serving(server, copy);
+        bool switched = false;
+        peer.When(static p => p.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>()))
+            .Do(_ =>
+            {
+                if (switched) return;
+                switched = true;
+                tip = sibling.Hash!;
+            });
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA), RabdiFixture.BlockTreeOver(_tree), store);
+
+        await RunUntil(runner, () => Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) >= 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "downloaded once");
+            Assert.That(node.Head.Number, Is.Zero, "not installed");
+            Assert.That(node.TrieRootOf(B(20).Hash), Is.Null);
+            Assert.That(node.PublishedInstall, Is.Null);
+            Assert.That(store.ReceivedCalls(), Is.Empty);
+        }
+
+        tip = B(20).Hash!;
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        await runner.Run(timeout.Token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished: the copy was not held against its peer");
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(2 * Chunks(copy)));
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+        }
+    }
+
+    /// <summary>
+    /// The chain the node follows moves off the copy's block after the install published it: the store stays, but the
+    /// node does not finish syncing from it, and asks its peers for a copy of a block on the chain it now follows. Once
+    /// the block is followed again, the node finishes syncing from the published store without fetching it again.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_forkchoice_change_after_publication_keeps_the_node_from_finishing_on_the_store()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        MemDb db = new();
+        bool leaveOncePublished = true;
+        // The forkchoice change lands as soon as the install is published (its record written), before anything else runs.
+        using ArkivChain node = Joiner("node", db, () => leaveOncePublished && db[InstallKey] is not null ? sibling.Hash : B(20).Hash);
+        IArkivSyncPeer peer = Serving(server, copy);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA), RabdiFixture.BlockTreeOver(_tree), store);
+
+        await RunUntil(runner, () => Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) >= 2);
+        (ulong, Hash256, Hash256)? published = (20UL, B(20).Hash!, node.TrieRootOf(B(20).Hash)!);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the published store stays");
+            Assert.That(node.PublishedInstall, Is.EqualTo(published), "not finished");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "the sync store is not finalized");
+        }
+
+        leaveOncePublished = false;
+        int manifests = Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest));
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        await runner.Run(timeout.Token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            Assert.That(node.PublishedInstall, Is.Null, "finished");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(manifests), "without asking a peer");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "or fetching the copy again");
+        }
+    }
+
+    /// <summary>
+    /// The node stops after the install was published, before it finished syncing from it (the stop point: the sync
+    /// store's finalization). At the next start the runner finishes it without asking any peer: it finalizes the sync
+    /// store at the installed block and drops the install record, also when the node already reports full state at the
+    /// installed block. When the block's header is not known yet at that start, nothing is fetched until it is.
+    /// </summary>
+    [TestCase(true, false, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known)")]
+    [TestCase(false, false, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(header known later)")]
+    [TestCase(true, true, TestName = "An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(full state reported)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(bool headerKnownAtStart, bool fullStateReported)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = await InstallAndStop(peer, trustedNodes);
+
+        using ArkivChain restarted = Open("node", db);
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        bool headerKnown = headerKnownAtStart;
+        tree.FindHeader(Arg.Is<Hash256>(static h => h == B(20).Hash), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(_ => headerKnown ? B(20).Header : null);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        // The local trie's root is mapped at the installed block, so the node can report full state there.
+        progress.FindBestFullState().Returns(fullStateReported ? 20UL : 0UL);
+        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, tree, store, progress);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        Task run = runner.Run(timeout.Token);
+        if (!headerKnownAtStart)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(run.IsCompleted, Is.False, "waits for the header");
+                Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "and asks no peer meanwhile");
+                Assert.That(store.ReceivedCalls(), Is.Empty);
+            }
+            headerKnown = true;
+        }
+        await run;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            Assert.That(restarted.PublishedInstall, Is.Null, "finished");
+            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "no peer asked after the stop");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "and nothing fetched again");
+        }
+    }
+
+    /// <summary>
+    /// The node stops after the install was published, and the block is not on the chain the node follows when it starts
+    /// again: it does not finish syncing from that store, and asks its peers for a copy of a block on that chain.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = await InstallAndStop(peer, trustedNodes);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+
+        using ArkivChain restarted = Joiner("node", db, () => sibling.Hash);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store);
+        await RunUntil(runner, () => Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) >= 3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(store.ReceivedCalls(), Is.Empty, "not finished on a block the node does not follow");
+            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)), "the store stays until a copy replaces it");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "the peer's copy of that block is not fetched again");
+        }
+    }
+
+    /// <summary>
+    /// A node that installs <paramref name="peer"/>'s copy and stops as it would finish syncing from it: the sync store's
+    /// finalization is where the stop lands. Returns the node's database.
+    /// </summary>
+    private async Task<MemDb> InstallAndStop(IArkivSyncPeer peer, TrustedNodesManager trustedNodes)
+    {
+        MemDb db = new();
+        using CancellationTokenSource stop = new(TimeSpan.FromMinutes(1));
+        ITreeSyncStore stopping = Substitute.For<ITreeSyncStore>();
+        stopping.When(static s => s.FinalizeSync(Arg.Any<BlockHeader>())).Do(_ =>
+        {
+            stop.Cancel();
+            throw new OperationCanceledException(stop.Token);
+        });
+        using ArkivChain node = Joiner("node", db);
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), stopping).Run(stop.Token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stop.IsCancellationRequested, Is.True, "stopped at the finalization");
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "published");
+            Assert.That(node.PublishedInstall, Is.EqualTo((20UL, B(20).Hash!, node.TrieRootOf(B(20).Hash)!)), "not finished");
+        }
+        return db;
+    }
+
+    /// <summary>Runs <paramref name="runner"/> until <paramref name="condition"/> holds, then stops it; the runner must not end first.</summary>
+    private static async Task RunUntil(ArkivStateSyncRunner runner, Func<bool> condition)
+    {
+        using CancellationTokenSource stop = new();
+        Task run = runner.Run(stop.Token);
+        try
+        {
+            Assert.That(() => condition() || run.IsCompleted, Is.True.After(60_000, 50));
+            Assert.That(condition(), Is.True, "the runner ended before the condition held");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await run;
+        }
+    }
+
+    /// <summary>A node that serves a copy of its store at block <paramref name="number"/>.</summary>
+    private ArkivChain ServingAt(int number, out ArkivStoreCopy copy)
+    {
+        ArkivChain server = Open("server");
+        for (int n = 1; n <= number; n++) server.Execute(B(n), commit: true);
+        copy = WaitForCopy(server, (ulong)number);
+        return server;
+    }
+
+    /// <summary>
+    /// A node joining by state sync, with its genesis trie recorded, that follows the chain ending at the block
+    /// <paramref name="tip"/> names (every block when none is given).
+    /// </summary>
+    private ArkivChain Joiner(string name, IDb db, Func<Hash256?>? tip = null)
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        if (tip is not null) tree.WithCanonicalTip(_tree, tip);
+        ArkivChain node = RabdiFixture.OpenChain(Path.Combine(_directory, name), db, tree).FollowedBy(tree, _tree);
+        // A node records its genesis account trie as its genesis loads; this one has no trie, so an empty one.
+        if (node.TrieRootOf(node.GenesisHash) is null) node.MapRoot(node.GenesisHash, Keccak.EmptyTreeHash);
+        return node;
+    }
+
+    private static ArkivConfig Joining() => new() { Enabled = true, AllowUnverifiedStateSync = true };
+
+    private ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes) =>
+        Runner(node, config, peers, trustedNodes, RabdiFixture.BlockTreeOver(_tree), Substitute.For<ITreeSyncStore>());
+
+    private static ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes,
+        IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncProgressResolver? progress = null) => new(
+        node,
+        config,
+        new StaticSelector(SyncMode.StateNodes),
+        progress ?? Substitute.For<ISyncProgressResolver>(),
+        peers,
+        trustedNodes,
+        blockTree,
+        new NodeStorage(new MemDb()),
+        treeSyncStore,
+        Roomy(),
+        LimboLogs.Instance);
+
+    private async Task<TrustedNodesManager> Trusting(params PublicKey[] keys)
+    {
+        TrustedNodesManager trustedNodes = new(Path.Combine(_directory, "trusted-nodes.json"), LimboLogs.Instance);
+        foreach (PublicKey key in keys) await trustedNodes.AddAsync(new Enode(key, IPAddress.Loopback, 30303), updateFile: false);
+        return trustedNodes;
+    }
+
+    private static ISyncPeerPool Pool(params ISyncPeer[] connected)
+    {
+        ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
+        peers.InitializedPeers.Returns(connected.Select(static p => new PeerInfo(p)).ToArray());
+        return peers;
+    }
+
+    private static int Calls(IArkivSyncPeer peer, string method) => peer.ReceivedCalls().Count(c => c.GetMethodInfo().Name == method);
+
+    private static long Chunks(ArkivStoreCopy copy) => copy.Files.Sum(static f => (f.Size + ArkivSyncProtocol.MaxChunk - 1) / ArkivSyncProtocol.MaxChunk);
+
+    private static StoreManifestMessage Manifest(ulong number, string hash, long size) =>
+        new() { Number = number, Hash = Keccak.Compute(hash), Files = [("mdbx.dat", size)] };
 
     /// <summary>An arkiv/1 peer serving <paramref name="copy"/> straight from <paramref name="server"/>.</summary>
     private static IArkivSyncPeer Serving(ArkivChain server, ArkivStoreCopy copy)

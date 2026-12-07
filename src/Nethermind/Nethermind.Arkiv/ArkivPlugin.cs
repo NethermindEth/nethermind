@@ -24,6 +24,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Init.Modules;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Network;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
@@ -48,16 +49,73 @@ namespace Nethermind.Arkiv;
 /// </remarks>
 public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INethermindPlugin
 {
+    private readonly ISyncConfig? _syncConfig;
+    private readonly IPruningConfig? _pruningConfig;
+
+    /// <summary>
+    /// The plugin as the plugin loader makes it: <see cref="Module"/> refuses the sync and pruning settings an Arkiv node
+    /// cannot run with (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>).
+    /// </summary>
+    public ArkivPlugin(IArkivConfig config, ChainSpec chainSpec, ISyncConfig syncConfig, IPruningConfig pruningConfig)
+        : this(config, chainSpec)
+    {
+        _syncConfig = syncConfig;
+        _pruningConfig = pruningConfig;
+    }
+
     public string Name => "Arkiv";
     public string Description => "Arkiv database-chain (GolemDB) execution";
     public string Author => "Nethermind";
     public bool Enabled => config.Enabled;
-    public IModule Module => new ArkivModule(chainSpec);
+
+    public IModule Module
+    {
+        get
+        {
+            // As the node is composed, before any component exists: the synchronizer chooses its feeds from the raw sync
+            // settings, which ArkivModule's ISyncConfig decorator would otherwise contradict once they are resolved.
+            if (_syncConfig is not null && _pruningConfig is not null)
+                ArkivModule.RefuseUnsupportedConfiguration(config, _syncConfig, _pruningConfig);
+            return new ArkivModule(chainSpec);
+        }
+    }
 }
 
 public sealed class ArkivModule(ChainSpec chainSpec) : Module
 {
     public const string DbName = "arkiv";
+
+    /// <summary>Refuses the settings an Arkiv node cannot run with, naming them and what to set instead.</summary>
+    /// <remarks>
+    /// Full pruning visits the account trie from the header's state root, which on an Arkiv chain is GolemDB's, so no run
+    /// of it could succeed; with it off, neither <c>admin_prune</c> nor an automatic trigger has a pruner to start. Fast or
+    /// snap sync is how an Arkiv node takes a trusted peer's store (<see cref="ArkivStateSyncRunner"/>), so without
+    /// <see cref="IArkivConfig.AllowUnverifiedStateSync"/> it is refused rather than turned off behind the feeds chosen
+    /// for it.
+    /// </remarks>
+    /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, fast or snap sync is on while
+    /// state sync from peers is not allowed, or it is allowed with no room for a store copy
+    /// (<see cref="ArkivStateSyncRunner.StateSyncLimit"/>).</exception>
+    internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning)
+    {
+        if (pruning.Mode.IsFull())
+        {
+            throw new InvalidConfigurationException(
+                $"Arkiv cannot run full pruning, which Pruning.Mode={pruning.Mode} enables (Hybrid is the default when it is not set): full pruning reads the account trie at the header's state root, which on an Arkiv chain is GolemDB's. Set Pruning.Mode=Memory, as --config rabdi does, or Pruning.Mode=None for an archive node, as --config rabdi_archive does.",
+                ExitCodes.ConflictingConfigurations);
+        }
+
+        if (!arkiv.AllowUnverifiedStateSync && (sync.FastSync || sync.SnapSync))
+        {
+            throw new InvalidConfigurationException(
+                $"Arkiv: Sync.FastSync={Lower(sync.FastSync)} and Sync.SnapSync={Lower(sync.SnapSync)} conflict with Arkiv.AllowUnverifiedStateSync=false. An Arkiv node either executes every block from genesis (Sync.FastSync=false and Sync.SnapSync=false, as --config rabdi and --config rabdi_archive set) or takes a trusted peer's state (Arkiv.AllowUnverifiedStateSync=true with Sync.FastSync=true and Sync.SnapSync=true, and the peer's enode in Init.TrustedNodesPath).",
+                ExitCodes.ConflictingConfigurations);
+        }
+
+        _ = ArkivStateSyncRunner.StateSyncLimit(arkiv);
+
+        static string Lower(bool value) => value ? "true" : "false";
+    }
 
     protected override void Load(ContainerBuilder builder)
     {
@@ -108,6 +166,8 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddDecorator<ITransactionProcessor, ArkivTransactionProcessor>()
             // Building: the protocol purge first, candidates taken or refused by Arkiv's executor, not by the trie.
             .AddScoped<BlockProcessor.IBlockProductionTransactionPicker, ArkivTransactionPicker>()
+            // An Arkiv chain has no consensus-layer withdrawals: forkchoice updates asking to build with any are refused (-38003).
+            .AddDecorator<IForkchoiceUpdatedHandler, ArkivForkchoiceUpdatedHandler>()
 
             // State sync: the state is GolemDB, so a peer's store is fetched (arkiv/1) instead of the account trie (snap).
             .AddMessageSerializer<GetStoreManifestMessage, GetStoreManifestMessageSerializer>()
