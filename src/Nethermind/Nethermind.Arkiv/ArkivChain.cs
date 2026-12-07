@@ -1831,9 +1831,11 @@ public sealed class ArkivChain : IDisposable
     private void Checkpoint(ulong number, Hash256 hash)
     {
         string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
-        // Under the execution lock no commit runs, so the store's files are those of this head commit. A copy already
-        // under the name (made before a restore that could not use it, and now replayed) gives way to the new one once
-        // that is complete.
+        // Under the execution lock no commit runs, so the store's files stay those of its last durable commit while they
+        // are copied: this block's or, after blocks that changed nothing, an earlier block's with the same state root,
+        // which a restore validates and takes as the block the copy holds. A copy already under the name (made before a
+        // restore that could not use it, and now replayed) gives way to the new one once that is complete.
+        RetainCheckpointsAfterStop(number, hash);
         CopyStore(CheckpointRoot, target, replace: true);
         RetainCheckpoints(number, hash, target);
         if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
@@ -1844,16 +1846,12 @@ public sealed class ArkivChain : IDisposable
     /// newest one below it should a reorg reach behind the new one. Of several there at one height (one per branch), the
     /// one on the new copy's ancestry is kept, else the one with the greatest name. The others go, those at the new
     /// copy's height or above included (the branches the node left); only names the node gives its copies are touched.
+    /// This runs once the new copy has its name, so a stop just before it leaves a third completed copy, which the next
+    /// copy's <see cref="RetainCheckpointsAfterStop"/> removes.
     /// </summary>
     private void RetainCheckpoints(ulong number, Hash256 hash, string kept)
     {
-        List<(ulong Number, string Directory)> completed = [];
-        foreach (string directory in Directory.GetDirectories(CheckpointRoot))
-        {
-            if (directory == kept || !IsCopyGeneration(directory, out bool staging) || staging) continue;
-            completed.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
-        }
-
+        List<(ulong Number, string Directory)> completed = CompletedCheckpoints(except: kept);
         string? older = null;
         if (completed.Where(c => c.Number < number).Select(c => (ulong?)c.Number).Max() is { } height)
         {
@@ -1873,6 +1871,53 @@ public sealed class ArkivChain : IDisposable
             if (directory != older) Directory.Delete(directory, recursive: true);
         }
     }
+
+    /// <summary>
+    /// Before a new checkpoint copy at <paramref name="number"/> (<paramref name="hash"/>), removes the completed copies
+    /// beyond the two kept that a stop between a copy taking its name and <see cref="RetainCheckpoints"/> left, which
+    /// would take the space the new copy is checked against: that rotation runs again, for the newest copy left. That is
+    /// the highest one on the new copy's ancestry or, with none there, the highest with the greatest name.
+    /// </summary>
+    private void RetainCheckpointsAfterStop(ulong number, Hash256 hash)
+    {
+        if (!Directory.Exists(CheckpointRoot)) return;
+        List<(ulong Number, string Directory)> completed = CompletedCheckpoints(except: null);
+        if (completed.Count <= 2) return;
+
+        // Highest first and, at one height, greatest name first. Walks the new copy's ancestry down: only after a stop.
+        completed.Sort((a, b) => a.Number != b.Number ? b.Number.CompareTo(a.Number) : StringComparer.Ordinal.Compare(b.Directory, a.Directory));
+        (ulong Number, string Directory) newest = completed[0];
+        IBlockTree tree = _blockTree.Value;
+        BlockHeader? ancestor = tree.FindHeader(hash, BlockTreeLookupOptions.None);
+        foreach ((ulong height, string directory) in completed)
+        {
+            if (height > number) continue;
+            ancestor = ancestor is null ? null : FindAncestor(tree, ancestor, height);
+            if (ancestor is null) break;
+            if (Path.GetFileName(directory) != $"{height:D12}-{ancestor.Hash}") continue;
+            newest = (height, directory);
+            break;
+        }
+
+        if (_logger.IsInfo)
+            _logger.Info($"Arkiv: {completed.Count} completed store copies were left by a stop; keeping the one at block {newest.Number} and the newest below it");
+        RetainCheckpoints(newest.Number, CopyHash(newest.Directory), newest.Directory);
+    }
+
+    /// <summary>The completed checkpoint copies, with their heights, but the one in <paramref name="except"/>.</summary>
+    private List<(ulong Number, string Directory)> CompletedCheckpoints(string? except)
+    {
+        List<(ulong Number, string Directory)> completed = [];
+        foreach (string directory in Directory.GetDirectories(CheckpointRoot))
+        {
+            if (directory == except || !IsCopyGeneration(directory, out bool staging) || staging) continue;
+            completed.Add((ulong.Parse(Path.GetFileName(directory.AsSpan())[..12]), directory));
+        }
+        return completed;
+    }
+
+    /// <summary>The block hash in the name of the copy in <paramref name="directory"/>.</summary>
+    private static Hash256 CopyHash(string directory) => new(Path.GetFileName(directory)[(12 + 1)..]);
 
     /// <summary>
     /// At a start, removes the store copies a stopped process left unfinished beside the checkpoints and, with
@@ -2731,11 +2776,13 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// At the first serving request after a start, offers the newest two copies already on disk that have their label
-    /// file, which a copy gets once it was shown to hold its block. A staging directory, or a copy without its label
-    /// file (published by an earlier build, which labelled a copy by the live head, or left by a process that stopped
-    /// before labelling it), is removed, and so is the label of a copy whose directory is gone. Only names
-    /// <see cref="IsCopyGeneration"/> recognizes, and the labels of finished copies, are touched: anything else under the
-    /// directory stays, a label beside a staging name included, which the node never writes.
+    /// file, which a copy gets once it was shown to hold its block, and removes older labelled ones with their labels (a
+    /// stop after a new copy's label and before the rotation leaves three, and the third would take the space the next
+    /// copy is checked against). A staging directory, or a copy without its label file (published by an earlier build,
+    /// which labelled a copy by the live head, or left by a process that stopped before labelling it), is removed, and so
+    /// is the label of a copy whose directory is gone. Only names <see cref="IsCopyGeneration"/> recognizes, and the
+    /// labels of finished copies, are touched: anything else under the directory stays, a label beside a staging name
+    /// included, which the node never writes.
     /// </summary>
     private void LoadServedCopies()
     {
@@ -2753,6 +2800,11 @@ public sealed class ArkivChain : IDisposable
             if (IsCopyGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) File.Delete(label);
         }
         copies.Sort(StringComparer.Ordinal);
+        for (int i = 0; i < copies.Count - 2; i++)
+        {
+            Directory.Delete(copies[i], recursive: true);
+            File.Delete(copies[i] + ServedLabelSuffix);
+        }
         if (copies.Count > 0) _served = DescribeCopy(copies[^1]);
         if (copies.Count > 1) _servedBefore = DescribeCopy(copies[^2]);
         _lastCopyAttempt = _served?.Number;
