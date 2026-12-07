@@ -740,6 +740,25 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Specified_javascript_owned_deadline_precedes_render_hook_failure(
+        [Values("result-getter", "toJSON")] string callback, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        DeadlineExecution clock = new() { Expiry = "before" };
+        Action expire = () => clock.Advance(0);
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(action){globalThis.expireTrace=action;}}"))
+            installer.InvokeMethod("install", expire);
+        using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
+            "{fault:function(){},result:function(){return "
+                + ResultSerializationHook(callback, "expireTrace();throw 1;") + ";}}", capture: capture);
+
+        Assert.Throws<GethTraceDeadlineException>(() => { using GethLikeTxTrace result = tracer.BuildResult(); });
+        tracer.Dispose();
+        Assert.That(clock.Timers, Has.Count.EqualTo(1).And.All.Property(nameof(ExecutionTimer.Disposed)).True);
+    }
+
+    [Test]
     public async Task Javascript_timeout_range_uses_the_owned_deadline(
         [Values(0, -1, 1, 121, 4_294_968)] int seconds, [Values] bool capture)
     {
@@ -870,11 +889,11 @@ public partial class DebugRpcModuleTests
 
     private static GethLikeJavaScriptTxTracer CreateDeadlineJavaScriptTracer(
         Engine engine, TestRpcBlockchain chain, DeadlineExecution clock, string script,
-        GethTraceDeadlineScope? scope = null, int timeoutSeconds = 1, CancellationToken external = default) =>
+        GethTraceDeadlineScope? scope = null, int timeoutSeconds = 1, CancellationToken external = default, bool capture = true) =>
         new(engine, new JavaScriptDb(chain.MainWorldState), new JavaScriptContext(), new GethTraceOptions
         {
             EnforceExecutionDeadline = true,
-            CaptureJavaScriptErrors = true,
+            CaptureJavaScriptErrors = capture,
             DeadlineClock = clock,
             DeadlineScope = scope,
             ExecutionCancellationToken = external,
@@ -4271,7 +4290,7 @@ public partial class DebugRpcModuleTests
         if (capture)
         {
             using GethLikeTxTrace result = tracer.BuildResult();
-            Assert.That(result.TraceError, Is.Not.Null);
+            Assert.That(result.TraceError, Is.Not.Null.And.Not.EqualTo(JavaScriptResultDepthError));
         }
         else
         {
@@ -4451,6 +4470,31 @@ public partial class DebugRpcModuleTests
             Assert.That(result.TraceError, Is.Null);
             Assert.That(JsonSerializer.Serialize(result, EthereumJsonSerializer.JsonOptions), Is.EqualTo(expected));
         }
+    }
+
+    [Test]
+    public async Task Result_json_replacement_bigint_does_not_run_toJSON_again(
+        [Values("root", "property", "array")] string placement, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        string value = placement switch
+        {
+            "property" => "{value:replacement}",
+            "array" => "[replacement]",
+            _ => "replacement"
+        };
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){BigInt.prototype.toJSON=function(){throw Error('BigInt hook ran twice');};"
+                + "var replacement={toJSON:function(){return 1n;}};return " + value + ";}}", capture);
+        const string expected = "TypeError: Do not know how to serialize a BigInt";
+        if (capture)
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            Assert.That(result.TraceError, Is.EqualTo(expected));
+        }
+        else
+            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<InvalidDataException>().With.Message.EqualTo(expected));
     }
 
     [Test]

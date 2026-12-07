@@ -41,7 +41,7 @@
             } else {
                 // The wrapper avoids a second toJSON call; the empty key list lets native stringify
                 // recognize boxed primitives without enumerating ordinary objects.
-                const primitiveJson = item !== null && typeof item === 'object' && !isArray(item)
+                const primitiveJson = typeof item === 'bigint' || (item !== null && typeof item === 'object' && !isArray(item))
                     ? stringify({ toJSON: function () { return item; } }, emptyPropertyList)
                     : undefined;
                 if (depth && !frames[depth - 1].array) {

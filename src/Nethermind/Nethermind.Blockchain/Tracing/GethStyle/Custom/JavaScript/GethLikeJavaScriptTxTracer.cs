@@ -193,7 +193,9 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     /// </summary>
     /// <remarks>
     /// Script objects use JavaScript JSON semantics with the depth bound from <see cref="EthereumJsonSerializer.JsonOptions"/>;
-    /// primitive values use their separate host representation. The request's serializer is not reachable here, so
+    /// primitive values use their separate host representation. ClearScript also exports root Number/String boxes
+    /// as primitives, losing their custom coercion hooks and treating nonfinite Number boxes as primitive errors.
+    /// The request's serializer is not reachable here, so
     /// its depth limit is applied when the bytes are written, see <see cref="RenderedJsonConverter"/>.
     /// A result nested too deep to render, or cyclic, fails the trace like an error the script throws.
     /// </remarks>
@@ -237,8 +239,8 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         }
         catch (Exception exception) when (!_captureErrors && JavaScriptTraceFailure.IsRecoverable(exception, observedNullThrow))
         {
-            _engine.ThrowIfInterrupted();
             CheckDeadline();
+            _engine.ThrowIfInterrupted();
             throw new InvalidDataException(exception.Message, exception);
         }
         catch (Exception exception) when (_captureErrors
