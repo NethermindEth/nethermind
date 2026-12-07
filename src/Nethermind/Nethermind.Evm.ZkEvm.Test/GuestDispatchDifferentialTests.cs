@@ -60,6 +60,62 @@ public class GuestDispatchDifferentialTests
 
     public enum Table { Untraced, Cancelable, Traced }
 
+    [TestCase("5b", "600101615b01505b61000056", 70, 1, false)]
+    [TestCase("5b", "600101615b01505b61000056", 0, 1, false)]
+    [TestCase("5b", "600101615b01505b61000056", 70, 0, false)]
+    [TestCase("5b", "600101615b01505b61000056", 70, 1022, false)]
+    [TestCase("5b", "600101615b01505b61000056", 70, 1023, false)]
+    [TestCase("5b", "600101615b01505b61000056", 70, 1, true)]
+    [TestCase("5b", "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0161010001600056", 70, 1, false)]
+    [TestCase("5b", "600101600056", 0x0100, 1, false, 1000UL)] // A bound with a non-zero high byte.
+    [TestCase("6003565b", "600101600356", 70, 1, false)] // The loop head is analyzed before the guard first runs.
+    [TestCase("6003565b", "605b50600d56", 70, 1, false)] // Back-edge into a PUSH immediate.
+    [TestCase("6003565b", "6001015b600f56", 70, 1, false)] // Back-edge to a different JUMPDEST.
+    [TestCase("605b", "600101600156", 70, 1, false)] // The byte just before the guard is PUSH data.
+    [TestCase("5b", "600102600056", 70, 1, false)] // A non-additive update.
+    [TestCase("5b", "8050600056", 70, 1, false)] // A body that opens with neither a PUSH nor a JUMPDEST.
+    [TestCase("6003565b", "7f", 70, 1, false)] // A truncated PUSH.
+    public void Additive_gas_loops_match_the_shared_handlers(string prefixHex, string bodyHex, int bound, int head, bool badExit, ulong maxGas = 256)
+    {
+        byte[] prefix = Convert.FromHexString(prefixHex);
+        byte[] body = Convert.FromHexString(bodyHex);
+        byte exit = badExit ? byte.MaxValue : (byte)(prefix.Length + 8 + body.Length);
+        byte[] code = [.. prefix, (byte)Instruction.PUSH2, (byte)(bound >> 8), (byte)bound, (byte)Instruction.GAS, (byte)Instruction.LT,
+            (byte)Instruction.PUSH1, exit, (byte)Instruction.JUMPI, .. body, (byte)Instruction.JUMPDEST, (byte)Instruction.STOP];
+        for (ulong gas = 0; gas <= maxGas; gas++)
+        {
+            Outcome actual = Run(gas, [], head, new CodeInfo(code), Table.Untraced);
+            Outcome reference = Run(gas, [], head, new CodeInfo(code), Table.Traced);
+            Assert.That(Matches(actual, reference), Is.True, $"gas {gas}\n{actual}\n{reference}");
+        }
+    }
+
+    [Test]
+    public void Additive_gas_loop_carries_across_limbs_and_wraps_the_counter()
+    {
+        UInt256 increment = new(ulong.MaxValue, ulong.MaxValue, 0, ulong.MaxValue);
+        byte[] code = [(byte)Instruction.PUSH32, .. UInt256.MaxValue.ToBigEndian(), (byte)Instruction.JUMPDEST,
+            (byte)Instruction.PUSH2, 0, 100, (byte)Instruction.GAS, (byte)Instruction.LT, (byte)Instruction.PUSH1, 0, (byte)Instruction.JUMPI,
+            (byte)Instruction.PUSH32, .. increment.ToBigEndian(), (byte)Instruction.ADD, (byte)Instruction.PUSH1, 2, (byte)Instruction.ADD,
+            (byte)Instruction.PUSH1, 33, (byte)Instruction.JUMP, (byte)Instruction.JUMPDEST, (byte)Instruction.PUSH1, 0,
+            (byte)Instruction.MSTORE, (byte)Instruction.STOP];
+        code[40] = (byte)(code.Length - 5);
+        const ulong gas = 10_000;
+        // The first guard starts at 9996. Each iteration costs 45 and the guard reads gas after spending 5.
+        // Iteration 220 starts at 141 and passes. The next starts at 96 and exits.
+        const int iterations = 220;
+        UInt256 expected = UInt256.MaxValue + (increment + 2) * iterations;
+        Outcome untraced = Run(gas, [], 0, new CodeInfo(code), Table.Untraced);
+        Outcome traced = Run(gas, [], 0, new CodeInfo(code), Table.Traced);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(untraced, Is.EqualTo(traced));
+            Assert.That(untraced.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(untraced.Memory, Is.EqualTo(Convert.ToHexString(expected.ToBigEndian())));
+            Assert.That(untraced.GasLeft, Is.EqualTo(65));
+        }
+    }
+
     [Test]
     public void Self_balance_matches_the_shared_handlers([ValueSource(nameof(Forks))] IReleaseSpec spec,
         [Values(0, 1022, 1023, 1024)] int head)
@@ -745,6 +801,15 @@ public class GuestDispatchDifferentialTests
             "600161000757005B1900",
             "63123456788063123456781461001157005B1900",
             "63123456788063123456791461001157005B1900",
+            "60005B801561000A57005B1900",
+            "60015B801561000A57005B1900",
+            "60005B801561000957005B1900",
+            "60005B80156100FF57005B1900",
+            "600060075B811561000C57005B1900",
+            "600160075B811561000C57005B1900",
+            "6000600760085B821561000E57005B1900",
+            "6001600760085B821561000E57005B1900",
+            "7f0100000000000000000000000000000000000000000000000000000000000000801561002857005B1900",
             "602A604081521900",
             "6020602001511900",
             "808000",

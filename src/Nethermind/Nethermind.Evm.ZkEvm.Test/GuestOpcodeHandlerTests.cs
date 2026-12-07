@@ -706,12 +706,13 @@ public class GuestOpcodeHandlerTests
 
     /// <remarks>The first run leaves its words in the pooled frame's memory, where the gap of the second run's store lies.</remarks>
     [Test]
-    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset)
+    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset, [Values] bool fused)
     {
         Run(Code([PUSH32, .. WordB, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE, PUSH32, .. WordB, PUSH1, 64, MSTORE, STOP]), 100);
 
         ulong words = (ulong)(offset + 32 + 31) / 32;
-        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, PUSH1, (byte)offset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
+        byte[] pushOffset = fused ? [PUSH1, (byte)offset] : [PUSH2, 0, (byte)offset];
+        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, .. pushOffset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
             [.. new byte[offset], .. WordA, .. new byte[(int)words * 32 - offset - 32]], []);
     }
 
