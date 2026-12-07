@@ -66,9 +66,9 @@ public class GossipMessageValidatorTests
         yield return Case("Gloas blob count over the limit", Topic(GloasDigest, GossipTopics.BeaconBlock),
             Encode(GloasBlock(mutate: static b => b.Message!.Body!.SignedExecutionPayloadBid!.Message!.BlobKzgCommitments = Commitments(100))),
             MessageValidity.Ignored, typeof(ForkedSignedBeaconBlock.OfGloas), null);
-        yield return Case("bid parent root mismatch waits for parent validation", Topic(GloasDigest, GossipTopics.BeaconBlock),
+        yield return Case("bid parent root mismatch under a parent not held", Topic(GloasDigest, GossipTopics.BeaconBlock),
             Encode(GloasBlock(mutate: static b => b.Message!.Body!.SignedExecutionPayloadBid!.Message!.ParentBlockRoot = Keccak.OfAnEmptyString)),
-            MessageValidity.Ignored, typeof(ForkedSignedBeaconBlock.OfGloas), null);
+            MessageValidity.Ignored, null, GossipDropReason.InvalidField);
         yield return Case("Gloas-shaped block at a Fulu slot only drops", Topic(GloasDigest, GossipTopics.BeaconBlock), Encode(GloasBlock(FuluSlot)), MessageValidity.Ignored, null, GossipDropReason.InvalidField);
         yield return Case("Fulu block is consumed", Topic(FuluDigest, GossipTopics.BeaconBlock), Encode(FuluBlock(blobs: 0)), MessageValidity.Ignored, typeof(ForkedSignedBeaconBlock.OfFulu), null);
         yield return Case("Fulu blob count over the limit", Topic(FuluDigest, GossipTopics.BeaconBlock), Encode(FuluBlock(blobs: 100)), MessageValidity.Ignored, typeof(ForkedSignedBeaconBlock.OfFulu), null);
@@ -79,8 +79,8 @@ public class GossipMessageValidatorTests
         yield return Case("Gloas aggregate naming two committees", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(committees: 2)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
         yield return Case("Gloas aggregate naming no committee", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(committees: 0)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
         yield return Case("aggregate from two epochs ago", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(slot: FirstGloasSlot - 2 * Sepolia.SlotsPerEpoch)), MessageValidity.Ignored, null, GossipDropReason.StaleSlot);
-        yield return Case("aggregate target epoch mismatch waits for its voted block", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(targetEpoch: 1)), MessageValidity.Ignored, typeof(SignedAggregateAndProofGloas), null);
-        yield return Case("aggregate without participants waits for its voted block", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(participants: 0)), MessageValidity.Ignored, typeof(SignedAggregateAndProofGloas), null);
+        yield return Case("aggregate target epoch mismatch", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(targetEpoch: 1)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
+        yield return Case("aggregate without participants", Topic(GloasDigest, GossipTopics.BeaconAggregateAndProof), Encode(GloasAggregate(participants: 0)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
         yield return Case("Fulu aggregate is consumed", Topic(FuluDigest, GossipTopics.BeaconAggregateAndProof), Encode(FuluAggregate(index: 0)), MessageValidity.Ignored, typeof(SignedAggregateAndProof), null);
         yield return Case("Fulu aggregate with data index 1", Topic(FuluDigest, GossipTopics.BeaconAggregateAndProof), Encode(FuluAggregate(index: 1)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
 
@@ -277,7 +277,8 @@ public class GossipMessageValidatorTests
         {
             CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = FinalizedEpoch, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, LimboLogs.Instance, status: status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, LimboLogs.Instance,
+            BeaconTestServices.CreateStoreHoldingBlocks(Sepolia, WallSlot, AggregateVotedRoot, Keccak.OfAnEmptyString), status);
         List<object> raised = [];
         router.BeaconBlockReceived += (message, _) => raised.Add(message);
         router.AggregateAndProofReceived += (message, _) => raised.Add(message);
@@ -333,11 +334,13 @@ public class GossipMessageValidatorTests
 
     private static SszKzgCommitment[] Commitments(int count) => [.. Enumerable.Range(0, count).Select(static _ => SszKzgCommitment.FromSpan(new byte[SszKzgCommitment.KzgCommitmentLength]))];
 
+    internal static readonly Hash256 AggregateVotedRoot = Keccak.Compute("aggregate voted block");
+
     private static AttestationData AttestationData(ulong slot, ulong index, ulong? targetEpoch = null) => new()
     {
         Slot = slot,
         Index = index,
-        BeaconBlockRoot = Hash256.Zero,
+        BeaconBlockRoot = AggregateVotedRoot,
         Source = new Checkpoint { Epoch = 1, Root = Hash256.Zero },
         Target = new Checkpoint { Epoch = targetEpoch ?? Sepolia.GetEpoch(slot), Root = Hash256.Zero },
     };

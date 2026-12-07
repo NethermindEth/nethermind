@@ -602,11 +602,12 @@ public class GloasBlockImporterTests
     {
         ManualTimestamper timestamper = new(SlotStart(_chain, ForkSlot + 1).AddSeconds(1));
         SlotClock clock = new(_chain.Spec, timestamper);
-        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), clock: clock);
+        BeaconChainStore store = _chain.CreateStore();
+        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), store: store, clock: clock);
         SignedGloasChain.Block first = _chain.Next(null, ForkSlot, full: false, 0xA1);
         SignedGloasChain.Block second = _chain.Next(first, ForkSlot + 1, full: false, 0xA2);
         Import(importer, first, second);
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, LimboLogs.Instance, store);
         router.PayloadAttestationMessageReceived += (vote, _) => importer.OnGossipPayloadAttestation(vote);
         importer.ComputeHead();
         ulong member = second.PostState.GetPtc(ForkSlot + 1, _chain.Spec).Indices![0];
@@ -632,11 +633,12 @@ public class GloasBlockImporterTests
     {
         ManualTimestamper timestamper = new(SlotStart(_chain, ForkSlot + 1).AddSeconds(1));
         SlotClock clock = new(_chain.Spec, timestamper);
-        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), clock: clock);
+        BeaconChainStore store = _chain.CreateStore();
+        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine(), store: store, clock: clock);
         SignedGloasChain.Block first = _chain.Next(null, ForkSlot, full: false, 0xA1);
         SignedGloasChain.Block second = _chain.Next(first, ForkSlot + 1, full: false, 0xA2);
         Import(importer, first, second);
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(_chain.Spec, clock, LimboLogs.Instance, store);
         int accepted = 0;
         importer.ComputeHead();
         router.PayloadAttestationMessageReceived += (vote, _) =>

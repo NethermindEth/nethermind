@@ -233,10 +233,10 @@ public partial class GossipRouterTests
         }
     }
 
-    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0)
+    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, BeaconChainStore? store = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(secondsIntoSlot);
-        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance);
+        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store);
     }
 
     private static byte[] BlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(slot, Hash256.Zero)));
@@ -244,7 +244,7 @@ public partial class GossipRouterTests
     [Test]
     public void Valid_messages_raise_typed_events_with_round_tripped_content()
     {
-        GossipRouter router = CreateRouter();
+        GossipRouter router = CreateRouter(store: BeaconTestServices.CreateStoreHoldingBlocks(Spec, CurrentSlot - 1, Hash256.Zero));
         List<byte[]> received = [];
         router.BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
         router.AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));

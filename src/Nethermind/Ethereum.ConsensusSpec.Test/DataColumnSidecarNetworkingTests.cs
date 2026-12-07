@@ -8,6 +8,7 @@ using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
@@ -166,15 +167,16 @@ public class DataColumnSidecarNetworkingTests
         if (anchor is null)
         {
             router = new(spec, clock, LimboLogs.Instance, pool, store: seeded.Store, status: status,
-                forkChoice: null, pubkeys: null, proposerLookahead: null, failedBlocks: seeded.FailedBlocks);
+                forkChoice: NoForkChoiceView.Instance, proposerSignatures: UncheckedProposerSignatures.Instance,
+                expectedProposers: NoExpectedProposerRule.Instance, failedBlocks: seeded.FailedBlocks);
         }
         else
         {
             (ForkChoiceSnapshot snapshot, ProposerLookaheadSnapshot lookahead) = SeedForkChoice(testCase.CasePath, meta, seeded, anchor);
             router = new(spec, clock, LimboLogs.Instance, pool, store: seeded.Store, status: status,
-                forkChoice: new ForkChoiceSnapshotHolder { Current = snapshot },
-                pubkeys: FuluDriverSupport.BuildPubkeyCache(anchor.Validators!),
-                proposerLookahead: new ProposerLookaheadHolder { Current = lookahead },
+                forkChoice: new SnapshotForkChoiceView(new ForkChoiceSnapshotHolder { Current = snapshot }),
+                proposerSignatures: new PubkeyProposerSignatureCheck(spec, FuluDriverSupport.BuildPubkeyCache(anchor.Validators!)),
+                expectedProposers: new LookaheadExpectedProposerRule(new ProposerLookaheadHolder { Current = lookahead }),
                 failedBlocks: seeded.FailedBlocks);
         }
 

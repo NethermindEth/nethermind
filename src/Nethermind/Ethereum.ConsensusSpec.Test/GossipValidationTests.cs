@@ -4,9 +4,11 @@
 using System.Buffers.Binary;
 using System.IO;
 using Ethereum.Ssz.Test;
+using Nethermind.BeaconChain;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -234,8 +236,11 @@ public partial class GossipValidationTests
 
         List<GossipValidationCase> unrouted = [.. AllCases().Where(IsUnrouted)];
         IEnumerable<string> expected = UnroutedSuites.SelectMany(static s => s.Handlers.Select(handler => $"{s.Fork}/{handler}"));
-        GossipRouter probe = new(FuluDriverSupport.DefaultSpec, new SlotClock(FuluDriverSupport.DefaultSpec, new ManualTimestamper(DateTime.UnixEpoch)), LimboLogs.Instance,
-            store: null, status: null, failedBlocks: null, headers: null);
+        BeaconChainSpec probeSpec = FuluDriverSupport.DefaultSpec;
+        ManualTimestamper probeTime = new(DateTime.UnixEpoch);
+        GossipRouter probe = new(probeSpec, new SlotClock(probeSpec, probeTime), LimboLogs.Instance,
+            new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), probeSpec), new BeaconChainStatusHolder(probeSpec, probeTime), new FailedBlockRoots(),
+            NoBlockHeaderCheck.Instance);
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(unrouted.Select(KeyOf).Distinct(), Is.EquivalentTo(expected));
         // The router's own dispatch is the probe: a subnet topic name carries a numeric suffix, so both forms are tried.
@@ -350,9 +355,11 @@ public partial class GossipValidationTests
         };
         SeededBlocks seeded = SeedBlocks(testCase.CasePath, meta, spec, gloas);
         SlotClock clock = new(spec, timestamper);
-        ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, pool: null, store: seeded.Store, status: status,
-            forkChoice: SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch),
-            pubkeys: null, proposerLookahead: null, failedBlocks: null);
+        BeaconChainConfig config = new();
+        ColumnGossipRouter headers = new(spec, clock, LimboLogs.Instance, new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(config), config),
+            store: seeded.Store, status: status,
+            forkChoice: new SnapshotForkChoiceView(SeedForkChoice(testCase.CasePath, seeded, status.CurrentStatus.FinalizedEpoch)),
+            proposerSignatures: UncheckedProposerSignatures.Instance, expectedProposers: NoExpectedProposerRule.Instance, failedBlocks: seeded.FailedBlocks);
         GossipRouter router = new(spec, clock, LimboLogs.Instance, seeded.Store, status,
             seeded.FailedBlocks, headers);
         int raised = 0;

@@ -1564,7 +1564,7 @@ public partial class BeaconSyncOrchestratorTests
         ScriptedEngine engine = new();
         StubPool pool = new(peers ?? [], filterPoolByHead);
         sidecarPool ??= BeaconTestServices.CreateDataColumnSidecarPool();
-        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance);
+        router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance, BeaconTestServices.CreateStoreHoldingBlocks(Spec, wallSlot, Hash256.Zero, GossipMessageValidatorTests.AggregateVotedRoot));
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
         ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec),

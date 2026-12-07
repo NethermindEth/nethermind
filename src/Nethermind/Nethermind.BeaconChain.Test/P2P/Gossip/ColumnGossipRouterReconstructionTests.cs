@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using Nethermind.BeaconChain.DataAvailability;
+using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -204,8 +205,10 @@ public class ColumnGossipRouterReconstructionTests
     {
         pool ??= BeaconTestServices.CreateDataColumnSidecarPool();
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6);
-        ColumnGossipRouter router = new(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, pool, store,
-            status: null, forkChoice: null, pubkeys: null, proposerLookahead: null, failedBlocks: null)
+        ManualTimestamper time = new(now);
+        ColumnGossipRouter router = new(Spec, new SlotClock(Spec, time), LimboLogs.Instance, pool,
+            store ?? BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, time),
+            NoForkChoiceView.Instance, UncheckedProposerSignatures.Instance, NoExpectedProposerRule.Instance, new FailedBlockRoots())
         { Reconstruct = reconstruct };
         router.Start(_ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Spec, 419_072), [.. Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(static i => (ulong)i)]);
         ConcurrentBag<DataColumnSidecar> received = [];

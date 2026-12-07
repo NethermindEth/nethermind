@@ -1032,15 +1032,17 @@ public class ColumnGossipRouterFuluHeaderTests
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(6);
         ForkChoiceSnapshotHolder? holder = forkChoice ?? (withSource ? new ForkChoiceSnapshotHolder { Current = snapshot } : null);
+        PubkeyCache? pubkeys = keys ?? (withPubkeys ? Pubkeys() : null);
+        ManualTimestamper timestamper = new(now);
         ContainerBuilder builder = BeaconChainTestContainer.Builder()
             .AddSingleton(Spec)
-            .AddSingleton<ITimestamper>(new ManualTimestamper(now));
+            .AddSingleton<ITimestamper>(timestamper);
         builder.RegisterType<ColumnGossipRouter>().SingleInstance()
-            .WithParameter("status", null!)
-            .WithParameter("forkChoice", holder!)
-            .WithParameter("pubkeys", (keys ?? (withPubkeys ? Pubkeys() : null))!)
-            .WithParameter("proposerLookahead", lookaheads!)
-            .WithParameter("failedBlocks", failedBlocks!);
+            .WithParameter("status", new BeaconChainStatusHolder(Spec, timestamper))
+            .WithParameter("forkChoice", holder is null ? NoForkChoiceView.Instance : new SnapshotForkChoiceView(holder))
+            .WithParameter("proposerSignatures", pubkeys is null ? UncheckedProposerSignatures.Instance : new PubkeyProposerSignatureCheck(Spec, pubkeys))
+            .WithParameter("expectedProposers", lookaheads is null ? NoExpectedProposerRule.Instance : new LookaheadExpectedProposerRule(lookaheads))
+            .WithParameter("failedBlocks", failedBlocks ?? new FailedBlockRoots());
         IContainer container = builder.Build();
         _containers.Add(container);
         DataColumnSidecarPool pool = container.Resolve<DataColumnSidecarPool>();

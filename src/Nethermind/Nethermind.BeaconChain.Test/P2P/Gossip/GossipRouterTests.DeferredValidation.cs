@@ -1017,14 +1017,14 @@ public partial class GossipRouterTests
             PubsubRouter pubsub = new(new PeerStore(), settings);
             ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6));
             SlotClock clock = new(Spec, timestamper);
-            GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, clock, LimboLogs.Instance);
+            GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, clock, LimboLogs.Instance, BeaconTestServices.CreateStoreHoldingBlocks(Spec, CurrentSlot, Hash256.Zero));
             List<GossipVerdict> raised = [];
             router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
             router.AggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
             GossipMessageValidator validator = new(router, BeaconTestServices.CreateColumnGossipRouter(Spec, clock, LimboLogs.Instance), Spec, clock);
             if (gloasColumns)
             {
-                // No store holds a block, so every Gloas sidecar for the current slot is parked.
+                // The store holds no block, so every Gloas sidecar for the current slot is parked.
                 SlotClock gloasClock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(GloasColumnSlot).AddSeconds(6)));
                 ColumnGossipRouter columns = BeaconTestServices.CreateColumnGossipRouter(Sepolia, gloasClock, LimboLogs.Instance);
                 columns.Start(_ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(GloasColumnSlot)),

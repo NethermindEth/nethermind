@@ -49,7 +49,8 @@ public partial class GossipRouterTests
     [Test]
     public void Valid_Gloas_aggregate_compressed_past_max_compressed_len_of_its_type_bound_is_consumed()
     {
-        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), LimboLogs.Instance,
+            BeaconTestServices.CreateStoreHoldingBlocks(Sepolia, FirstGloasSlot + 1, GossipMessageValidatorTests.AggregateVotedRoot));
         int received = 0;
         router.GloasAggregateAndProofReceived += (_, _) => received++;
         SignedAggregateAndProofGloas aggregate = GossipMessageValidatorTests.GloasAggregate(FirstGloasSlot + 1);
