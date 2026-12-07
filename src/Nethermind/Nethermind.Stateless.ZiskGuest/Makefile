@@ -20,8 +20,8 @@ include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
 # JitInlineAdditionalMultiplier adds to the inliner's profitability multiplier, so more
 # low-gain candidates are inlined. It replaces the runtime package's 3 (zisk.bflat.manifest).
 # The last field of each JitZkThunkCallPInvokes entry is the mask of registers the routine writes (420: t0, a0;
-# 3c420: also a4-a7), from ziskasm/zisklib/zkvm/u256_le.zisk of ZisK 1.4. The JIT keeps every other register live
-# across the call, so check the masks again on a ZisK bump.
+# 3c420: also a4-a7; c60: t0, t1, a0, a1), from ziskasm/zisklib/zkvm/u256_le.zisk and keccak.zisk of ZisK 1.4.
+# The JIT keeps every other register live across the call, so check the masks again on a ZisK bump.
 OPT_FLAGS += \
 	--codegenopt JitInlineBudget=100 \
 	--codegenopt JitExtDefaultPolicyMaxIL=400 \
@@ -29,7 +29,7 @@ OPT_FLAGS += \
 	--codegenopt JitExtDefaultPolicyMaxBB=40 \
 	--codegenopt JitInlineAdditionalMultiplier=6 \
 	--codegenopt JitZkInlineCallPInvokes=U256Add:886,U256Sub:887,U256Mul:888,DivisionHint:8c0,CompareWords:814 \
-	--codegenopt JitZkThunkCallPInvokes=zkvm_u256_le_div:880:420,zkvm_u256_le_sdiv:883:3c420,zkvm_u256_le_smod:884:3c420 \
+	--codegenopt JitZkThunkCallPInvokes=zkvm_u256_le_div:880:420,zkvm_u256_le_sdiv:883:3c420,zkvm_u256_le_smod:884:3c420,zisklib_keccak256:850:c60 \
 	--codegenopt JitZkNoGSCookie=1
 
 # Fewer executed instructions for more compile time and code size (values in hex).
