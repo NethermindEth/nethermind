@@ -13,9 +13,10 @@ namespace Nethermind.Arkiv.Test;
 
 /// <summary>
 /// The block-to-trie-root map (<see cref="ArkivChain.TrieRootOf"/>): each import or build of a block stages a mapping of
-/// its own, so another owner of the same block, refusing or accepting it, neither drops nor persists that mapping; a
-/// mapping counts as persisted, and leaves the staged ones, only once its write has succeeded; and a mapping owed until
-/// settled stays written until the last owner owing it settles it. Real Rabdi blocks over a GolemDB store on disk.
+/// its own, so another owner of the same block, refusing or accepting it, neither drops nor persists that mapping, and
+/// the one staged last is read; a mapping counts as persisted, and leaves the staged ones, only once its write has
+/// succeeded; a mapping owed until settled stays written until the last owner owing it settles it. Real Rabdi blocks
+/// over a GolemDB store on disk.
 /// The managed database is in memory and outlives each chain: "reopened" here is a new chain over the same database,
 /// which reads only what was written to it.
 /// </summary>
@@ -147,6 +148,33 @@ public sealed class ArkivRootMapTests
 
         Assert.Throws<IOException>(() => chain.MapRoot(B(1).Hash!, Keccak.Compute("trie root")));
         Assert.That(chain.TrieRootOf(B(1).Hash), Is.Null);
+    }
+
+    /// <summary>
+    /// The mapping staged last is the one read: an owner that stages its block again, after another owner staged it,
+    /// makes its new mapping the one read; once it drops that, the other owner's is read again.
+    /// </summary>
+    [Test]
+    public void A_mapping_staged_again_is_the_one_read()
+    {
+        Hash256 hash = B(1).Hash!;
+        Hash256 first = Keccak.Compute("first"), other = Keccak.Compute("another owner's"), again = Keccak.Compute("staged again");
+        object owner = new(), otherOwner = new();
+        using ArkivChain chain = Open();
+        chain.StageRoot(hash, first, owner);
+        chain.StageRoot(hash, other, otherOwner);
+        chain.StageRoot(hash, again, owner);
+
+        Hash256? read = chain.TrieRootOf(hash);
+        bool dropped = chain.DiscardRoot(hash, owner);
+        Hash256? readOnceDropped = chain.TrieRootOf(hash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(read, Is.EqualTo(again), "staged last");
+            Assert.That(dropped, Is.True);
+            Assert.That(readOnceDropped, Is.EqualTo(other), "the other owner's, once the one staged last is dropped");
+        }
     }
 
     /// <summary>

@@ -100,10 +100,10 @@ public sealed class ArkivChain : IDisposable
     // its height. Under the execution lock.
     private readonly Dictionary<ValueHash256, HeldBlock> _held = [];
     // Block-to-trie-root mappings of blocks not accepted yet (an import before its postchecks, a kept build before its
-    // block is canonical), each held by the owner that staged it: readable through TrieRootOf at once, persisted by
-    // that owner's AcceptRoot, dropped by that owner's DiscardRoot. Two owners of one block (an import and a build of
-    // it, two imports) each keep their own entry, so neither drops or persists the other's. Under _stagedLock, never
-    // the execution lock, so a staging or a lookup does not wait for an import.
+    // block is canonical), each held by the owner that staged it, in the order they were last staged: read through
+    // TrieRootOf, persisted by that owner's AcceptRoot, dropped by that owner's DiscardRoot. Two owners of one block (an
+    // import and a build of it, two imports) each keep their own entry, so neither drops or persists the other's. Under
+    // _stagedLock, never the execution lock, so a staging or a lookup does not wait for an import.
     private readonly Dictionary<ValueHash256, List<StagedRoot>> _stagedRoots = [];
     private readonly object _stagedLock = new();
     // The owner of mappings staged through the members that take none.
@@ -1065,11 +1065,11 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Stages, for <paramref name="owner"/>, that block <paramref name="blockHash"/> has local account trie root
-    /// <paramref name="trieRoot"/>: readable through <see cref="TrieRootOf"/> at once, persisted only by
-    /// <see cref="AcceptRoot(Hash256, object)"/> for the same owner, dropped by its
-    /// <see cref="DiscardRoot(Hash256, object)"/> and by a restart. Each owner of a block has its own mapping: another
-    /// owner accepting or discarding the block leaves it. For a block not accepted yet; staging the block again for the
-    /// same owner replaces its mapping.
+    /// <paramref name="trieRoot"/>: persisted only by <see cref="AcceptRoot(Hash256, object)"/> for the same owner,
+    /// dropped by its <see cref="DiscardRoot(Hash256, object)"/> and by a restart. Each owner of a block has its own
+    /// mapping: another owner accepting or discarding the block leaves it. <see cref="TrieRootOf"/> reads the mapping
+    /// staged last unless it has a persisted mapping of the block cached. For a block not accepted yet; staging the block
+    /// again for the same owner replaces its mapping, which is then the one staged last.
     /// </summary>
     public void StageRoot(Hash256 blockHash, Hash256 trieRoot, object owner)
     {
@@ -1092,13 +1092,13 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
-    // Under _stagedLock.
+    // Under _stagedLock. An owner staging the block again goes to the end, so its new mapping is the one read.
     private void Stage(Hash256 blockHash, StagedRoot root)
     {
         if (!_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) _stagedRoots[blockHash] = staged = [];
         int index = IndexOf(staged, root.Owner);
-        if (index < 0) staged.Add(root);
-        else staged[index] = root;
+        if (index >= 0) staged.RemoveAt(index);
+        staged.Add(root);
     }
 
     /// <summary>
