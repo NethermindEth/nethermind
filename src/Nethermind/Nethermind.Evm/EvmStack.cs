@@ -448,28 +448,38 @@ public ref partial struct EvmStack
         return WriteRightPaddedBytes<TTracingInst>(ref dst, ref src, length);
     }
 
+    /// <summary>Writes <paramref name="length"/> big-endian bytes at <paramref name="dst"/> as a word right-padded with zeros.</summary>
+    /// <remarks>
+    /// The partial write is static: an instance call that is not inlined takes the stack's address, and a handler
+    /// that runs its body on a copy of the stack (see <c>KeepsHeadInArgument</c>) then has to keep the whole copy in
+    /// memory on every path, the full-word one included.
+    /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal EvmExceptionType WriteRightPaddedBytes<TTracingInst>(ref byte dst, ref byte src, uint length)
         where TTracingInst : struct, IFlag
     {
         if (length != WordSize)
-        {
-            return PushBytesPartialZeroPadded<TTracingInst>(ref dst, ref src, length);
-        }
+            WriteRightPaddedPartial(ref dst, ref src, length);
+        else
+            WriteWordFromBigEndianBytes(ref Unsafe.As<byte, EvmWord>(ref dst), ref src, WordSize);
 
-        WriteWordFromBigEndianBytes(ref Unsafe.As<byte, EvmWord>(ref dst), ref src, WordSize);
         if (TTracingInst.IsActive)
             ReportPushWord(ref dst);
         return EvmExceptionType.None;
     }
 
+    /// <summary>Writes <paramref name="length"/> (below 32) big-endian bytes as a word right-padded with zeros.</summary>
+    /// <remarks>Inlined, so a handler that may take this path still makes no call and saves no registers.</remarks>
     [SkipLocalsInit]
-    private EvmExceptionType PushBytesPartialZeroPadded<TTracingInst>(ref byte dst, ref byte src, nuint length)
-        where TTracingInst : struct, IFlag
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteRightPaddedPartial(ref byte dst, ref byte src, nuint length)
     {
         if (Vector256.IsHardwareAccelerated)
-            return PushRightPaddedVector<TTracingInst>(ref dst, ref src, length);
+        {
+            WriteRightPaddedVector(ref dst, ref src, length);
+            return;
+        }
 
         nuint q = length >> 3;
         nuint r = length & 7;
@@ -482,22 +492,12 @@ public ref partial struct EvmStack
         ulong limb2 = q > 1 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 8))) : q == 1 ? partial : 0;
         ulong limb1 = q > 2 ? swap.Bswap64(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, 16))) : q == 2 ? partial : 0;
         ulong limb0 = q == 3 ? partial : 0;
-        if (Vector256.IsHardwareAccelerated)
-        {
-            Unsafe.WriteUnaligned(ref dst, Vector256.Create(limb0, limb1, limb2, limb3));
-        }
-        else
-        {
-            WriteUInt256ToSlot(ref dst, new UInt256(limb0, limb1, limb2, limb3));
-        }
-        if (TTracingInst.IsActive)
-            ReportPushWord(ref dst);
-        return EvmExceptionType.None;
+        WriteUInt256ToSlot(ref dst, new UInt256(limb0, limb1, limb2, limb3));
     }
 
     [SkipLocalsInit]
-    private EvmExceptionType PushRightPaddedVector<TTracingInst>(ref byte dst, ref byte src, nuint length)
-        where TTracingInst : struct, IFlag
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteRightPaddedVector(ref byte dst, ref byte src, nuint length)
     {
         nuint q = length >> 3; // full 8-byte chunks: 0..3
         nuint r = length & 7;  // remainder: 0..7
@@ -536,9 +536,6 @@ public ref partial struct EvmStack
         }
 
         Unsafe.WriteUnaligned(ref dst, Vector256.Create(lo, hi).AsByte().ByteSwap());
-        if (TTracingInst.IsActive)
-            ReportPushWord(ref dst);
-        return EvmExceptionType.None;
     }
 
     // r is 1..7. Subtract 1 to get 0..6 for contiguous jump table
@@ -1491,7 +1488,10 @@ public ref partial struct EvmStack
         // Truncated PUSH32 is just a right-padded partial write, so reuse the tighter helper.
         if (pushSize == WordSize)
         {
-            return PushBytesPartialZeroPadded<TTracingInst>(ref dst, ref start, (uint)used);
+            WriteRightPaddedPartial(ref dst, ref start, (uint)used);
+            if (TTracingInst.IsActive)
+                ReportPushWord(ref dst);
+            return EvmExceptionType.None;
         }
 
         // Zeros on both sides.

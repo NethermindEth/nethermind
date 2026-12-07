@@ -955,10 +955,12 @@ public static partial class EvmInstructions
         ref byte input = ref Unsafe.Add(ref MemoryMarshal.GetReference(inputData), (nint)offset);
         if (EvmPooledMemory.IsSwizzled)
         {
-            // The input is laid out as memory is (see EvmPooledMemory.LoadInputAfterGas).
-            Span<byte> natural = stackalloc byte[EvmStack.WordSize];
-            SwizzledMemory.Read(ref input, natural[..(int)copiedLength]);
-            return stack.WriteRightPaddedBytes<TTracingInst>(ref slot, ref MemoryMarshal.GetReference(natural), copiedLength);
+            // The input is laid out as memory is (see EvmPooledMemory.LoadInputAfterGas). A local word, not a
+            // stackalloc: a localloc gives every path of the handler a stack cookie and a frame.
+            Unsafe.SkipInit(out EvmWord natural);
+            ref byte naturalBytes = ref Unsafe.As<EvmWord, byte>(ref natural);
+            SwizzledMemory.Read(ref input, MemoryMarshal.CreateSpan(ref naturalBytes, (int)copiedLength));
+            return stack.WriteRightPaddedBytes<TTracingInst>(ref slot, ref naturalBytes, copiedLength);
         }
 
         return stack.WriteRightPaddedBytes<TTracingInst>(ref slot, ref input, copiedLength);
