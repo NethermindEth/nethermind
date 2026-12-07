@@ -23,6 +23,7 @@ namespace Nethermind.BeaconChain.Attestations;
 /// </para>
 /// <para>
 /// Attestations on a joined subnet are checked against the head state, so joining turns <see cref="HeadSnapshotHolder.CaptureState"/> on.
+/// The Beacon API and the validator API share that flag, so it stays on once the subnets are left.
 /// Attestation topics are not joined on a Gloas digest, so no subnet is advertised from the Gloas fork on.
 /// </para>
 /// <para>Thread safety: <see cref="Update"/> is called by the slot tick only.</para>
