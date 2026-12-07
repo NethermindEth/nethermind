@@ -784,6 +784,10 @@ public static partial class EvmInstructions
             newAccountCharged: newAccountCharged,
             frameJournalCheckpoint: vm.TxExecutionContext.FrameTxContext?.FrameJournalCheckpoint ?? 0);
 
+#if !ZK_EVM
+        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && snapshot.SkipRestore)
+            return vm.RunLeafOrSuspend(ref stack);
+#endif
         return EvmExceptionType.Suspend;
     }
 

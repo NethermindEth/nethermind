@@ -18,6 +18,26 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     public TransactionSubstate ExecuteTransaction(VmState<TGasPolicy> vmState, IWorldState worldState, ITxTracer txTracer) =>
         ExecuteTransaction<OffFlag>(vmState, worldState, txTracer);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal EvmExceptionType RunLeafOrSuspend(ref EvmStack stack)
+    {
+        if (_tracerFlags.IsCancelable) return EvmExceptionType.Suspend;
+
+        VmState<TGasPolicy> child = Unsafe.As<VmState<TGasPolicy>>(ReturnData!);
+        ReturnData = null;
+        _stateStack.Push(_currentState);
+        _currentState = child;
+        _previousCallResult = default;
+        nuint outputLength = 0;
+        RunFrames<OffFlag>(_stateStack.Count, ref outputLength, out _);
+
+        ReturnData = null;
+        _returnDataScratch.ResetStaged();
+        if (outputLength != 0)
+            _currentState.Memory.SaveAfterGas(in _previousCallOutputDestination, ReturnDataBuffer.Span[..(int)outputLength]);
+        return stack.PushUInt32<OffFlag, OnFlag>(_previousCallResult.Success.GetValueOrDefault() ? 1u : 0u);
+    }
+
     // Weak keys: transient state-override specs in eth_simulateV1 must not be retained forever by this
     // process-wide cache.
     private static readonly ConditionalWeakTable<IReleaseSpec, OpcodeTable> _opcodeTablesBySpec = [];
