@@ -2794,8 +2794,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 {
                     if (gas - (nuint)readGas >= value)
                     {
-                        nint loop = Entry(&ExecuteGasGuardFallThrough);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, loop);
+                        // Only a body that opens with a PUSH or a JUMPDEST can be an additive loop; others skip the scan.
+                        byte body = Unsafe.Add(ref opcode, 8);
+                        if (body == (byte)Instruction.JUMPDEST || (uint)(body - (byte)Instruction.PUSH1) < 32)
+                        {
+                            nint loop = Entry(&ExecuteGasGuardFallThrough);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, loop);
+                        }
+
+                        gas -= (nuint)fallGas;
+                        ip = ref Unsafe.Add(ref ip, 8);
+                        goto Dispatch;
                     }
 
                     nuint destination = Unsafe.Add(ref opcode, 6);

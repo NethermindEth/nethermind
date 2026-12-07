@@ -71,6 +71,7 @@ public class GuestDispatchDifferentialTests
     [TestCase("5b", "6001015b600c56", 70, 1, false)] // Back-edge to a different JUMPDEST.
     [TestCase("605b", "600101600156", 70, 1, false)] // The byte just before the guard is PUSH data.
     [TestCase("5b", "600102600056", 70, 1, false)] // A non-additive update.
+    [TestCase("5b", "8050600056", 70, 1, false)] // A body that opens with neither a PUSH nor a JUMPDEST.
     [TestCase("5b", "7f", 70, 1, false)] // A truncated PUSH.
     public void Additive_gas_loops_match_the_shared_handlers(string prefixHex, string bodyHex, byte bound, int head, bool badExit)
     {
