@@ -43,10 +43,10 @@ Stack product (last changed July 2026) and play no part in Rabdi.
    deletes up to 10 expired entities.
 6. **Storage of blocks.** Headers, transactions and receipts go to GolemDB's immutable-data segments, outside the
    state root; reth's own database is never written after genesis.
-7. **No rewind.** GolemDB commits are final; the store reads at its committed head only (v1.0.0). While
-   `HoldHeadBlock` is enabled, the node also accepts a call for the exact canonical child held over that head, but
-   evaluates it over the preserved committed-parent state without adopting the child. Other historical, sibling and
-   descendant calls are refused ("arkiv serves state at the chain head only … (see #145)").
+7. **No rewind.** GolemDB commits are final; the store reads at its committed head only (v1.0.0). Historical, sibling
+   and descendant calls are refused ("arkiv serves state at the chain head only … (see #145)"); the reference's state
+   provider (`arkiv-reth-golemdbprovider/src/lib.rs:113` at v1.0.0) waits for the canonical tip to be committed before
+   it answers a call at that tip.
 8. **RPC.** `arkiv_query`, `arkiv_getEntity`, `arkiv_getEntityCount`, `arkiv_debugEntityExists`,
    `arkiv_getBlockTiming`.
 
@@ -86,7 +86,7 @@ schemas — all part of the root), identical operation order, identical metering
 | Block execution | `IBlockProcessor` → `ArkivBlockProcessor` (DI, scoped) | no |
 | Transaction execution, eth_call, estimateGas | `ITransactionProcessor` decorator | no |
 | Header state root | `FinalizeBlock` override; `IGenesisBuilder` decorator for block 0 | no |
-| Opening state by header | `IWorldStateManager` and `IStateHeaderProvider` decorators translate GolemDB root → local trie root | no |
+| Opening state by header | `IWorldStateManager` and `IStateHeaderProvider` decorators open a header at its block's local trie root (looked up by block hash), not at its GolemDB root | no |
 | Base-fee floor | `Eip1559BaseFeeMinValue` (existing Nethermind feature), set from the genesis base fee when the chain spec (Rabdi's genesis file) leaves it out | no |
 | Arkiv RPC | `IArkivRpcModule` (`arkiv` namespace) | no |
 | State sync | `IStateSyncRunner` → `ArkivStateSyncRunner`: a peer's GolemDB store over the `arkiv/1` satellite capability (`ArkivProtocolHandler`, `IP2PCapabilityResolver`) from a trusted peer, its head commit checked against the header, account trie rebuilt from it | no |
@@ -94,6 +94,13 @@ schemas — all part of the root), identical operation order, identical metering
 | Storage | `arkiv` RocksDB (keyed DB via `AddDatabase`) + the GolemDB store directory | no |
 | Consensus, sync, peers | Nethermind's merge sync, devp2p, Engine API as they are | no |
 | Precompiles / opcodes | none: Arkiv runs no EVM for users | — |
+
+**Calls at a held tip.** With `Arkiv.HoldHeadBlock` (the default) the canonical tip is executed and held over the
+store's committed head, and committed only once a block builds on it. An `eth_call` or estimate at that exact tip is
+answered at once, over the committed parent's state, without committing the tip; the reference waits for the tip's
+commit instead (see item 7). A hold lives in the store's memory, so after the store was opened again (a restart, a
+restore) the first such call executes the tip once more over its parent and holds it again, still without committing
+it. A call at any other block is refused.
 
 ## 3. Storage model
 
@@ -106,7 +113,8 @@ Three stores, one per kind of data:
    committed GolemDB store and set in the trie; system-contract state comes from the system calls Nethermind runs.
    Its root is local — it is not in any header — and serves `eth_getBalance`, `eth_getTransactionCount` and
    `eth_getProof` at any past block.
-3. **The `arkiv` database**: (a) GolemDB root → local trie root, which is how a header is opened as state; (b) each
+3. **The `arkiv` database**: (a) block hash → local trie root, which is how a header is opened as state (keyed by
+   block hash, as sibling blocks can share a GolemDB root and still need their own trie roots); (b) each
    committed block's native result under its hash; (c) the entity archive: per entity key, the blocks that touched it
    and its `arkiv_getEntity` JSON after each.
 
@@ -119,16 +127,26 @@ GolemDB has no rewind and opens a block only over its head. `ArkivChain` handles
 | Block's parent is the store's head | execute; commit iff the root matches the header |
 | Block already committed (restart that lost Nethermind's last blocks, a retried branch) | replay its cached result. Before each native adoption attempt, the exact result and a pending-block marker are WAL-synced. On restart, a matching native head finalizes the staged metadata. A staged-only result is discarded so the block can be executed again. |
 | Store behind (parent is a descendant of the head) | execute the missing blocks from Nethermind's block tree |
-| Reorg below the head | copy the newest usable store copy on the new branch's ancestry to same-filesystem staging and validate its persisted native tag/root against that checkpoint's ancestry (a copy too large for the reported free space is skipped without copying, and one that cannot be read or validated is skipped, for the next older one; a failure to write the staging, a failed open of the staged copy after which a 64 KiB test file cannot be created, written and flushed in a staged directory, or a failed staging copy that cannot be removed, ends the restore, and any other failed open counts as the copy's; with no copy restored, the error is the last unusable copy's, or the space the smallest needs when every copy was skipped for space), then journal a live→backup and staging→live swap; publish the managed head/entity history and record the published phase in one batch, remove the backup, clear the journal, and replay forward |
+| Reorg below the head | refuse while an earlier swap's `.restore-backup` is still there, before any copy is checked; then copy the newest usable store copy on the new branch's ancestry to same-filesystem staging and validate its persisted native tag/root against that checkpoint's ancestry. A copy too large for the reported free space is skipped without copying, and one that cannot be read or fails validation is skipped, for the next older one. The restore ends instead on a failure to write the staging; on a failed staging copy that cannot be removed; and on a failed open of the staged copy, other than the managed invalid-data exception, after which the staging check fails: listing the staged directories, or creating, writing or flushing a 64 KiB test file in one. That error names the step and keeps the open's error as its cause. Any other failed open counts as the copy's, a local cause the check does not reproduce (descriptor pressure, say) included, since the native open reports no OS error. With no copy restored, the error is the last unusable copy's, or the space the smallest needs when every copy was skipped for space. Then journal a live→backup and staging→live swap; publish the managed head/entity history and record the published phase in one batch, remove the backup, clear the journal, and replay forward (see the steps below) |
 | Wrong state root | `InvalidBlockException`; nothing committed |
 | A transaction Arkiv's executor refuses, or a block it cannot decode | `InvalidBlockException`; nothing committed. A failure of the node's own (the store, the native library) is reported as an error, not as an invalid block |
-| Read-only processing (tracing, simulation) | executed on a branch that is discarded |
+| Read-only processing (a block processed with `ProcessingOptions.ReadOnlyChain`, the only option that makes an Arkiv run read-only) | a dry run over the store's committed head, discarded; a block the store has already gone past is answered from its cached result. A block on any other parent, the held tip's child included, fails with `NotOnHead`, a local error rather than an invalid block, and moves nothing: the store is never adopted, replayed or restored toward it. Tracing (`debug_*`, `trace_*`) does not come to `ArkivBlockProcessor`: it replays blocks on the stock trace processor |
 
-Checkpoint replacement is process-crash safe after its restore journal is WAL-synced: startup handles every rename phase
-before opening the native store, and rolls back to the preserved live directory while the pending journal remains. After
-managed publication, the journal records a published phase until the old backup is removed; startup validates the new
-native head before retrying that cleanup. A disk failure may retain the verified backup for later cleanup. This guarantee
-covers local checkpoint replacement only; network snapshot installation has its own replacement path.
+### When the process stops part-way
+
+Each step that changes the store or the `arkiv` database, what is durable if the process stops (or the step fails) in
+it, what the next start does, and what is left to the operator. This is what the named tests show for a process that
+stops (killed, or crashed) or a step that fails; it is no promise for a power loss, where directory renames are not
+synced.
+
+| Step | Durable when the process stops in it | Next start | Operator | Tests |
+| --- | --- | --- | --- | --- |
+| Native adoption of a block: its result and a pending marker naming it are written and WAL-synced, then the store commits the block | before the sync: nothing (a held block lives in the store's memory). After it: the marker and the result; the store has committed the block or not | the marker is resolved before anything else: if the store's head is the marked block, the managed record is written from the staged result (next row); otherwise the marker is withdrawn and the block executes again when it comes back. Until then the registered `arkiv_*` reads, `Rpc` and new served copies are refused | none | `A_wal_failure_before_adoption_discards_the_staged_result_for_retry`, `A_block_whose_intent_failed_is_adopted_by_its_own_retry`, `A_block_held_before_a_restart_is_staged_once_before_its_adoption` |
+| Managed record of an adoption: the managed head, the block's entity history (or its unknown-history height) and the cleared marker, in one batch | all or none of the batch; the marker and the result stay until it lands | the batch is written again from the staged result, as above | none | `A_managed_batch_failure_after_held_adoption_recovers_staged_entities` |
+| Block-tree replay (a store behind its block tree, or the replay after a restore): each block is adopted as in the two rows above, one at a time | every block adopted before the stop, with its result; the result of a block the store had adopted earlier is kept even when its new marker is withdrawn | the store and the managed head stay at the last adopted block; the next import replays the rest from the block tree. After a restart, re-executing the one held tip is logged at Info, any longer replay at Warn | none | `After_a_restart_committed_blocks_replay_and_the_chain_continues`, `An_interrupted_replay_keeps_the_archived_result_for_a_later_restore`, `Executing_the_held_tip_again_after_a_restart_is_not_a_warning` |
+| Store copy (checkpoint, or a copy to serve): copied to `<name>.partial`, then renamed | the live store is untouched. A checkpoint that replaces one of the same name removes the old one only once the new one is complete: a stop between the removal and the rename leaves the name without a usable copy and the new one unfinished | unfinished checkpoint copies are removed at start; unfinished and unlabelled served copies at the first serving request (with `ServeState=false`, every served copy at start). A restore's validation refuses a copy that is not what its name says | none | `A_replayed_copy_replaces_an_unusable_one_and_a_start_removes_unfinished_copies`, `With_serving_off_a_start_removes_the_served_copies_and_nothing_else` |
+| Checkpoint swap (restore): the pending journal is written and WAL-synced before any rename; then live → `.restore-backup`, staging → live; then the managed head, entity history and published phase in one batch; then the backup removed and the journal cleared | pending journal: the old store, as live or as the backup. Published phase: the new store and its managed head | before the native store opens: a pending journal rolls back (the candidate removed, the backup moved back to live, the journal cleared); a published one checks the live store's native head against the managed head, then removes the backup and clears the journal. A staging directory without a journal is removed. A journal the directories do not fit (a published one without a live store or with a staging directory left, a pending one with neither the live store nor its backup, or with both a candidate and a staging directory) stops the start and leaves the directories as they are | if removing the backup fails, a Warn names its path, the restore stands and the journal is cleared, so no start retries the removal; that backup refuses every later restore and install before either changes anything, until the operator removes it. A start the journal stops needs the operator to choose the store to keep | `An_interrupted_checkpoint_restore_rolls_back_before_native_open` (both rename phases), `A_restore_whose_journal_write_fails_is_undone_by_its_journal_and_can_be_retried`, `A_published_restore_marker_finishes_backup_cleanup_after_restart`, `A_swap_whose_archive_scan_fails_writes_none_of_its_publication(restore)`, `A_backup_a_restore_cannot_remove_is_kept_and_refuses_the_next_swap_until_it_is_removed`, `A_leftover_restore_backup_refuses_a_restore_before_any_copy_is_staged` |
+| Peer-install swap (state sync): the same journal, then the download moved to the staging name and the same renames; the publication batch also writes the local trie root and an install record | as for a restore; the install record from publication until the node finishes syncing from the store | as for a restore; then the state-sync runner finishes a published install (finalizes the sync at its block, drops the record) before it asks any peer, once the block's header is known and while that block is on the chain the node follows; otherwise the store stays and a copy of a followed block replaces it | as for a restore | `A_peer_install_stopped_at_any_step_reopens_on_the_old_or_the_installed_store`, `A_swap_whose_archive_scan_fails_writes_none_of_its_publication(install)`, `An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download`, `An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished` |
 
 ## 4. Choices considered
 
