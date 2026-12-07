@@ -13,8 +13,10 @@ public enum ExecutionRequestType : byte
     ConsolidationRequest = 2,
     BuilderDepositRequest = 3, // EIP-8282
     BuilderExitRequest = 4, // EIP-8282
-    PqValidatorRegistrationRequest = 5, // EIP-8483
-    PqBuilderRegistrationRequest = 6 // EIP-8483
+    // EIP-8483. The values are consensus-specs Heze's (#5933) and execution-specs#4084's; the EIP text still has the
+    // provisional 0x06 and 0x07, which EIPs#12815 changes to these.
+    PqValidatorRegistrationRequest = 5,
+    PqBuilderRegistrationRequest = 6,
 }
 
 public class ExecutionRequest
