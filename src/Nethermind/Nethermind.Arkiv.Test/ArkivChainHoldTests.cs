@@ -344,7 +344,7 @@ public class ArkivChainHoldTests
         Transaction purge = B(21).Transactions[0];
         // The sender's 20 bytes come first either way: a shorter span is read past its end into them.
         byte[] padded = [.. purge.SenderAddress!.Bytes, 0];
-        byte[] encoded = Rlp.Encode(purge, RlpBehaviors.SkipTypedWrapping).Bytes;
+        byte[] encoded = Rlp.Encode(purge, RlpBehaviors.SkipTypedWrapping);
 
         Assert.That(() => build.Apply(encoded, padded.AsSpan(0, width)),
             Throws.ArgumentException.With.Message.Contains($"an address of 20 bytes, not {width}"));
