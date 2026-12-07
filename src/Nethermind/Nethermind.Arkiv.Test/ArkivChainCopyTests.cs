@@ -761,6 +761,54 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [Test]
+    [Platform(Include = "Linux")] // Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_served_copy_a_start_cannot_remove_leaves_the_others_offered_and_goes_before_the_next_copy()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = ServedThreeAfterAStop(config, init, db, tree);
+        // The copy at 5 holds files its owner may not remove, root included once the test thread gives up the
+        // capabilities that override file modes.
+        string atFive = Path.Combine(served, $"{5:D12}-{B(5).Hash}");
+        File.SetUnixFileMode(atFive, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        LevelLogger logger = new();
+        List<bool> atFiveAtSpaceCheck = [];
+        long? Probe(string root)
+        {
+            atFiveAtSpaceCheck.Add(Directory.Exists(atFive));
+            return long.MaxValue;
+        }
+        try
+        {
+            using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree, logger.Manager, Probe).FollowedBy(tree, _tree);
+            ArkivStoreCopy? offered;
+            using (new WithoutFileOverride()) offered = reopened.ServedCopy(6);
+            bool labelLeft = File.Exists(atFive + ".label");
+
+            // Removable again, as once the operator has fixed it: the next copy removes it before its space check.
+            File.SetUnixFileMode(atFive, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            reopened.Execute(B(8), commit: true);
+            WaitForCopy(reopened, 8);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(offered?.Number, Is.EqualTo(7UL), "the copies kept are offered");
+                Assert.That(logger.LevelsOf($"could not remove the served store copy {atFive}"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(labelLeft, Is.False, "its label goes first, so a start would not offer what is left of it");
+                Assert.That(atFiveAtSpaceCheck, Is.EqualTo(new[] { false }), "removed before the next copy's space check");
+                Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(B(7), B(8))));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(atFive)) File.SetUnixFileMode(atFive, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
     /// <summary>
     /// Served copies at 5, 6 and 7, as a node over <paramref name="db"/> leaves them when it stops after the copy at 7
     /// was labelled and before the rotation removed the one at 5; returns the copies' directory.

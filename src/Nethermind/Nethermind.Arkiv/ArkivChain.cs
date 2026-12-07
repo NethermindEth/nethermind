@@ -2757,8 +2757,14 @@ public sealed class ArkivChain : IDisposable
     {
         ulong? attempted = null;
         (ulong, Hash256, Hash256?)? refusedView = null;
+        // The two copies kept, which only this attempt changes while it runs.
+        string? newest, before;
+        lock (_servedLock) (newest, before) = (_served?.Directory, _servedBefore?.Directory);
         try
         {
+            // Copies a start or the last rotation could not remove are tried again first, outside the execution lock: a
+            // copy is checked against the free space.
+            RemoveServedCopiesBut(newest, before);
             string target;
             lock (_lock)
             {
@@ -2821,13 +2827,8 @@ public sealed class ArkivChain : IDisposable
                 if (_served?.Hash != copy.Hash) _servedBefore = _served;
                 _served = copy;
                 _lastCopyAttempt = copy.Number;
-                foreach (string old in Directory.GetDirectories(ServedRoot))
-                {
-                    if (old == _served.Directory || old == _servedBefore?.Directory || !IsCopyGeneration(old, out bool staging)) continue;
-                    Directory.Delete(old, recursive: true);
-                    // The node labels finished copies only: a label beside a staging name is not its own.
-                    if (!staging) File.Delete(old + ServedLabelSuffix);
-                }
+                // The copy published last and the one published before it stay.
+                RemoveServedCopiesBut(_served.Directory, _servedBefore?.Directory);
             }
             if (_logger.IsInfo) _logger.Info($"Arkiv: serving a store copy at block {copy.Number} ({copy.Hash}) to peers that state-sync");
         }
@@ -2894,9 +2895,10 @@ public sealed class ArkivChain : IDisposable
     /// before the rotation leaves three, and the third would take the space the next copy is checked against), but only
     /// when every label holds its number. A label an earlier build wrote holds none and counts as published before any
     /// that does, by name among such labels; with one, the copy published last is not known for sure, so none is removed
-    /// here, and the rotation after the next copy removes the extra one. A staging directory, or a copy without its
-    /// label file (published by an earlier build, which labelled a copy by the live head, or left by a process that
-    /// stopped before labelling it), is removed, and so is the label of a copy whose directory is gone. Only names
+    /// here, and the next copy removes the extra one before it starts. A staging directory, or a copy without its label
+    /// file (published by an earlier build, which labelled a copy by the live head, or left by a process that stopped
+    /// before labelling it), is removed, and so is the label of a copy whose directory is gone. A removal that fails is
+    /// reported and leaves the copies offered as they are (<see cref="TryRemoveServedCopy"/>). Only names
     /// <see cref="IsCopyGeneration"/> recognizes, and the labels of finished copies, are touched: anything else under the
     /// directory stays, a label beside a staging name included, which the node never writes.
     /// </summary>
@@ -2908,23 +2910,19 @@ public sealed class ArkivChain : IDisposable
         {
             if (!IsCopyGeneration(directory, out bool staging)) continue;
             if (!staging && File.Exists(directory + ServedLabelSuffix)) copies.Add((ServedPublication(directory), directory));
-            else Directory.Delete(directory, recursive: true);
+            else TryRemoveServedCopy(directory, staging);
         }
         foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
         {
             string directory = label[..^ServedLabelSuffix.Length];
-            if (IsCopyGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) File.Delete(label);
+            if (IsCopyGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) TryRemoveServedCopy(directory, staging: false);
         }
         copies.Sort((a, b) => a.Publication != b.Publication
             ? Nullable.Compare(a.Publication, b.Publication)
             : StringComparer.Ordinal.Compare(a.Directory, b.Directory));
         if (copies.TrueForAll(copy => copy.Publication is not null))
         {
-            for (int i = 0; i < copies.Count - 2; i++)
-            {
-                Directory.Delete(copies[i].Directory, recursive: true);
-                File.Delete(copies[i].Directory + ServedLabelSuffix);
-            }
+            for (int i = 0; i < copies.Count - 2; i++) TryRemoveServedCopy(copies[i].Directory, staging: false);
         }
         if (copies.Count > 0) _served = DescribeCopy(copies[^1].Directory);
         if (copies.Count > 1) _servedBefore = DescribeCopy(copies[^2].Directory);
@@ -2958,6 +2956,39 @@ public sealed class ArkivChain : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Removes the served copies but <paramref name="newest"/> and <paramref name="before"/>, finished or not
+    /// (<see cref="TryRemoveServedCopy"/>).
+    /// </summary>
+    private void RemoveServedCopiesBut(string? newest, string? before)
+    {
+        if (!Directory.Exists(ServedRoot)) return;
+        foreach (string directory in Directory.GetDirectories(ServedRoot))
+        {
+            if (directory == newest || directory == before || !IsCopyGeneration(directory, out bool staging)) continue;
+            TryRemoveServedCopy(directory, staging);
+        }
+    }
+
+    /// <summary>
+    /// Removes a served copy that is not offered: the label of a finished one first, so that whatever a failed removal
+    /// leaves is never offered again, then its directory. A failure is reported, not thrown, as the copies offered stay
+    /// usable: the next copy tries again before it starts.
+    /// </summary>
+    private void TryRemoveServedCopy(string directory, bool staging)
+    {
+        try
+        {
+            // The node labels finished copies only: a label beside a staging name is not its own.
+            if (!staging) File.Delete(directory + ServedLabelSuffix);
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove the served store copy {directory}, tried again before the next copy: {e.Message}");
         }
     }
 
