@@ -106,13 +106,32 @@ namespace Nethermind.Core
 
         internal static void CalculateBlooms(ReadOnlySpan<TxReceipt> receipts)
         {
+            if (BloomBatchSize == 1)
+            {
+                foreach (TxReceipt receipt in receipts)
+                    receipt.CalculateBloom();
+                return;
+            }
+
             while (!receipts.IsEmpty)
             {
+                TxReceipt first = receipts[0];
+                if (first.Logs is { Length: 0 })
+                {
+                    first._bloom = Bloom.Empty;
+                    receipts = receipts[1..];
+                    continue;
+                }
+
+                if (receipts.Length == 1 || first.Logs is { Length: >= 8 })
+                {
+                    first.CalculateBloom();
+                    receipts = receipts[1..];
+                    continue;
+                }
+
                 int count = Math.Min(BloomBatchSize, receipts.Length);
-                if (count == 1)
-                    receipts[0].CalculateBloom();
-                else
-                    CalculateBatch(receipts[..count]);
+                CalculateBatch(receipts[..count]);
                 receipts = receipts[count..];
             }
         }
