@@ -1284,6 +1284,10 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
     private sealed class FilteredInstructionTracer(UInt256 mask) : TestAllTracerWithOutput, IInstructionTracingFilter
     {
         public UInt256 InstructionMask { get; } = mask;
+
+        public List<Instruction> TracedOpcodes { get; } = [];
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) => TracedOpcodes.Add(opcode);
     }
 
     [Test]
@@ -1360,17 +1364,32 @@ public class PrecodeStubResolverIsolationTests : VirtualMachineTestsBase
             Assert.That((nint)filtered[(int)Instruction.ADDMOD], Is.EqualTo(rawAddMod));
             Assert.That((nint)filtered[(int)Instruction.PUSH1], Is.EqualTo(rawSilentPush1));
         }
+    }
+
+    [Test]
+    public unsafe void Filtered_tracing_reuses_its_table_while_the_mask_and_sources_are_unchanged()
+    {
+        byte[] code = Prepare.EvmCode.PushData(5).PushData(4).PushData(3).Op(Instruction.ADDMOD).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        FilteredInstructionTracer tracer = new(UInt256.One << (int)Instruction.ADDMOD);
+        VirtualMachine<EthereumGasPolicy> vm = (VirtualMachine<EthereumGasPolicy>)Machine;
+        FieldInfo filteredField = typeof(VirtualMachine<EthereumGasPolicy>).GetField("_filteredOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        FieldInfo opcodeHandlersField = typeof(VirtualMachine<EthereumGasPolicy>).GetField("_opcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Execute(tracer, code);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] filtered = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])filteredField.GetValue(vm)!;
 
         // The code never runs MULMOD, so a callable sentinel there shows whether the next run rebuilds the table.
-        nint sentinel = (nint)rawTraced[(int)Instruction.MULMOD];
-        Assume.That((nint)filtered[(int)Instruction.MULMOD], Is.Not.EqualTo(sentinel));
-        filtered[(int)Instruction.MULMOD] = rawTraced[(int)Instruction.MULMOD];
+        nint sentinel = (nint)VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(SpecProvider.GetSpec(Activation))[(int)Instruction.MULMOD];
+        Assert.That((nint)filtered[(int)Instruction.MULMOD], Is.Not.EqualTo(sentinel), "masked-out MULMOD must start on its silent handler");
+        filtered[(int)Instruction.MULMOD] = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>)sentinel;
+        tracer.TracedOpcodes.Clear();
         Execute(tracer, code);
-        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] reused = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])vmType.GetField("_filteredOpcodeHandlers", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(vm)!;
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] reused = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])filteredField.GetValue(vm)!;
+
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reused == filtered, Is.True, "unchanged sources and mask must keep the filtered array");
+            Assert.That((delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])opcodeHandlersField.GetValue(vm)! == filtered, Is.True, "the second run must dispatch through the filtered array");
             Assert.That((nint)reused[(int)Instruction.MULMOD], Is.EqualTo(sentinel), "unchanged sources and mask must not rebuild the filtered table");
+            Assert.That(tracer.TracedOpcodes, Is.EqualTo(new[] { Instruction.ADDMOD }), "the second run must dispatch through the filtered table");
         }
     }
 
