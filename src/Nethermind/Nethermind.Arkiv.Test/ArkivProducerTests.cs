@@ -4,15 +4,22 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Arkiv.Execution;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
+using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 using NUnit.Framework;
@@ -170,6 +177,47 @@ public sealed class ArkivProducerTests
             Assert.That(block.Transactions.Contains(last), Is.EqualTo(!taken));
         }
         await host.Import(block);
+    }
+
+    // Forkchoice-------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A forkchoice update naming a new head, safe and finalized block whose payload attributes carry a withdrawal, which
+    /// an Arkiv chain cannot take, moves all three markers and is then refused as invalid attributes (-38003), with no
+    /// payload started. With an empty withdrawal list the same update starts a payload that imports. The handler is the
+    /// one the Arkiv plugin puts over the stock one.
+    /// </summary>
+    [TestCase(1, false)]
+    [TestCase(0, true)]
+    public async Task A_forkchoice_update_with_withdrawals_moves_the_markers_and_refuses_the_attributes(int withdrawals, bool accepted)
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block[] chain = [await host.ProduceAndImport(), await host.ProduceAndImport(), await host.ProduceAndImport()];
+        IForkchoiceUpdatedHandler handler = new ArkivForkchoiceUpdatedHandler(host.Container.Resolve<IForkchoiceUpdatedHandler>(), host.Container.Resolve<ISpecProvider>());
+        ResultWrapper<ForkchoiceUpdatedV1Result> start = await handler.Handle(new ForkchoiceStateV1(chain[2].Hash!, chain[0].Hash!, chain[1].Hash!), null, 3);
+        Assert.That(start.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+        Block next = await host.Produce();
+        Assert.That((await host.NewPayload(next)).Status, Is.EqualTo(PayloadStatus.Valid));
+
+        PayloadAttributes attributes = ArkivHost.NextAttributes(next.Header);
+        attributes.Withdrawals = [.. Enumerable.Range(0, withdrawals).Select(static i => new Withdrawal { Index = (ulong)i, ValidatorIndex = 1, Address = Recipient, AmountInGwei = 1 })];
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await handler.Handle(new ForkchoiceStateV1(next.Hash!, chain[1].Hash!, chain[2].Hash!), attributes, 3);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(accepted ? ResultType.Success : ResultType.Failure), result.Result.Error);
+            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(next.Hash));
+            Assert.That(host.BlockTree.SafeHash, Is.EqualTo(chain[2].Hash));
+            Assert.That(host.BlockTree.FinalizedHash, Is.EqualTo(chain[1].Hash));
+        }
+        if (!accepted)
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(MergeErrorCodes.InvalidPayloadAttributes));
+            Assert.That(await host.Container.Resolve<IPayloadPreparationService>().GetPayload(attributes.GetPayloadId(next.Header)), Is.Null, "no payload was started");
+            return;
+        }
+        ResultWrapper<GetPayloadV4Result?> payload = await host.Engine.engine_getPayloadV4(Bytes.FromHexString(result.Data.PayloadId!));
+        await host.Import(payload.Data!.ExecutionPayload.TryGetBlock().Data!);
     }
 
     // Helpers ---------------------------------------------------------------------------------------------------------
