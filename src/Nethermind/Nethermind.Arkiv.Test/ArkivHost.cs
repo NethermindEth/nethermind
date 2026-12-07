@@ -105,10 +105,10 @@ internal sealed class ArkivHost : IAsyncDisposable
     public static IEthereumEcdsa Ecdsa { get; } = new EthereumEcdsa(ChainId);
 
     /// <summary>
-    /// Starts a node on the dev genesis. <paramref name="configure"/> may change the block settings; the native library
-    /// must be built (see <see cref="RabdiFixture.OpenChain"/>).
+    /// Starts a node on the dev genesis. <paramref name="configure"/> may change the block settings and
+    /// <paramref name="configureArkiv"/> the Arkiv ones; the native library must be built (see <see cref="RabdiFixture.OpenChain"/>).
     /// </summary>
-    public static async Task<ArkivHost> Start(Action<BlocksConfig>? configure = null)
+    public static async Task<ArkivHost> Start(Action<BlocksConfig>? configure = null, Action<ArkivConfig>? configureArkiv = null)
     {
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so")))
         {
@@ -120,6 +120,7 @@ internal sealed class ArkivHost : IAsyncDisposable
         string directory = Path.Combine(Path.GetTempPath(), $"arkiv-host-{Guid.NewGuid():N}");
         ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(GenesisFile);
         ArkivConfig arkiv = new() { Enabled = true, GenesisFile = GenesisFile, StoreDirectory = Path.Combine(directory, "store") };
+        configureArkiv?.Invoke(arkiv);
         // The Rabdi preset's settings (Runner/configs/rabdi.json) and a pruning mode Arkiv supports.
         BlocksConfig blocks = new() { MinGasPrice = 0, TargetBlockGasLimit = 200_000_000, SecondsPerSlot = 2, PreWarming = PreWarmMode.None };
         configure?.Invoke(blocks);

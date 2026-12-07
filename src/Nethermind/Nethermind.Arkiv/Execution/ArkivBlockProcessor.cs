@@ -77,10 +77,15 @@ public class ArkivBlockProcessor(
         // cannot be moved back. Tracing does not come here: debug_* and trace_* replay blocks on the stock trace
         // processor (TransactionTraceModule).
         bool commit = !options.ContainsFlag(ProcessingOptions.ReadOnlyChain);
-        context.Begin(chain.Execute(suggestedBlock, commit));
+        // Executed now, adopted only once the block has passed the rest of its import (the checks of base.ProcessOne):
+        // a block refused after its execution moves no head and leaves no root mapping.
+        using ArkivImport import = chain.BeginImport(suggestedBlock, commit);
+        context.Begin(import);
         try
         {
-            return base.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
+            (Block Block, TxReceipt[] Receipts) processed = base.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
+            import.Accept();
+            return processed;
         }
         finally
         {
@@ -155,7 +160,8 @@ public class ArkivBlockProcessor(
         {
             header.StateRoot = result.StateRoot;
             header.Hash = header.CalculateHash();
-            chain.MapRoot(header.Hash, trieRoot);
+            if (context.Import is { } import) import.MapRoot(header.Hash, trieRoot);
+            else chain.MapRoot(header.Hash, trieRoot);
         }
         return receipts;
     }
