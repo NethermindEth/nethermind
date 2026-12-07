@@ -322,6 +322,37 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         {
             throw new InvalidOperationException("Both 'Eip2200Transition' and 'Eip1706Transition' are provided. Please provide either 'Eip2200Transition' or pair of 'Eip1283ReenableTransition' and 'Eip1706Transition' as they have same meaning.");
         }
+
+        RequireCancunAtOrBeforeEip8483(parameters);
+    }
+
+    /// <summary>
+    /// Rejects an EIP-8483 transition that comes before the timestamp transitions of EIP-4844 and EIP-4788 (Cancun), or without them.
+    /// </summary>
+    /// <remarks>
+    /// The requests hash EIP-8483 turns on comes after the blob gas and parent beacon block root fields in the header, so a
+    /// header that has it without Cancun encodes those fields as well, and the decoded header fails validation. Both loaders
+    /// call this after fork labels are expanded, so it holds for every label that schedules EIP-8483.
+    /// </remarks>
+    internal static void RequireCancunAtOrBeforeEip8483(ChainParameters parameters)
+    {
+        if (parameters.Eip8483TransitionTimestamp is not { } eip8483Timestamp) return;
+
+        Require("EIP-4844", parameters.Eip4844TransitionTimestamp, eip8483Timestamp);
+        Require("EIP-4788", parameters.Eip4788TransitionTimestamp, eip8483Timestamp);
+
+        static void Require(string eip, ulong? cancunTimestamp, ulong eip8483Timestamp)
+        {
+            if (cancunTimestamp is null)
+            {
+                throw new InvalidDataException($"Unsupported fork ordering: Cancun ({eip}) not enabled, but EIP-8483 enabled at timestamp {eip8483Timestamp}");
+            }
+
+            if (cancunTimestamp > eip8483Timestamp)
+            {
+                throw new InvalidDataException($"Unsupported fork ordering: Cancun ({eip}) enabled at timestamp {cancunTimestamp}, but EIP-8483 enabled at timestamp {eip8483Timestamp}");
+            }
+        }
     }
 
     private static void LoadTransitions(ChainSpecJson chainSpecJson, ChainSpec chainSpec)

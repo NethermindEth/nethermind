@@ -225,14 +225,17 @@ public class ChainSpecLoaderTests
         }
     }
 
+    /// <summary>Shanghai's withdrawals and Cancun's header fields at genesis, which EIP-8483 needs at or before it.</summary>
+    private const string CancunHeaderFieldsAtGenesis = "\"eip4895TransitionTimestamp\": \"0x0\", \"eip4844TransitionTimestamp\": \"0x0\", \"eip4788TransitionTimestamp\": \"0x0\",";
+
     /// <summary>Loads a chain spec whose genesis, at timestamp 0, follows <paramref name="transitionParam"/> set to <paramref name="transitionTimestamp"/>.</summary>
-    private static ChainSpec LoadChainSpecWithTransition(string transitionParam, ulong transitionTimestamp)
+    private static ChainSpec LoadChainSpecWithTransition(string transitionParam, ulong transitionTimestamp, string extraParams = "")
     {
         string json = $$"""
             {
                 "name": "Test",
                 "engine": { "NethDev": {} },
-                "params": { "networkID": "1", "{{transitionParam}}": "0x{{transitionTimestamp:x}}" },
+                "params": { "networkID": "1", {{extraParams}} "{{transitionParam}}": "0x{{transitionTimestamp:x}}" },
                 "genesis": {
                     "seal": { "ethereum": { "nonce": "0x0", "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000" } },
                     "difficulty": "0x1",
@@ -261,19 +264,29 @@ public class ChainSpecLoaderTests
     [Test]
     public void Genesis_requests_hash_matches_pq_registration_request_activation([Values(0ul, 1ul)] ulong transitionTimestamp)
     {
-        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp);
+        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp, CancunHeaderFieldsAtGenesis);
         bool activeAtGenesis = transitionTimestamp == 0;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GenesisSpec.IsEip8483Enabled, Is.EqualTo(activeAtGenesis));
-            Assert.That(chainSpec.Genesis!.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
+            Assert.That(chainSpec.Genesis?.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
+            Assert.That(GethGenesisLoaderTests.DecodedGenesisHeaderIsValid(chainSpec, out string? error), Is.True, error);
         }
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Eip8483_contract_addresses_come_from_the_chainspec_or_default_to_the_predeploys(bool configured)
+    [TestCase("eip8483TransitionTimestamp", "", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483Prototype", "", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", "\"eip4844TransitionTimestamp\": \"0x0\",", "Cancun (EIP-4788) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", "\"eip4844TransitionTimestamp\": \"0x20\", \"eip4788TransitionTimestamp\": \"0x0\",", "Cancun (EIP-4844) enabled at timestamp 32, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", "\"eip4844TransitionTimestamp\": \"0x10\", \"eip4788TransitionTimestamp\": \"0x10\",", null)]
+    public void Eip8483_needs_cancun_at_or_before_it(string transitionParam, string cancunParams, string? expectedError) =>
+        Assert.That(() => LoadChainSpecWithTransition(transitionParam, 0x10, cancunParams), expectedError is null
+            ? Throws.Nothing
+            : Throws.InstanceOf<InvalidDataException>().With.Message.Contains($"Unsupported fork ordering: {expectedError}"));
+
+    [Test]
+    public void Eip8483_contract_addresses_come_from_the_chainspec_or_default_to_the_predeploys([Values] bool configured)
     {
         const ulong transitionTimestamp = 0x10;
         const string validatorContract = "0x1000000000000000000000000000000000008483";
@@ -283,21 +296,7 @@ public class ChainSpecLoaderTests
                 "eip8483ValidatorContractAddress": "{{validatorContract}}", "eip8483BuilderContractAddress": "{{builderContract}}",
                 """
             : string.Empty;
-        string json = $$"""
-            {
-                "name": "Test",
-                "engine": { "NethDev": {} },
-                "params": { "networkID": "1", {{addresses}} "eip8483TransitionTimestamp": "0x{{transitionTimestamp:x}}" },
-                "genesis": {
-                    "seal": { "ethereum": { "nonce": "0x0", "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000" } },
-                    "difficulty": "0x1",
-                    "gasLimit": "0x1000000",
-                    "timestamp": "0x0"
-                }
-            }
-            """;
-        using MemoryStream stream = new(Encoding.UTF8.GetBytes(json));
-        ChainSpecBasedSpecProvider provider = new(new ChainSpecLoader(new EthereumJsonSerializer(), LimboLogs.Instance).Load(stream));
+        ChainSpecBasedSpecProvider provider = new(LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp, CancunHeaderFieldsAtGenesis + addresses));
         Address expectedValidator = configured ? new Address(validatorContract) : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
         Address expectedBuilder = configured ? new Address(builderContract) : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
 

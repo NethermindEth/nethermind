@@ -74,9 +74,8 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
     /// kind (block or timestamp). Optional forks may be left out without blocking later ones. Geth's <c>blobSchedule</c>
     /// check (every set cancun, prague and bpoN fork needs an entry) is not ported.
     /// Nethermind-only timestamp labels unknown to geth have no defined order, so they only require every
-    /// non-optional fork to be set. The exception is <c>eip8483PrototypeTime</c>, which needs Cancun at or before it:
-    /// the requests hash it turns on comes after the blob-gas fields in the header, so encoding it without Cancun
-    /// adds blob-gas fields the spec rejects.
+    /// non-optional fork to be set. EIP-8483's need for Cancun is checked on the expanded transitions in
+    /// <see cref="LoadParameters"/>, so it holds for every label that schedules it.
     /// </remarks>
     private static void ValidateForkOrder(GethGenesisConfigJson config)
     {
@@ -146,19 +145,6 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             if (lastUnsetFork is not null)
             {
                 throw new InvalidDataException($"Unsupported fork ordering: {lastUnsetFork} not enabled, but {char.ToLowerInvariant(forkName[0])}{forkName[1..]}Time enabled at timestamp {timestamp}");
-            }
-        }
-
-        if (config.Eip8483PrototypeTime is { } eip8483Time)
-        {
-            if (config.CancunTime is null)
-            {
-                throw new InvalidDataException($"Unsupported fork ordering: cancunTime not enabled, but eip8483PrototypeTime enabled at timestamp {eip8483Time}");
-            }
-
-            if (config.CancunTime > eip8483Time)
-            {
-                throw new InvalidDataException($"Unsupported fork ordering: cancunTime enabled at timestamp {config.CancunTime}, but eip8483PrototypeTime enabled at timestamp {eip8483Time}");
             }
         }
     }
@@ -267,8 +253,6 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             DepositContractAddress = config.PragueTime is null ? null : config.DepositContractAddress ?? Address.Zero,
             Eip7002ContractAddress = config.PragueTime is null ? null : Eip7002Constants.WithdrawalRequestPredeployAddress,
             Eip7251ContractAddress = config.PragueTime is null ? null : Eip7251Constants.ConsolidationRequestPredeployAddress,
-            Eip8483ValidatorContractAddress = config.Eip8483PrototypeTime is null ? null : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
-            Eip8483BuilderContractAddress = config.Eip8483PrototypeTime is null ? null : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress,
             Eip7934MaxRlpBlockSize = Eip7934Constants.DefaultMaxRlpBlockSize,
             ZeroNonceStorageAccounts = config.ZeroNonceStorageAccounts,
 
@@ -278,6 +262,16 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         // Fan out Shanghai/Cancun/Prague/Osaka/Amsterdam timestamps via the shared HardforkLabels
         // table — same source of truth as the Parity loader, driven by Forks/*.cs.
         HardforkLabels.ExpandAll(chainSpec.Parameters, config);
+
+        // After the fan-out, so every label that schedules EIP-8483 gets the predeploy addresses and the Cancun check,
+        // not only eip8483PrototypeTime.
+        if (chainSpec.Parameters.Eip8483TransitionTimestamp is not null)
+        {
+            chainSpec.Parameters.Eip8483ValidatorContractAddress = Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
+            chainSpec.Parameters.Eip8483BuilderContractAddress = Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
+        }
+
+        ChainSpecLoader.RequireCancunAtOrBeforeEip8483(chainSpec.Parameters);
     }
 
     /// <summary>Precedence of <paramref name="forkName"/>'s <c>blobSchedule</c> entry over others at the same timestamp; <c>null</c> when the key is ignored.</summary>
