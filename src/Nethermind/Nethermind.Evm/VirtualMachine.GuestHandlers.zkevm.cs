@@ -3889,7 +3889,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, emptyInside);
                         }
 
-                        if (!EvmPooledMemory.IsSwizzled)
+                        // On ZisK, a pair of words that has a memo entry skips the shared cache.
+                        if (ZiskFlag.IsActive && length == 64 && entry is not null)
+                            Accelerators.ZiskKeccak256((byte*)Unsafe.AsPointer(ref data), (nuint)length, (byte*)Unsafe.AsPointer(ref lengthLimbs));
+                        else if (!EvmPooledMemory.IsSwizzled)
                             KeccakCache.ComputeTo(MemoryMarshal.CreateReadOnlySpan(ref data, (int)length), out Unsafe.As<ulong, ValueHash256>(ref lengthLimbs));
                         else if ((offset & (sizeof(uint) - 1)) == 0)
                             Accelerators.AirbenderKeccak256LaidOut((byte*)Unsafe.AsPointer(ref data), (nuint)length, (byte*)Unsafe.AsPointer(ref lengthLimbs));
@@ -4016,9 +4019,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (entry[12] != length) return false;
             if (ZiskFlag.IsActive)
             {
-                // A DMA compare and a DMA copy per word, where loads and stores take a step per limb.
-                ulong* input = (ulong*)Unsafe.AsPointer(ref key);
-                if (!ZiskArithmetic.AreEqualWords(entry, input) || (length == 64 && !ZiskArithmetic.AreEqualWords(entry + 4, input + 4)))
+                void* input = Unsafe.AsPointer(ref key);
+                bool matches = length == 64
+                    ? new ReadOnlySpan<byte>(entry, 64).SequenceEqual(new ReadOnlySpan<byte>(input, 64))
+                    : ZiskArithmetic.AreEqualWords(entry, (ulong*)input);
+                if (!matches)
                     return false;
 
                 Unsafe.CopyBlock(Unsafe.AsPointer(ref slot), entry + 8, EvmStack.WordSize);
@@ -4040,7 +4045,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ulong* WordKeccakMemoEntry(ulong* memo, ref ulong key, ulong length)
         {
-            ulong mix = key ^ Unsafe.Add(ref key, 1) ^ Unsafe.Add(ref key, (nint)(length >> 3) - 2) ^ Unsafe.Add(ref key, (nint)(length >> 3) - 1);
+            // A mapping key and its slot are big-endian words. Small integers differ in their low limbs.
+            // Small integer and address keys spread; left-aligned bytesN keys share entries. A hit compares the full key.
+            ulong mix = length == 64
+                ? Unsafe.Add(ref key, 2) ^ Unsafe.Add(ref key, 3) ^ Unsafe.Add(ref key, 6) ^ Unsafe.Add(ref key, 7)
+                : key ^ Unsafe.Add(ref key, 1) ^ Unsafe.Add(ref key, 2) ^ Unsafe.Add(ref key, 3);
             uint index = ((uint)mix ^ (uint)(mix >> 32)) * 0x9E3779B1u >> (32 - WordKeccakMemoBits);
             return memo + index * WordKeccakMemoEntryLongs;
         }
