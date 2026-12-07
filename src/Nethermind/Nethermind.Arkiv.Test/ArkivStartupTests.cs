@@ -111,6 +111,19 @@ public class ArkivStartupTests
         }
     }
 
+    [TestCase(0L)]
+    [TestCase(-1L)]
+    public async Task A_state_sync_limit_that_admits_no_copy_is_refused_as_the_node_is_composed(long limit)
+    {
+        IConfigProvider config = Preset("rabdi", ("Arkiv.AllowUnverifiedStateSync", "true"), ("Arkiv.MaxStateSyncBytes", limit.ToString()),
+            ("Sync.FastSync", "true"), ("Sync.SnapSync", "true"));
+        INethermindPlugin plugin = await ArkivPluginOf(config);
+
+        InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() => Compose(config, plugin).Dispose())!;
+        Assert.That((refused.ExitCode, refused.Message), Is.EqualTo((ExitCodes.ForbiddenOptionValue,
+            $"Arkiv.MaxStateSyncBytes={limit} admits no store copy: with Arkiv.AllowUnverifiedStateSync=true it must be a positive number of bytes (by default 68719476736, 64 GiB).")));
+    }
+
     /// <summary>
     /// Both shipped presets compose, with fast bodies off, and with no full pruner: <c>admin_prune</c> finds none to
     /// start and no automatic trigger is made, even with one configured.

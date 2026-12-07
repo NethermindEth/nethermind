@@ -18,6 +18,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Int256;
@@ -174,6 +175,78 @@ public class ArkivStateSyncTests
             Assert.That(trusted.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IArkivSyncPeer.GetStoreChunk)), Is.Positive);
         }
     }
+
+    [TestCase(0L)]
+    [TestCase(-1L)]
+    public void A_state_sync_limit_that_admits_no_copy_is_refused_before_any_peer_is_asked(long limit)
+    {
+        ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
+        // Refused as the runner is made: no chain, peer or file is touched.
+        InvalidConfigurationException refused = Assert.Throws<InvalidConfigurationException>(() => Runner(null!,
+            new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true, MaxStateSyncBytes = limit }, peers, Substitute.For<ITrustedNodesManager>()))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ExitCode, Is.EqualTo(ExitCodes.ForbiddenOptionValue));
+            Assert.That(refused.Message, Does.Contain($"Arkiv.MaxStateSyncBytes={limit}").And.Contain("Arkiv.AllowUnverifiedStateSync=true"));
+            Assert.That(peers.ReceivedCalls(), Is.Empty);
+            // Without state sync from peers the limit is never used.
+            Assert.That(() => Runner(null!, new ArkivConfig { Enabled = true, MaxStateSyncBytes = limit }, peers, Substitute.For<ITrustedNodesManager>()), Throws.Nothing);
+        }
+    }
+
+    /// <summary>A positive limit starts the runner, and a copy larger than it is still refused before any chunk is asked for.</summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_positive_state_sync_limit_starts_and_still_refuses_a_larger_copy()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        IArkivSyncPeer peer = Serving(server, copy);
+        ArkivStateSyncRunner runner = Runner(node, new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true, MaxStateSyncBytes = 1 },
+            Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA));
+
+        using CancellationTokenSource stop = new(TimeSpan.FromSeconds(3));
+        await runner.Run(stop.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head.Number, Is.Zero, "nothing installed");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Positive);
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero);
+        }
+    }
+
+    private ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes) => new(
+        node,
+        config,
+        new StaticSelector(SyncMode.StateNodes),
+        Substitute.For<ISyncProgressResolver>(),
+        peers,
+        trustedNodes,
+        RabdiFixture.BlockTreeOver(_tree),
+        new NodeStorage(new MemDb()),
+        Substitute.For<ITreeSyncStore>(),
+        Roomy(),
+        LimboLogs.Instance);
+
+    private async Task<TrustedNodesManager> Trusting(params PublicKey[] keys)
+    {
+        TrustedNodesManager trustedNodes = new(Path.Combine(_directory, "trusted-nodes.json"), LimboLogs.Instance);
+        foreach (PublicKey key in keys) await trustedNodes.AddAsync(new Enode(key, IPAddress.Loopback, 30303), updateFile: false);
+        return trustedNodes;
+    }
+
+    private static ISyncPeerPool Pool(params ISyncPeer[] connected)
+    {
+        ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
+        peers.InitializedPeers.Returns(connected.Select(static p => new PeerInfo(p)).ToArray());
+        return peers;
+    }
+
+    private static int Calls(IArkivSyncPeer peer, string method) => peer.ReceivedCalls().Count(c => c.GetMethodInfo().Name == method);
 
     /// <summary>An arkiv/1 peer serving <paramref name="copy"/> straight from <paramref name="server"/>.</summary>
     private static IArkivSyncPeer Serving(ArkivChain server, ArkivStoreCopy copy)

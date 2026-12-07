@@ -14,6 +14,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -63,6 +64,8 @@ public sealed class ArkivStateSyncRunner(
 
     private readonly ILogger _logger = logManager.GetClassLogger<ArkivStateSyncRunner>();
     private readonly ILogManager _logManager = logManager;
+
+    private readonly long _maxStateSyncBytes = StateSyncLimit(config);
 
     public async Task Run(CancellationToken token)
     {
@@ -168,7 +171,7 @@ public sealed class ArkivStateSyncRunner(
     /// <returns>False when the peer stopped serving the copy part-way (a newer one replaced it): ask again.</returns>
     private async Task<bool> Download(IArkivSyncPeer peer, StoreManifestMessage manifest, string directory, CancellationToken token)
     {
-        long total = ValidateManifest(manifest, config.MaxStateSyncBytes);
+        long total = ValidateManifest(manifest, _maxStateSyncBytes);
         long available = GetAvailableFreeSpace(fileSystem, directory);
         if (total > available) throw new InvalidDataException($"the store copy needs {total} bytes, but only {available} are available");
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetching the store copy at block {manifest.Number} ({manifest.Hash}), {manifest.Files.Count} files, {total / (1024 * 1024)} MiB");
@@ -223,6 +226,20 @@ public sealed class ArkivStateSyncRunner(
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetched {total / (1024 * 1024)} MiB in {elapsed.Elapsed.TotalSeconds:N1} s");
         return true;
     }
+
+    /// <summary>The most bytes a store copy may hold (<see cref="IArkivConfig.MaxStateSyncBytes"/>).</summary>
+    /// <remarks>
+    /// Checked as the node is composed (<see cref="ArkivModule.RefuseUnsupportedConfiguration"/>) and as the runner is made,
+    /// before any peer is asked: a limit no manifest can meet is the operator's setting, not a fault of every peer the
+    /// copy would otherwise be refused from.
+    /// </remarks>
+    /// <exception cref="InvalidConfigurationException">State sync from peers is allowed and the limit is not positive.</exception>
+    internal static long StateSyncLimit(IArkivConfig config) =>
+        config.AllowUnverifiedStateSync && config.MaxStateSyncBytes <= 0
+            ? throw new InvalidConfigurationException(
+                $"Arkiv.MaxStateSyncBytes={config.MaxStateSyncBytes} admits no store copy: with Arkiv.AllowUnverifiedStateSync=true it must be a positive number of bytes (by default 68719476736, 64 GiB).",
+                ExitCodes.ForbiddenOptionValue)
+            : config.MaxStateSyncBytes;
 
     internal static long ValidateManifest(StoreManifestMessage manifest, long maximumBytes)
     {

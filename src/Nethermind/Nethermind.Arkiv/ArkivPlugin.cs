@@ -92,8 +92,9 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
     /// <see cref="IArkivConfig.AllowUnverifiedStateSync"/> it is refused rather than turned off behind the feeds chosen
     /// for it.
     /// </remarks>
-    /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, or fast or snap sync is on while
-    /// state sync from peers is not allowed.</exception>
+    /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, fast or snap sync is on while
+    /// state sync from peers is not allowed, or it is allowed with no room for a store copy
+    /// (<see cref="ArkivStateSyncRunner.StateSyncLimit"/>).</exception>
     internal static void RefuseUnsupportedConfiguration(IArkivConfig arkiv, ISyncConfig sync, IPruningConfig pruning)
     {
         if (pruning.Mode.IsFull())
@@ -109,6 +110,8 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 $"Arkiv: Sync.FastSync={Lower(sync.FastSync)} and Sync.SnapSync={Lower(sync.SnapSync)} conflict with Arkiv.AllowUnverifiedStateSync=false. An Arkiv node either executes every block from genesis (Sync.FastSync=false and Sync.SnapSync=false, as --config rabdi and --config rabdi_archive set) or takes a trusted peer's state (Arkiv.AllowUnverifiedStateSync=true with Sync.FastSync=true and Sync.SnapSync=true, and the peer's enode in Init.TrustedNodesPath).",
                 ExitCodes.ConflictingConfigurations);
         }
+
+        _ = ArkivStateSyncRunner.StateSyncLimit(arkiv);
 
         static string Lower(bool value) => value ? "true" : "false";
     }
