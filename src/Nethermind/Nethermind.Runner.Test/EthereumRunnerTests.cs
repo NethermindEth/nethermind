@@ -14,6 +14,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -26,6 +27,7 @@ using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Monitoring;
 using Nethermind.Api.Steps;
+using Nethermind.Arkiv;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -975,9 +977,9 @@ public class EthereumRunnerTests
         if (testCase.file.Contains("none.json")) Assert.Ignore("engine port missing");
         if (testCase.file.Contains("radius_testnet-sepolia.json")) Assert.Ignore("sequencer url not specified");
 
-        if (ArkivNativeIsUnavailable(testCase.file))
+        if (ExpectedArkivNativeFailure(testCase.file, testCase.configProvider) is { } arkivFailure)
         {
-            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30330));
+            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30330), arkivFailure);
             return;
         }
 
@@ -995,9 +997,9 @@ public class EthereumRunnerTests
 
         if (testCase.file.Contains("none.json")) Assert.Ignore("engine port missing");
 
-        if (ArkivNativeIsUnavailable(testCase.file))
+        if (ExpectedArkivNativeFailure(testCase.file, testCase.configProvider) is { } arkivFailure)
         {
-            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30430));
+            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30430), arkivFailure);
             return;
         }
 
@@ -1182,6 +1184,8 @@ public class EthereumRunnerTests
             return;
         }
 
+        string? arkivFailure = ExpectedArkivNativeFailure(testCase.file, testCase.configProvider);
+
         PluginLoader pluginLoader = new(
             "plugins",
             new RealFileSystem(),
@@ -1319,9 +1323,9 @@ public class EthereumRunnerTests
                 }
             }
         }
-        catch (Exception exception) when (ArkivNativeIsUnavailable(testCase.file))
+        catch (Exception exception) when (arkivFailure is not null)
         {
-            AssertArkivNativeFailure(exception);
+            AssertArkivNativeFailure(exception, arkivFailure);
         }
         finally
         {
@@ -1462,11 +1466,48 @@ public class EthereumRunnerTests
         }
     }
 
-    private static bool ArkivNativeIsUnavailable(string file) =>
-        file is "rabdi.json" or "rabdi_archive.json"
-        && !File.Exists(Path.Combine(Path.GetDirectoryName(typeof(NethermindPlugins).Assembly.Location)!, "libarkiv_ffi.so"));
+    /// <summary>
+    /// For a Rabdi preset, the configuration error its start fails with because the Arkiv plugin finds no native library;
+    /// null when the plugin finds one, and for every other preset.
+    /// </summary>
+    /// <remarks>
+    /// Follows the plugin's resolver (<c>ArkivNative.Configure</c>): <c>Arkiv.NativeLibrary</c> when set, which must name a
+    /// file; otherwise <c>libarkiv_ffi.so</c> beside the plugin, in the application's base directory or beside the
+    /// executable; otherwise the loader's search by name, which honours <c>LD_LIBRARY_PATH</c> and the ld cache. The
+    /// setting is taken from <c>NETHERMIND_ARKIVCONFIG_NATIVELIBRARY</c> as the runner takes it, since these providers
+    /// read the preset alone. With <c>ARKIV_REQUIRE_NATIVE</c> set, as in the Arkiv workflow, a library the plugin would
+    /// not find fails the test instead of selecting the missing-library error.
+    /// </remarks>
+    private static string? ExpectedArkivNativeFailure(string file, ConfigProvider configProvider)
+    {
+        if (file is not ("rabdi.json" or "rabdi_archive.json")) return null;
 
-    private static async Task AssertArkivNativeFailure(Func<Task> action)
+        IArkivConfig arkivConfig = configProvider.GetConfig<IArkivConfig>();
+        if (Environment.GetEnvironmentVariable("NETHERMIND_ARKIVCONFIG_NATIVELIBRARY") is { Length: > 0 } fromEnvironment)
+            arkivConfig.NativeLibrary = fromEnvironment;
+
+        string? failure = arkivConfig.NativeLibrary is { } configured
+            ? File.Exists(configured) ? null : $"Arkiv.NativeLibrary is set to '{configured}', but there is no file there"
+            : ArkivNativeLibraryIsFound() ? null : "Arkiv is enabled, but its native library could not be loaded from the loader's search for libarkiv_ffi.so";
+        if (failure is not null && Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null)
+            Assert.Fail($"ARKIV_REQUIRE_NATIVE is set, but the Arkiv plugin finds no native library: {failure}");
+        return failure;
+
+        static bool ArkivNativeLibraryIsFound()
+        {
+            const string library = "libarkiv_ffi.so";
+            foreach (string? directory in (string?[])[Path.GetDirectoryName(typeof(IArkivConfig).Assembly.Location), AppContext.BaseDirectory, Path.GetDirectoryName(Environment.ProcessPath)])
+            {
+                if (!string.IsNullOrEmpty(directory) && File.Exists(Path.Combine(directory, library))) return true;
+            }
+
+            if (!NativeLibrary.TryLoad(library, out IntPtr handle)) return false;
+            NativeLibrary.Free(handle);
+            return true;
+        }
+    }
+
+    private static async Task AssertArkivNativeFailure(Func<Task> action, string expected)
     {
         Exception? actual = null;
         try
@@ -1478,14 +1519,14 @@ public class EthereumRunnerTests
             actual = exception;
         }
 
-        AssertArkivNativeFailure(actual);
+        AssertArkivNativeFailure(actual, expected);
     }
 
-    private static void AssertArkivNativeFailure(Exception? actual)
+    private static void AssertArkivNativeFailure(Exception? actual, string expected)
     {
         InvalidConfigurationException? configuration = actual is null ? null : UnwrapConfigurationException(actual);
         Assert.That(configuration, Is.Not.Null, actual?.ToString() ?? "Arkiv startup unexpectedly succeeded without its native library.");
-        Assert.That(configuration!.Message, Does.Contain("Arkiv is enabled").And.Contain("Arkiv.NativeLibrary"));
+        Assert.That(configuration!.Message, Does.Contain(expected).And.Contain("Arkiv.NativeLibrary"));
     }
 
     private static InvalidConfigurationException? UnwrapConfigurationException(Exception exception)
