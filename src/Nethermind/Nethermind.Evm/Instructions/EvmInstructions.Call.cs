@@ -730,15 +730,15 @@ public static partial class EvmInstructions
         }
 
         // Take a snapshot of the state for potential rollback.
-        bool stateIndependent =
 #if !ZK_EVM
+        bool canInline =
             TOpCall.ExecutionType == ExecutionType.STATICCALL && !TTracingInst.IsActive && !TOpCall.HasOpcodeHooks &&
             vm is EthereumVirtualMachine && !vm.HasFrameCodeRunner && !vm.IsTracingActions &&
             !vm.IsTracingAccess && !vm.IsTracingOpLevelStorage && !vm.TxTracer.IsTracingState &&
-            vm.Spec.IsEip158Enabled && !vm.Spec.IsEip7928Enabled && !Eip8360.IsActive &&
-            codeInfo.IsStateIndependentLeaf;
+            vm.Spec.IsEip158Enabled && !vm.Spec.IsEip7928Enabled && !Eip8360.IsActive;
+        bool stateIndependent = canInline && codeInfo.IsStateIndependentLeaf;
 #else
-            false;
+        const bool stateIndependent = false;
 #endif
         Snapshot snapshot = stateIndependent ? Snapshot.Empty : state.TakeSnapshot();
         // Subtract the transfer value from the caller's balance.
@@ -789,9 +789,10 @@ public static partial class EvmInstructions
 
         vm.ReturnData = child;
 #if !ZK_EVM
-        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && stateIndependent)
+        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && canInline &&
+            (stateIndependent || System.Threading.Volatile.Read(ref codeInfo.WasStaticLeaf)))
         {
-            child.SkipWorldCheckpoint = true;
+            child.SkipWorldCheckpoint = stateIndependent;
             return vm.RunLeafOrSuspend(ref stack);
         }
 #endif

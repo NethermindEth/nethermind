@@ -61,6 +61,33 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Warm_static_leaf_that_calls_a_child_on_its_next_input_matches_the_framed_path([Values] bool nestedReverts)
+    {
+        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
+        TestState.CreateAccount(TestItem.AddressD, 1.Ether);
+        byte[] nested = Prepare.EvmCode.PushData(42).Op(Instruction.PUSH0).Op(Instruction.MSTORE)
+            .PushData(32).Op(Instruction.PUSH0).Op(nestedReverts ? Instruction.REVERT : Instruction.RETURN).Done;
+        TestState.InsertCode(TestItem.AddressD, nested, Spec);
+        // The first input reads slot zero; the second reaches JUMPDEST at offset 17 and makes a call.
+        byte[] reader = [.. Bytes.FromHexString("6004356009146011575f545f5260205ff35b"),
+            .. Prepare.EvmCode.PushData(32).Op(Instruction.PUSH0).Op(Instruction.PUSH0).Op(Instruction.PUSH0)
+                .PushData(TestItem.AddressD).Op(Instruction.GAS).Op(Instruction.STATICCALL).Op(Instruction.POP).Return(32, 0).Done];
+        TestState.InsertCode(TestItem.AddressC, reader, Spec);
+        TestState.Set(new StorageCell(TestItem.AddressC, UInt256.Zero), (UInt256)7);
+        TestState.Commit(Spec);
+        byte[] code = ReadInto(ReadInto(Prepare.EvmCode, 7, 0x100), 9, 0x120).Return(64, 0x100).Done;
+        OutputTracer framed = Execute(new OutputTracer(TraceMode.Actions), code);
+        OutputTracer sampled = Execute(new OutputTracer(), code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sampled.Success, Is.True);
+            Assert.That(sampled.Output, Is.EqualTo(framed.Output));
+            Assert.That(sampled.GasSpent, Is.EqualTo(framed.GasSpent));
+            Assert.That(new UInt256(sampled.Output.AsSpan(32, 32), isBigEndian: true), Is.EqualTo((UInt256)42));
+        }
+    }
+
+    [Test]
     public void Registered_read_answers_and_charges_as_its_frame()
     {
         DeployReader(new UInt256(0x1234));

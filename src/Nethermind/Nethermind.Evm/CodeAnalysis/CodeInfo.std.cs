@@ -31,6 +31,7 @@ public sealed partial class CodeInfo
     internal object? FrameCodeRunnerState;
 
     private byte _leafClassification;
+    internal bool WasStaticLeaf;
 
     internal bool IsStateIndependentLeaf
     {

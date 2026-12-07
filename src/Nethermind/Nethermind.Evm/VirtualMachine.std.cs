@@ -18,10 +18,20 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     public TransactionSubstate ExecuteTransaction(VmState<TGasPolicy> vmState, IWorldState worldState, ITxTracer txTracer) =>
         ExecuteTransaction<OffFlag>(vmState, worldState, txTracer);
 
+    private bool _runningStaticLeaf;
+
+    partial void ObserveStaticLeaf(VmState<TGasPolicy> state)
+    {
+        if (state.ExecutionType != ExecutionType.STATICCALL || state.IsPrecompile) return;
+        bool wasLeaf = !state.IsContinuation;
+        ref bool recorded = ref state.Env.CodeInfo.WasStaticLeaf;
+        if (Volatile.Read(ref recorded) != wasLeaf) Volatile.Write(ref recorded, wasLeaf);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal EvmExceptionType RunLeafOrSuspend(ref EvmStack stack)
     {
-        if (_tracerFlags.IsCancelable) return EvmExceptionType.Suspend;
+        if (_tracerFlags.IsCancelable || _runningStaticLeaf) return EvmExceptionType.Suspend;
 
         VmState<TGasPolicy> child = Unsafe.As<VmState<TGasPolicy>>(ReturnData!);
         ReturnData = null;
@@ -29,7 +39,15 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         _currentState = child;
         _previousCallResult = default;
         nuint outputLength = 0;
-        RunFrames<OffFlag>(_stateStack.Count, ref outputLength, out _);
+        _runningStaticLeaf = true;
+        try
+        {
+            RunFrames<OffFlag>(_stateStack.Count, ref outputLength, out _);
+        }
+        finally
+        {
+            _runningStaticLeaf = false;
+        }
 
         ReturnData = null;
         _returnDataScratch.ResetStaged();

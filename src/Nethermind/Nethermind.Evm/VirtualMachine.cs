@@ -558,6 +558,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 }
 
                 // For nested call frames, merge the results and restore the previous execution state.
+                ObserveStaticLeaf(_currentState);
 #pragma warning disable IDE0063 // Cannot simplify: the `goto Failure` above jumps past this scope, which a `using` declaration would forbid (CS8648)
                 OnChildFrameCompleted(_currentState, callResult.ExceptionType, callResult.ShouldRevert, callResult.Output);
                 using (VmState<TGasPolicy> previousState = _currentState)
@@ -1723,6 +1724,8 @@ public partial class VirtualMachine<TGasPolicy>(
         if (!state.SkipWorldCheckpoint)
             _worldState.Restore(state.Snapshot);
     }
+
+    partial void ObserveStaticLeaf(VmState<TGasPolicy> state);
 
     private unsafe CallResult RunPrecompile(VmState<TGasPolicy> state) =>
         GetExecutionHandlers().RunPrecompile(this, state);
