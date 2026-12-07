@@ -102,6 +102,12 @@ namespace Nethermind.Core
         public TxFrameReceipt[]? FrameReceipts { get; set; }
 
 
+        internal static void CalculateBlooms(ReadOnlySpan<TxReceipt> receipts)
+        {
+            foreach (TxReceipt receipt in receipts)
+                receipt.CalculateBloom();
+        }
+
         public Bloom CalculateBloom()
             => _bloom = Logs?.Length == 0 ? Bloom.Empty : new Bloom(Logs);
     }
