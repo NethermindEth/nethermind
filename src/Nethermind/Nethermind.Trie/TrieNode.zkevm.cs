@@ -552,7 +552,9 @@ namespace Nethermind.Trie
 
         /// <summary>The child hash <paramref name="hash"/>, read from its parent's RLP.</summary>
         /// <remarks>
-        /// ZisK copies the unaligned RLP bytes straight into the new hash with a single DMA move.
+        /// ZisK copies the unaligned RLP bytes straight into the new hash with a single DMA move. The copy writes through
+        /// <see cref="ValueHash256.BytesAsSpan"/> into the hash's own storage: <see cref="ValueHash256"/> is a readonly
+        /// struct, so the <see langword="ref readonly"/> access makes no defensive copy.
         /// A 32-bit guest writes the hash into the new object a word at a time, where the JIT reads an unaligned hash a byte
         /// at a time and copies it once more. An unaligned hash is read as the nine aligned words that hold it, shifted and
         /// merged. The last word can reach up to three bytes past the RLP when the hash ends it, but no further than the word
