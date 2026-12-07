@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Reflection;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -10,6 +11,8 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Evm.CodeAnalysis.IL;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -96,6 +99,28 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
         OutputTracer served = Execute(new OutputTracer(), code);
 
         Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent - 2));
+    }
+
+    [Test]
+    public void Machine_given_no_runner_attaches_none_and_keeps_the_shortcut_when_the_jit_is_off()
+    {
+        Assume.That(IlJitOptions.IsEnabled, Is.False, "the experimental IL JIT is switched on in this process");
+        DeployReader();
+        byte[] code = ReadInto(ReadInto(Prepare.EvmCode, 7, 0x100), 8, 0x120).Return(64, 0x100).Done;
+
+        OutputTracer framed = Execute(new OutputTracer(), code);
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1, Spec));
+        OutputTracer served = Execute(new OutputTracer(), code);
+        object? runner = typeof(VirtualMachine<EthereumGasPolicy>)
+            .GetField("_frameCodeRunner", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(Machine);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runner, Is.Null);
+            Assert.That(Machine.HasFrameCodeRunner, Is.False);
+            Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent - 2));
+        }
     }
 
     [Test]

@@ -22,6 +22,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Db;
 using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
@@ -300,6 +301,29 @@ public class ReadOnlyQueryModuleTests
             Assert.That(everywhere.Machines().Except(moduleMachines), Is.Not.Empty, "precondition: the indexed block is traced on the parallel tracer's workers");
             Assert.That(nowhere.Loads, Is.Zero, "a module applies only to the query kinds it names");
             Assert.That(nowhere.Offers, Is.Zero, "a module applies only to the query kinds it names");
+        }
+    }
+
+    [Test]
+    public async Task No_query_runs_its_frames_as_block_processing()
+    {
+        FrameOfferProbe everywhere = new();
+        using ParallelTracing parallel = new();
+        using TestRpcBlockchain chain = await Chain([everywhere.ModuleFor(ReadOnlyQueryKind.All)], parallel.Configure);
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        Block block = await AddBlockCallingEachContract(chain);
+
+        string[] responses = await SendToEachEnvironment(chain, block);
+        parallel.Index(chain, block, parent);
+        string[] onTheWorkers = await TraceWholeBlock(chain, block);
+        HashSet<object> machines = everywhere.Machines();
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string response in responses.Concat(onTheWorkers)) AssertSucceeded(response);
+            Assert.That(machines, Is.Not.Empty, "precondition: the queries run frames");
+            Assert.That(machines.Cast<VirtualMachine<EthereumGasPolicy>>().Where(static machine => machine.ProcessesBlocks), Is.Empty,
+                "a frame code runner compiles only what block processing runs, never what a query does");
         }
     }
 

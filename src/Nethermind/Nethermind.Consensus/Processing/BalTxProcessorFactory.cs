@@ -64,10 +64,13 @@ public class BalTxProcessorFactory(
     private readonly ITransactionProcessorFactory _transactionProcessorFactory = transactionProcessorFactory ?? new TransactionProcessorFactory<EthereumGasPolicy>();
     private readonly ITransactionProcessor.IBlobBaseFeeCalculator _blobBaseFeeCalculator = blobBaseFeeCalculator ?? BlobBaseFeeCalculator.Instance;
 
+    /// <summary>Whether the machines it creates process blocks (<see cref="VirtualMachine{TGasPolicy}.ProcessesBlocks"/>); set by the main processing environment.</summary>
+    public bool ProcessesBlocks { get; set; }
+
     /// <remarks>The caller owns the returned virtual machine and disposes it once it stops using the processor.</remarks>
     public (ITransactionProcessor Processor, ITransactionProcessorAdapter Adapter, IDisposable VirtualMachine) Create(IWorldState worldState, bool parallel)
     {
-        VirtualMachine virtualMachine = new(blockHashProvider, specProvider, logManager, frameCodeRunner);
+        VirtualMachine virtualMachine = new(blockHashProvider, specProvider, logManager, frameCodeRunner) { ProcessesBlocks = ProcessesBlocks };
         ITransactionProcessor processor = _transactionProcessorFactory.Create(
             _blobBaseFeeCalculator, specProvider, worldState, virtualMachine,
             _codeInfoRepositoryFactory(worldState), logManager, parallel);

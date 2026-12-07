@@ -10,6 +10,8 @@ using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
+using Nethermind.Evm;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
@@ -61,6 +63,8 @@ public class MainProcessingContext : IMainProcessingContext, BlockProcessor.Bloc
                 ;
         });
 
+        // Before the components, as the access list execution creates its machines with the block processor.
+        MarkMachinesAsProcessingBlocks(innerScope);
         _components = innerScope.Resolve<Components>();
         _components.BlockProcessingQueue.InvalidBlock += invalidBlockDiagnostics.OnInvalidBlock;
 
@@ -75,6 +79,19 @@ public class MainProcessingContext : IMainProcessingContext, BlockProcessor.Bloc
         }
 
         LifetimeScope = innerScope;
+    }
+
+    /// <summary>
+    /// Marks the machines this scope runs block transactions on, its own and those of the access list execution, as
+    /// processing blocks. Only this scope's: the prewarmer's environments, child scopes with machines of their own, also
+    /// run pool transactions nobody pays for, and calls, simulations, traces and block production build theirs elsewhere.
+    /// </summary>
+    private static void MarkMachinesAsProcessingBlocks(ILifetimeScope scope)
+    {
+        if (scope.ResolveOptional<IVirtualMachine>() is VirtualMachine<EthereumGasPolicy> machine)
+            machine.ProcessesBlocks = true;
+        if (scope.ResolveOptional<BalTxProcessorFactory>() is { } accessListMachines)
+            accessListMachines.ProcessesBlocks = true;
     }
 
     public async ValueTask DisposeAsync() => await LifetimeScope.DisposeAsync();

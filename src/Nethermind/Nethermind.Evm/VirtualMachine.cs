@@ -225,14 +225,32 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     /// <summary>Offered every frame the machine runs without an instruction tracer, when set; see <see cref="FrameCodeRunner{TGasPolicy}"/>.</summary>
-    private readonly FrameCodeRunner<TGasPolicy>? _frameCodeRunner = frameCodeRunner;
+    private readonly FrameCodeRunner<TGasPolicy>? _frameCodeRunner = WithExperimentalRunner(frameCodeRunner);
     private readonly StorageReadCallRegistry? _storageReadCalls = storageReadCallRegistry;
+
+    /// <summary>The given runner, or the experimental IL JIT when it is switched on and no runner is given.</summary>
+    private static FrameCodeRunner<TGasPolicy>? WithExperimentalRunner(FrameCodeRunner<TGasPolicy>? runner)
+    {
+        AttachIlJit(ref runner);
+        return runner;
+    }
+
+    /// <summary>Attaches the experimental IL JIT; the zkVM guest build has no implementation, so never attaches it.</summary>
+    static partial void AttachIlJit(ref FrameCodeRunner<TGasPolicy>? runner);
 
     /// <summary>Storage-read registrations scoped to this machine; absent for machines that do not opt into the shortcut.</summary>
     internal StorageReadCallRegistry? StorageReadCalls => _storageReadCalls;
 
-    /// <summary>Whether this machine offers frames to a runner; the storage-read shortcut must not bypass those offers.</summary>
-    internal bool HasFrameCodeRunner => _frameCodeRunner is not null;
+    /// <summary>Whether this machine was given a runner to offer frames to; the storage-read shortcut must not bypass those offers.</summary>
+    /// <remarks>The experimental IL JIT runs frames as the dispatch loop does, so the shortcut stays on with it.</remarks>
+    internal bool HasFrameCodeRunner { get; } = frameCodeRunner is not null;
+
+    /// <summary>
+    /// Whether this machine processes blocks, whose transactions pay for the gas they use. A frame code runner lets only
+    /// these frames decide what it compiles: calls, simulations and traces, which cost their caller nothing, only run
+    /// what block processing had compiled. Off unless the environment that builds the machine sets it.
+    /// </summary>
+    public bool ProcessesBlocks { get; set; }
 
     private readonly UInt256 _chainId = (specProvider ?? throw new ArgumentNullException(nameof(specProvider))).ChainId;
 
