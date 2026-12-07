@@ -3,6 +3,7 @@
 
 using System.IO;
 using Google.Protobuf;
+using Nethermind.BeaconChain;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
@@ -158,16 +159,17 @@ public class DataColumnSidecarNetworkingTests
         };
         SlotClock clock = new(spec, timestamper);
         GossipValidationTests.SeededBlocks seeded = GossipValidationTests.SeedBlocks(testCase.CasePath, meta, spec);
+        DataColumnSidecarPool pool = new(seeded.Store, clock, status, LimboLogs.Instance, storeWriter: null, new BeaconChainConfig());
         ColumnGossipRouter router;
         if (anchor is null)
         {
-            router = new(spec, clock, LimboLogs.Instance, pool: null, store: seeded.Store, status: status,
+            router = new(spec, clock, LimboLogs.Instance, pool, store: seeded.Store, status: status,
                 forkChoice: null, pubkeys: null, proposerLookahead: null, failedBlocks: seeded.FailedBlocks);
         }
         else
         {
             (ForkChoiceSnapshot snapshot, ProposerLookaheadSnapshot lookahead) = SeedForkChoice(testCase.CasePath, meta, seeded, anchor);
-            router = new(spec, clock, LimboLogs.Instance, pool: null, store: seeded.Store, status: status,
+            router = new(spec, clock, LimboLogs.Instance, pool, store: seeded.Store, status: status,
                 forkChoice: new ForkChoiceSnapshotHolder { Current = snapshot },
                 pubkeys: FuluDriverSupport.BuildPubkeyCache(anchor.Validators!),
                 proposerLookahead: new ProposerLookaheadHolder { Current = lookahead },
