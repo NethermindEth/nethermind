@@ -40,13 +40,18 @@ public sealed class HaltGasObservationTests(bool traced)
     private IDisposable _stateScope = null!;
     private IWorldState _worldState = null!;
     private ISpecProvider _specProvider = null!;
+    private bool _hooked;
 
     [SetUp]
     public void SetUp()
     {
+        _hooked = false;
+        // Resolved on the first execution, so a test picks the machine before it runs anything.
         _container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(Prague.Instance))
-            .AddScoped<IVirtualMachine, HaltObservingVirtualMachine>()
+            .AddScoped<IVirtualMachine, IBlockhashProvider, ISpecProvider, ILogManager>((blockhashProvider, specProvider, logManager) => _hooked
+                ? new HookedHaltObservingVirtualMachine(blockhashProvider, specProvider, logManager)
+                : new HaltObservingVirtualMachine(blockhashProvider, specProvider, logManager))
             .Build();
         _scope = _container.BeginLifetimeScope(builder =>
             builder.AddSingleton<IWorldStateScopeProvider>(_container.Resolve<IWorldStateManager>().GlobalWorldState));
@@ -82,6 +87,50 @@ public sealed class HaltGasObservationTests(bool traced)
         HaltObservingVirtualMachine machine = Execute(Bytes.FromHexString("6001600160016001"), secondCall: true);
 
         Assert.That(machine.Halts, Is.EqualTo(new[] { (EvmExceptionType.OutOfGas, 1UL), (EvmExceptionType.OutOfGas, 1UL) }));
+    }
+
+    private static IEnumerable<TestCaseData> FixedGasHalts()
+    {
+        (string Name, string Code, ulong ChildGas, ulong Unspent)[] halts =
+        [
+            ("ADD", "6001600101", 8, 2),
+            ("PUSH2", "6001610000", 4, 1),
+            ("PUSH2 before JUMP", "610004565b", 2, 2),
+            ("JUMP after PUSH2", "610004565b", 10, 7),
+            ("JUMPDEST after PUSH2 and JUMP", "610004565b", 11, 0),
+            ("PUSH2 before JUMPI", "6001610006575b", 5, 2),
+            ("JUMPI after PUSH2", "6001610006575b", 15, 9),
+            ("JUMPDEST after PUSH2 and JUMPI", "6001610006575b", 16, 0),
+            ("JUMPI after PUSH2, not taken", "6000610006575b", 15, 9),
+            ("JUMPDEST after PUSH2 and JUMPI, not taken", "6000610006575b", 16, 0),
+            ("JUMP", "6003565b", 10, 7),
+            ("JUMPDEST after JUMP", "6003565b", 11, 0),
+            ("JUMPI", "60016005575b", 15, 9),
+            ("JUMPDEST after JUMPI", "60016005575b", 16, 0),
+            ("JUMPI, not taken", "60006005575b", 15, 9),
+        ];
+        foreach ((string name, string code, ulong childGas, ulong unspent) in halts)
+        {
+            yield return new TestCaseData(code, childGas, unspent, false).SetName($"{name} out of gas");
+            yield return new TestCaseData(code, childGas, unspent, true).SetName($"{name} out of gas, opcode hooks");
+        }
+    }
+
+    /// <summary>
+    /// The untraced dispatch charges these opcodes outside the frame's policy, fusing a PUSH2 or a jump with what follows,
+    /// so each charge that can fail is pinned, on a machine with and without opcode hooks, traced and untraced alike.
+    /// </summary>
+    /// <param name="childCode">What the child runs on <paramref name="childGas"/> gas.</param>
+    /// <param name="unspent">The gas left at the failed charge.</param>
+    /// <param name="hooked">Whether the machine has opcode hooks, and so its own dispatch table.</param>
+    [TestCaseSource(nameof(FixedGasHalts))]
+    public void Fixed_gas_halt_reports_the_gas_left_at_the_failed_charge(string childCode, ulong childGas, ulong unspent, bool hooked)
+    {
+        _hooked = hooked;
+
+        HaltObservingVirtualMachine machine = Execute(Bytes.FromHexString(childCode), childGas: childGas);
+
+        Assert.That(machine.Halts, Is.EqualTo(new[] { (EvmExceptionType.OutOfGas, unspent) }));
     }
 
     [Test]
@@ -132,14 +181,14 @@ public sealed class HaltGasObservationTests(bool traced)
     public void The_record_fits_the_policy_in_seven_words() =>
         Assert.That(Unsafe.SizeOf<EthereumGasPolicy>(), Is.EqualTo(56));
 
-    private HaltObservingVirtualMachine Execute(byte[] childCode, bool secondCall = false)
+    private HaltObservingVirtualMachine Execute(byte[] childCode, bool secondCall = false, ulong childGas = ChildGas)
     {
         IReleaseSpec genesisSpec = _specProvider.GenesisSpec;
         _worldState.CreateAccount(TestItem.AddressA, 100.Ether);
         _worldState.CreateAccount(Child, 0);
         _worldState.InsertCode(Child, childCode, genesisSpec);
-        Prepare parent = Prepare.EvmCode.CALL(ChildGas, Child, 0, 0, 0, 0, 0).Op(Instruction.POP);
-        if (secondCall) parent = parent.CALL(ChildGas, Child, 0, 0, 0, 0, 0).Op(Instruction.POP);
+        Prepare parent = Prepare.EvmCode.CALL(childGas, Child, 0, 0, 0, 0, 0).Op(Instruction.POP);
+        if (secondCall) parent = parent.CALL(childGas, Child, 0, 0, 0, 0, 0).Op(Instruction.POP);
         _worldState.CreateAccount(TestItem.AddressB, 0);
         _worldState.InsertCode(TestItem.AddressB, parent.Done, genesisSpec);
         _worldState.Commit(genesisSpec);
@@ -163,7 +212,7 @@ public sealed class HaltGasObservationTests(bool traced)
     }
 
     /// <summary>Records, for each child that halts, the gas the child had left, as a chain metering halted frames would.</summary>
-    private sealed class HaltObservingVirtualMachine(
+    private class HaltObservingVirtualMachine(
         IBlockhashProvider blockHashProvider,
         ISpecProvider specProvider,
         ILogManager logManager)
@@ -180,5 +229,15 @@ public sealed class HaltGasObservationTests(bool traced)
             else if (childState.Gas.UnspentGasBeforeHalt == 0)
                 CompletedWithoutHaltRecord++;
         }
+    }
+
+    /// <summary>A <see cref="HaltObservingVirtualMachine"/> that runs on the handlers compiled with opcode hooks.</summary>
+    private sealed class HookedHaltObservingVirtualMachine(
+        IBlockhashProvider blockHashProvider,
+        ISpecProvider specProvider,
+        ILogManager logManager)
+        : HaltObservingVirtualMachine(blockHashProvider, specProvider, logManager)
+    {
+        protected override bool HasOpcodeHooks => true;
     }
 }
