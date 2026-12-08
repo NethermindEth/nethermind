@@ -37,6 +37,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     internal const int PooledDictionaryCapacity = 512;
 
     private OptimizedDictionary<AddressAsKey, PerContractState> _storages = [with(initialAccountCapacity)];
+    private readonly HashSet<AddressAsKey> _recreatedAccounts = [];
     // Handed back by a detached write-back once it is done with the map it took.
     private OptimizedDictionary<AddressAsKey, PerContractState>? _spareStorages;
     private readonly OptimizedDictionary<AddressAsKey, bool> _toUpdateRoots = [];
@@ -462,14 +463,27 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     private static Dictionary<StorageCell, StorageChangeTrace> RequireTrace(Dictionary<StorageCell, StorageChangeTrace>? trace)
         => trace ?? throw new InvalidOperationException("Storage tracing is active without a trace accumulator.");
 
+    /// <summary>
+    /// Writes the changed slots, first clearing the stored slots of each account removed and created again since the
+    /// last flush, within the one storage batch the account gets per write batch.
+    /// </summary>
     internal void FlushToTree(IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch)
     {
-        if (_toUpdateRoots.Count == 0)
-            return;
+        _stateProvider.TakeRecreatedAccounts(_recreatedAccounts);
 
-        UpdateRootHashes(writeBatch);
+        if (_toUpdateRoots.Count != 0)
+        {
+            UpdateRootHashes(writeBatch);
+            _toUpdateRoots.Clear();
+        }
 
-        _toUpdateRoots.Clear();
+        foreach (AddressAsKey address in _recreatedAccounts)
+        {
+            using IWorldStateScopeProvider.IStorageWriteBatch storageWriteBatch = writeBatch.CreateStorageWriteBatch(address, 0);
+            storageWriteBatch.Clear();
+        }
+
+        _recreatedAccounts.Clear();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -488,7 +502,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             }
 
             (int writes, int skipped) = contractState.ProcessStorageChanges(
-                writeBatch.CreateStorageWriteBatch(kvp.Key, contractState.EstimatedChanges));
+                writeBatch.CreateStorageWriteBatch(kvp.Key, contractState.EstimatedChanges),
+                _recreatedAccounts.Remove(kvp.Key));
 
             ReportMetrics(writes, skipped);
         }
@@ -1567,7 +1582,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             _backend.Get(storageCell.Index, out value);
         }
 
-        public (int writes, int skipped) ProcessStorageChanges(IWorldStateScopeProvider.IStorageWriteBatch storageWriteBatch)
+        public (int writes, int skipped) ProcessStorageChanges(IWorldStateScopeProvider.IStorageWriteBatch storageWriteBatch, bool clearStored)
         {
             // Rewrites BlockChange below, and the commit that normally bumps the round first returns
             // early when nothing was read or written - so drop the memo here rather than rely on that.
@@ -1580,6 +1595,10 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
                 storageWriteBatch.Clear();
                 if (BlockChange.ClearedNonEmptyStorage) Db.Metrics.IncrementStorageCleared();
                 BlockChange.UnmarkClear(); // Note: Until the storage write batch is disposed, this BlockCache will pass read through the uncleared storage tree
+            }
+            else if (clearStored)
+            {
+                storageWriteBatch.Clear();
             }
 
             // Inserts/updates must be applied before deletes. Final root is identical regardless of order

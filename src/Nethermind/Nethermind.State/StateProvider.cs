@@ -977,19 +977,13 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
         Volatile.Write(ref _spareRemovedWithStorage, removed);
     }
 
-    /// <summary>
-    /// Clears the stored slots of each account removed since the last flush that exists again, so the account's own
-    /// slot writes, flushed after this, start from empty storage.
-    /// </summary>
-    internal void ClearStorageOfRecreatedAccounts(IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch)
+    /// <summary>Moves each account removed since the last flush that exists again into <paramref name="recreated"/>.</summary>
+    internal void TakeRecreatedAccounts(HashSet<AddressAsKey> recreated)
     {
         foreach (AddressAsKey address in _removedSinceTreeFlush)
         {
             if (_blockChanges.TryGetValue(address, out ChangeTrace change) && change.After is not null)
-            {
-                using IWorldStateScopeProvider.IStorageWriteBatch storage = writeBatch.CreateStorageWriteBatch(address, 0);
-                storage.Clear();
-            }
+                recreated.Add(address);
         }
 
         _removedSinceTreeFlush.Clear();

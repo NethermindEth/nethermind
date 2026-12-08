@@ -509,7 +509,6 @@ namespace Nethermind.State
             {
                 using IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = _currentScope.StartWriteBatch(_stateProvider.ChangedAccountCount);
                 writeBatch.OnAccountUpdated += _onAccountUpdated;
-                _stateProvider.ClearStorageOfRecreatedAccounts(writeBatch);
                 _persistentStorageProvider.FlushToTree(writeBatch);
                 _stateProvider.FlushToTree(writeBatch);
             }
