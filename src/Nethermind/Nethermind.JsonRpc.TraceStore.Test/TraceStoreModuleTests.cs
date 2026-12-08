@@ -86,6 +86,29 @@ public class TraceStoreModuleTests
     }
 
     [Test]
+    public void Rejects_address_index_with_default_retention_before_resolving_services()
+    {
+        TraceStoreConfig config = new() { Enabled = true, AddressIndexEnabled = true };
+
+        Assert.That(() => { using IContainer container = BuildContainer(config); },
+            Throws.ArgumentException.With.Message.Contains("AddressIndexEnabled requires BlocksToKeep=0"));
+    }
+
+    [Test]
+    public void Trace_database_retains_the_repair_marker_until_the_pruner_acknowledges_it()
+    {
+        using MemDb db = new();
+        IDbFactory dbFactory = Substitute.For<IDbFactory>();
+        dbFactory.CreateDb(Arg.Any<DbSettings>()).Returns(db);
+        using IContainer container = BuildContainer(new TraceStoreConfig { Enabled = true },
+            builder => builder.AddSingleton(dbFactory));
+
+        Assert.That(container.ResolveKeyed<IDb>(TraceStorePlugin.DbName), Is.SameAs(db));
+        dbFactory.Received(1).CreateDb(Arg.Is<DbSettings>(settings =>
+            settings.DbName == TraceStorePlugin.DbName && settings.PersistRepairMarkerUntilAcknowledged));
+    }
+
+    [Test]
     public void Plugin_database_options_compose_with_global_defaults([Values] bool usePluginOptions)
     {
         TraceStoreConfig pluginConfig = new() { Enabled = true };
