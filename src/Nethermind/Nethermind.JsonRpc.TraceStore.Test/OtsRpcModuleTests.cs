@@ -2482,7 +2482,7 @@ public class OtsRpcModuleTests
             CompositeBlockTracer composite = new();
             composite.AddRange(tracers);
             composite.Add(observer);
-            Block Child(Block parent) => Build.A.Block.WithParent(parent).WithTransactions([]).WithGasLimit(parent.GasLimit)
+            static Block Child(Block parent) => Build.A.Block.WithParent(parent).WithTransactions([]).WithGasLimit(parent.GasLimit)
                 .WithDifficulty(UInt256.One).WithTotalDifficulty((parent.TotalDifficulty ?? UInt256.Zero) + UInt256.One).TestObject;
             Block first = Child(genesis), second = Child(first);
             List<Block> prefix = [];
@@ -2499,8 +2499,12 @@ public class OtsRpcModuleTests
                 Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(genesis.Hash));
             }
             TraceAddressIndex index = chain.Container.Resolve<TraceAddressIndex>();
-            Assert.That(await index.BuildNextAsync(CancellationToken.None), Is.False);
-            Assert.That(index.FindPackedCandidates(TestItem.AddressA, 1, 2, false, 25, CancellationToken.None), Is.Null);
+            bool builtBeforeAdoption = await index.BuildNextAsync(CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(builtBeforeAdoption, Is.False);
+                Assert.That(index.FindPackedCandidates(TestItem.AddressA, 1, 2, false, 25, CancellationToken.None), Is.Null);
+            }
             Assert.That(pendingStore, Is.Not.Null);
             Assert.That(pendingStore!.Get([(byte)'p', .. validated[^1].Hash!.Bytes]), Is.Null, "Rejected output completed tracing but must never enter the handoff journal.");
             if (prefix.Count != 0)
@@ -2508,12 +2512,15 @@ public class OtsRpcModuleTests
                 Block accepted = prefix[0];
                 Assert.That(pendingStore.Get([(byte)'p', .. accepted.Hash!.Bytes]), Is.Not.Null, "The earlier validated block must remain staged despite the later rejection.");
                 chain.BlockTree.SuggestBlock(accepted);
-                Assert.That(chain.BlockTree.TryUpdateMainChain(accepted.Header, true, true, accepted), Is.True);
-                Assert.That(await index.BuildNextAsync(CancellationToken.None), Is.True);
-                Assert.That(await index.BuildNextAsync(CancellationToken.None), Is.False);
+                bool adopted = chain.BlockTree.TryUpdateMainChain(accepted.Header, true, true, accepted);
+                Assert.That(adopted, Is.True);
+                bool advanced = await index.BuildNextAsync(CancellationToken.None);
+                Assert.That(advanced, Is.True);
+                bool advancedAgain = await index.BuildNextAsync(CancellationToken.None);
                 TraceAddressIndex.Candidates candidates = index.FindPackedCandidates(TestItem.AddressA, 1, 2, false, 25, CancellationToken.None)!.Value.Object!;
                 using (Assert.EnterMultipleScope())
                 {
+                    Assert.That(advancedAgain, Is.False);
                     Assert.That(candidates.Coverage.To, Is.EqualTo(1));
                     Assert.That(candidates.Coverage.Hash, Is.EqualTo(accepted.Hash));
                     Assert.That(candidates.Blocks, Is.Empty, "An executed empty block advances certified coverage without inventing postings.");

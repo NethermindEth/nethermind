@@ -213,7 +213,7 @@ public class PackedHistoryReaderTests
             else if (corruption == "default") defaultDb.Set([1], [1]);
             else if (corruption == "identity") meta.Set(PackedHistoryFixture.BlockKey(1), new byte[63]);
             else if (corruption == "canonical") meta.Set("pk64/v1/canonical-copied"u8, [1]);
-            else if (corruption is "schema" or "complete") meta.Set(System.Text.Encoding.UTF8.GetBytes($"pk64/v1/{corruption}"), "{}"u8.ToArray());
+            else if (corruption is "schema" or "complete") meta.PutSpan(System.Text.Encoding.UTF8.GetBytes($"pk64/v1/{corruption}"), "{}"u8);
             else
             {
                 byte[] binding = meta.Get("pk64/v1/schema"u8)!;
@@ -268,8 +268,11 @@ public class PackedHistoryReaderTests
         f.Append(1, [0]);
         for (int i = 2; i < 32769; i++) f.Append(0, []);
         f.Append(1, [0]);
-        Assert.That(f.Chunks(), Is.EqualTo(new[] { new ulong[] { 1ul << 16 }, new ulong[] { 32769ul << 16 } }));
-        Assert.That(f.Index.Coverage!.To, Is.EqualTo(32769));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Chunks(), Is.EqualTo(new[] { new ulong[] { 1ul << 16 }, new ulong[] { 32769ul << 16 } }));
+            Assert.That(f.Index.Coverage!.To, Is.EqualTo(32769));
+        }
     }
 
     [Test]
@@ -298,9 +301,12 @@ public class PackedHistoryReaderTests
         using LiveFixture f = new();
         for (int i = 0; i < 4; i++) f.Append(2, [0, 1]);
         TraceAddressIndex.Candidates result = f.Index.Find(TestItem.AddressA, 2, 3, backwards, 1, f.Blocks, CancellationToken.None)!;
-        Assert.That(result.Blocks, Is.EqualTo(backwards ? new[] { 3, 2 } : new[] { 2, 3 }));
-        Assert.That(f.Index.Find(TestItem.AddressA, 5, ulong.MaxValue, backwards, 1, f.Blocks, CancellationToken.None), Is.Null);
-        Assert.That(f.Index.Find(TestItem.AddressF, 0, ulong.MaxValue, backwards, 1, f.Blocks, CancellationToken.None)!.Blocks, Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Blocks, Is.EqualTo(backwards ? new[] { 3, 2 } : new[] { 2, 3 }));
+            Assert.That(f.Index.Find(TestItem.AddressA, 5, ulong.MaxValue, backwards, 1, f.Blocks, CancellationToken.None), Is.Null);
+            Assert.That(f.Index.Find(TestItem.AddressF, 0, ulong.MaxValue, backwards, 1, f.Blocks, CancellationToken.None)!.Blocks, Is.Empty);
+        }
     }
 
     [TestCase("parent")]
@@ -337,12 +343,21 @@ public class PackedHistoryReaderTests
         f.Append(0, []);
         f.Append(0, []);
         f.Canonical.Remove(2);
-        Assert.That(f.Index.Reconcile(f.Blocks, CancellationToken.None), Is.True);
-        Assert.That(f.Index.Current.To, Is.EqualTo(1));
+        bool rolledBackSecond = f.Index.Reconcile(f.Blocks, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rolledBackSecond, Is.True);
+            Assert.That(f.Index.Current.To, Is.EqualTo(1));
+        }
         f.Canonical.Remove(1);
-        Assert.That(f.Index.Reconcile(f.Blocks, CancellationToken.None), Is.True);
-        Assert.That(f.Index.Coverage, Is.Null);
-        Assert.That(f.Index.Reconcile(f.Blocks, CancellationToken.None), Is.False);
+        bool rolledBackFirst = f.Index.Reconcile(f.Blocks, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rolledBackFirst, Is.True);
+            Assert.That(f.Index.Coverage, Is.Null);
+        }
+        bool changed = f.Index.Reconcile(f.Blocks, CancellationToken.None);
+        Assert.That(changed, Is.False);
     }
 
     [Test]
@@ -355,8 +370,12 @@ public class PackedHistoryReaderTests
         f.Canonical.Remove(2);
         f.Canonical.Remove(3);
         Assert.That(f.Find(false, 1), Is.Null);
-        Assert.That(f.Index.Reconcile(f.Blocks, CancellationToken.None), Is.True);
-        Assert.That(f.Chunks().Single(), Is.EqualTo(new ulong[] { 65536, 65537 }));
+        bool reconciled = f.Index.Reconcile(f.Blocks, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reconciled, Is.True);
+            Assert.That(f.Chunks().Single(), Is.EqualTo(new ulong[] { 65536, 65537 }));
+        }
         f.Tip = first;
         f.Append(3, [2], replacement: true);
         Assert.That(f.Find(false, 1)!.Blocks, Is.EqualTo(new[] { 1, 2 }));
@@ -381,8 +400,11 @@ public class PackedHistoryReaderTests
         f.Db.GetColumnDb(PackedHistoryLiveColumns.Meta).Set(key, value);
         f.Canonical.Remove(2);
         Assert.Throws<InvalidDataException>(() => f.Index.Reconcile(f.Blocks, CancellationToken.None));
-        Assert.That(f.Index.Current.To, Is.EqualTo(2));
-        Assert.That(f.Chunks().Single(), Is.EqualTo(new ulong[] { 65536, 131072 }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Index.Current.To, Is.EqualTo(2));
+            Assert.That(f.Chunks().Single(), Is.EqualTo(new ulong[] { 65536, 131072 }));
+        }
     }
 
     [Test]
@@ -392,8 +414,11 @@ public class PackedHistoryReaderTests
         for (int i = 0; i < 130; i++) f.Append(0, []);
         for (ulong i = 2; i <= 130; i++) f.Canonical.Remove(i);
         Assert.Throws<InvalidDataException>(() => f.Index.Reconcile(f.Blocks, CancellationToken.None));
-        Assert.That(f.Index.Current.To, Is.EqualTo(130));
-        Assert.That(f.Find(false, 1), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Index.Current.To, Is.EqualTo(130));
+            Assert.That(f.Find(false, 1), Is.Null);
+        }
         f.Reopen();
         Assert.Throws<InvalidDataException>(() => f.Index.Reconcile(f.Blocks, CancellationToken.None));
     }
@@ -404,8 +429,12 @@ public class PackedHistoryReaderTests
         using LiveFixture f = new();
         for (int i = 0; i < 130; i++) f.Append(0, []);
         for (ulong i = 3; i <= 130; i++) f.Canonical.Remove(i);
-        Assert.That(f.Index.Reconcile(f.Blocks, CancellationToken.None), Is.True);
-        Assert.That(f.Index.Current.To, Is.EqualTo(2));
+        bool reconciled = f.Index.Reconcile(f.Blocks, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reconciled, Is.True);
+            Assert.That(f.Index.Current.To, Is.EqualTo(2));
+        }
         f.Reopen();
         Assert.That(f.Index.Current.To, Is.EqualTo(2));
     }
@@ -467,7 +496,7 @@ public class PackedHistoryReaderTests
     public void Live_custom_reconcile_ignores_unadopted_anchor_number_mapping([Values] bool retainedFloor)
     {
         using LiveFixture f = CustomReconcileFixture(retainedFloor);
-        Dictionary<ulong, Hash256> proved = new(f.Canonical);
+        Dictionary<ulong, Hash256> proved = [with(f.Canonical)];
         TraceAddressIndex.Checkpoint current = f.Index.Current;
         Dictionary<string, string> before = LiveSnapshot(f);
         int batches = f.Db.BatchCalls, syncs = f.Db.SyncCalls;
@@ -504,9 +533,13 @@ public class PackedHistoryReaderTests
         Assert.That(f.Index.Reconcile(f.Blocks, CancellationToken.None, number => f.Canonical.GetValueOrDefault(number)), Is.False);
         f.Append(1, [0]);
         f.Blocks.Head.Returns(f.Tip);
-        Assert.That(f.Index.Reconcile(f.Blocks, CancellationToken.None, number => f.Canonical.GetValueOrDefault(number)), Is.False);
-        Assert.That(f.Index.Current.To, Is.EqualTo(current.To + 1));
-        Assert.That(f.Find(false, 1), Is.Not.Null);
+        bool reconciled = f.Index.Reconcile(f.Blocks, CancellationToken.None, number => f.Canonical.GetValueOrDefault(number));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reconciled, Is.False);
+            Assert.That(f.Index.Current.To, Is.EqualTo(current.To + 1));
+            Assert.That(f.Find(false, 1), Is.Not.Null);
+        }
     }
 
     [Test]
@@ -573,7 +606,7 @@ public class PackedHistoryReaderTests
     {
         using LiveFixture f = new();
         for (int i = 0; i < 130; i++) f.Append(0, []);
-        byte[] UndoKey(int number) { byte[] key = PackedHistoryFixture.BlockKey(number); key[0] = (byte)'u'; return key; }
+        static byte[] UndoKey(int number) { byte[] key = PackedHistoryFixture.BlockKey(number); key[0] = (byte)'u'; return key; }
         IDb meta = f.Db.GetColumnDb(PackedHistoryLiveColumns.Meta);
         using (Assert.EnterMultipleScope())
         {
@@ -590,8 +623,11 @@ public class PackedHistoryReaderTests
         using CancellationTokenSource cancellation = new();
         f.Db.BeforeBatch = cancellation.Cancel;
         f.Index.Append(f.Next(1), LiveFixture.Groups([0]), cancellation.Token);
-        Assert.That(f.Index.Current.To, Is.EqualTo(1));
-        Assert.That(f.Chunks().Single(), Is.EqualTo(new ulong[] { 65536 }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Index.Current.To, Is.EqualTo(1));
+            Assert.That(f.Chunks().Single(), Is.EqualTo(new ulong[] { 65536 }));
+        }
     }
 
     [Test]
@@ -603,8 +639,11 @@ public class PackedHistoryReaderTests
         Assert.Throws<OperationCanceledException>(() => f.Index.Append(f.Next(1), LiveFixture.Groups([0]), cancellation.Token));
         Assert.Throws<OperationCanceledException>(() => f.Index.Reconcile(f.Blocks, cancellation.Token));
         Assert.Throws<OperationCanceledException>(() => f.Index.Find(TestItem.AddressA, 0, 100, false, 1, f.Blocks, cancellation.Token));
-        Assert.That(f.Index.Current, Is.EqualTo(f.Anchor));
-        Assert.That(f.Chunks(), Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Index.Current, Is.EqualTo(f.Anchor));
+            Assert.That(f.Chunks(), Is.Empty);
+        }
     }
 
     [Test]
@@ -616,8 +655,11 @@ public class PackedHistoryReaderTests
         Assert.Throws<InvalidDataException>(() => f.Find(false, 1));
         f.Db.FailBatch = false;
         f.Reopen();
-        Assert.That(f.Index.Current, Is.EqualTo(f.Anchor));
-        Assert.That(f.Chunks(), Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Index.Current, Is.EqualTo(f.Anchor));
+            Assert.That(f.Chunks(), Is.Empty);
+        }
     }
 
     [Test]
@@ -632,8 +674,11 @@ public class PackedHistoryReaderTests
         Assert.That(f.Db.Disposals, Is.EqualTo(disposals + 2));
         f.Db.FailSync = false;
         f.Reopen();
-        Assert.That(f.Index.Current, Is.EqualTo(expected));
-        Assert.That(f.Chunks(), Has.Length.EqualTo(hasLiveBlock ? 1 : 0));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Index.Current, Is.EqualTo(expected));
+            Assert.That(f.Chunks(), Has.Length.EqualTo(hasLiveBlock ? 1 : 0));
+        }
     }
 
     [Test]
@@ -797,8 +842,11 @@ public class PackedHistoryReaderTests
         f.Journal.Prune(2, CancellationToken.None);
         foreach (Block block in new[] { first, second, fork })
         {
-            Assert.That(f.Journal.Read(block, CancellationToken.None), Is.Null);
-            Assert.That(f.Db.Get(PendingKey(block.Hash!)), Is.Null);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(f.Journal.Read(block, CancellationToken.None), Is.Null);
+                Assert.That(f.Db.Get(PendingKey(block.Hash!)), Is.Null);
+            }
         }
         AssertPendingGroups(f.Journal.Read(third, CancellationToken.None), PendingFixture.Groups());
         f.Reopen();

@@ -59,15 +59,17 @@ public class PackedHistoryBlockTracerTests
         };
         Transaction tx = ExecutionTransaction(nonce, code.Op(Instruction.STOP).Done, 10);
         Block block = await chain.AddBlock(tx);
-        Assert.That(block.Transactions, Has.Length.EqualTo(1));
-        Assert.That(oracle.CheckedTransactions, Is.GreaterThanOrEqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Transactions, Has.Length.EqualTo(1));
+            Assert.That(oracle.CheckedTransactions, Is.GreaterThanOrEqualTo(1));
+        }
     }
 
     [Test]
     public void Rejected_actions_and_nested_failures_match_parity(
         [Values(ExecutionType.CALL, ExecutionType.CREATE, ExecutionType.CREATE2)] ExecutionType type,
-        [Values(EvmExceptionType.NotEnoughBalance, EvmExceptionType.TransactionCollision, EvmExceptionType.CallDepthExceeded)] EvmExceptionType error)
-    {
+        [Values(EvmExceptionType.NotEnoughBalance, EvmExceptionType.TransactionCollision, EvmExceptionType.CallDepthExceeded)] EvmExceptionType error) =>
         Compare(tracer =>
         {
             tracer.ReportAction(100000, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.TRANSACTION);
@@ -77,11 +79,9 @@ public class PackedHistoryBlockTracerTests
             tracer.ReportActionError(EvmExceptionType.OutOfGas);
             tracer.ReportActionRevert(0, default);
         });
-    }
 
     [Test]
-    public void Precompile_filter_and_successful_creation_match_parity([Values] bool topLevel, [Values(0, 1)] int value)
-    {
+    public void Precompile_filter_and_successful_creation_match_parity([Values] bool topLevel, [Values(0, 1)] int value) =>
         Compare(tracer =>
         {
             if (!topLevel) tracer.ReportAction(100000, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.TRANSACTION);
@@ -95,13 +95,10 @@ public class PackedHistoryBlockTracerTests
                 tracer.ReportActionEnd(0, default);
             }
         });
-    }
 
     [Test]
-    public void No_frame_root_fallback_matches_parity([Values] bool creation, [Values] bool failed)
-    {
+    public void No_frame_root_fallback_matches_parity([Values] bool creation, [Values] bool failed) =>
         Compare(_ => { }, creation, failed);
-    }
 
     [Test]
     public void Frame_synthetic_root_and_undispatched_frames_match_parity([Values] bool failed)
