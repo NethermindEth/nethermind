@@ -742,6 +742,48 @@ public static partial class EvmInstructions
         return EvmExceptionType.BadInstruction;
     }
 
+    /// <summary>
+    /// Implements the SETSELFDELEGATE opcode (EIP-7851): records <c>0xef0101 || delegate</c> as the executing account's
+    /// pending delegation indicator, permanently disabling its ECDSA authority once written.
+    /// </summary>
+    /// <remarks>
+    /// Halts exceptionally in a static context, or when the executing account's raw code is not a 23-byte
+    /// <c>0xef0100</c> or <c>0xef0101</c> delegation indicator. A zero delegate pushes 0 and records nothing; otherwise
+    /// pushes 1. The indicator is written when the top-level frame succeeds, so the account's code is unchanged for
+    /// the rest of the transaction (or EIP-8141 frame), and a reverted frame drops what it recorded.
+    /// </remarks>
+    [SkipLocalsInit]
+    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+    {
+        VmState<TGasPolicy> vmState = vm.VmState;
+        if (vmState.IsStatic) goto StaticCallViolation;
+        if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateGas)) goto OutOfGas;
+
+        Address? delegateAddress = stack.PopAddress(vm.AddressCache);
+        if (delegateAddress is null) goto StackUnderflow;
+
+        // Raw code, not the delegate the frame runs: through the repository so a state override counts.
+        Address authority = vmState.Env.ExecutingAccount;
+        if (!Eip7851Constants.IsAnyDelegatedCode(vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan))
+            goto BadInstruction;
+
+        if (delegateAddress == Address.Zero) return stack.PushZero<TTracingInst, OnFlag>();
+
+        vmState.AccessTracker.RecordSelfDelegation(authority, delegateAddress);
+        return stack.PushOne<TTracingInst>();
+        // Jump forward to be unpredicted by the branch predictor.
+    OutOfGas:
+        return EvmExceptionType.OutOfGas;
+    StackUnderflow:
+        return EvmExceptionType.StackUnderflow;
+    StaticCallViolation:
+        return EvmExceptionType.StaticCallViolation;
+    BadInstruction:
+        return EvmExceptionType.BadInstruction;
+    }
+
     /// <summary>EIP-8298: an account the protocol calls from <c>SYSTEM_ADDRESS</c> during block processing; the EIP-6110 deposit contract is not one.</summary>
     private static bool IsSystemContract(IReleaseSpec spec, Address address)
         => address == spec.Eip4788ContractAddress

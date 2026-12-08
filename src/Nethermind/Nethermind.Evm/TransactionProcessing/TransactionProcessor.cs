@@ -963,6 +963,28 @@ namespace Nethermind.Evm.TransactionProcessing
             RejectedByPolicy
         }
 
+        /// <summary>Writes the EIP-7851 delegation indicators a succeeded top-level frame left pending, then clears them.</summary>
+        /// <remarks>
+        /// EIP-7851 defers the <c>SETSELFDELEGATE</c> write to the end of the transaction, or of each EIP-8141 frame. The
+        /// write charges no gas and cannot fail; the last indicator recorded for an authority wins.
+        /// </remarks>
+        private protected void WritePendingSelfDelegations(in StackAccessTracker accessTracker, IReleaseSpec spec)
+        {
+            JournalCollection<PendingSelfDelegation>? pending = accessTracker.PendingSelfDelegations;
+            if (pending is null || pending.Count == 0) return;
+
+            ReadOnlySpan<PendingSelfDelegation> entries = pending.AsSpan();
+            HashSet<AddressAsKey>? written = entries.Length > 1 ? new(entries.Length, AddressAsKey.EqualityComparer) : null;
+            for (int i = entries.Length - 1; i >= 0; i--)
+            {
+                PendingSelfDelegation entry = entries[i];
+                if (written?.Add(entry.Authority) == false) continue;
+                _codeInfoRepository.InsertCode(WorldState, Eip7851Constants.CreateEcdsaDisabledDelegation(entry.Delegate), entry.Authority, spec);
+            }
+
+            pending.Clear();
+        }
+
         /// <summary>Determines whether a valid authorization may access and update its authority.</summary>
         /// <remarks>Called after signature validation and before the authority is warmed or read.</remarks>
         protected virtual bool IsAuthorizationAllowed(Address authority, IReleaseSpec spec) => true;
@@ -1684,6 +1706,8 @@ namespace Nethermind.Evm.TransactionProcessing
                         FinalizeTransientCreates(WorldState, in accessedItems,
                             opts.HasFlag(ExecutionOptions.Commit) || (!opts.HasFlag(ExecutionOptions.SkipValidation) && !spec.IsEip658Enabled));
                     }
+
+                    WritePendingSelfDelegations(in accessedItems, spec);
 
                     // EIP-8037: defer destroy list processing to after PayFees so that
                     // burn logs include the priority fee in the balance.

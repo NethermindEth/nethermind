@@ -84,7 +84,10 @@ public partial class FrameTxProcessorTests
     public void TearDown() => _worldStateCloser?.Dispose();
 
     /// <summary>Rebases the fixture on Bogota with only EIP-8360 and the frame-transaction EIPs this fixture runs on.</summary>
-    private void UseBogotaWithEip8360()
+    private void UseBogotaWithEip8360() => UseBogotaWithFrames(eip8360: true);
+
+    /// <summary>Rebases the fixture on Bogota with the frame-transaction EIPs this fixture runs on and the given opt-in EIPs.</summary>
+    private void UseBogotaWithFrames(bool eip8360 = false, bool eip7851 = false)
     {
         _spec = new OverridableReleaseSpec(Bogota.Instance)
         {
@@ -92,7 +95,8 @@ public partial class FrameTxProcessorTests
             IsEip8250Enabled = true,
             IsEip8272Enabled = true,
             IsEip7906Enabled = true,
-            IsEip8360Enabled = true
+            IsEip8360Enabled = eip8360,
+            IsEip7851Enabled = eip7851
         };
         _specProvider = new TestSpecProvider(_spec);
         _transactionProcessor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
@@ -599,6 +603,34 @@ public partial class FrameTxProcessorTests
             Assert.That(_stateProvider.GetBalance(tcreated), Is.EqualTo((UInt256)2), "EIP-8360 keeps the balance");
             Assert.That(_stateProvider.GetNonce(tcreated), Is.EqualTo(0UL), "EIP-8360 resets the nonce at the end of the frame tx");
             Assert.That(_stateProvider.IsContract(tcreated), Is.False, "EIP-8360 drops the code at the end of the frame tx");
+        }
+    }
+
+    // EIP-7851: a frame of a frame transaction ends a top-level frame, so a later frame already follows the delegation
+    // an earlier one set with SETSELFDELEGATE; a reverted frame drops what it recorded.
+    [Test]
+    public void Execute_SetSelfDelegateInAFrame_WritesTheDelegationBeforeTheNextFrame([Values] bool firstFrameReverts)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        Address wallet = TestItem.AddressD;
+        Address newDelegate = TestItem.AddressF;
+        byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. wallet.Bytes];
+        Prepare record = Prepare.EvmCode.SETSELFDELEGATE(newDelegate).POP();
+        DeployContract(wallet, firstFrameReverts ? record.REVERT(0, 0).Done : record.STOP().Done);
+        DeployContract(newDelegate, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).STOP().Done);
+        DeployContract(Observer, delegation);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+
+        TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(),
+            Frame(FrameMode.Sender, target: Observer), Frame(FrameMode.Sender, target: Observer)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetCode(Observer).ToArray(),
+                Is.EqualTo(firstFrameReverts ? delegation : (byte[])[.. Eip7851Constants.DelegationHeader, .. newDelegate.Bytes]), "delegation");
+            _stateProvider.Get(new StorageCell(Observer, UInt256.Zero), out UInt256 marker);
+            Assert.That(marker, Is.EqualTo(firstFrameReverts ? UInt256.Zero : UInt256.One), "the second frame ran the new delegate");
         }
     }
 

@@ -83,7 +83,7 @@ public class CodeInfoRepository : ICodeInfoRepository
 
         CodeInfo codeInfo = InternalGetCodeInfo(codeSource);
 
-        delegationAddress = codeInfo.DelegatedAddress is { } delegated && vmSpec.IsEip7702Enabled ? delegated : null;
+        delegationAddress = codeInfo.GetDelegatedAddress(vmSpec);
         if (delegationAddress is not null)
         {
             if (followDelegation)
@@ -221,7 +221,10 @@ public class CodeInfoRepository : ICodeInfoRepository
             return false;
         }
 
-        delegatedAddress = InternalGetCodeInfo(address).DelegatedAddress;
+        // An EIP-7851 ECDSA-disabled delegation is no EIP-7702 delegation here: its authority signs neither
+        // transactions nor authorizations, which is what callers of this method decide.
+        CodeInfo codeInfo = InternalGetCodeInfo(address);
+        delegatedAddress = codeInfo.IsEcdsaDisabledDelegation ? null : codeInfo.DelegatedAddress;
         return delegatedAddress is not null;
     }
 }

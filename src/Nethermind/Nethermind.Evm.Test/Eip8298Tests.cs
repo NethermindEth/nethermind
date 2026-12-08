@@ -472,24 +472,6 @@ public class Eip8298Tests : VirtualMachineTestsBase
         Assert.That(accessList.GetAccountChanges(created)?.CodeChange, Is.EqualTo(CodeChange.Adopted(accessList.Index, SourceCodeHash.ValueHash256)));
     }
 
-    /// <summary>Executes <paramref name="tx"/> with the production transaction processor, recording a block access list over <see cref="VirtualMachineTestsBase.TestState"/>.</summary>
-    private BlockAccessListAtIndex ExecuteRecordingBlockAccessList(Block block, Transaction tx, bool parallel)
-    {
-        using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule())
-            .AddSingleton<ISpecProvider>(SpecProvider)
-            .Build();
-        using ILifetimeScope scope = container.BeginLifetimeScope(builder => builder
-            .AddSingleton<IWorldState>(TestState)
-            .AddDecorator<IWorldState>((_, inner) => new TracedAccessWorldState(inner, parallel)));
-        TracedAccessWorldState tracedState = (TracedAccessWorldState)scope.Resolve<IWorldState>();
-        tracedState.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
-
-        scope.Resolve<ITransactionProcessor>().Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), NullTxTracer.Instance);
-
-        return tracedState.GetGeneratingBlockAccessList()!;
-    }
-
     // Creation completion only consults EIP-8298 once SETCODEFROM has run, so plain creations must not change.
     [Test]
     public void Creation_WithoutSetCodeFrom_IsUnaffectedByEip8298([Values] CreationKind kind, [Values] ReturnKind returnKind)

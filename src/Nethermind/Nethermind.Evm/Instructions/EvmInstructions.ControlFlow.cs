@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
@@ -619,56 +617,6 @@ public static partial class EvmInstructions
         IWorldState state = vm.WorldState;
         bool chargesNewAccount = ChargesNewAccount<TSpec>(state, inheritor, state.GetBalance(vm.VmState.Env.ExecutingAccount), state.AccountExists(inheritor));
         TraceSelfDestructReady<TGasPolicy, TEip8037, TSpec>(vm, 0, chargesNewAccount, 0, "out of gas");
-    }
-
-    /// <summary>
-    /// Executes the SETSELFDELEGATE opcode (EIP-7851).
-    /// Updates the executing account's delegation designator to the ECDSA-disabled form
-    /// <c>0xef0101 || delegate</c>, permanently disabling its ECDSA authority.
-    /// </summary>
-    /// <remarks>
-    /// Pushes 1 on success. Pushes 0 without any state change when the delegate address is zero
-    /// or the executing account's state code is not a 23-byte EIP-7702/EIP-7851 delegation
-    /// designator (i.e. the code is not running in a delegated EOA's own context).
-    /// </remarks>
-    [SkipLocalsInit]
-    public static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        where TTracingInst : struct, IFlag
-    {
-        VmState<TGasPolicy> vmState = vm.VmState;
-        if (vmState.IsStatic)
-            goto StaticCallViolation;
-
-        if (!TGasPolicy.UpdateGas(ref gas, GasCostOf.SetSelfDelegate))
-            goto OutOfGas;
-
-        Address? delegateAddress = stack.PopAddress();
-        if (delegateAddress is null)
-            goto StackUnderflow;
-
-        IWorldState state = vm.WorldState;
-        Address executingAccount = vmState.Env.ExecutingAccount;
-        ReadOnlySpan<byte> currentCode = state.GetCode(executingAccount).Span;
-        bool isDelegatedContext = Eip7702Constants.IsDelegatedCode(currentCode) || Eip7851Constants.IsEcdsaDisabledDelegatedCode(currentCode);
-
-        if (delegateAddress == Address.Zero || !isDelegatedContext)
-            return stack.PushZero<TTracingInst, OnFlag>();
-
-        byte[] newCode = new byte[Eip7851Constants.DelegationHeader.Length + Address.Size];
-        Eip7851Constants.DelegationHeader.CopyTo(newCode);
-        delegateAddress.Bytes.CopyTo(((Span<byte>)newCode)[Eip7851Constants.DelegationHeader.Length..]);
-        ValueHash256 codeHash = ValueKeccak.Compute(newCode);
-        state.InsertCode(executingAccount, in codeHash, newCode, vm.Spec);
-
-        return stack.PushOne<TTracingInst>();
-        // Jump forward to be unpredicted by the branch predictor.
-    OutOfGas:
-        return EvmExceptionType.OutOfGas;
-    StackUnderflow:
-        return EvmExceptionType.StackUnderflow;
-    StaticCallViolation:
-        return EvmExceptionType.StaticCallViolation;
     }
 
     /// <summary>

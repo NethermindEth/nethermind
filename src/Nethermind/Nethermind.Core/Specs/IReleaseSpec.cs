@@ -572,9 +572,10 @@ namespace Nethermind.Core.Specs
         public bool IsEip4758Enabled => false;
 
         /// <summary>
-        /// EIP-7851: Code-Controlled EOA Delegation.
-        /// SETSELFDELEGATE opcode and the 0xef0101 ECDSA-disabled delegation designator.
+        /// EIP-7851: code-controlled EOA delegation, the <c>SETSELFDELEGATE</c> opcode and the <c>0xef0101</c>
+        /// ECDSA-disabled delegation indicator.
         /// </summary>
+        /// <remarks>Requires EIP-7702, whose delegation indicator it extends.</remarks>
         public bool IsEip7851Enabled { get; }
 
         /// <summary>

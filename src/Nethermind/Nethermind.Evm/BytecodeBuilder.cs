@@ -119,6 +119,9 @@ namespace Nethermind.Evm
         public static Prepare SETCODEFROM(this Prepare @this, Address? source = null)
             => @this.PushSingle(source)
                     .Op(Instruction.SETCODEFROM);
+        public static Prepare SETSELFDELEGATE(this Prepare @this, Address? delegateAddress = null)
+            => @this.PushSingle(delegateAddress)
+                    .Op(Instruction.SETSELFDELEGATE);
         public static Prepare PUSHx(this Prepare @this, byte[] args)
             => @this.PushData(args);
         public static Prepare MLOAD(this Prepare @this, UInt256? pos = null)

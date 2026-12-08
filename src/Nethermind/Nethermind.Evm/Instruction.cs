@@ -161,6 +161,8 @@ public enum Instruction : byte
 
     // EIP-8298
     SETCODEFROM = 0xa7,
+    // EIP-7851 leaves the opcode TBD; 0xa8 is provisional.
+    SETSELFDELEGATE = 0xa8,
 
     // EIP-8141 frame transactions
     APPROVE = 0xaa,
@@ -192,8 +194,6 @@ public enum Instruction : byte
     CREATE2 = 0xf5,
     // EIP-8360 leaves the opcode TBD; 0xf6 is provisional.
     TCREATE = 0xf6,
-    // EIP-7851 leaves the opcode TBD; 0xf7 is provisional.
-    SETSELFDELEGATE = 0xf7,
     STATICCALL = 0xfa,
     PAY = 0xfc, // EIP-5920
     REVERT = 0xfd,

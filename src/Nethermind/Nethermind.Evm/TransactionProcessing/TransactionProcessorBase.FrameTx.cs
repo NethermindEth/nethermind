@@ -299,6 +299,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             shouldRestoreRipemdTouch |= substate.ShouldRestoreRipemdTouch;
 
             bool frameSucceeded = !substate.ShouldRevert && !substate.IsError;
+            // EIP-7851: each frame of a frame transaction ends a top-level frame, so its pending delegations land here.
+            if (frameSucceeded) WritePendingSelfDelegations(in accessTracker, spec);
             frameReceiptTracer?.ReportFrameEnd(i, frameSucceeded ? null : substate.EvmExceptionType);
 
             totalFrameGasUsed += frameGasUsed;

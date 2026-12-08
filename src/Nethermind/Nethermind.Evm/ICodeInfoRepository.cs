@@ -54,20 +54,35 @@ public interface ICodeInfoRepository
     bool TryGetDelegation(Address address, IReleaseSpec spec, [NotNullWhen(true)] out Address? delegatedAddress);
 
     /// <remarks>
-    /// Parses delegation code to extract the contained address. Accepts both the EIP-7702
-    /// (<c>0xef0100</c>) and the EIP-7851 ECDSA-disabled (<c>0xef0101</c>) designators — calls
-    /// to an ECDSA-disabled account still execute its delegate.
+    /// Parses delegation code to extract the contained address.
     /// <b>Assumes </b><paramref name="code"/> <b>is delegation code!</b>
     /// </remarks>
     static bool TryGetDelegatedAddress(ReadOnlySpan<byte> code, [NotNullWhen(true)] out Address? address)
     {
-        if (Eip7702Constants.IsDelegatedCode(code) || Eip7851Constants.IsEcdsaDisabledDelegatedCode(code))
+        if (Eip7702Constants.IsDelegatedCode(code))
         {
             address = new Address(code[Eip7702Constants.DelegationHeaderLength..]);
             return true;
         }
 
         address = null;
+        return false;
+    }
+
+    /// <summary>Parses the address a delegation indicator executes under <paramref name="spec"/>.</summary>
+    /// <remarks>
+    /// Accepts the EIP-7702 <c>0xef0100</c> form, and the EIP-7851 ECDSA-disabled <c>0xef0101</c> form while EIP-7851
+    /// is enabled: before then <c>0xef0101</c> code is ordinary code (a genesis allocation or state override can hold it).
+    /// </remarks>
+    static bool TryGetDelegatedAddress(ReadOnlySpan<byte> code, IReleaseSpec spec, [NotNullWhen(true)] out Address? address)
+    {
+        if (TryGetDelegatedAddress(code, out address)) return true;
+        if (Eip7851Constants.IsEcdsaDisabledDelegatedCode(code) && spec.IsEip7851Enabled)
+        {
+            address = new Address(code[Eip7702Constants.DelegationHeaderLength..]);
+            return true;
+        }
+
         return false;
     }
 
