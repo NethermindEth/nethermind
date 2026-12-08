@@ -110,7 +110,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
             writer.Encode(tx.PayerExposure ?? default);
             writer.Encode(paymaster);
             writer.Encode(tx.MaxFee);
-            // Tells an empty key set from none, which the stored format keeps though both are now one transaction.
+            // Tells an empty key set from none, so a record re-encodes in the form it arrived in; both are one transaction.
             writer.Encode(tx.NonceKeys is not null);
             writer.EndSequence(trailing);
         }

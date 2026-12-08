@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -508,7 +509,9 @@ public class FrameTxValidationTests
 
     private static IEnumerable<TestCaseData> AdmissionGasCases()
     {
-        const ulong prefixAndIntrinsic = 100_000 + (ulong)Eip8141Constants.IntrinsicGasCost + (ulong)Eip8141Constants.PerFrameGasCost;
+        // After EIP-8250 a transaction without keys prices the nonce_calldata of [], c0 80 at nonce 0.
+        const ulong prefixAndIntrinsic = 100_000 + (ulong)Eip8141Constants.IntrinsicGasCost + (ulong)Eip8141Constants.PerFrameGasCost
+            + 2 * GasCostOf.TxDataNonZeroEip2028;
         static TestCaseData Admission(string name, Action<Transaction> mutate, ulong expected) =>
             new TestCaseData(mutate, expected).SetName($"AdmissionGas_{name}");
 
@@ -516,7 +519,8 @@ public class FrameTxValidationTests
         yield return Admission("FrameDataAtTheCalldataRate",
             static t => t.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, new byte[] { 0, 1 })],
             prefixAndIntrinsic + GasCostOf.TxDataZero + GasCostOf.TxDataNonZeroEip2028);
-        yield return Admission("OneAccessCostPerNonceKey", static t => t.NonceKeys = [UInt256.One, (UInt256)2], prefixAndIntrinsic + 2 * Eip8250Constants.KeyedNonceAccessCost);
+        yield return Admission("OneAccessCostPerNonceKey", static t => t.NonceKeys = [UInt256.One, (UInt256)2],
+            prefixAndIntrinsic - 2 * GasCostOf.TxDataNonZeroEip2028 + 2 * Eip8250Constants.KeyedNonceAccessCost);
         yield return Admission("AccountNonceAccessesNoNonceKey", static t => t.NonceKeys = [], prefixAndIntrinsic);
         yield return Admission("RecentRootFrameAtItsDeclaredLimit",
             static t => t.Frames = [RecentRootFrame(), SelfVerifyFrame()],
@@ -651,6 +655,8 @@ public class FrameTxValidationTests
         spec.IsEip8250Enabled.Returns(true);
         Transaction keyless = CreateValidFrameTx(static _ => { });
         Transaction keyed = CreateValidFrameTx(t => t.NonceKeys = Array.ConvertAll(nonceKeys, static key => (UInt256)key));
+        // The nonce_calldata of the keyless form, c0 80, so only the access cost tells the two apart.
+        keyed.FrameCalldataStats = (ZeroBytes: 0, NonZeroBytes: 2);
 
 #pragma warning disable NUnit2045 // Later checks and actions require these output variables in the enclosing scope.
         Assert.That(FrameTxValidation.TryCalculateGasBudget(keyless, spec, out ulong keylessIntrinsic, out ulong keylessFloor, out _), Is.True);
@@ -664,28 +670,32 @@ public class FrameTxValidationTests
         }
     }
 
-    /// <summary>EIPs#12845: an empty key set, absent or <c>[]</c>, is priced as in EIP-8141.</summary>
+    /// <summary>An empty key set, absent or <c>[]</c>, is one transaction, so after EIP-8250 both forms price the
+    /// <c>nonce_calldata</c> that <c>[]</c> encodes, <c>rlp([]) || rlp(nonce)</c>.</summary>
     [Test]
-    public void TryCalculateGasBudget_EmptyNonceKeySet_IsPricedAsTheAccountNonce()
+    public void TryCalculateGasBudget_EmptyNonceKeySet_PricesBothFormsAlike([Values(0UL, 0x7fUL, 0x80UL, 0x1_0000UL)] ulong nonce)
     {
-        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
-        spec.IsEip7623Enabled.Returns(true);
-        spec.IsEip8250Enabled.Returns(true);
-        Transaction absent = CreateValidFrameTx(static _ => { });
-        Transaction empty = CreateValidFrameTx(static t =>
+        IReleaseSpec before = ReleaseSpecSubstitute.Create();
+        IReleaseSpec after = ReleaseSpecSubstitute.Create();
+        after.IsEip8250Enabled.Returns(true);
+        Transaction absent = CreateValidFrameTx(t => t.Nonce = nonce);
+        Transaction empty = CreateValidFrameTx(t =>
         {
+            t.Nonce = nonce;
             t.NonceKeys = [];
-            t.FrameCalldataStats = (ZeroBytes: 1, NonZeroBytes: 1);
         });
+        (int zeros, int nonZeros) = FrameTxNonceCalldata.Measure(empty);
+        ulong calldataGas = ((ulong)zeros + (ulong)nonZeros * after.GasCosts.TxDataNonZeroMultiplier) * GasCostOf.TxDataZero;
 
-        bool absentBudgeted = FrameTxValidation.TryCalculateGasBudget(absent, spec, out ulong absentIntrinsic, out ulong absentFloor, out _);
-        bool emptyBudgeted = FrameTxValidation.TryCalculateGasBudget(empty, spec, out ulong emptyIntrinsic, out ulong emptyFloor, out _);
+        bool budgeted = FrameTxValidation.TryCalculateGasBudget(absent, before, out ulong baseIntrinsic, out _, out _);
+        budgeted &= FrameTxValidation.TryCalculateGasBudget(absent, after, out ulong absentIntrinsic, out _, out _);
+        budgeted &= FrameTxValidation.TryCalculateGasBudget(empty, after, out ulong emptyIntrinsic, out _, out _);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(absentBudgeted && emptyBudgeted, Is.True);
+            Assert.That(budgeted, Is.True);
+            Assert.That(absentIntrinsic, Is.EqualTo(baseIntrinsic + calldataGas));
             Assert.That(emptyIntrinsic, Is.EqualTo(absentIntrinsic));
-            Assert.That(emptyFloor, Is.EqualTo(absentFloor));
         }
     }
 

@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Threading;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -237,6 +238,18 @@ public static class FrameTxValidation
             : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
             : null;
         return error is null;
+    }
+
+    /// <summary>Zero and non-zero byte counts of <c>rlp([]) || rlp(nonce)</c>, the EIP-8250 <c>nonce_calldata</c> of an
+    /// empty key set.</summary>
+    private static (int ZeroBytes, int NonZeroBytes) EmptyKeySetNonceCalldata(ulong nonce)
+    {
+        // rlp([]) is 0xc0, and a scalar's RLP is a single non-zero byte below 0x80 or a non-zero prefix and its minimal bytes.
+        if (nonce < 0x80) return (0, 2);
+        int length = 8 - BitOperations.LeadingZeroCount(nonce) / 8;
+        int zeros = 0;
+        for (int i = 0; i < length; i++) if ((byte)(nonce >> (8 * i)) == 0) zeros++;
+        return (zeros, 2 + length - zeros);
     }
 
     /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>
@@ -711,12 +724,15 @@ public static class FrameTxValidation
         }
 
         ulong keyedNonceAccessCost = 0;
-        if (transaction.NonceKeys is { Length: > 0 } nonceKeys && spec.IsEip8250Enabled)
+        if (spec.IsEip8250Enabled)
         {
-            (int zeroBytes, int nonZeroBytes) = transaction.FrameCalldataStats;
+            // An empty key set, absent or [], is one transaction, so both forms price the nonce_calldata of [].
+            (int zeroBytes, int nonZeroBytes) = transaction.NonceKeys is { Length: > 0 } nonceKeys
+                ? transaction.FrameCalldataStats
+                : EmptyKeySetNonceCalldata(transaction.Nonce);
             tokens += (ulong)zeroBytes + (ulong)nonZeroBytes * spec.GasCosts.TxDataNonZeroMultiplier;
             dataLength += (ulong)(zeroBytes + nonZeroBytes);
-            keyedNonceAccessCost = (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost;
+            keyedNonceAccessCost = (ulong)(transaction.NonceKeys?.Length ?? 0) * Eip8250Constants.KeyedNonceAccessCost;
         }
 
         ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost

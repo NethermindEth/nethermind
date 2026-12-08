@@ -40,12 +40,6 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         }
     }
 
-    // An empty key set has one encoding, the absent one, so that one SSZ hash stands for one encoding (EIPs#12845).
-    private static UInt256[] DecodeNonEmptyKeys<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag =>
-        FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader) is { Length: > 0 } keys
-            ? keys
-            : throw new RlpReaderException($"{nameof(TxType.FrameTx)} encodes an empty nonce key set as absent");
-
     // The SSZ sender is a fixed 20 bytes, so an empty one would hash as the zero address.
     [DoesNotReturn, StackTraceHidden]
     private static Address ThrowMissingSender() =>
@@ -63,7 +57,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         // EIP8141-DEVIATION: the spec allows chain_id < 2^256; decoded as u64, the codebase-wide ChainId width.
         transaction.ChainId = reader.DecodeULong<TCanonicalChecks>();
-        transaction.NonceKeys = reader.IsNextSequence ? DecodeNonEmptyKeys<TCanonicalChecks>(ref reader) : null;
+        transaction.NonceKeys = reader.IsNextSequence ? FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader) : null;
         transaction.Nonce = DecodeNonce<TCanonicalChecks>(ref reader);
         transaction.SenderAddress = reader.DecodeAddress() ?? ThrowMissingSender();
         transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors);
@@ -208,7 +202,7 @@ public static class FrameTxNonceCalldata
 
     public static void Encode(Transaction transaction, ref RlpWriter writer)
     {
-        if (transaction.NonceKeys is { Length: > 0 } nonceKeys)
+        if (transaction.NonceKeys is { } nonceKeys)
         {
             EncodeKeys(nonceKeys, ref writer);
         }
@@ -260,7 +254,7 @@ public static class FrameTxNonceCalldata
 
     /// <summary>Length in bytes of what <see cref="Encode"/> writes for <paramref name="transaction"/>.</summary>
     public static int Length(Transaction transaction) =>
-        (transaction.NonceKeys is { Length: > 0 } nonceKeys ? KeysLength(nonceKeys) : 0)
+        (transaction.NonceKeys is { } nonceKeys ? KeysLength(nonceKeys) : 0)
         + Rlp.LengthOf(transaction.Nonce);
 
     /// <summary>Length in bytes of what <see cref="EncodeKeys"/> writes for <paramref name="nonceKeys"/>.</summary>

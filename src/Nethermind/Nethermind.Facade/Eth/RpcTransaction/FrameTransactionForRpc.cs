@@ -96,8 +96,7 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         // The invariant FrameTxDecoder establishes for a decoded frame tx, so GasLimit readers see the same
         // value whichever path built it. The processor still derives the real budget from the frames.
         tx.GasLimit = totalFrameGas;
-        // The decoder's one form of an empty key set.
-        tx.NonceKeys = NonceKeys is { Length: > 0 } ? NonceKeys : null;
+        tx.NonceKeys = NonceKeys;
         tx.Frames = frames;
         tx.BlobVersionedHashes = BlobVersionedHashes;
         // A call priced per gas is converted to the budget those prices buy: the per-gas cap over max_gas plus the
