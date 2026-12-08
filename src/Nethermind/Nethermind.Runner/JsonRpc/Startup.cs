@@ -698,7 +698,7 @@ public class Startup : IStartup
                     await responseSink.CompleteAsync(ctx.RequestAborted);
                 }
 
-                Interlocked.Add(ref Metrics.JsonRpcBytesReceivedHttp, collectedBody.BytesRead);
+                Interlocked.Add(ref Nethermind.JsonRpc.Metrics.JsonRpcBytesReceivedHttp, collectedBody.BytesRead);
             }
             finally
             {
