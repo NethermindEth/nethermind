@@ -34,7 +34,7 @@ namespace Nethermind.JsonRpc.Modules.Parity
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public Address? Creates { get; set; }
         [JsonConverter(typeof(PublicKeyConverter))]
-        public PublicKey PublicKey { get; set; }
+        public PublicKey? PublicKey { get; set; }
         public ulong? ChainId { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public object? Condition { get; set; }
@@ -53,7 +53,7 @@ namespace Nethermind.JsonRpc.Modules.Parity
         /// reported absent and <see cref="V"/>/<see cref="StandardV"/> zero rather than fabricated; its
         /// <see cref="ChainId"/> comes from the explicit field the signed payload carries.
         /// </remarks>
-        public ParityTransaction(Transaction transaction, byte[] raw, PublicKey publicKey,
+        public ParityTransaction(Transaction transaction, byte[] raw, PublicKey? publicKey,
             Hash256 blockHash = null, UInt256? blockNumber = null, UInt256? txIndex = null, IReleaseSpec? pendingSpec = null)
         {
             Hash = transaction.Hash;

@@ -15,7 +15,6 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using IIPResolver = Nethermind.Network.IIPResolver;
 using NSubstitute;
@@ -530,7 +529,7 @@ public class SampledColumnCustodianTests
 
     private static BeaconDiscovery CreateDiscovery(PrivateKey? identity = null)
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         if (identity is not null)
         {
             store.PutMetadata(BeaconDiscovery.IdentityMetadataKey, identity.KeyBytes);
