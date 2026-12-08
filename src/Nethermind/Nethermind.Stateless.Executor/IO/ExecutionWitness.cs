@@ -63,9 +63,13 @@ public partial struct ExecutionWitness
             Codes = new CodeList(Codes),
             Headers = headers,
             Keys = ArrayPoolList<byte[]>.Empty(),
-            State = new StateNodeList(State)
+            State = StateNodes(State)
         };
     }
+
+    /// <summary>The state nodes the witness gives, over the decoded <paramref name="state"/>: a
+    /// <see cref="StateNodeList"/> but on ZisK; see <c>ExecutionWitness.zkevm.cs</c>.</summary>
+    private static partial IOwnedReadOnlyList<byte[]> StateNodes(SszWitnessState[] state);
 
     /// <summary>The decoded state nodes as the list of their bytes, read in place rather than copied into a list of their own.</summary>
     /// <remarks>The witness of a block holds tens of thousands of state nodes, and the zkVM guest pays for every one it copies.</remarks>
@@ -269,6 +273,10 @@ public readonly partial struct WitnessNode
     /// <summary>Whether a decoded node may stay in the input; see <see cref="PlaceInInput"/>.</summary>
     private static partial bool CanPlaceInInput { get; }
 
+    /// <summary>Whether decoding holds the nodes at all, rather than an empty array for each; see
+    /// <c>WitnessNode.zkevm.cs</c>.</summary>
+    private static partial bool HoldsNodes { get; }
+
     /// <summary>The bytes before the data of a 64-bit array: the object header, the method table and the length, padded
     /// to a word.</summary>
     private const int ArrayPrefix = 3 * sizeof(ulong);
@@ -331,6 +339,9 @@ public readonly partial struct WitnessNode
 
     private static unsafe byte[] Hold(ReadOnlySpan<byte> node)
     {
+        if (!HoldsNodes)
+            return [];
+
         if (!CanPlaceInInput)
             return Copy(node);
 
