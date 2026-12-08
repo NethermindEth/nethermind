@@ -668,9 +668,9 @@ public sealed class ArkivChain : IDisposable
         RefuseWithdrawals(block);
         lock (_lock)
         {
-            // An older database's entity history is rebuilt only for a change of the store (before an adoption, which
-            // certifies it once the block is recorded, in AdoptHeld; after a restored copy in BringHeadTo). Once the
-            // recovery below has settled an earlier adoption (recorded, with any checkpoint due, or its intent
+            // An older database's entity history is rebuilt only right before a block's intent (AdoptHeld, which
+            // certifies it once the block is adopted and recorded) or right after a restored copy (BringHeadTo). Once
+            // the recovery below has settled an earlier adoption (recorded, with any checkpoint due, or its intent
             // withdrawn), a cached result or a read-only run skips the rebuild and adopts nothing of this block: it
             // must not fix a cutoff while a header is missing.
             RecoverPending();
@@ -821,10 +821,11 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Commits the held block <paramref name="header"/> names: one durable intent (its result and the pending marker,
     /// synced), then the native adoption, then the managed record of it. Every import, replay and adoption of a held
-    /// block commits here, so an older database's entity history is rebuilt first, from the head the block commits
-    /// over, once the block is executed and ready to commit; a call refused before that rebuilds nothing. The rebuild
-    /// is certified (its stamp, and the log of what it found) only after the adoption and its record: an adoption that
-    /// fails or stops before then certifies nothing, so the next eligible call, or the next start, rebuilds again.
+    /// block commits here, so an older database's entity history is rebuilt first, before the intent, from the head the
+    /// block commits over, once the block is executed and ready to commit; a call refused before that rebuilds nothing.
+    /// The rebuild is certified (its stamp, and the log of what it found) only after the native adoption and its
+    /// managed record. An adoption that fails or stops before then certifies nothing: the database stays unstamped and
+    /// the rebuild armed (a restart only arms it again), and the next eligible read or change runs it.
     /// </summary>
     private void AdoptHeld(BlockHeader header, HeldBlock held)
     {
@@ -967,11 +968,11 @@ public sealed class ArkivChain : IDisposable
                 ?? throw new InvalidOperationException($"Arkiv: missing ancestor {cursor.ParentHash}");
         }
 
-        // An older database's entity history is rebuilt only for a change of the store: after a restored copy here, or
-        // before an adoption (AdoptHeld), which certifies it only once the block is recorded. A target with an unknown
-        // ancestor (above), no usable copy, or no restored copy and no body for the first block to replay (below) is
-        // refused with nothing rebuilt. A body missing further up refuses it after the blocks below were adopted, so
-        // those adoptions and their rebuild stay.
+        // An older database's entity history is rebuilt only right after a restored copy here, or right before a
+        // block's intent (AdoptHeld), which certifies it only once the block is adopted and recorded. A target with an
+        // unknown ancestor (above), no usable copy, or no restored copy and no body for the first block to replay
+        // (below) is refused with nothing rebuilt. A body missing further up refuses it after the blocks below were
+        // adopted, so those adoptions and their rebuild stay.
         bool restored = cursor.Hash != headHash;
         if (restored)
         {
@@ -1378,9 +1379,10 @@ public sealed class ArkivChain : IDisposable
         if (hasStamp && !missingNonGenesisCoverage) return;
         if (shouldMarkFromGenesis && !hasStamp && !missingNonGenesisCoverage && _config.EntityHistory)
         {
-            // Kept before the stamp existed: what of it each cached block result proves is checked against the headers
-            // reached by parent hash from the managed head, which the block tree has only once the node runs
-            // (CheckUnstampedEntityHistory).
+            // Kept before the stamp existed, with a recorded head past genesis and history on: opening only arms the
+            // rebuild, and the next eligible read or change runs it (CheckUnstampedEntityHistory). What each cached
+            // block result proves is checked against the headers reached by parent hash from the managed head, which
+            // the block tree has only once the node runs.
             _unstampedHistoryCheck = true;
             return;
         }
@@ -1408,17 +1410,19 @@ public sealed class ArkivChain : IDisposable
     /// branch never touched. So every entity-history row is removed, and the blocks from the recorded head down to 1, by
     /// the headers reached by parent hash from the managed head, are recorded again from their cached results: those
     /// below the lowest block whose cached result is missing or does not reach its header's state root (below 1, so
-    /// none, when a header is missing). History stays unknown from that block. It runs for a change of the store, once
-    /// that change can go ahead: before an adoption (<see cref="AdoptHeld"/>, after its block was executed), which
-    /// certifies it only once the block is adopted and recorded; right after a restored copy (in
-    /// <see cref="BringHeadTo"/>); or at a registered read admitted by <see cref="TryReadAtCanonical{T}"/>; until one
-    /// of them certifies it. A call that changes nothing, or is refused before it changes anything (no known ancestry,
-    /// no usable copy, no restored copy and no body for the first block to replay, a refused block), leaves it for
-    /// later, and so does an adoption that fails or stops before it is recorded. The unknown height is written first,
-    /// alone, and read back; the stamp follows in its own batch, only when the height reads back as written, and in an
-    /// adoption only once the block is recorded. A rebuild that stops at any point before the stamp leaves none, and the
-    /// next eligible call, in this run or after a restart, removes the rows again and starts over; one whose height
-    /// does not read back is refused (below), with no stamp either. Past entity reads are refused until then.
+    /// none, when a header is missing). History stays unknown from that block. Opening such a database, with a
+    /// recorded head past genesis and history on, only arms the rebuild (<see cref="EnsureHistoryTracking"/>); the next
+    /// eligible read or change runs it: right before a block's intent (<see cref="AdoptHeld"/>, after the block was
+    /// executed), which certifies it only once the block is adopted and recorded; right after a restored copy (in
+    /// <see cref="BringHeadTo"/>); or at a registered read admitted by <see cref="TryReadAtCanonical{T}"/>; and again
+    /// at each of them until one certifies it. A call that attempts no change, or is refused before it does (no known
+    /// ancestry, no usable copy, no restored copy and no body for the first block to replay, a refused block), runs
+    /// none; an adoption that fails or stops before it is recorded leaves its rebuild uncertified. The unknown height is
+    /// written first, alone, and read back; the stamp follows in its own batch, only when the height reads back as
+    /// written, and in an adoption only once the block is recorded. A rebuild interrupted at any point before the stamp
+    /// (an I/O failure, a failed adoption, a stop) leaves none: it stays armed in this run, a restart arms it again, and
+    /// the next eligible read or change removes the rows again and starts over. One whose height does not read back is
+    /// refused (below), with no stamp either. Past entity reads are refused until a rebuild is certified.
     /// <para>
     /// The work: the old history rows are deleted (a scan of their keys), the headers walked and the cached results
     /// there are decoded, their snapshots written, and then the snapshot keys scanned once more to prune the rows at or
@@ -1512,7 +1516,7 @@ public sealed class ArkivChain : IDisposable
         // The height goes first, alone, and is read back before the stamp is written: the stamp certifies only a height
         // that reads back as written. A database that kept an older height would refuse reads the log calls complete,
         // or serve heights whose rows were just removed; then no stamp is written at all, so a stop at any point leaves
-        // none and a later start checks again.
+        // none, a later start arms the check again, and the next eligible read or change runs it.
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             batch.Set(UnknownEntityHistoryKey, unproven is { } from ? HeightValue(from) : null);
@@ -1528,7 +1532,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Writes the stamp over a rebuild whose unknown height read back as written, in its own batch, and then logs what
-    /// the rebuild found: from here on, the stamp is trusted at every start.
+    /// the rebuild found: from here on, a start trusts the stamp and arms no rebuild (while a head past genesis is
+    /// recorded).
     /// </summary>
     private void CertifyEntityHistory(RebuiltEntityHistory rebuilt)
     {
@@ -1551,7 +1556,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Ends a rebuild the database cannot support without the stamp: nothing claims the archive complete, and past
-    /// entity reads stay refused. A later start tries again.
+    /// entity reads stay refused for this instance. A later start arms the rebuild again, and the next eligible read
+    /// or change tries it.
     /// </summary>
     private void RefuseHistoryRebuild(string reason)
     {
@@ -1934,14 +1940,15 @@ public sealed class ArkivChain : IDisposable
     /// The callback runs under the execution lock and receives the recorded managed height (an explicitly selected native
     /// store can hold another block), which is also returned, read or refused. When the canonical tip is a held block,
     /// that height is its direct parent, whose state the native store still serves. When the managed-head and
-    /// pending-marker check admits the read, the one-time rebuild of an older database's entity history runs first,
-    /// synchronously, and the callback can still return an error; other callers that need the execution lock wait for
-    /// it. A read that check refuses rebuilds nothing, so a block tree that is briefly behind cannot fix a cutoff in the
-    /// archive. Imports and build preparations rebuild only for a change of the store: before an adoption (a commit with
-    /// holding off, a replayed block, a held block a child adopts), certified only once the block is recorded, and right
-    /// after a restored copy. A cached result, a read-only run, a preparation over the current head, and a preparation
-    /// refused before any change (no known ancestry, no usable copy, no restored copy and no body for the first block to
-    /// replay) rebuild nothing; an adoption that fails before its block is recorded certifies nothing.
+    /// pending-marker check admits the read, an armed rebuild of an older database's entity history (armed at opening,
+    /// and kept armed by an adoption that fails before its record) runs first, synchronously, and the callback can still
+    /// return an error; other callers that need the execution lock wait for it. A read that check refuses rebuilds
+    /// nothing, so a block tree that is briefly behind cannot fix a cutoff in the archive. Imports and build
+    /// preparations rebuild only right before a block's intent (a commit with holding off, a replayed block, a held
+    /// block a child adopts), certifying only once the block is adopted and recorded, and right after a restored copy.
+    /// A cached result, a read-only run, a preparation over the current head, and a preparation refused before any
+    /// change (no known ancestry, no usable copy, no restored copy and no body for the first block to replay) rebuild
+    /// nothing; an adoption that fails before its block is recorded certifies nothing.
     /// </remarks>
     internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
     {

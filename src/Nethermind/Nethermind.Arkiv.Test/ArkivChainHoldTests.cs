@@ -652,11 +652,13 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
-    /// A database kept before the history-tracking stamp is rebuilt only once a call actually changes the store. While
-    /// the block tree is behind the recorded head and a header below it is briefly missing, a cached block run again, a
-    /// read-only run, a preparation over the current head or over an unknown parent, and a preparation refused before
-    /// the store moves (no store copy for a fork below the head, no body for a block to replay) change nothing, and
-    /// leave the database unstamped: once every header is back, the rebuild finds the history complete.
+    /// A database kept before the history-tracking stamp is not rebuilt by a call that attempts no change of the store.
+    /// While the block tree is behind the recorded head and a header below it is briefly missing, a cached block run
+    /// again, a read-only run, a preparation over the current head or over an unknown parent, and a preparation refused
+    /// before it attempts any change (no store copy for a fork below the head, no body for the first block to replay)
+    /// run no rebuild and leave the database unstamped: once every header is back and the chain is reopened, the first
+    /// past read rebuilds and finds the history complete. A call that attempts an adoption rebuilds before the block's
+    /// intent, even when the adoption then fails (see the adoption-failure test below).
     /// </summary>
     [TestCase("cached import")]
     [TestCase("cached read-only run")]
@@ -840,7 +842,7 @@ public class ArkivChainHoldTests
     /// <summary>
     /// A database that keeps an unknown-history height the rebuild removes: every cached result reaches its header's root,
     /// but history unknown from block 1, left by an older writer, still reads back. Nothing calls the archive complete:
-    /// one warning, no stamp written, so that a later start checks again, and past reads answer -32006.
+    /// one warning, no stamp written, so that a later start arms the check again, and past reads answer -32006.
     /// </summary>
     [Test]
     public void A_rebuild_whose_unknown_height_does_not_read_back_is_not_certified()
@@ -871,8 +873,8 @@ public class ArkivChainHoldTests
 
     /// <summary>
     /// The process stops right after the rebuild's stamp reaches a database that keeps an older writer's unknown-history
-    /// height. The height is read back before any stamp is written, so there is none to stop after: a restart over a
-    /// database that keeps its writes rebuilds again, and block 1 is served.
+    /// height. The height is read back before any stamp is written, so there is none to stop after: after a restart
+    /// over a database that keeps its writes, the first past read rebuilds again, and block 1 is served.
     /// </summary>
     [Test]
     public void A_stop_after_the_stamp_leaves_no_certified_height_that_does_not_read_back()
@@ -914,10 +916,10 @@ public class ArkivChainHoldTests
     }
 
     /// <summary>
-    /// The rebuild of an older database runs before an adoption, here over a header still missing, and the adoption
-    /// then fails before the store takes the block: the WAL sync of its intent fails, as a stop there would leave it.
-    /// Neither head moves, so nothing is certified: no stamp, and no cutoff logged. Once every header is back, a restart
-    /// rebuilds again and block 1 is served.
+    /// The rebuild of an older database runs before a block's intent, here over a header still missing, and the
+    /// adoption then fails before the store takes the block: the WAL sync of its intent fails, as a stop there would
+    /// leave it. Neither head moves, so nothing is certified: no stamp, and no cutoff logged. Once every header is back,
+    /// the reopened chain only arms the rebuild; the first past read runs it, and block 1 is served.
     /// </summary>
     [TestCase("import")]
     [TestCase("replay")]
