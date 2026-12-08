@@ -174,11 +174,12 @@ public class Eip8298Tests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void DelegateCallIntoIdenticalCode_AdoptsForExecutingAccount()
+    public void DelegateCallOrCallCodeIntoOwnCode_ExceptionalHalt(
+        [Values(Instruction.DELEGATECALL, Instruction.CALLCODE)] Instruction callKind, [Values] bool self)
     {
         DeploySource();
         Address twin = TestItem.AddressE;
-        byte[] code = SecondRunAdopts(twin);
+        byte[] code = SecondRunSetsCodeFrom(self ? Recipient : twin, callKind);
         TestState.CreateAccount(twin, 1.Ether);
         TestState.InsertCode(twin, code, Spec);
 
@@ -187,8 +188,8 @@ public class Eip8298Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            AssertStorage(0, UInt256.One);
-            AssertCodeHash(Recipient, SourceCodeHash);
+            AssertStorage(0, UInt256.Zero);
+            AssertCodeHash(Recipient, Keccak.Compute(code));
             AssertCodeHash(twin, Keccak.Compute(code));
         }
     }
@@ -298,10 +299,10 @@ public class Eip8298Tests : VirtualMachineTestsBase
         }
     }
 
-    public enum DelegatedRun { DelegatedCode, DelegatedCodeCallingItself, Module }
+    public enum DelegatedRun { DelegatedCode, DelegateCallToItself, Module }
 
     [Test]
-    public void Eip7702Account_AdoptsOnlyFromItsDelegatedCode([Values] DelegatedRun run)
+    public void Eip7702Account_AdoptsOnlyInCallFrameOfItsDelegatedCode([Values] DelegatedRun run)
     {
         DeploySource();
         Address eoa = TestItem.AddressD;
@@ -312,7 +313,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
         {
             DelegatedRun.DelegatedCode => moduleCode,
             DelegatedRun.Module => Prepare.EvmCode.DelegateCall(module, 100_000).STOP().Done,
-            _ => SecondRunAdopts(wallet),
+            _ => SecondRunSetsCodeFrom(eoa, Instruction.DELEGATECALL),
         };
         TestState.CreateAccount(module, 0);
         TestState.InsertCode(module, moduleCode, Spec);
@@ -325,7 +326,7 @@ public class Eip8298Tests : VirtualMachineTestsBase
         TestAllTracerWithOutput result = Execute(Activation, 1_000_000,
             Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.MSTORE8).Call(eoa, 300_000).STOP().Done);
 
-        bool adopts = run != DelegatedRun.Module;
+        bool adopts = run == DelegatedRun.DelegatedCode;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
@@ -702,11 +703,11 @@ public class Eip8298Tests : VirtualMachineTestsBase
         }
     }
 
-    private static byte[] SecondRunAdopts(Address delegateCallTarget)
+    private static byte[] SecondRunSetsCodeFrom(Address target, Instruction callKind)
     {
-        byte[] firstRun = Prepare.EvmCode
-            .PushData(1).PushData(1).Op(Instruction.SSTORE)
-            .DelegateCall(delegateCallTarget, 100_000).PushData(0).Op(Instruction.SSTORE).STOP().Done;
+        Prepare call = Prepare.EvmCode.PushData(1).PushData(1).Op(Instruction.SSTORE);
+        call = callKind == Instruction.CALLCODE ? call.CallCode(target, 100_000) : call.DelegateCall(target, 100_000);
+        byte[] firstRun = call.PushData(0).Op(Instruction.SSTORE).STOP().Done;
         int adoptAt = 6 + firstRun.Length;
         return [.. Prepare.EvmCode.PushData(1).Op(Instruction.SLOAD).PushData(adoptAt).Op(Instruction.JUMPI).Done,
             .. firstRun, .. Prepare.EvmCode.Op(Instruction.JUMPDEST).SETCODEFROM(Source).STOP().Done];

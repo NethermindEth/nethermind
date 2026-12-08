@@ -678,7 +678,7 @@ public static partial class EvmInstructions
     /// <remarks>
     /// Valid source pushes 1 and records the source's code hash as the executing account's pending code hash, written
     /// when the top-level frame or, in initcode, the creation completes; invalid source pushes 0 with no state change.
-    /// Static context, a system contract, and code other than the executing account's own halt exceptionally.
+    /// Static context, a system contract, and a frame entered by DELEGATECALL or CALLCODE halt exceptionally.
     /// </remarks>
     [SkipLocalsInit]
     internal static EvmExceptionType InstructionSetCodeFrom<TGasPolicy, TTracingInst, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
@@ -691,7 +691,7 @@ public static partial class EvmInstructions
 
         IReleaseSpec spec = vm.Spec;
         if (IsSystemContract(spec, vmState.Env.ExecutingAccount)) goto BadInstruction;
-        if (!RunsOwnCode(vm, vmState, out ValueHash256 accountCodeHash)) goto BadInstruction;
+        if (vmState.ExecutionType is ExecutionType.DELEGATECALL or ExecutionType.CALLCODE) goto BadInstruction;
         // SETCODEFROM_SOURCE_GAS: the source account access plus a fixed source code validation charge.
         if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.WarmAccess)) goto OutOfGas;
 
@@ -721,7 +721,7 @@ public static partial class EvmInstructions
         Address executingAccount = vmState.Env.ExecutingAccount;
         ValueHash256 effectiveCodeHash = vmState.AccessTracker.TryGetPendingCodeHash(executingAccount, out PendingCodeHash pending)
             ? pending.CodeHash
-            : accountCodeHash;
+            : state.GetCodeHash(executingAccount);
         if (effectiveCodeHash != codeHash)
         {
             if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.AccountWrite)) goto OutOfGas;
@@ -743,23 +743,6 @@ public static partial class EvmInstructions
         return EvmExceptionType.StaticCallViolation;
     BadInstruction:
         return EvmExceptionType.BadInstruction;
-    }
-
-    /// <summary>EIP-8298: whether the frame runs the executing account's own code, its delegate's code, or its initcode.</summary>
-    private static bool RunsOwnCode<TGasPolicy>(VirtualMachine<TGasPolicy> vm, VmState<TGasPolicy> vmState, out ValueHash256 accountCodeHash)
-        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-    {
-        IWorldState state = vm.WorldState;
-        Address executingAccount = vmState.Env.ExecutingAccount;
-        accountCodeHash = state.GetCodeHash(executingAccount);
-        if (accountCodeHash == ValueKeccak.OfAnEmptyString) return vmState.ExecutionType.IsAnyCreate();
-
-        bool delegating = vm.CodeInfoRepository.TryGetDelegation(executingAccount, vm.Spec, out Address? delegated);
-        Address codeAccount = delegating ? delegated! : executingAccount;
-        CodeInfo frameCode = vmState.Env.CodeInfo;
-        return frameCode.CodeHash != default
-            ? frameCode.CodeHash == (delegating ? state.GetCodeHash(codeAccount) : accountCodeHash)
-            : frameCode.CodeSpan.SequenceEqual(state.GetCode(codeAccount).Span);
     }
 
     /// <summary>EIP-8298: an account the protocol calls from <c>SYSTEM_ADDRESS</c> during block processing; the EIP-6110 deposit contract is not one.</summary>
