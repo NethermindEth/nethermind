@@ -110,7 +110,7 @@ public class LightTxDecoder : TxDecoder<Transaction>
             writer.Encode(tx.PayerExposure ?? default);
             writer.Encode(paymaster);
             writer.Encode(tx.MaxFee);
-            // The keys list writes an empty set as it writes none, yet EIP-8250 accepts the one and refuses the other.
+            // Tells an empty key set from none, which the stored format keeps though both are now one transaction.
             writer.Encode(tx.NonceKeys is not null);
             writer.EndSequence(trailing);
         }
