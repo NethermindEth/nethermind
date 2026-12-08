@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""differential.py --node URL [--reference URL] [--samples N] [--vectors samples.jsonl] [--seed S] [--out report.json]
+"""differential.py --node URL [--reference URL] [--samples N] [--vectors samples.jsonl] [--no-live] [--seed S] [--out report.json]
 
 Differential test of a Nethermind Arkiv node against the reference (the public Rabdi RPC, arkiv-reth):
 
@@ -8,13 +8,18 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
   vectors  the ground truth tools/reference_sampler.sh recorded at the reference's head X, replayed against the node
            at block X: balances, nonces, entities, entity counts and query counts. The reference serves state at its
            head only, so this is how past state is checked.
-  live     at a block both nodes have as their head: balances, nonces, the entityNonce view (eth_call), arkiv_query
-           pages and counts, eth_getStorageAt, eth_getCode.
-  proofs   eth_getProof on the node at random past blocks, checked against its own account trie (the reference has no
-           eth_getProof; its account proofs would be against GolemDB's root, which no tool can verify yet).
+  live     at a block X that is the reference's head and, with the same hash, a block whose state the node retains
+           (its head, or with HoldHeadBlock the committed parent of the block it holds): balances, nonces, the
+           entityNonce view (eth_call), arkiv_query pages and counts, eth_getStorageAt, eth_getCode. --no-live skips it.
+  proofs   eth_getProof on the node for the accounts whose balance and nonce the reference gave at a block (the live
+           block and the vectors' blocks), checked against those values; a proof without an account proof fails. (The
+           reference has no eth_getProof, and its account proofs would be against GolemDB's root.)
 
 Fields compared are the consensus ones; presentation-only fields one client adds and the other does not are listed
-separately, not counted as mismatches.
+separately, not counted as mismatches. A call that fails on either side, or a block or receipt either side lacks, is
+counted as failed, never as compared; a vector the node cannot serve as neither client can (-32006 for a past query)
+is counted as skipped. The exit code is 1 when anything mismatched or failed, or when a section that ran (history,
+vectors when given, live unless --no-live) compared nothing.
 """
 import argparse, concurrent.futures, json, random, subprocess, sys, time
 
@@ -52,8 +57,8 @@ class Rpc:
                     time.sleep(2 * (attempt + 1))
             else:
                 raise RuntimeError(f"{self.url}: batch failed")
-            by_id = {r["id"]: r for r in res}
-            out.extend(by_id[b["id"]] for b in body)
+            by_id = {r.get("id"): r for r in res} if isinstance(res, list) else {}
+            out.extend(by_id.get(b["id"], {"error": {"message": f"no response: {json.dumps(res)[:200]}"}}) for b in body)
             if self.pace:
                 time.sleep(self.pace)
         return out
@@ -110,9 +115,16 @@ def diff(a, b, path=""):
     return [] if a == b else [(path, a, b)]
 
 
+def section(kind):
+    head = kind.split(":")[0]
+    return ("vectors" if head in ("vector", "vectors") else "live" if head == "live"
+            else "proofs" if kind.startswith("eth_getProof") else "history")
+
+
 class Report:
     def __init__(self):
         self.checks, self.mismatches, self.extras, self.reference_findings, self.unavailable = {}, [], {}, {}, {}
+        self.failed, self.failures, self.skipped = {}, [], {}
 
     def compare(self, kind, label, node, ref):
         self.checks[kind] = self.checks.get(kind, 0) + 1
@@ -120,6 +132,40 @@ class Report:
         if d:
             self.mismatches.append({"kind": kind, "at": label, "differences": d[:5]})
         return not d
+
+    def fail(self, kind, label, reason):
+        self.failed[kind] = self.failed.get(kind, 0) + 1
+        self.failures.append({"kind": kind, "at": label, "reason": reason})
+
+    def skip(self, kind, reason):
+        self.skipped.setdefault(kind, {}).setdefault(reason, 0)
+        self.skipped[kind][reason] += 1
+
+    def compare_calls(self, kind, label, node_response, ref_response, norm=lambda r: r, required=True):
+        """Compares the results of one call on both sides. An error on either side is a failure, and so is a null
+        result where one is `required` (a block or receipt both must have): neither is compared."""
+        reasons = {}
+        for side, r in (("node", node_response), ("reference", ref_response)):
+            if "error" in r or "result" not in r:
+                reasons[side] = r.get("error", "no result")
+            elif required and r["result"] is None:
+                reasons[side] = "null result"
+        if reasons:
+            self.fail(kind, label, reasons)
+            return False
+        return self.compare(kind, label, norm(node_response["result"]), norm(ref_response["result"]))
+
+    def sections(self):
+        out = {}
+        for counts, key in ((self.checks, "compared"), (self.failed, "failed")):
+            for kind, n in counts.items():
+                s = out.setdefault(section(kind), {"compared": 0, "mismatched": 0, "failed": 0, "skipped": 0})
+                s[key] += n
+        for m in self.mismatches:
+            out[section(m["kind"])]["mismatched"] += 1
+        for kind, reasons in self.skipped.items():
+            out.setdefault(section(kind), {"compared": 0, "mismatched": 0, "failed": 0, "skipped": 0})["skipped"] += sum(reasons.values())
+        return out
 
     def note_extra(self, kind, node_raw, ref_raw):
         only_node, only_ref = extra_fields(node_raw, ref_raw)
@@ -134,45 +180,54 @@ def history(node, ref, report, heights, top):
     nb, rb = node.batch(calls), ref.batch(calls)
     tx_hashes = []
     for h, a, b in zip(heights, nb, rb):
-        a, b = a.get("result"), b.get("result")
-        report.note_extra("block", a, b)
-        report.compare("eth_getBlockByNumber(full)", h, norm_block(a, True), norm_block(b, True))
-        tx_hashes += [t["hash"] for t in (b or {}).get("transactions", [])]
+        report.note_extra("block", a.get("result"), b.get("result"))
+        report.compare_calls("eth_getBlockByNumber(full)", h, a, b, lambda r: norm_block(r, True))
+        tx_hashes += [t["hash"] for t in (b.get("result") or {}).get("transactions", [])]
     calls = [("eth_getBlockByNumber", [hex(h), False]) for h in heights]
     for h, a, b in zip(heights, node.batch(calls), ref.batch(calls)):
-        report.compare("eth_getBlockByNumber", h, norm_block(a.get("result"), False), norm_block(b.get("result"), False))
+        report.compare_calls("eth_getBlockByNumber", h, a, b, lambda r: norm_block(r, False))
     calls = [("eth_getTransactionReceipt", [t]) for t in tx_hashes]
     for t, a, b in zip(tx_hashes, node.batch(calls), ref.batch(calls)):
         report.note_extra("receipt", a.get("result"), b.get("result"))
-        report.compare("eth_getTransactionReceipt", t, norm_receipt(a.get("result")), norm_receipt(b.get("result")))
+        report.compare_calls("eth_getTransactionReceipt", t, a, b, norm_receipt)
     # The reference's eth_getLogs fails ("golemdb segment_range_of(transactions): NotImplemented"), so the node's
-    # eth_getLogs is checked against the logs of the reference's own receipts for every block of the window.
+    # eth_getLogs is checked against the logs of the reference's own receipts for every block of the window. A window
+    # whose expected logs the reference cannot give in full, or whose eth_getLogs the node fails, is a failure.
     windows = heights[: max(1, len(heights) // 4)]
     reference_logs_error = None
     for h in windows:
         span = list(range(h, min(h + 15, top) + 1))
-        blocks = ref.batch([("eth_getBlockByNumber", [hex(n), False]) for n in span])
-        hashes = [t for b in blocks for t in (b.get("result") or {}).get("transactions", [])]
-        expected = []
-        for r in ref.batch([("eth_getTransactionReceipt", [t]) for t in hashes]):
-            expected += [pick(l, LOG_FIELDS) for l in (r.get("result") or {}).get("logs", []) if l["address"].lower() == ARKIV]
         flt = {"fromBlock": hex(span[0]), "toBlock": hex(span[-1]), "address": ARKIV}
-        got = [pick(l, LOG_FIELDS) for l in node.call("eth_getLogs", [flt]).get("result") or []]
-        report.compare("eth_getLogs", flt["fromBlock"], got, expected)
+        blocks = ref.batch([("eth_getBlockByNumber", [hex(n), False]) for n in span])
+        receipts = ref.batch([("eth_getTransactionReceipt", [t]) for b in blocks for t in (b.get("result") or {}).get("transactions", [])])
+        missing = [r.get("error", "null result") for r in blocks + receipts if r.get("result") is None]
+        if missing:
+            report.fail("eth_getLogs", flt["fromBlock"], {"reference": missing[0], "calls_without_result": len(missing)})
+            continue
+        expected = [pick(l, LOG_FIELDS) for r in receipts for l in r["result"].get("logs", []) if l["address"].lower() == ARKIV]
+        got = node.call("eth_getLogs", [flt])
+        if "error" in got or not isinstance(got.get("result"), list):
+            report.fail("eth_getLogs", flt["fromBlock"], {"node": got.get("error", got.get("result"))})
+        else:
+            report.compare("eth_getLogs", flt["fromBlock"], [pick(l, LOG_FIELDS) for l in got["result"]], expected)
         if reference_logs_error is None:
             reference_logs_error = ref.call("eth_getLogs", [flt]).get("error")
     report.reference_findings["eth_getLogs"] = reference_logs_error
 
 
-def vectors(node, report, path, node_head):
+def vectors(node, report, path, node_head, accounts):
+    """Replays the samples the node has reached; adds the (block, address) -> balance / nonce the reference gave to
+    `accounts`, for the proof check."""
     used = 0
     for line in open(path):
         sample = json.loads(line)
         if sample["block"] > node_head:
+            report.skip("vector", "past the node's head")
             continue
         used += 1
         calls = [(c["method"], c["params"]) for c in sample["calls"]]
         for c, a in zip(sample["calls"], node.batch(calls)):
+            kind, label = f"vector:{c['method']}", f"{sample['block']}:{json.dumps(c['params'])[:80]}"
             expected = c["response"].get("result", c["response"].get("error"))
             got = a.get("result", a.get("error"))
             if c["method"] == "eth_getBlockByNumber":
@@ -183,23 +238,35 @@ def vectors(node, report, path, node_head):
             if (c["method"] in ("arkiv_query", "arkiv_getEntityCount") and sample["block"] <= node_head
                     and isinstance(got, dict) and got.get("code") == -32006):
                 report.unavailable[c["method"]] = report.unavailable.get(c["method"], 0) + 1
+                report.skip(kind, "-32006 at a past block, as on the reference")
                 continue
-            report.compare(f"vector:{c['method']}", f"{sample['block']}:{json.dumps(c['params'])[:80]}", got, expected)
+            # A recorded error is the reference's answer and is compared as one; a node error against a recorded
+            # result is a failure.
+            if "error" in a and "error" not in c["response"]:
+                report.fail(kind, label, {"node": a["error"]})
+                continue
+            report.compare(kind, label, got, expected)
+            if c["method"] in ("eth_getBalance", "eth_getTransactionCount") and "result" in c["response"]:
+                field = "balance" if c["method"] == "eth_getBalance" else "nonce"
+                accounts.setdefault((sample["block"], c["params"][0].lower()), {})[field] = c["response"]["result"]
     return used
 
 
-def live(node, ref, report, addresses, entity_keys):
-    """Head to head at one block X. Both nodes answer arkiv_query at their head only and Rabdi moves every 2 s, so
-    one batch of at most 50 calls goes to each, the node's the moment its head is the reference's, and a slot in
-    which either moved on (-32006 / "chain head only") is retried."""
+def live(node, ref, report, addresses, entity_keys, accounts):
+    """Head to head at one block X, the reference's head. Both answer arkiv_query only at the block whose state they
+    retain: the reference at its head, the node at its head or, while it holds its head block (HoldHeadBlock), at that
+    block's committed parent. Rabdi moves every 2 s, so a slot is used when the node has the reference's head block
+    (the same hash at X), and one batch of at most 50 calls goes to each; a slot in which either does not answer
+    state at X (-32006 / "chain head only": it moved on, or the node holds X) is retried. Adds the balances and nonces
+    the reference gave at X to `accounts`, for the proof check."""
     unpaced = Rpc(ref.url)
     for attempt in range(60):
-        x = int(unpaced.call("eth_blockNumber", [])["result"], 16)
-        n = int(node.call("eth_blockNumber", [])["result"], 16)
-        if n != x:
+        head = unpaced.call("eth_getBlockByNumber", ["latest", False]).get("result")
+        mine = head and node.call("eth_getBlockByNumber", [head["number"], False]).get("result")
+        if not mine or mine.get("hash") != head["hash"]:
             time.sleep(0.2)
             continue
-        hx = hex(x)
+        x, hx = int(head["number"], 16), head["number"]
         calls = []
         for a in addresses[:6]:
             calls += [("eth_getBalance", [a, hx]), ("eth_getTransactionCount", [a, hx]),
@@ -215,9 +282,12 @@ def live(node, ref, report, addresses, entity_keys):
             na, ra = fn.result(), fr.result()
         moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
         if moved(na) or moved(ra):
+            time.sleep(0.2)
             continue
         for (m, p), a, b in zip(calls, na, ra):
-            report.compare(f"live:{m}", f"{x}:{json.dumps(p)[:80]}", a.get("result", a.get("error")), b.get("result", b.get("error")))
+            report.compare_calls(f"live:{m}", f"{x}:{json.dumps(p)[:80]}", a, b, required=False)
+            if m in ("eth_getBalance", "eth_getTransactionCount") and "result" in b:
+                accounts.setdefault((x, p[0].lower()), {})["balance" if m == "eth_getBalance" else "nonce"] = b["result"]
         return x
     return None
 
@@ -230,12 +300,24 @@ def entity_nonce_calldata(address):
     return "0x" + ENTITY_NONCE_SELECTOR + "0" * 24 + address[2:].lower()
 
 
-def proofs(node, report, heights, addresses):
-    for h in heights:
-        for a in addresses[:3]:
-            p = node.call("eth_getProof", [a, [], hex(h)]).get("result")
-            bal = node.call("eth_getBalance", [a, hex(h)]).get("result")
-            report.compare("eth_getProof(balance)", f"{h}:{a}", p and p.get("balance"), bal)
+def proofs(node, report, accounts, limit=30):
+    """The node's eth_getProof for accounts whose balance and nonce the reference gave at a block: the proof's balance
+    and nonce must be the reference's, and it must carry an account proof (an absent account has one too: the path
+    that shows it absent). The live block's accounts come first, then the vectors' from the newest block down."""
+    points = sorted(((b, a, v) for (b, a), v in accounts.items() if "balance" in v), key=lambda p: -p[0])[:limit]
+    for block, address, ref in points:
+        label = f"{block}:{address}"
+        r = node.call("eth_getProof", [address, [], hex(block)])
+        p = r.get("result")
+        if "error" in r or not isinstance(p, dict):
+            report.fail("eth_getProof", label, {"node": r.get("error", "null result")})
+        elif not p.get("accountProof") or "balance" not in p:
+            report.fail("eth_getProof", label, {"node": "no account proof" if not p.get("accountProof") else "no balance"})
+        else:
+            report.compare("eth_getProof(balance)", label, p["balance"], ref["balance"])
+            if "nonce" in ref:
+                report.compare("eth_getProof(nonce)", label, p.get("nonce"), ref["nonce"])
+    return len(points)
 
 
 def main():
@@ -245,6 +327,7 @@ def main():
     ap.add_argument("--samples", type=int, default=200)
     ap.add_argument("--vectors")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--no-live", action="store_true", help="skip the live section (and the proofs at its block)")
     ap.add_argument("--out")
     args = ap.parse_args()
     node, ref = Rpc(args.node), Rpc(args.reference, pace=0.2)
@@ -258,20 +341,31 @@ def main():
     started = time.time()
     history(node, ref, report, heights, top)
 
-    used_vectors = vectors(node, report, args.vectors, node_head) if args.vectors else 0
+    accounts = {}
+    used_vectors = vectors(node, report, args.vectors, node_head, accounts) if args.vectors else 0
 
     # Addresses and entities from the sampled blocks, for the live and proof checks.
     blocks = [b.get("result") or {} for b in node.batch([("eth_getBlockByNumber", [hex(h), True]) for h in heights[-40:]])]
     addresses = sorted({t["from"] for b in blocks for t in b.get("transactions", [])} | {"0x000000000000000000000000000000000000dead", ARKIV})[:15]
     receipts = node.batch([("eth_getTransactionReceipt", [t["hash"]]) for b in blocks for t in b.get("transactions", [])][:60])
     keys = sorted({l["topics"][1] for r in receipts for l in (r.get("result") or {}).get("logs", []) if l["address"].lower() == ARKIV and len(l["topics"]) > 1})[:15]
-    live_block = live(node, ref, report, addresses, keys)
-    proofs(node, report, heights[:: max(1, len(heights) // 10)], addresses)
+    live_block = None if args.no_live else live(node, ref, report, addresses, keys, accounts)
+    if not args.no_live and live_block is None:
+        report.fail("live", None, "no block at which the node retains the reference's head block and both answer state at it, in 60 tries")
+    proof_points = proofs(node, report, accounts)
 
+    sections = report.sections()
+    for name, requested in (("history", True), ("vectors", bool(args.vectors)), ("live", not args.no_live)):
+        if requested and not sections.get(name, {}).get("compared") and not sections.get(name, {}).get("failed"):
+            report.fail(name, None, "the section compared nothing")
+    if proof_points and not sections.get("proofs", {}).get("compared"):
+        report.fail("eth_getProof", None, "no proof could be compared")
     result = {
         "node": args.node, "reference": args.reference, "node_head": node_head, "reference_head": ref_head,
         "random_heights": len(heights), "seed": args.seed, "vectors_replayed": used_vectors, "live_block": live_block,
+        "proof_accounts": proof_points, "sections": report.sections(),
         "checks": report.checks, "mismatch_count": len(report.mismatches), "mismatches": report.mismatches[:200],
+        "failed": report.failed, "failed_count": len(report.failures), "failures": report.failures[:200], "skipped": report.skipped,
         "reference_errors": report.reference_findings,
         "historical_queries_unavailable_on_both": report.unavailable,
         "presentation_fields": {k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in report.extras.items()},
@@ -280,8 +374,9 @@ def main():
     text = json.dumps(result, indent=2, default=str)
     if args.out:
         open(args.out, "w").write(text)
-    print(json.dumps({k: result[k] for k in ("node_head", "reference_head", "random_heights", "vectors_replayed", "live_block", "checks", "mismatch_count")}, indent=1))
-    sys.exit(1 if report.mismatches else 0)
+    print(json.dumps({k: result[k] for k in ("node_head", "reference_head", "random_heights", "vectors_replayed", "live_block",
+                                             "proof_accounts", "sections", "mismatch_count", "failed_count")}, indent=1))
+    sys.exit(1 if report.mismatches or report.failures else 0)
 
 
 if __name__ == "__main__":
