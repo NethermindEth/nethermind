@@ -51,6 +51,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     private List<AddressAsKey> _removedWithStorage = [];
     // Handed back by a detached write-back once it is done with the list it took.
     private List<AddressAsKey>? _spareRemovedWithStorage;
+    private readonly List<AddressAsKey> _removedSinceTreeFlush = [];
 
     private readonly List<Change> _keptInCache = [];
     private readonly ILogger _logger = logManager?.GetClassLogger<StateProvider>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -976,6 +977,24 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
         Volatile.Write(ref _spareRemovedWithStorage, removed);
     }
 
+    /// <summary>
+    /// Clears the stored slots of each account removed since the last flush that exists again, so the account's own
+    /// slot writes, flushed after this, start from empty storage.
+    /// </summary>
+    internal void ClearStorageOfRecreatedAccounts(IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch)
+    {
+        foreach (AddressAsKey address in _removedSinceTreeFlush)
+        {
+            if (_blockChanges.TryGetValue(address, out ChangeTrace change) && change.After is not null)
+            {
+                using IWorldStateScopeProvider.IStorageWriteBatch storage = writeBatch.CreateStorageWriteBatch(address, 0);
+                storage.Clear();
+            }
+        }
+
+        _removedSinceTreeFlush.Clear();
+    }
+
     internal void FlushToTree(IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch)
     {
         int writes = 0;
@@ -1059,7 +1078,10 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             }
             // A removal takes the account's storage with it whichever path removed it; caches of that storage learn of it here.
             if (accountChanges.After is { } previous && (previous.HasStorage || !Tree.StorageRootsAreAuthoritative))
+            {
                 _removedWithStorage.Add(address);
+                _removedSinceTreeFlush.Add(address);
+            }
         }
 
         accountChanges.After = account;
@@ -1233,6 +1255,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             _blockCodeInsertFilter.Clear();
             _blockChanges.Clear();
             _removedWithStorage.Clear();
+            _removedSinceTreeFlush.Clear();
             _codeBatch?.Clear();
         }
         ResetTransientCode();
