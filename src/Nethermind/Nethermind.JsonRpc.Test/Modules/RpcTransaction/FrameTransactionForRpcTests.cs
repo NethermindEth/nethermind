@@ -192,9 +192,9 @@ public class FrameTransactionForRpcTests
         }
     }
 
-    /// <summary>A proof frame (mode 4) and its proof flag (0x8) survive the RPC form both ways.</summary>
+    /// <summary>A proof frame (mode 4) and its raw flags survive the RPC form both ways.</summary>
     [Test]
-    public void FrameTransactionForRpc_RoundTripsProofFrames([Values(FrameFlags.None, FrameFlags.ProofCommit)] FrameFlags flags)
+    public void FrameTransactionForRpc_RoundTripsProofFrames([Values(FrameFlags.None, (FrameFlags)0x08)] FrameFlags flags)
     {
         Transaction tx = BuildMinimalFrameTx();
         TxFrame proof = FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressA.Bytes, TestItem.KeccakB.Bytes,

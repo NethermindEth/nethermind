@@ -139,94 +139,16 @@ public class FrameTxDecoderTests
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
-    [Test]
-    public void ComputeSigHash_CommittedProofBytesChange_HashChanges()
-    {
-        Transaction first = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(65, 0x11), FrameFlags.ProofCommit), Frame()]);
-        Transaction second = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(65, 0x22), FrameFlags.ProofCommit), Frame()]);
-
-        Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
-    }
-
     /// <summary>The hash covers the claim, the proof's length and the flags.</summary>
     [TestCase(65, 0x01, FrameFlags.None, TestName = "ComputeSigHash_ProofLengthChange_HashChanges")]
     [TestCase(64, 0x02, FrameFlags.None, TestName = "ComputeSigHash_ClaimChange_HashChanges")]
-    [TestCase(64, 0x01, FrameFlags.ProofCommit, TestName = "ComputeSigHash_FlagsChange_HashChanges")]
+    [TestCase(64, 0x01, FrameFlags.ApprovePayment, TestName = "ComputeSigHash_FlagsChange_HashChanges")]
     public void ComputeSigHash_ElidedFieldChange_HashChanges(int proofLength, byte key, FrameFlags flags)
     {
         Transaction first = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(64, 0x11)), Frame()]);
         Transaction second = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(proofLength, 0x11), flags, key), Frame()]);
 
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
-    }
-
-    /// <summary>EIP-8141 § Test Cases: the transaction hash vectors.</summary>
-    [TestCase("0x06f85a0107941111111111111111111111111111111111111111f2cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0x01deae2e835f1688e21c7c8d483ea3fa4fe3a70ad48d0b7be411f67c9bf73638", "0x95e3d2945cd2bbb4f38ab1b4fa3b57ea086d6796230274d287d96f0645f17951", TestName = "TxHash_Vector_NoProofs")]
-    [TestCase("0x06f8bc0107941111111111111111111111111111111111111111f893f85f0480942222222222222222222222222222222222222222c4821f408080b84000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0xf01003d320a236309048fabaf147210390b0e6870915d8b54446340aa111c2f8", "0x619fb3991a3e0b0177a9e3cd0fd105ae5b0d5176b155c646b26dcf119ab70946", TestName = "TxHash_Vector_EmptyProof")]
-    [TestCase("0x06f901420107941111111111111111111111111111111111111111f8f8f8610480942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610408942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x7d591345307d87cdeb4e6551160a780def61976e90b1f6b279f6861f25a6d066", "0xf9ef856570f47b17fa78c4016d5f3121c9f8ee402a280643752ff8ccfa8fe66a", TestName = "TxHash_Vector_Mixed")]
-    [TestCase("0x06f901420107941111111111111111111111111111111111111111f8f8f8610480942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000002f8610408942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x7d591345307d87cdeb4e6551160a780def61976e90b1f6b279f6861f25a6d066", "0x9e73a1b41640eee2cfeab858b914dbd7f0c9c8e6aa70e6ad795b011ee90b4b7b", TestName = "TxHash_Vector_ReplaceUncommitted")]
-    [TestCase("0x06f901420107941111111111111111111111111111111111111111f8f8f8610480942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610408942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030001cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x6391e1014a9ca7fc8952324534c890b7dbac96bfdb1ba818e69e5c45be95a878", "0x493914c5abd8e90077ab7afc33fd985d90e1e3ca3836b1aa9aa07ddb2f4b048c", TestName = "TxHash_Vector_ReplaceCommitted")]
-    public void Decode_ComputesTheTransactionHashOfTheVectors(string raw, string sigHash, string txHash)
-    {
-        Transaction tx = TxDecoder.Instance.Decode(Bytes.FromHexString(raw), RlpBehaviors.SkipTypedWrapping)!;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(FrameTxSigHash.Compute(tx), Is.EqualTo(new Hash256(sigHash)));
-            Assert.That(tx.Hash, Is.EqualTo(new Hash256(txHash)));
-            Assert.That(tx.CalculateHash(), Is.EqualTo(new Hash256(txHash)));
-        }
-    }
-
-    /// <summary>EIP-8141 § Signature Hash: a proof frame's <c>data</c> is hashed as the RLP list
-    /// <c>[claim, len(proof)]</c>, or <c>[claim, len(proof), keccak(proof)]</c> for a committed proof.</summary>
-    [TestCase(0, false)]
-    [TestCase(65, false)]
-    [TestCase(128, false)]
-    [TestCase(65, true)]
-    public void ElidedProofFrame_EncodesClaimLengthAndCommittedDigest(int proofLength, bool committed)
-    {
-        byte[] proof = FilledBytes(proofLength, 0x33);
-        TxFrame frame = ProofFrame(0xab, proof, committed ? FrameFlags.ProofCommit : FrameFlags.None);
-        TxFrame expectedFrame = Frame(FrameMode.Proof, frame.Flags, frame.Target, frame.ExecutionGasLimit);
-        byte[] claim = frame.Data[..TxFrame.ClaimLength].ToArray();
-        byte[][] elided = committed
-            ? [Rlp.Encode(claim), Rlp.Encode((ulong)proofLength), Rlp.Encode(Keccak.Compute(proof).BytesToArray())]
-            : [Rlp.Encode(claim), Rlp.Encode((ulong)proofLength)];
-        byte[] expected = RlpTestHelper.EncodeSequence([
-            Rlp.Encode((byte)FrameMode.Proof),
-            Rlp.Encode((byte)frame.Flags),
-            Rlp.Encode(frame.Target!.Bytes),
-            RlpTestHelper.EncodeSequence(Rlp.Encode((long)expectedFrame.ExecutionGasLimit), Rlp.Encode(0L)),
-            Rlp.Encode(0L),
-            RlpTestHelper.EncodeSequence(elided)]);
-
-        byte[] buffer = new byte[expected.Length];
-        RlpWriter writer = RlpWriter.ContentWriter(buffer);
-        TxFrameDecoder.Instance.Encode(ref writer, frame, elideProof: true);
-
-        Assert.That(buffer.AsSpan(0, writer.Length).ToArray(), Is.EqualTo(expected));
-    }
-
-    /// <summary>The canonical signature hash is <c>keccak(0x06 || rlp(tx))</c> over the elided frame list.</summary>
-    [Test]
-    public void ComputeSigHash_IsTheHashOfTheElidedPayload()
-    {
-        byte[] proof = FilledBytes(65, 0x44);
-        Transaction tx = CreateFrameTx(frames: [ProofFrame(0x00, proof), Frame()]);
-        Transaction elided = CreateFrameTx(frames: [ProofFrame(0x00, []), Frame()]);
-        byte[] encoded = EncodeConsensusPayload(tx);
-        FrameTxDecoder decoder = new();
-        byte[] elidedEncoded = new byte[decoder.GetLength(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true)];
-        RlpWriter writer = RlpWriter.ContentWriter(elidedEncoded);
-        decoder.Encode(tx, ref writer, RlpBehaviors.SkipTypedWrapping, forSigning: true);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(FrameTxSigHash.ComputeValue(tx), Is.EqualTo(ValueKeccak.Compute(elidedEncoded)));
-            Assert.That(FrameTxSigHash.ComputeValue(tx), Is.Not.EqualTo(ValueKeccak.Compute(encoded)));
-            Assert.That(FrameTxSigHash.ComputeValue(tx), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(elided)), "the proof length is committed");
-        }
     }
 
     [Test]
@@ -339,7 +261,7 @@ public class FrameTxDecoderTests
         yield return new TestCaseData(CreateFrameTx(frames:
         [
             ProofFrame(0x00, FilledBytes(Eip8141Constants.Secp256k1ProofLength, 0x11)),
-            ProofFrame(0xab, FilledBytes(Eip8141Constants.P256ProofLength, 0x22), FrameFlags.ProofCommit),
+            ProofFrame(0xab, FilledBytes(Eip8141Constants.P256ProofLength, 0x22)),
             ProofFrame(0x00, []),
             Frame(),
         ])).SetName("Roundtrip_ProofFrames");

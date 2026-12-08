@@ -82,9 +82,7 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
         else
         {
             // Just calculate the Hash immediately as txn too large
-            transaction.Hash = transaction.Type == TxType.FrameTx && FrameTxSszHash.IsEnabled
-                ? new Hash256(FrameTxSszHash.ComputeTxHash(transaction))
-                : Keccak.Compute(transactionSequence);
+            transaction.Hash = Keccak.Compute(transactionSequence);
         }
     }
 
