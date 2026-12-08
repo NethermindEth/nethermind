@@ -68,7 +68,7 @@ namespace Nethermind.Network.Test.P2P
             IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
             registrar.When(r => r.OnSubprotocolRequested(_session, handler, Arg.Any<string>(), Arg.Any<int>()))
                 .Do(call => requested.Add((call.ArgAt<string>(2), call.ArgAt<int>(3))));
-            handler.RegisterWith(_session, registrar);
+            handler.Init(registrar);
             return requested;
         }
 
@@ -583,7 +583,7 @@ namespace Nethermind.Network.Test.P2P
                     throw new InvalidOperationException("simulated failure while handling the first Hello");
                 }
             });
-            p2PProtocolHandler.RegisterWith(_session, registrar);
+            p2PProtocolHandler.Init(registrar);
 
             using HelloMessage firstHello = CreateHello();
             using HelloMessage secondHello = CreateHello();
