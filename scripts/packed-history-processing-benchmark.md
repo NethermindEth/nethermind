@@ -295,3 +295,19 @@ Dense transactions allow a16Gweimax fee (light retains2Gwei), since sustained
 AmsterdamFanout is slightly above the50Mtarget and its calculated base fee grows
 over256blocks. This is only a sufficient execution budget; both index/no-index
 arms use exactly the same signed transactions and parent-calculated fees.
+
+## Background observer correction
+
+Earlier background artifacts sampled coverage/tail properties after every block
+inside timing. Those getters take index locks: despite not publishing or
+refreshing data, they can perturb worker scheduling. Retain those measurements
+as **observer-instrumented** results, not pure algorithm-only throughput.
+
+The corrected fixture omits per-block index-stat reads in background mode; proof
+records`indexSampling=outside-timer`. Post-timed cleanup still checks membership,
+complete finalized coverage and retained-tail state. Background peak-lag/tail
+fields are consequently null, not zero; a post-timed snapshot is not a peak.
+The mandatory final coverage/pruning acknowledgement remains inside timing.
+Serial mode has no background worker and retains per-block diagnostic sampling.
+Do not pool corrected and observer-instrumented background timings. Existing
+serial results are unchanged in timing semantics.

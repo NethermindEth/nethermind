@@ -290,7 +290,7 @@ public class PackedHistoryProcessingBenchmark
             Block block = processed[0];
             Require(_tree.TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block), "Canonical adoption failed.");
             Require(_tree.Head?.Hash == block.Hash, "Processed block was not adopted as head.");
-            if (_index is { } sampledIndex)
+            if (!_background && _index is { } sampledIndex)
             {
                 peakObservedLag = Math.Max(peakObservedLag, i + 1 - sampledIndex.CoverageTo());
                 if (sampledIndex.TailStatus() is { } tail)
@@ -330,7 +330,7 @@ public class PackedHistoryProcessingBenchmark
             (process.TotalProcessorTime - cpuBefore).TotalMilliseconds, GC.GetTotalAllocatedBytes() - allocatedBefore,
             GC.CollectionCount(0) - gen0, GC.CollectionCount(1) - gen1, GC.CollectionCount(2) - gen2,
             writeBefore is { } before && PhysicalWrites() is { } after ? after - before : null,
-            process.WorkingSet64, process.PeakWorkingSet64, 0, IndexEnabled ? peakObservedLag : null,
+            process.WorkingSet64, process.PeakWorkingSet64, 0, IndexEnabled && !_background ? peakObservedLag : null,
             peakUnfinalized, peakTailRecords, peakTailBytes, peakCanonicalTailBlocks,
             _background ? "background-including-poll-wait-and-housekeeping" : "serial-inclusive-work");
         _succeeded = true;
@@ -349,13 +349,17 @@ public class PackedHistoryProcessingBenchmark
                 _sample = _sample is { } captured ? captured with { LogicalDbFileBytes = DirectoryBytes(_working) } : null;
                 bool parallelBal = _main.LifetimeScope.Resolve<BlockAccessListManager>().ParallelExecutionEnabled;
                 Require(parallelBal == (BalEnabled && !IndexEnabled), "Actual BAL execution policy differs from the requested arm.");
+                (int Records, long Bytes, int CanonicalBlocks)? finalTail = _index?.TailStatus();
                 string sample = JsonSerializer.Serialize(new
                 {
                     Case,
                     sample = _sample,
                     verified = true,
                     indexImplementation = _index?.Implementation ?? "none",
-                    balParallelExecution = parallelBal
+                    balParallelExecution = parallelBal,
+                    postTimedTailRecords = finalTail?.Records,
+                    postTimedTailBytes = finalTail?.Bytes,
+                    postTimedCanonicalTailBlocks = finalTail?.CanonicalBlocks
                 });
                 File.AppendAllText(Path.Combine(_evidence, "samples.jsonl"), sample + Environment.NewLine);
                 Console.WriteLine("// PK64_SAMPLE " + sample);
@@ -681,6 +685,7 @@ public class PackedHistoryProcessingBenchmark
             blocks = _blockCount,
             transactionScale = _transactionScale,
             scheduling = _background ? "background" : "serial-inclusive-work",
+            indexSampling = _background ? "outside-timer" : "per-block-no-background-worker",
             evidence = _evidence,
             scratch = _scratch,
             finalityStep = _finalityStep,
