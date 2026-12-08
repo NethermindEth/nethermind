@@ -88,10 +88,10 @@ public class PackedHistoryReaderTests
         {
             if (corruption == "default") defaultDb.Set([1], [1]);
             else if (corruption == "identity") meta.Set(PackedHistoryFixture.BlockKey(1), new byte[63]);
-            else meta.Set(System.Text.Encoding.UTF8.GetBytes(corruption switch
+            else meta.PutSpan(System.Text.Encoding.UTF8.GetBytes(corruption switch
             {
                 "canonical" => "pk64/v1/canonical-copied", "next" => "pk64/v1/canonical-next", _ => $"pk64/v1/{corruption}"
-            }), "{}"u8.ToArray());
+            }), "{}"u8);
         });
         Assert.That(() => { using PackedHistoryReader reader = new(fixture.Path); }, Throws.Exception);
     }

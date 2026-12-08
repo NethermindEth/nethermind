@@ -124,9 +124,13 @@ public class PackedHistoryTests
         if (accepted.Count > 0)
         {
             Adopt(chain.BlockTree, accepted[0]);
-            Assert.That(history.BuildNext(CancellationToken.None), Is.False);
-            Assert.That(history.Coverage?.To, Is.EqualTo(1));
-            Assert.That(history.FinalizedCoverage?.To, Is.Zero);
+            bool built = history.BuildNext(CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(built, Is.False);
+                Assert.That(history.Coverage?.To, Is.EqualTo(1));
+                Assert.That(history.FinalizedCoverage?.To, Is.Zero);
+            }
             chain.BlockTree.ForkChoiceUpdated(accepted[0].Hash, accepted[0].Hash);
             Assert.That(history.BuildNext(CancellationToken.None), Is.True);
         }
@@ -180,10 +184,15 @@ public class PackedHistoryTests
             Assert.That(f.History.TailStatus.Records, Is.EqualTo(1));
         }
         await f.Reopen();
-        Assert.That(f.Find(backwards, pageSize).Positions, Is.EqualTo(before.Positions));
-        Assert.That(f.Find(backwards, 25, TestItem.AddressF).Blocks, Is.Empty);
+        TraceAddressIndex.Candidates reopened = f.Find(backwards, pageSize);
+        TraceAddressIndex.Candidates absent = f.Find(backwards, 25, TestItem.AddressF);
         TraceAddressIndex.Candidates bounded = f.Find(backwards, 25, from: three.Number, to: three.Number);
-        Assert.That(bounded.Blocks, Is.EqualTo(new[] { (int)three.Number }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Positions, Is.EqualTo(before.Positions));
+            Assert.That(absent.Blocks, Is.Empty);
+            Assert.That(bounded.Blocks, Is.EqualTo(new[] { (int)three.Number }));
+        }
     }
 
     [Test]
@@ -200,8 +209,12 @@ public class PackedHistoryTests
         Block fork = common;
         for (int i = 0; i < depth + 1; i++) fork = f.Next(2, fork, 1);
         if (reopenBeforeSelection) await f.Reopen();
-        Assert.That(f.Find(false, int.MaxValue).Hashes, Does.Not.Contain(old[0].Hash));
-        Assert.That(f.Factory.Finalized.Snapshot(), Is.EquivalentTo(packed));
+        TraceAddressIndex.Candidates replaced = f.Find(false, int.MaxValue);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(replaced.Hashes, Does.Not.Contain(old[0].Hash));
+            Assert.That(f.Factory.Finalized.Snapshot(), Is.EquivalentTo(packed));
+        }
         if (!reopenBeforeSelection) await f.Reopen();
         Assert.That(f.Find(true, 1).Hashes[0], Is.EqualTo(fork.Hash));
         Adopt(f.Chain.BlockTree, old[^1]);
@@ -221,18 +234,30 @@ public class PackedHistoryTests
         await using Fixture f = await Fixture.Create();
         Block block = Child(f.Chain.BlockTree.Head!, 1, 0);
         f.History.StageProcessedBlock(block, Groups(1), CancellationToken.None);
-        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
-        Assert.That(f.History.Coverage, Is.Null);
+        bool staged = f.History.BuildNext(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(staged, Is.False);
+            Assert.That(f.History.Coverage, Is.Null);
+        }
         if (adoptBeforeReopen) Adopt(f.Chain.BlockTree, block);
         await f.Reopen();
         if (!adoptBeforeReopen)
         {
-            Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
-            Assert.That(f.History.Coverage, Is.Null);
+            bool built = f.History.BuildNext(CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(built, Is.False);
+                Assert.That(f.History.Coverage, Is.Null);
+            }
             Adopt(f.Chain.BlockTree, block);
         }
-        Assert.That(f.Find(false, 25).Blocks, Is.EqualTo(new[] { 1 }));
-        Assert.That(f.History.FinalizedCoverage?.To, Is.Zero);
+        TraceAddressIndex.Candidates adopted = f.Find(false, 25);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(adopted.Blocks, Is.EqualTo(new[] { 1 }));
+            Assert.That(f.History.FinalizedCoverage?.To, Is.Zero);
+        }
     }
 
     [Test]
@@ -242,8 +267,12 @@ public class PackedHistoryTests
         Block first = f.Next(1), missing = f.Next(1, stage: false), third = f.Next(1);
         f.Finalize(third);
         f.Drain();
-        Assert.That(f.History.FinalizedCoverage?.To, Is.EqualTo(1));
-        Assert.That(f.Find(false, 25).Coverage.To, Is.EqualTo(1));
+        TraceAddressIndex.Candidates partial = f.Find(false, 25);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.FinalizedCoverage?.To, Is.EqualTo(1));
+            Assert.That(partial.Coverage.To, Is.EqualTo(1));
+        }
         await f.Reopen();
         f.History.StageProcessedBlock(missing, Groups(1), CancellationToken.None);
         f.Drain();
@@ -341,8 +370,12 @@ public class PackedHistoryTests
         bool missing = true;
         IBlockTree fault = AncestryFaultTree(actual, hash => missing && hash == first.Hash);
         f.History = new(f.Factory, fault, new TraceStoreConfig(), LimboLogs.Instance, true);
-        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
-        Assert.That(f.History.TailStatus.Records, Is.EqualTo(2));
+        bool built = f.History.BuildNext(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(built, Is.False);
+            Assert.That(f.History.TailStatus.Records, Is.EqualTo(2));
+        }
         missing = false;
         f.Drain();
         using (Assert.EnterMultipleScope())
@@ -365,9 +398,14 @@ public class PackedHistoryTests
         bool missing = true;
         IBlockTree fault = AncestryFaultTree(f.Chain.BlockTree, hash => missing && hash == hidden.Hash);
         f.History = new(f.Factory, fault, new TraceStoreConfig(), LimboLogs.Instance, true);
-        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
-        Assert.That(f.History.FindCandidates(TestItem.AddressA, 1, observed.Number, false, 25, CancellationToken.None)?.IsError, Is.True);
-        Assert.That(f.Factory.Finalized.Snapshot(), Is.EquivalentTo(durable));
+        bool built = f.History.BuildNext(CancellationToken.None);
+        SearchResult<TraceAddressIndex.Candidates>? unavailable = f.History.FindCandidates(TestItem.AddressA, 1, observed.Number, false, 25, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(built, Is.False);
+            Assert.That(unavailable?.IsError, Is.True);
+            Assert.That(f.Factory.Finalized.Snapshot(), Is.EquivalentTo(durable));
+        }
         f.History.StageProcessedBlock(tip, Groups(1), CancellationToken.None);
         missing = false;
         Assert.Throws<InvalidDataException>(() => f.History.BuildNext(CancellationToken.None));

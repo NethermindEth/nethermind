@@ -38,9 +38,15 @@ public class PackedHistoryPendingBlocksTests
         using PackedHistoryPendingBlocks reopened = new(db, Anchor);
         foreach (Block block in new[] { first, fork, second })
         {
-            Assert.That(reopened.ContainsValidated(block, CancellationToken.None), Is.True);
-            Assert.That(reopened.FindPositions(block, TestItem.AddressA, CancellationToken.None), Is.EqualTo(empty ? Array.Empty<int>() : new[] { 0, 1 }));
-            Assert.That(reopened.FindPositions(block, TestItem.AddressF, CancellationToken.None), Is.Empty);
+            bool validated = reopened.ContainsValidated(block, CancellationToken.None);
+            int[] positions = reopened.FindPositions(block, TestItem.AddressA, CancellationToken.None);
+            int[] absent = reopened.FindPositions(block, TestItem.AddressF, CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(validated, Is.True);
+                Assert.That(positions, Is.EqualTo(empty ? Array.Empty<int>() : new[] { 0, 1 }));
+                Assert.That(absent, Is.Empty);
+            }
         }
         reopened.Prune(1, CancellationToken.None);
         using (Assert.EnterMultipleScope())
@@ -227,8 +233,13 @@ public class PackedHistoryPendingBlocksTests
         db.FailBatch = db.FailSync = false;
         journal.Dispose();
         using PackedHistoryPendingBlocks reopened = new(db, Anchor);
-        Assert.That(reopened.ContainsValidated(Block(), CancellationToken.None), Is.EqualTo(!prune || !sync));
-        Assert.That(reopened.ContainsValidated(Block(2), CancellationToken.None), Is.EqualTo(!prune && sync));
+        bool first = reopened.ContainsValidated(Block(), CancellationToken.None);
+        bool second = reopened.ContainsValidated(Block(2), CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.EqualTo(!prune || !sync));
+            Assert.That(second, Is.EqualTo(!prune && sync));
+        }
     }
 
     internal sealed class FaultDb : MemDb, IDb
