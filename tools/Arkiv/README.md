@@ -136,7 +136,9 @@ directory that cannot be swapped that way:
   volume at the parent directory instead, or set `Arkiv.StoreDirectory` to a directory inside the volume and move the
   store's files there. The node finds mount points in `/proc/self/mountinfo`, for the store's path with each link
   along it followed as the filesystem follows it, links inside a link's target included, so on Linux; where that file
-  cannot be read, only links are refused, and a mount point fails at its first swap.
+  cannot be read, only links are refused, and a mount point fails at its first swap. After forty links, the rest of the
+  path is taken as it is; a loop, or an acyclic chain longer than the filesystem's limit, is refused by the filesystem
+  when the store is opened.
 
 Then, after the start has recovered any earlier restore (which may already have removed that restore's staging
 directory beside the store), it refuses a store directory that holds other entries but no store data file
@@ -147,7 +149,9 @@ database records no progress, since with progress a missing store is refused too
 beside an `arkiv` database that holds nothing at all, as when the node's databases were removed to sync again and the
 store was kept, since no import could bring that store back to block 1; it opens that store only to read its head, and
 closes it again: restore the `arkiv` database kept with the store, or remove the store directory with the databases so
-that the store is made again from genesis. None of these refusals creates a store or writes anything.
+that the store is made again from genesis. These checks create no store and write no block data. The start's recovery
+of an earlier restore, which comes before them, may already have moved or removed that restore's directories and
+cleared its journal in the `arkiv` database.
 
 Before a checkpoint or served copy copies any store data, the node checks that the drive has free space for the store
 (its size without lock files), where the drive reports it, and refuses the copy otherwise; preparing the copy, which
@@ -215,7 +219,7 @@ answers `engine_newPayloadWithWitnessV4`, `V5` and `V6`, `debug_executionWitness
 and the message "Execution witnesses are not supported for Arkiv blocks: a block's state root is GolemDB's commitment,
 which no account-trie witness proves"; the engine methods refuse before they touch the payload, so they import nothing.
 It does not advertise those engine methods or the SSZ witness endpoints in `engine_exchangeCapabilities`, nor the SSZ
-witness resources (`payloads/witness`, `payloads/{payload_id}/witness`) in the SSZ-REST `GET /engine/v1/capabilities`.
+witness resources (`payloads/witness`, `payloads/{payloadId}/witness`) in the SSZ-REST `GET /engine/v1/capabilities`.
 Over SSZ-REST an authenticated request to either witness endpoint, at a fork the endpoint serves, answers HTTP 404 with
 the method-not-found problem and the same message, the payload witness `GET` before it looks the payload up; a request
 whose fork header names a fork the endpoint does not serve gets the middleware's HTTP 400 unsupported-fork answer
