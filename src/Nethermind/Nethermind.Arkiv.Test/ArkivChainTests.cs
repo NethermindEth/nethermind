@@ -761,6 +761,7 @@ public class ArkivChainTests
     [TestCase(false, TestName = "A_store_directory_holding_other_entries_but_no_store_is_refused(on a new node)")]
     public void A_store_directory_holding_other_entries_but_no_store_is_refused(bool progress)
     {
+        RabdiFixture.RequireNativeLibrary();
         string store = Path.Combine(_directory, "store");
         if (progress)
         {
@@ -809,6 +810,7 @@ public class ArkivChainTests
     [Test]
     public void A_store_directory_that_is_a_symbolic_link_is_refused_before_anything_is_opened()
     {
+        RabdiFixture.RequireNativeLibrary();
         // The store meant for another disk, the configured directory a link to it.
         string target = Path.Combine(_directory, "disk", "golemdb");
         Directory.CreateDirectory(target);

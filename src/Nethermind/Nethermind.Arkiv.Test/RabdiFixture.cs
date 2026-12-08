@@ -106,7 +106,12 @@ public static class RabdiFixture
         return new ArkivChain(config, initConfig, db, new Lazy<IBlockTree>(blockTree), new EthereumEcdsa(ChainId), LimboLogs.Instance, _ => null, mountTable);
     }
 
-    private static void RequireNativeLibrary()
+    /// <summary>
+    /// Skips the test when the native library was not built, or fails it when <c>ARKIV_REQUIRE_NATIVE</c> is set. Every
+    /// opening here calls it; a test whose first opening is expected to throw calls it first, since
+    /// <c>Assert.Throws</c> would take the skip for an exception of the wrong type and fail the test.
+    /// </summary>
+    internal static void RequireNativeLibrary()
     {
         if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so"))) return;
         const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
