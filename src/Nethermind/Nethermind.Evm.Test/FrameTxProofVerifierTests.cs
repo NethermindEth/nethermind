@@ -87,6 +87,11 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         Assert.That(() => Verifier(Eip8141Constants.LeanSphincsVerifierAddress).Run(LeanInput(), Spec), Throws.TypeOf<NativeLeanBackendException>());
     }
 
+    /// <summary>A node verifies leanSPHINCS in managed code on every CPU; the native backend is only an explicit opt-in.</summary>
+    [Test]
+    public void LeanSphincsVerifier_Default_IsNotNative() =>
+        Assert.That(LeanSphincsProtocolVerifier.DefaultVerifier, Is.Not.InstanceOf<NativeLeanSphincsVerifier>());
+
     /// <summary>EIP-8141 § Protocol Verifiers: any message call to one halts, consuming the gas given to it, even with a
     /// valid proof as its input.</summary>
     [Test]
