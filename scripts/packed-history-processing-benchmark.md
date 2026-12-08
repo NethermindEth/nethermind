@@ -198,8 +198,10 @@ responsibility, not this fixture's claim.
 The manifest records each block's hash/state/receipt identities, block/BAL and
 individual receipt SHA256s, and expected memberships. Compare shape/fork manifests
 across **both index arms and both refs** before interpreting results. Proof includes
-exact candidate commit, common-core ancestor, fixture source SHA256, assembly
-SHA256, runtime and OS. A source-path allowlist rejects unagreed core deltas from
+exact candidate commit, common-core ancestor, fixture source SHA256, loaded benchmark
+and TraceStore plugin assembly paths/SHA256s, runtime and OS. Each verified sample
+also records the actual resolved index implementation (or `none` for the baseline);
+a branch label or an unused DLL is not evidence of runtime adoption. A source-path allowlist rejects unagreed core deltas from
 the pinned core; parent must additionally audit the actual source diff and clean
 build provenance. The same source SHA is required on both candidates; candidate
 assembly hashes are expected to differ. Source must remain available at its compile

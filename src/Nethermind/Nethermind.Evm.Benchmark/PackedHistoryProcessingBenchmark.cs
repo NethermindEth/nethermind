@@ -337,7 +337,10 @@ public class PackedHistoryProcessingBenchmark
                 VerifyStorageCounters(_timing.Results[^1].Item1.Header, "measured");
                 if (_index is { } index) VerifyMembership(index);
                 _sample = _sample is { } captured ? captured with { LogicalDbFileBytes = DirectoryBytes(_working) } : null;
-                string sample = JsonSerializer.Serialize(new { Case, sample = _sample, verified = true });
+                string sample = JsonSerializer.Serialize(new
+                {
+                    Case, sample = _sample, verified = true, indexImplementation = _index?.Implementation ?? "none"
+                });
                 File.AppendAllText(Path.Combine(_evidence, "samples.jsonl"), sample + Environment.NewLine);
                 Console.WriteLine("// PK64_SAMPLE " + sample);
             }
@@ -640,7 +643,12 @@ public class PackedHistoryProcessingBenchmark
         string proof = JsonSerializer.Serialize(new
         {
             Case, core = CoreRevision, candidate = revision, fixtureSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))),
+            assemblyPath = typeof(PackedHistoryProcessingBenchmark).Assembly.Location,
             assemblySha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(PackedHistoryProcessingBenchmark).Assembly.Location))),
+            pluginAssemblyPath = typeof(TraceStorePlugin).Assembly.Location,
+            pluginAssemblySha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(TraceStorePlugin).Assembly.Location))),
+            availablePackedCoordinator = typeof(TraceStorePlugin).Assembly.GetType("Nethermind.JsonRpc.TraceStore.Ots.PackedHistory")?.FullName
+                ?? "Nethermind.JsonRpc.TraceStore.Ots.TraceAddressIndex",
             runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
             os = System.Runtime.InteropServices.RuntimeInformation.OSDescription, blocks = _blockCount,
             scheduling = _background ? "background" : "serial-inclusive-work", evidence = _evidence, scratch = _scratch,
@@ -797,6 +805,7 @@ public class PackedHistoryProcessingBenchmark
         }
         private static MethodInfo Method(Type type, string name) => type.GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
             ?? throw new InvalidOperationException("Index method missing: " + name);
+        public string Implementation => _service.GetType().FullName ?? throw new InvalidOperationException("Unnamed index implementation.");
         public void Start() => _start();
         public void Drain(CancellationToken token)
         {
