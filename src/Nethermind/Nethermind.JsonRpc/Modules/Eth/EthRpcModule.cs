@@ -75,9 +75,9 @@ public partial class EthRpcModule(
     HeadBlockSignal headBlockSignal,
     IEthCapabilitiesProvider capabilitiesProvider,
     IBlockForRpcFactory blockForRpcFactory,
+    IBlockTimestampMsProvider blockTimestampMsProvider,
     HashesOnlyBlockReader? hashesOnlyBlockReader = null,
-    IReceiptFinder? storedReceiptFinder = null,
-    IBlockTimestampMsProvider? blockTimestampMsProvider = null) : IEthRpcModule
+    IReceiptFinder? storedReceiptFinder = null) : IEthRpcModule
 {
     public const int GetProofStorageKeyLimit = 1024;
     public const int MaxGetStorageSlots = StorageValuesRequest.MaxSlots;
@@ -95,7 +95,7 @@ public partial class EthRpcModule(
     protected readonly IWallet _wallet = wallet ?? throw new ArgumentNullException(nameof(wallet));
     protected readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
     protected readonly IBlockForRpcFactory _blockForRpcFactory = blockForRpcFactory ?? throw new ArgumentNullException(nameof(blockForRpcFactory));
-    protected readonly IBlockTimestampMsProvider? _blockTimestampMsProvider = blockTimestampMsProvider;
+    protected readonly IBlockTimestampMsProvider _blockTimestampMsProvider = blockTimestampMsProvider;
     private readonly HashesOnlyBlockReader? _hashesOnlyBlockReader = hashesOnlyBlockReader;
     // Stored receipts only: a sender lookup must not drive receipt regeneration, which costs a block execution.
     private readonly IReceiptFinder? _storedReceiptFinder = storedReceiptFinder;
@@ -1066,7 +1066,7 @@ public partial class EthRpcModule(
             receipt: null,
             spec: _specProvider.GetSpec(header),
             excessBlobGas: header.ExcessBlobGas,
-            blockTimestampMs: _blockTimestampMsProvider?.GetTimestampMs(header));
+            blockTimestampMs: _blockTimestampMsProvider.GetTimestampMs(header));
         TransactionForRpc transactionModel = TransactionForRpc.FromTransaction(transaction, extraData);
         return ResultWrapper<TransactionForRpc?>.Success(transactionModel);
     }
@@ -1449,15 +1449,12 @@ public partial class EthRpcModule(
 
     public virtual ResultWrapper<ReceiptForRpc?> eth_getTransactionReceipt(Hash256 txHash)
     {
-        (TxReceipt? receipt, ulong blockTimestamp, TxGasInfo? gasInfo, int logIndexStart) = _blockchainBridge.GetTxReceiptInfo(txHash);
+        (TxReceipt? receipt, ulong blockTimestamp, TxGasInfo? gasInfo, int logIndexStart, ulong? blockTimestampMs) = _blockchainBridge.GetTxReceiptInfo(txHash);
         if (receipt is null || gasInfo is null)
         {
             return GetMissingTransactionReceiptResult(txHash);
         }
 
-        ulong? blockTimestampMs = _blockTimestampMsProvider is { } provider && _blockFinder.FindHeader(receipt.BlockHash!, receipt.BlockNumber) is { } header
-            ? provider.GetTimestampMs(header)
-            : null;
         if (_logger.IsTrace) _logger.Trace($"eth_getTransactionReceipt request {txHash}, result: {txHash}");
         return ResultWrapper<ReceiptForRpc>.Success(new(txHash, receipt, blockTimestamp, gasInfo.Value, logIndexStart, blockTimestampMs));
     }
@@ -1488,7 +1485,7 @@ public partial class EthRpcModule(
         return searchResult switch
         {
             { IsError: true } => GetBlockSearchErrorResult<IEnumerable<ReceiptForRpc>?>(searchResult),
-            _ => _receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, _specProvider, _blockTimestampMsProvider?.GetTimestampMs(searchResult.Object!.Header))
+            _ => _receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, _specProvider, _blockTimestampMsProvider.GetTimestampMs(searchResult.Object!.Header))
         };
     }
 

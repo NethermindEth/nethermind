@@ -57,7 +57,7 @@ namespace Nethermind.Facade.Filters
         private readonly FilterStore _filterStore;
         private readonly ITxPool _txPool;
         private readonly Eip8116Schedule _eip8116;
-        private readonly IBlockTimestampMsProvider? _blockTimestampMsProvider;
+        private readonly IBlockTimestampMsProvider _blockTimestampMsProvider;
 
         public FilterManager(
             FilterStore filterStore,
@@ -68,7 +68,7 @@ namespace Nethermind.Facade.Filters
             ISpecProvider specProvider,
             IBlockTree blockTree,
             IReceiptConfig receiptConfig,
-            IBlockTimestampMsProvider? blockTimestampMsProvider = null)
+            IBlockTimestampMsProvider blockTimestampMsProvider)
         {
             _blockTimestampMsProvider = blockTimestampMsProvider;
             _eip8116 = new Eip8116Schedule(specProvider);
@@ -153,7 +153,7 @@ namespace Nethermind.Facade.Filters
             {
                 if (_blocks.IsTracking)
                 {
-                    BlockEvent item = new(header.Timestamp, _blockTimestampMsProvider?.GetTimestampMs(header), header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
+                    BlockEvent item = new(header.Timestamp, _blockTimestampMsProvider.GetTimestampMs(header), header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
                     _blocks.Append(item, (Cache: receiptCache, Hash: hash.ValueHash256, Receipts: receipts),
                         static state => state.Cache.AddCanonical(state.Hash, state.Receipts));
                 }
@@ -232,7 +232,7 @@ namespace Nethermind.Facade.Filters
         {
             if (_blocks.IsTracking && e.TxReceipts is { Length: > 0 } receipts)
             {
-                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, _blockTimestampMsProvider?.GetTimestampMs(e.BlockHeader), e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
+                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, _blockTimestampMsProvider.GetTimestampMs(e.BlockHeader), e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
             }
         }
 

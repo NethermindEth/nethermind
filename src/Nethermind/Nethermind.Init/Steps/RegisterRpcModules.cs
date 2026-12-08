@@ -37,9 +37,9 @@ public class RegisterRpcModules(
     IPeerPool peerPool,
     IRlpxHost rlpxHost,
     IBlockForRpcFactory blockForRpcFactory,
+    IBlockTimestampMsProvider blockTimestampMsProvider,
     IBlocksConfig blocksConfig,
-    ILogManager logManager,
-    IBlockTimestampMsProvider? blockTimestampMsProvider = null
+    ILogManager logManager
 ) : IStep
 {
     public virtual Task Execute(CancellationToken cancellationToken)

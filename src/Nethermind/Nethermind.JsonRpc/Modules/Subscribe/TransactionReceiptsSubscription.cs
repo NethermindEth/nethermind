@@ -53,7 +53,7 @@ public class TransactionReceiptsSubscription : Subscription
         ArgumentNullException.ThrowIfNull(specProvider);
         ArgumentNullException.ThrowIfNull(logManager);
 
-        _hub = hub ?? new(receiptCanonicalityMonitor, specProvider);
+        _hub = hub ?? new(receiptCanonicalityMonitor, specProvider, NullBlockTimestampMsProvider.Instance);
         _logger = logManager.GetClassLogger<TransactionReceiptsSubscription>();
 
         // Validate max 200 hashes
@@ -76,7 +76,7 @@ public class TransactionReceiptsSubscription : Subscription
 
     private sealed record Batch(ReceiptsEventArgs Event, IReleaseSpec Spec, ulong? BlockTimestampMs, List<(int Receipt, int FirstLog)>? Matches = null);
 
-    internal sealed class Hub(IReceiptMonitor monitor, ISpecProvider specProvider, IBlockTimestampMsProvider? blockTimestampMsProvider = null)
+    internal sealed class Hub(IReceiptMonitor monitor, ISpecProvider specProvider, IBlockTimestampMsProvider blockTimestampMsProvider)
         : SubscriptionHub<TransactionReceiptsSubscription, Hub.Index>
     {
         private readonly SubscriptionGroups<HashSet<ValueHash256>, TransactionReceiptsSubscription> _groups = new(HashSet<ValueHash256>.CreateSetComparer());
@@ -113,7 +113,7 @@ public class TransactionReceiptsSubscription : Subscription
         {
             if (e.WasRemoved || e.TxReceipts is not { Length: > 0 }) return;
             Index index = Snapshot();
-            ulong? blockTimestampMs = blockTimestampMsProvider?.GetTimestampMs(e.BlockHeader);
+            ulong? blockTimestampMs = blockTimestampMsProvider.GetTimestampMs(e.BlockHeader);
             IReleaseSpec? spec = null;
             if (index.AllReceipts.Count > 0)
             {

@@ -30,9 +30,9 @@ namespace Nethermind.Facade.Find
         ILogManager? logManager,
         IReceiptsRecovery? receiptsRecovery,
         ISpecProvider specProvider,
+        IBlockTimestampMsProvider blockTimestampMsProvider,
         IReceiptConfig? receiptConfig = null,
-        IPrunedLogsRetention? prunedLogsRetention = null,
-        IBlockTimestampMsProvider? blockTimestampMsProvider = null)
+        IPrunedLogsRetention? prunedLogsRetention = null)
         : ILogFinder
     {
         // The parallel scan's fixed setup cost (thread-pool hops) outweighs scanning a few blocks per worker inline.
@@ -441,7 +441,7 @@ namespace Nethermind.Facade.Find
                 if (nextMatch < matches.Length && matches[nextMatch].Number == number)
                 {
                     BlockHeader header = matches[nextMatch++];
-                    return FindLogsInBlock<TBlockLogs, TLog>(filter, header.Hash, header.Number, header.Timestamp, blockTimestampMsProvider?.GetTimestampMs(header), cancellationToken);
+                    return FindLogsInBlock<TBlockLogs, TLog>(filter, header.Hash, header.Number, header.Timestamp, blockTimestampMsProvider.GetTimestampMs(header), cancellationToken);
                 }
 
                 return [];
@@ -453,7 +453,7 @@ namespace Nethermind.Facade.Find
         private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, BlockHeader? block, CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog> =>
             block is not null && filter.Matches(block.Bloom!)
-                ? FindLogsInBlock<TBlockLogs, TLog>(filter, block.Hash, block.Number, block.Timestamp, blockTimestampMsProvider?.GetTimestampMs(block), cancellationToken)
+                ? FindLogsInBlock<TBlockLogs, TLog>(filter, block.Hash, block.Number, block.Timestamp, blockTimestampMsProvider.GetTimestampMs(block), cancellationToken)
                 : [];
 
         private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, Hash256? blockHash, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs,

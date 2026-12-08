@@ -40,7 +40,7 @@ public static class SubscriptionFactoryExtensions
         FilterStore? filterStore,
         IBlockTree? blockTree,
         ILogManager? logManager,
-        IBlockTimestampMsProvider? blockTimestampMsProvider = null)
+        IBlockTimestampMsProvider blockTimestampMsProvider)
     {
         LogsSubscription.Hub hub = new(receiptMonitor, blockTimestampMsProvider);
         ReceiptsEventPayloadCache<Filter> payloads = LogsSubscription.CreatePayloadCache();
@@ -57,7 +57,7 @@ public static class SubscriptionFactoryExtensions
         IBlockTree? blockTree,
         ISpecProvider specProvider,
         ILogManager? logManager,
-        IBlockTimestampMsProvider? blockTimestampMsProvider = null)
+        IBlockTimestampMsProvider blockTimestampMsProvider)
     {
         TransactionReceiptsSubscription.Hub hub = new(receiptMonitor, specProvider, blockTimestampMsProvider);
         ReceiptsEventPayloadCache<HashSet<ValueHash256>> payloads = TransactionReceiptsSubscription.CreatePayloadCache();
@@ -133,7 +133,7 @@ public static class SubscriptionFactoryExtensions
         IRlpxHost? rlpxHost,
         IBlockForRpcFactory blockForRpcFactory,
         ulong secondsPerSlot,
-        IBlockTimestampMsProvider? blockTimestampMsProvider = null
+        IBlockTimestampMsProvider blockTimestampMsProvider
         )
     {
         subscriptionFactory.RegisterNewHeadSubscription(blockTree, logManager, specProvider, blockForRpcFactory);
@@ -156,7 +156,7 @@ public static class SubscriptionFactoryExtensions
         IEthSyncingInfo ethSyncingInfo,
         IBlockForRpcFactory blockForRpcFactory,
         ulong secondsPerSlot,
-        IBlockTimestampMsProvider? blockTimestampMsProvider = null
+        IBlockTimestampMsProvider blockTimestampMsProvider
         )
     {
         subscriptionFactory.RegisterNewHeadSubscription(blockTree, logManager, specProvider, blockForRpcFactory);

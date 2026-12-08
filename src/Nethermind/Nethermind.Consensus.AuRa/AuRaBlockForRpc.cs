@@ -43,7 +43,7 @@ public sealed class AuRaBlockHeaderForRpc : BlockHeaderForRpc
 /// Produces <see cref="AuRaBlockForRpc"/> / <see cref="AuRaBlockHeaderForRpc"/> for AuRa-sealed headers,
 /// falling back to the base (Ethash/PoS) models for the post-merge headers of merged AuRa chains.
 /// </summary>
-public sealed class AuRaBlockForRpcFactory : BlockForRpcFactory
+public sealed class AuRaBlockForRpcFactory(IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockTimestampMsProvider)
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header is AuRaBlockHeader

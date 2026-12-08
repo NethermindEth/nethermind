@@ -863,7 +863,7 @@ public class FilterManagerTests
 
     private void CreateFilterManager(bool storeReceipts = true, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
         _filterManager = new FilterManager(_filterStore, _mainProcessingContext, _txPool, _receiptMonitor, _logManager,
-            MainnetSpecProvider.Instance, _blockTree, new ReceiptConfig { StoreReceipts = storeReceipts }, blockTimestampMsProvider);
+            MainnetSpecProvider.Instance, _blockTree, new ReceiptConfig { StoreReceipts = storeReceipts }, blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance);
 
     private Block RaiseBlockProcessed(params TxReceipt[] receipts)
     {

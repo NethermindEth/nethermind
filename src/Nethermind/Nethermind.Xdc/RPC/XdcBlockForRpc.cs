@@ -43,7 +43,7 @@ public sealed class XdcBlockHeaderForRpc(XdcBlockHeader header, ISpecProvider? s
 /// Subnet is matched before mainnet because <see cref="XdcSubnetBlockHeader"/> derives from
 /// <see cref="XdcBlockHeader"/>; the reverse order would give subnet blocks the mainnet shape.
 /// </remarks>
-public sealed class XdcBlockForRpcFactory : BlockForRpcFactory
+public sealed class XdcBlockForRpcFactory(IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockTimestampMsProvider)
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header switch

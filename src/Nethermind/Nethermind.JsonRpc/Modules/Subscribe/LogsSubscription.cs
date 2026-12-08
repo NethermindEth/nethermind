@@ -11,6 +11,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Facade.Eth;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Logging;
 
@@ -50,7 +51,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         {
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
             ArgumentNullException.ThrowIfNull(receiptCanonicalityMonitor);
-            _hub = hub ?? new(receiptCanonicalityMonitor);
+            _hub = hub ?? new(receiptCanonicalityMonitor, NullBlockTimestampMsProvider.Instance);
             _logger = logManager?.GetClassLogger<LogsSubscription>() ?? throw new ArgumentNullException(nameof(logManager));
             FilterStore filterStore = store ?? throw new ArgumentNullException(nameof(store));
 

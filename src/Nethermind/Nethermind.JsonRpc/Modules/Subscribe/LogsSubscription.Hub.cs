@@ -29,7 +29,7 @@ public partial class LogsSubscription
 
     /// <summary>Dispatches a block's matching logs to each subscriber.</summary>
     /// <remarks>Each subscriber queues one entry per matching block, regardless of log count. Blocks without matches use no queue capacity.</remarks>
-    internal sealed class Hub(IReceiptMonitor monitor, IBlockTimestampMsProvider? blockTimestampMsProvider = null) : SubscriptionHub<LogsSubscription, Hub.Index>
+    internal sealed class Hub(IReceiptMonitor monitor, IBlockTimestampMsProvider blockTimestampMsProvider) : SubscriptionHub<LogsSubscription, Hub.Index>
     {
         private const int MaxIndexKeysPerGroup = 64;
         // Bound queued match metadata when many overlapping filters accept every log in a block.
@@ -98,7 +98,7 @@ public partial class LogsSubscription
         {
             if (e.TxReceipts.Length == 0) return;
             Index index = Snapshot();
-            ulong? blockTimestampMs = blockTimestampMsProvider?.GetTimestampMs(e.BlockHeader);
+            ulong? blockTimestampMs = blockTimestampMsProvider.GetTimestampMs(e.BlockHeader);
             if (index.Single is { } single)
             {
                 LogsSubscription sub = single.First;

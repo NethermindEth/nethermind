@@ -30,7 +30,7 @@ public class XdcBlockForRpcTests
     private static readonly Address[] Penalised = [TestItem.AddressD];
 
     private readonly EthereumJsonSerializer _serializer = new();
-    private readonly XdcBlockForRpcFactory _factory = new();
+    private readonly XdcBlockForRpcFactory _factory = new(NullBlockTimestampMsProvider.Instance);
 
     [Test]
     public void Mainnet_header_packs_validators_and_penalties_into_byte_strings()
