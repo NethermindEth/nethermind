@@ -4981,9 +4981,8 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        /// <summary>The transaction id does not commit to a segregated proof, so a copy rejected for a bad proof is
-        /// remembered by its inline hash and cannot shadow a copy with the valid proof, while a resend of the bad copy
-        /// stays known.</summary>
+        /// <summary>A copy rejected for a bad segregated proof is remembered by its inline hash, so it cannot shadow a copy
+        /// with the valid proof, while a resend of it stays known.</summary>
         [Test]
         public void Frame_transaction_rejected_for_its_proof_does_not_shadow_a_copy_with_a_valid_proof()
         {
@@ -5011,8 +5010,8 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        /// <summary>A frame transaction rejected before its proofs were checked is rejected alike whatever its proofs, so it
-        /// is remembered by its transaction id too and an announcement of it is not fetched again.</summary>
+        /// <summary>A frame transaction rejected before its proofs were checked is also remembered by its id, so an
+        /// announcement of it is not fetched again.</summary>
         [Test]
         public void Frame_transaction_rejected_before_its_proofs_were_checked_is_known_by_its_id()
         {

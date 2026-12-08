@@ -18,10 +18,9 @@ internal static class FrameTxSeenKey
             ? FrameTxSigHash.ComputeInlineHash(tx.Transaction)
             : tx.Hash!.ValueHash256;
 
-    /// <summary>Whether a transaction remembered by its inline hash is also to be remembered by its id, its segregated
-    /// proofs having decided nothing, so every copy of it, whatever its proofs, fares alike.</summary>
-    /// <remarks>An allow-list: a rejection before any proof was evaluated, or a deferral, which is no verdict and is
-    /// remembered by its id as any other transaction's is. Any outcome after proof evaluation stays under the inline hash.</remarks>
+    /// <summary>Whether a transaction remembered by its inline hash is also remembered by its id, its proofs having decided nothing.</summary>
+    /// <remarks>An allow-list of rejections before any proof was evaluated, and deferrals; any outcome after proof evaluation
+    /// stays under the inline hash.</remarks>
     public static bool IsAlsoRememberedByItsId(Transaction tx, AcceptTxResult accepted, scoped in TxFilteringState state) =>
         state.SeenKey != default
         && state.SeenKey != tx.Hash!.ValueHash256

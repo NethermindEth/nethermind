@@ -115,8 +115,8 @@ public class FrameTxDependencyProofProcessingTests
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Eip8141Prototype.Instance) { AllowTestChainOverride = false })
             .WithGenesisPostProcessor((_, state, _) => state.CreateAccount(Signer.Address, 100.Ether)));
 
-    /// <summary>A child of the head that the node's producer builds, never suggested, carrying one default-code frame
-    /// transaction approved on a secp256k1 proof frame, with its dependency proof built and its header committed to it.</summary>
+    /// <summary>A head child built by the node's producer, never suggested, with one default-code frame transaction
+    /// approved on a secp256k1 proof frame and its committed dependency proof.</summary>
     private static async Task<Block> BuildChildWithProofFrame(BasicTestBlockchain chain)
     {
         Transaction tx = new()

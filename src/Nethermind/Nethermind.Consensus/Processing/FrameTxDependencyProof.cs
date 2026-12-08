@@ -14,15 +14,10 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Consensus.Processing;
 
-/// <summary>
-/// The segregated proofs <c>dependency_proof</c>: the proofs of the block's segregated proof frames, which the block's
-/// transactions carry elided.
-/// </summary>
-/// <remarks>Encoded as <c>rlp([proof, ...])</c>, the proofs in block order: transaction order, then frame order, one per
-/// proof frame, with no deduplication. A block without such a frame carries the empty
-/// proof.</remarks>
-/// <param name="ecdsa">Recovers the signers of the re-joined secp256k1 proofs ahead of execution; without it they are
-/// recovered as they execute.</param>
+/// <summary>The block <c>dependency_proof</c>: the proofs of the block's segregated proof frames, which its transactions carry elided.</summary>
+/// <remarks>Encoded as <c>rlp([proof, ...])</c> in block order (transaction, then frame), with no deduplication; a block
+/// without such a frame carries the empty proof.</remarks>
+/// <param name="ecdsa">Recovers re-joined secp256k1 signers ahead of execution; without it they are recovered on execution.</param>
 public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDependencyProofHandler
 {
     public const string Malformed = "dependency proof is malformed";
@@ -73,13 +68,9 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
     }
 
     /// <inheritdoc/>
-    /// <remarks>Re-joins each segregated proof frame with its proof, which its transaction's execution then verifies. Every
-    /// check runs before any frame is re-joined, so a block that fails one is left as it was. A frame that still carries a
-    /// proof, as one the node produced, takes the block's instead, once it has the same length and digest. A proof frame's
-    /// verifier is pure and the frame is charged its full limit, so where its proof comes from changes nothing else in how
-    /// the transaction executes (EIP-8141 § Aggregation).</remarks>
-    /// <exception cref="InvalidOperationException">A trusted block arrived without the proof its elided frames need, so it
-    /// cannot execute.</exception>
+    /// <remarks>Every check runs before any frame is re-joined, so a failing block is left as it was. A proof frame's verifier
+    /// is pure and charged its full limit, so the proof's source does not change execution (EIP-8141 § Aggregation).</remarks>
+    /// <exception cref="InvalidOperationException">A trusted block lacks the proofs its elided frames need.</exception>
     public IDisposable? Attach(Block block, byte[]? proof, bool trusted)
     {
         if (proof is null)
@@ -90,8 +81,8 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
                 : null;
         }
 
-        // Each segregated proof frame is charged its full limit, so a valid block never needs more verifier gas than its
-        // own gas limit; checked before any verifier runs, as a bound on their work.
+        // Proof frames are charged their full limit, so a valid block's verifier gas fits its gas limit; checked before
+        // any verifier runs to bound their work.
         if (ExceedsGasLimit(block)) throw new InvalidBlockException(block, VerifierGasExceedsBlockGasLimit);
         // Counted before decoding, so a proof listing more proofs than the block has frames for allocates nothing for them.
         if (CountProofs(proof) is { } listed && listed != CountSegregatedProofs(block)) throw new InvalidBlockException(block, ProofCountMismatch);
@@ -148,12 +139,10 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         return dependencyProof;
     }
 
-    /// <summary>Checks the header's dependency proof commitment against the proofs <paramref name="block"/>'s segregated
-    /// proof frames carry inline, as the zkEVM guest receives them.</summary>
-    /// <remarks>The guest has no dependency proof to re-join, so it rebuilds the one the header commits to and applies the
-    /// checks <see cref="Attach"/> applies, so its verdict matches a node's.</remarks>
-    /// <exception cref="InvalidBlockException">A proof is missing, or the rebuilt proof does not match the header, exceeds
-    /// <c>MAX_DEPENDENCY_PROOF_BYTES</c> or needs more verifier gas than the block gas limit.</exception>
+    /// <summary>Checks the header's dependency proof commitment against the proofs <paramref name="block"/> carries inline, as the zkEVM guest receives them.</summary>
+    /// <remarks>Applies the checks <see cref="Attach"/> applies, so the guest's verdict matches a node's.</remarks>
+    /// <exception cref="InvalidBlockException">A proof is missing, or the rebuilt proof mismatches the header, exceeds
+    /// <c>MAX_DEPENDENCY_PROOF_BYTES</c> or the block gas limit in verifier gas.</exception>
     public static void CheckInline(Block block)
     {
         if (block.Header.DependencyProofHash is not { } proofHash) return;
@@ -189,8 +178,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
             return state;
         });
 
-    /// <summary>Gives the transactions back the frames <see cref="Attach"/> replaced, so the block, which caches and
-    /// lookups share, keeps no proof it did not arrive with.</summary>
+    /// <summary>Restores the frames <see cref="Attach"/> replaced, so the shared block keeps no proof it did not arrive with.</summary>
     private sealed class Restore(Transaction[] transactions, TxFrame[]?[] originals) : IDisposable
     {
         public void Dispose()
@@ -205,14 +193,13 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         }
     }
 
-    /// <summary>The dependency proof a block being produced accumulates, so a transaction that would leave it
-    /// unbuildable is skipped rather than failing the whole build.</summary>
+    /// <summary>Accumulates a produced block's dependency proof, so a transaction that would make it unbuildable is skipped.</summary>
     internal sealed class Budget
     {
         private int _contentLength;
 
         /// <summary>Whether <paramref name="tx"/>'s segregated proofs fit beside those already included.</summary>
-        /// <param name="addedLength">The length the transaction adds, to pass to <see cref="Include"/> once it is in the block.</param>
+        /// <param name="addedLength">The length to pass to <see cref="Include"/> once the transaction is included.</param>
         /// <param name="error">Why the transaction does not fit, or <see langword="null"/>.</param>
         public bool TryFit(Transaction tx, out int addedLength, out string? error)
         {
@@ -243,8 +230,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         public void Include(int addedLength) => _contentLength += addedLength;
     }
 
-    /// <summary>Whether <paramref name="dependencyProof"/> decodes as <see cref="TryDecode"/> decodes it, without copying its
-    /// proofs.</summary>
+    /// <summary>Whether <paramref name="dependencyProof"/> decodes as <see cref="TryDecode"/> would, without copying its proofs.</summary>
     private static bool IsWellFormed(byte[] dependencyProof)
     {
         if (dependencyProof.Length == 0) return true;

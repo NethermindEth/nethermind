@@ -169,8 +169,7 @@ namespace Ethereum.Test.Base
                 : throw new FormatException($"Invalid engine payload errorCode: '{engineNewPayload.ErrorCode}'");
         }
 
-        /// <summary>Decodes a fixture's raw transaction, a frame transaction from its pooled wrapper where it is one: the only
-        /// form that carries its segregated proofs.</summary>
+        /// <summary>Decodes a fixture's raw transaction, a frame transaction from its pooled wrapper, the only form carrying its segregated proofs.</summary>
         internal static Transaction DecodeRawTransaction(byte[] bytes)
         {
             if (!IsFramePooledWrapper(bytes)) return Rlp.Decode<Transaction>(bytes, RlpBehaviors.SkipTypedWrapping);

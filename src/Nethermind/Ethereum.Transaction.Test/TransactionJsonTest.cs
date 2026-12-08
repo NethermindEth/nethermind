@@ -13,7 +13,6 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
-using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -316,10 +315,8 @@ public class TransactionJsonTest : GeneralStateTestBase
         }
     }
 
-    /// <summary>
-    /// A frame transaction's segregated proofs travel only in its pooled wrapper, which state-test txbytes may carry as
-    /// transaction tests do, while a blob-carrying one without proofs to segregate stays in the payload form.
-    /// </summary>
+    /// <summary>State-test txbytes may carry a frame transaction's pooled wrapper with its segregated proofs, while a
+    /// blob-carrying one without proofs stays in the payload form.</summary>
     [Test]
     public void Frame_transaction_txbytes_decode_from_the_pooled_wrapper_or_the_payload([Values] bool pooled)
     {

@@ -63,11 +63,9 @@ public static class FrameExceptionFragments
         "frame transaction must not carry a trailing element",
     ];
 
-    /// <summary>
-    /// Rejections of a block's dependency proof, labelled <c>BlockException.INVALID_DEPENDENCY_PROOF</c>. Outside the
-    /// disjointness invariant, like <see cref="Decode"/>: these are block-level, and a proof the dependency proof
-    /// carries that does not verify surfaces from the transaction whose frame it re-joins.
-    /// </summary>
+    /// <summary>Rejections of a block's dependency proof, labelled <c>BlockException.INVALID_DEPENDENCY_PROOF</c>.</summary>
+    /// <remarks>Block-level, so outside the disjointness invariant like <see cref="Decode"/>; a carried proof that fails
+    /// verification surfaces from the transaction it re-joins.</remarks>
     public static readonly string[] DependencyProof =
     [
         BlockDependencyProof.TooLarge,

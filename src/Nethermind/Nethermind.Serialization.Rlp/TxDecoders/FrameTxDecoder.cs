@@ -15,11 +15,9 @@ namespace Nethermind.Serialization.Rlp.TxDecoders;
 /// <summary>Decodes the EIP-8141 frame transaction payload <c>[chain_id, nonce, sender, frames, fees,
 /// blob_versioned_hashes]</c>, where <c>fees = [max_fee, max_priority_fee_per_gas]</c>,
 /// with EIP-8250's <c>nonce_keys, nonce_seq</c> in place of <c>nonce</c>.</summary>
-/// <remarks>The sender is explicit, so there is no envelope signature or recovery. The payload carries every proof frame
-/// elided, as <see cref="FrameProofForm.Segregated"/>, so its hash, the transaction id, holds
-/// whether or not the proofs travel with it. Its mempool form, which <see cref="MempoolTxDecoder"/> encodes, is the pooled
-/// wrapper <c>[tx_payload, wrapper_version, proofs, blob_sidecar...]</c>, which carries the elided proofs in frame order and,
-/// for a blob-carrying transaction, the blob sidecar's fields as the EIP-7594 wrapper lists them after its payload.</remarks>
+/// <remarks>The sender is explicit, so there is no envelope signature or recovery. The payload elides every proof
+/// (<see cref="FrameProofForm.Segregated"/>), so the transaction id does not depend on carried proofs; the mempool form
+/// (<see cref="MempoolTxDecoder"/>) is <c>[tx_payload, wrapper_version, proofs, blob_sidecar...]</c>, blobs as in EIP-7594.</remarks>
 public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(TxType.FrameTx, transactionFactory)
 {

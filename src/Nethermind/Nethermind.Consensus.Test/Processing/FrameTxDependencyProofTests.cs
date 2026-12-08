@@ -224,8 +224,7 @@ public class FrameTxDependencyProofTests
         }
     }
 
-    /// <summary>The proofs a dependency proof lists are counted against the block's segregated proof frames before any
-    /// is decoded, so a proof listing far more allocates nothing for them.</summary>
+    /// <summary>Proofs are counted against the block's segregated proof frames before decoding, so an oversized listing allocates nothing.</summary>
     [Test]
     public void Attach_ProofListingMoreProofsThanFrames_IsRefusedWithoutDecodingThem()
     {
@@ -248,8 +247,8 @@ public class FrameTxDependencyProofTests
         Assert.That(() => Attach(received), Throws.TypeOf<InvalidOperationException>());
     }
 
-    /// <summary>A trusted block, as one traced, without the proof its elided frames need reaches no verdict, rather than
-    /// failing those transactions as malformed; one carrying its proofs inline needs none.</summary>
+    /// <summary>A trusted block missing its elided frames' proofs reaches no verdict rather than failing them as malformed;
+    /// one with inline proofs needs none.</summary>
     [Test]
     public void Attach_TrustedBlockWithoutItsProof_ReachesNoVerdictOnlyWhenFramesAreElided([Values] bool elided)
     {
@@ -349,9 +348,8 @@ public class FrameTxDependencyProofTests
         }
     }
 
-    /// <summary>The zkEVM guest receives the proofs inline and no dependency proof, so it rebuilds the one the header
-    /// commits to and refuses a block whose proofs do not match it, as a node's <see cref="FrameTxDependencyProof.Attach"/>
-    /// does.</summary>
+    /// <summary>The zkEVM guest rebuilds the dependency proof from inline proofs and refuses a block whose proofs do not
+    /// match the header, as <see cref="FrameTxDependencyProof.Attach"/> does.</summary>
     [TestCase(InlineDefect.None, null)]
     [TestCase(InlineDefect.HashMismatch, BlockDependencyProof.HashMismatch)]
     [TestCase(InlineDefect.TamperedProof, BlockDependencyProof.HashMismatch)]

@@ -238,8 +238,8 @@ public class FrameTxDecoderTests
         }
     }
 
-    /// <summary>The transaction id is the hash of the block form, so it holds whether or not the proofs travel with
-    /// the transaction, while the inline hash tells apart copies carrying different proofs.</summary>
+    /// <summary>The transaction id hashes the block form, so carried proofs do not change it, while the inline hash
+    /// tells apart copies carrying different proofs.</summary>
     [Test]
     public void TransactionId_IsStableWhenProofsAreStripped_InlineHashIsNot()
     {

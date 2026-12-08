@@ -1970,9 +1970,8 @@ namespace Nethermind.TxPool
                     }
                     else if (FrameTxSeenKey.IsAlsoRememberedByItsId(tx, accepted, in state))
                     {
-                        // Remembered under its hash too, so announcements of it are not fetched again within the block. A
-                        // yielded deferral, no verdict at all, is remembered under its hash alone, which an announcement
-                        // that asks for it again clears.
+                        // Also remembered by its hash so announcements are not refetched this block; a yielded deferral (no
+                        // verdict) is remembered by its hash alone, which a re-announcement clears.
                         _hashCache.SetForCurrentBlock(tx.Hash!.ValueHash256);
                         if (state.FrameValidationYielded) _hashCache.DeleteFromCurrentBlock(state.SeenKey);
                     }
