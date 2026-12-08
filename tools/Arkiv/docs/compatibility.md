@@ -41,8 +41,8 @@ devnets of [Block production](#block-production).
 | `eth_simulateV1` | not compared | unsupported: answers `-32603` (internal error). The simulation setup needs a transaction processor that can skip sender checks, refuses the plugin's, and stops before any block is simulated |
 | `eth_getCode`, `eth_getStorageAt` | `0x` / zero for every address (the reference's state provider holds no code or storage) | user accounts: identical. The six genesis predeploys (deposit contract, EIP-4788/2935/7002/7251 contracts, CREATE2 factory) return their genesis code, and EIP-4788/2935 storage carries the system calls' writes: Nethermind keeps the state system calls run on, reth discards it. Not consensus on Arkiv. On a node that joined by state sync, the slots those calls wrote before its install block still hold their genesis value, 0 (the copy carries balances and nonces, not that storage), so they differ from a node that executed every block, and so does the local account-trie root under the same block hash. A test pins this at one install height (`ArkivPeerInstallTests.An_installed_node_has_the_replayed_accounts_and_genesis_code_but_not_the_system_storage_written_before_it`): there the two system slots written before the install were 0 on the joining node and its local root differed, while the balances and nonces of the funded and touched accounts and the code hashes of the four predeploys checked agreed; the next block imported with matching requests and wrote its own block-history slot, and the older slot still differed. A slot written before the install differs until a later block overwrites it. The test reads no proof over RPC and imports one block past the install. |
 | `eth_sendRawTransaction` | ✓ | a replayed user transaction is refused (`already known`; the reference says `nonce too low`), the protocol purge too (zero balance; the reference: fee cap). New transactions (entity creates, transfers, a contract creation) accepted into the pool on the devnet below |
-| `debug_trace*` | method not available | refused with "Arkiv transactions run no EVM and cannot be traced": a tracer re-runs transactions one at a time, off their block, which an Arkiv transaction is not |
-| Execution witnesses (`engine_newPayloadWithWitnessV4`–`V6`, `debug_executionWitness`, `proof_call`, the SSZ witness endpoints) | not compared | refused with `-32601` and a message that says witnesses are not supported for Arkiv blocks (the engine methods before they touch the payload, so they import nothing); the engine methods and the SSZ endpoints are not advertised in `engine_exchangeCapabilities`, and no witness is captured as blocks are processed: a witness proves state against the header's state root, which is GolemDB's commitment, not a trie the node keeps |
+| `debug_trace*`, `trace_*` | `debug_trace*`: method not available; `trace_*`: not compared | a replay of a block or of a transaction in it (`debug_traceTransaction`, `debug_traceBlock*`, `trace_block`, `trace_transaction`), at the head or below it, is refused with "Arkiv transactions run no EVM and cannot be traced": the `debug_*` methods answer "tracing failed: …" with it, `trace_block` and `trace_transaction` that the transaction at index 0 failed with it, as `-32000` (read from the RPC layer, not measured over the wire). A tracer replays a block's transactions, its system calls included, one at a time on the stock trace processor, outside Arkiv's block processing, and an Arkiv transaction is no EVM execution to replay. `debug_traceCall` is refused with the same message; `eth_call`, `eth_estimateGas` and `eth_createAccessList` are not affected (`ArkivTracingTests`) |
+| Execution witnesses (`engine_newPayloadWithWitnessV4`–`V6`, `debug_executionWitness`, `proof_call`, the SSZ witness endpoints) | not compared | refused with `-32601` and a message that says witnesses are not supported for Arkiv blocks (the engine methods before they touch the payload, so they import nothing); the engine methods and the SSZ endpoints are not advertised in `engine_exchangeCapabilities`, nor the SSZ witness resources (`payloads/witness`, `payloads/{payload_id}/witness`) in the SSZ-REST `GET /engine/v1/capabilities`; over SSZ-REST both witness endpoints answer HTTP 404 with the method-not-found problem and that message, the payload witness `GET` before it looks the payload up. No witness is captured as blocks are processed: a witness proves state against the header's state root, which is GolemDB's commitment, not a trie the node keeps |
 | `arkiv_getEntity` at the head | ✓ | identical (Arkiv's own read code), at the head the node has committed, which can trail the canonical head: see [Reads at the head](#reads-at-the-head) |
 | `arkiv_getEntity` at a past block | `-32006 state for this block is not retained` | answered from the node's entity archive (`Arkiv.EntityHistory`) where it is complete from genesis up to that block (`rabdi_archive` run from genesis); `-32006` elsewhere ([README](../README.md#prototype-limits)). The canonical-head check and the archive lookup run under the execution lock, so the read waits for a block import, store copy or restore in progress |
 | `arkiv_query`, `arkiv_getEntityCount`, `arkiv_debugEntityExists` at the head | ✓ | identical (Arkiv's own query engine, cursors and error codes), at the committed head as `arkiv_getEntity` is. Two error differences: an empty query, `arkiv_query("")`, answers `-32602` (the RPC layer takes an empty required string as missing) where the reference answers `-32001`; and the cursor error, `-32005` in both, comes with HTTP status 503 for a single call over HTTP (200 inside a batch), where the reference sends 200 |
@@ -165,30 +165,36 @@ Notes:
   `Arkiv state sync finished at block <n>, whose store was installed before the node stopped`. If the block is no
   longer on the chain it follows, the store stays until a copy of a block on that chain replaces it, fetched and
   installed only while the node is in state-sync mode; if the block returns to that chain first, while the node waits
-  for that mode or during a transfer, the install is finished instead. A store an earlier version installed has no
-  install record, so its node starts as any other: it downloads again unless it already reports synced state, which it
-  does when the store's block is on the chain it follows and the node holds that block's local account trie. Shown by
-  tests (`ArkivStateSyncTests.An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download`,
+  for that mode, during a transfer or as the replacement publishes (its swap is then rolled back), the install is
+  finished instead. A store an earlier version installed has no install record, so its node starts as any other: it
+  downloads again unless Nethermind's own search for synced state finds the store's block. Shown by tests
+  (`ArkivStateSyncTests.An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download`,
   `An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished`,
   `An_install_whose_block_returns_while_the_node_waits_for_state_sync_mode_is_finished`,
-  `A_replacement_is_abandoned_and_the_install_finished_when_its_block_is_followed_again`), not by a devnet run.
+  `A_replacement_is_abandoned_and_the_install_finished_when_its_block_is_followed_again`,
+  `A_replacement_is_rolled_back_when_its_publication_is_no_longer_wanted`), not by a devnet run.
 - A copy is checked against the chain the node follows before its download, as its install starts, just before the
-  install publishes its writes, and before the node finishes syncing from it; the chain can move in between. A copy
-  that failed, or that its peer stopped serving part-way (an empty chunk, three times, as when the peer replaced its
-  copy or cannot read the file), is not fetched from that peer again for up to 5 minutes unless the peer names another
-  copy, while the node tries its other trusted peers; it remembers the last 64 such failures, so many others can end
-  that wait early. However a file's transfer ends, its outstanding requests are cancelled and awaited before the node
-  moves on
+  install publishes its writes, and before the node finishes syncing from it; the chain can move in between. As the
+  last step of the publication, after the stores were swapped and under the execution lock, the install is checked
+  once more (state-sync mode, and a replaced install's block not followed again): a refusal there rolls the swap back
+  and keeps the old store. A copy that failed, or that its peer stopped serving part-way (an empty chunk, three times,
+  as when the peer replaced its copy or cannot read the file), is not fetched from that peer again for up to 5 minutes
+  unless the peer names another copy, while the node tries its other trusted peers; it remembers the last 64 such
+  failures, so many others can end that wait early. However a file's transfer ends, its outstanding requests are
+  cancelled and awaited before the node moves on
   (`ArkivStateSyncTests.A_transfer_given_up_asks_its_peer_for_nothing_more`).
 - In these runs, made with an earlier build, Nethermind's sync took about a minute after the install to start executing
   blocks: it looked for synced state only within 128 blocks of its head and its best header, which reached the synced
   block only after its forward header sync had run. The plugin now reports the installed block as synced state itself,
-  however far the headers moved on during the download, so the node leaves state sync once the store is installed and
-  a restart fetches nothing again (`ArkivStateSyncTests.An_installed_store_is_full_state_however_far_past_it_the_headers_are`,
-  `A_start_far_past_an_installed_store_fetches_no_copy_again`); how soon blocks are executed after an install with
-  this build was not measured.
+  however far the headers moved on during the download, while that store is the open one and its block the recorded
+  head, so the node leaves state sync once the store is installed and a restart on that store fetches nothing again
+  (`ArkivStateSyncTests.An_installed_store_is_full_state_however_far_past_it_the_headers_are`,
+  `A_start_far_past_an_installed_store_fetches_no_copy_again`); a start on another store at that location fetches a
+  copy again (`A_start_on_another_store_than_the_installed_copy_does_not_report_its_block`). How soon blocks are
+  executed after an install with this build was not measured.
 - A copy is fetched and installed only in state-sync mode; one in flight when the node leaves that mode is abandoned
-  without counting as failed (`ArkivStateSyncTests.A_copy_being_fetched_is_abandoned_when_the_node_leaves_state_sync_mode`).
+  without counting as failed (`ArkivStateSyncTests.A_copy_being_fetched_is_abandoned_when_the_node_leaves_state_sync_mode`),
+  and an install that finds the mode left as it publishes is rolled back, also without counting as failed.
   State sync starts over after a failure outside a copy's handling, after 2 s and then twice as long each time up to a
   minute (`State_sync_starts_over_after_a_failure_outside_a_copy_and_installs_it`), and a download a stopped node left
   beside the store is removed at the next start (`ArkivStartupTests.A_download_a_stopped_node_left_is_removed_as_the_node_is_composed`).
