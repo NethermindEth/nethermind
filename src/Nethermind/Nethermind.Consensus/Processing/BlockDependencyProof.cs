@@ -9,11 +9,8 @@ using Nethermind.Core.Specs;
 
 namespace Nethermind.Consensus.Processing;
 
-/// <summary>
-/// The EIP-8141 block <c>dependency_proof</c>, committed to by <see cref="BlockHeader.DependencyProofHash"/> and carried
-/// beside the block: empty for a block without dependencies, and otherwise what the <see cref="IDependencyProofHandler"/>
-/// active for the block's fork defines.
-/// </summary>
+/// <summary>Checks and builds the EIP-8141 block <c>dependency_proof</c> committed to by <see cref="BlockHeader.DependencyProofHash"/>.</summary>
+/// <remarks>Empty for a block without dependencies; otherwise defined by the fork's active <see cref="IDependencyProofHandler"/>.</remarks>
 public static class BlockDependencyProof
 {
     public const string Unavailable = "dependency proof is not available";
@@ -25,14 +22,11 @@ public static class BlockDependencyProof
     public static int MaxBytes(IDependencyProofHandler? handler, IReleaseSpec spec) =>
         handler is not null && handler.IsActive(spec) ? handler.MaxBytes : Eip8141Constants.MaxDependencyProofBytes;
 
-    /// <summary>Checks a received block's dependency proof against its header, and has <paramref name="handler"/>, when it
-    /// is active for <paramref name="spec"/>, ready the block's transactions with it.</summary>
-    /// <param name="trusted">Whether the block is processed without validation: its proof is then taken as it is, and may
-    /// be missing.</param>
+    /// <summary>Checks a received block's dependency proof against its header and has the active handler ready its transactions.</summary>
+    /// <param name="trusted">Whether the block is processed without validation; its proof may then be missing.</param>
     /// <returns>Undoes the readying once the block has executed, or <see langword="null"/>.</returns>
     /// <exception cref="InvalidBlockException">The proof does not match the header, or does not prove the block.</exception>
-    /// <exception cref="InvalidOperationException">The proof is not available, or no handler active for the fork checks a
-    /// non-empty proof, so no verdict can be reached.</exception>
+    /// <exception cref="InvalidOperationException">No verdict: the proof is unavailable, or non-empty with no active handler.</exception>
     public static IDisposable? Attach(Block block, IDependencyProofHandler? handler, IReleaseSpec spec, bool trusted)
     {
         if (handler is not null && !handler.IsActive(spec)) handler = null;

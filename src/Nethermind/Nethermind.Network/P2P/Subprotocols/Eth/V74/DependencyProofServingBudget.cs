@@ -12,20 +12,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V74;
 
 /// <summary>The dependency proof bytes this node serves per second across all <c>eth/74</c> connections, split equally
 /// between the nodes requesting proofs.</summary>
-/// <remarks>
-/// <para>The node-wide rate is a hard cap: every proof served is taken from one bucket refilled at it, up to one second's
-/// worth, which may go below zero only by the proof that empties it.</para>
-/// <para>On top of it, each node draws from an allowance refilled at an equal split among the nodes that requested within the
-/// last second and one more, up to one second's worth, so no node drains the bucket and a newcomer finds room in it. A node
-/// starts with one response's worth at most, and its allowance is kept by node ID across reconnections, so reconnecting
-/// refreshes nothing. A response may overdraw the allowance by its last proof, which later responses repay, so a proof
-/// larger than the share is still served.</para>
-/// </remarks>
+/// <remarks>The node-wide bucket is a hard cap, overdrawn only by the proof that empties it. Per-node allowances, kept by node
+/// ID across reconnections, leave room for a newcomer and may be overdrawn by one proof that later responses repay.</remarks>
 public sealed class DependencyProofServingBudget
 {
-    /// <summary>Four peers' worth of the per-peer rate, <see cref="Eth74Protocol.MaxServedUnitsPerSecond"/> units of
-    /// <see cref="Eth74Protocol.ServeBudgetUnit"/> (16 MiB/s): a lone peer still gets one maximal proof a second, leaving the
-    /// other half for a newcomer.</summary>
+    /// <summary>Four peers' worth of the per-peer rate (16 MiB/s): a lone peer still gets one maximal proof a second.</summary>
     internal const long MaxServedBytesPerSecond = 4L * Eth74Protocol.MaxServedUnitsPerSecond * Eth74Protocol.ServeBudgetUnit;
 
     /// <summary>Node allowances remembered, beyond the connected peers, as the <c>eth/75</c> node budgets are.</summary>

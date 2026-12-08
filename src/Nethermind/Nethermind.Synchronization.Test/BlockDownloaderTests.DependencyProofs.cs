@@ -164,9 +164,8 @@ public partial class BlockDownloaderTests
         }
     }
 
-    // Downloaded proofs stay in the buffer until suggestion, so their size shrinks how far ahead headers are looked up, as
-    // the transactions' and access lists' do, until the buffer holds and needs no proof, as with blocks committing to the
-    // empty one.
+    // Buffered proofs shrink how far ahead headers are looked up, as transactions and access lists do, unless the buffer
+    // needs no proof (blocks committing to the empty one).
     [Test]
     public async Task Dependency_proof_bytes_count_against_the_download_buffer()
     {

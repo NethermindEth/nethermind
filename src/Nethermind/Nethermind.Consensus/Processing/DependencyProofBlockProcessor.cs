@@ -10,13 +10,9 @@ using Nethermind.Evm.Tracing;
 
 namespace Nethermind.Consensus.Processing;
 
-/// <summary>Carries the EIP-8141 block <c>dependency_proof</c> through block processing: a block being validated is
-/// checked against its proof and readied with it, and a block being produced is committed to the proof built for it.</summary>
-/// <remarks>
-/// A block read back without its proof, which is kept apart from the body, is first given the stored one. Its
-/// transactions are readied before execution and restored once they have executed, before the block is finalized, as
-/// is a produced block's proof built then, so its header commits to it.
-/// </remarks>
+/// <summary>Checks a validated block against its EIP-8141 <c>dependency_proof</c> and commits a produced block to the proof built for it.</summary>
+/// <remarks>Transactions are readied before execution and restored after it, before finalization, when a produced block's
+/// proof is also built so its header commits to it.</remarks>
 public sealed class DependencyProofBlockProcessor : IBlockProcessor
 {
     private readonly IBlockProcessor _inner;
@@ -26,8 +22,7 @@ public sealed class DependencyProofBlockProcessor : IBlockProcessor
     private IDisposable? _attached;
     private IReleaseSpec? _producingSpec;
 
-    /// <param name="executor">The scope's executor; only a production executor builds a proof, and a scope that registers
-    /// none, such as one supplying its own block processor, never does.</param>
+    /// <param name="executor">The scope's executor; only a production executor builds a proof.</param>
     public DependencyProofBlockProcessor(IBlockProcessor inner, IDependencyProofStore? proofStore = null,
         IDependencyProofHandler? handler = null, IBlockProcessor.IBlockTransactionsExecutor? executor = null)
     {
