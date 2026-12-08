@@ -307,18 +307,35 @@ public class ArkivChainHoldTests
         _db.HoldSyncAfterIntentFor = B(21).Hash;
         Task import = Task.Run(() => chain.Execute(B(21), commit: true));
         Assert.That(_db.SyncHeld.Wait(TimeSpan.FromSeconds(60)), Is.True, "the import holds the store between its intent and its adoption");
-        Task<byte[]> apply = Task.Run(() => Apply(build, purge));
-        bool waited = !((IAsyncResult)apply).AsyncWaitHandle.WaitOne(TimeSpan.FromMilliseconds(500));
+        Exception? applyError = null;
+        Thread applying = new(() =>
+        {
+            try
+            {
+                Apply(build, purge);
+            }
+            catch (Exception e)
+            {
+                applyError = e;
+            }
+        });
+        applying.Start();
+        // Nothing on the call's way to the store waits but the execution lock the import holds: once its thread is seen
+        // blocked, still running, it is waiting for the import; a call that did not wait ends without ever blocking.
+        bool waited = SpinWait.SpinUntil(() => !applying.IsAlive || (applying.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(60))
+            && applying.IsAlive;
         _db.ReleaseSync.Set();
-        Assert.That(import.Wait(TimeSpan.FromSeconds(60)), Is.True);
-        ArkivNativeException stale = Assert.Throws<ArkivNativeException>(() => apply.GetAwaiter().GetResult())!;
+        bool imported = import.Wait(TimeSpan.FromSeconds(60));
+        bool ended = applying.Join(TimeSpan.FromSeconds(60));
+        ArkivNativeException? stale = applyError as ArkivNativeException;
         ArkivNativeException finished = Assert.Throws<ArkivNativeException>(() => build.Finish())!;
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(imported && ended, Is.True, "the import and the call both ended");
             Assert.That(waited, Is.True, "the call waited for the import");
             Assert.That(chain.Head, Is.EqualTo((21UL, B(21).Hash!)));
-            Assert.That(stale.Status, Is.EqualTo(ArkivStatus.Internal));
-            Assert.That(stale.NativeMessage, Does.Contain("is over: its parent is no longer the store head"), "failed locally");
+            Assert.That(stale?.Status, Is.EqualTo(ArkivStatus.Internal), $"the call failed locally, not with {applyError}");
+            Assert.That(stale?.NativeMessage, Does.Contain("is over: its parent is no longer the store head"), "failed locally");
             Assert.That(finished.Status, Is.EqualTo(ArkivStatus.Internal));
             Assert.That(build.Dispose, Throws.Nothing);
             Assert.That(build.Dispose, Throws.Nothing);
