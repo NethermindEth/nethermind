@@ -284,6 +284,9 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
         new TestCaseData(Prepare.EvmCode.PushData(1).Done, 2UL, GasCostOf.VeryLow).SetArgDisplayNames("PUSH1"),
         new TestCaseData(Prepare.EvmCode.PushData(2).PushData(2).Op(Instruction.EXP).Done, 11UL, GasCostOf.Exp + GasCostOf.ExpByteEip160).SetArgDisplayNames("EXP base"),
         new TestCaseData(Prepare.EvmCode.PushData(2).PushData(2).Op(Instruction.EXP).Done, 30UL, GasCostOf.Exp + GasCostOf.ExpByteEip160).SetArgDisplayNames("EXP"),
+        // The exponent is longer than the base, so the reported cost must come from the exponent's slot.
+        new TestCaseData(Prepare.EvmCode.PushData(256).PushData(2).Op(Instruction.EXP).Done, 11UL, GasCostOf.Exp + 2 * GasCostOf.ExpByteEip160).SetArgDisplayNames("EXP base, two-byte exponent"),
+        new TestCaseData(Prepare.EvmCode.PushData(256).PushData(2).Op(Instruction.EXP).Done, 30UL, GasCostOf.Exp + 2 * GasCostOf.ExpByteEip160).SetArgDisplayNames("EXP, two-byte exponent"),
         new TestCaseData(Prepare.EvmCode.PushData(32).PushData(0).Op(Instruction.KECCAK256).Done, 20UL, GasCostOf.Sha3).SetArgDisplayNames("KECCAK256 base"),
         new TestCaseData(Prepare.EvmCode.PushData(32).PushData(0).Op(Instruction.KECCAK256).Done, 40UL, GasCostOf.Sha3 + GasCostOf.Sha3Word + GasCostOf.Memory).SetArgDisplayNames("KECCAK256"),
         new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(0).Op(Instruction.LOG3).Done, 100UL, GasCostOf.Log + 3 * GasCostOf.LogTopic).SetArgDisplayNames("LOG3"),

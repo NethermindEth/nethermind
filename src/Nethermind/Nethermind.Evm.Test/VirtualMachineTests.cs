@@ -2199,10 +2199,42 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
+    private static IEnumerable<TestCaseData> ExpExponentLengthCases()
+    {
+        foreach (bool traced in (bool[])[true, false])
+        {
+            string mode = traced ? "traced" : "untraced";
+            yield return new TestCaseData(UInt256.Zero, 0, traced).SetName($"{{m}}_zero_{mode}");
+            for (int bytes = 1; bytes <= 32; bytes++)
+            {
+                yield return new TestCaseData(UInt256.One << (8 * (bytes - 1)), bytes, traced).SetName($"{{m}}_lowest_{bytes}_bytes_{mode}");
+                yield return new TestCaseData(UInt256.MaxValue >> (256 - 8 * bytes), bytes, traced).SetName($"{{m}}_highest_{bytes}_bytes_{mode}");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(ExpExponentLengthCases))]
+    public void Exp_charges_for_every_exponent_byte(UInt256 exponent, int exponentBytes, bool traced)
+    {
+        // Base 3 is one byte long, so a count taken from the base's slot is wrong for every other length.
+        byte[] code = Prepare.EvmCode.PushData(exponent).PushData(3).Op(Instruction.EXP).Done;
+        TestAllTracerWithOutput tracer = traced ? new TestAllTracerWithOutput() : new NoInstructionTracer();
+
+        Execute(tracer, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Error, Is.Null);
+            Assert.That(tracer.GasSpent, Is.EqualTo(
+                GasCostOf.Transaction + GasCostOf.VeryLow * 2 + GasCostOf.Exp + GasCostOf.ExpByteEip160 * (ulong)exponentBytes));
+        }
+    }
+
     [TestCase(0, 2, "0x01", TestName = "Exp_ZeroExponent_ReportsOneByteOne")]
     [TestCase(160, 0, "0x00", TestName = "Exp_ZeroBase_ReportsOneByteZero")]
     [TestCase(160, 1, "0x01", TestName = "Exp_OneBase_ReportsOneByteOne")]
     [TestCase(160, 2, "0x0000000000000000000000010000000000000000000000000000000000000000", TestName = "Exp_Computed_ReportsFullWord")]
+    [TestCase(128, 4, "0x0000000000000000000000000000000000000000000000000000000000000000", TestName = "Exp_ComputedZero_ReportsFullWord")]
     public void Exp_WhenTraced_ReportsResultPush(int exponent, int baseValue, string expectedPush)
     {
         byte[] code =
@@ -2242,6 +2274,14 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         yield return new TestCaseData(UInt256.MaxValue).SetName("{m}_base_max");
         yield return new TestCaseData(UInt256.Parse("0x6F1D2C3B4A59687766554433221100FFEEDDCCBBAA99887766554433221100FF")).SetName("{m}_base_wide");
     }
+
+    private static readonly BigInteger ExpModulus = BigInteger.One << 256;
+
+    // BigInteger, not UInt256.Exp: the handler computes EXP with UInt256.Exp, so that method cannot be its own reference.
+    private static UInt256 ExpReference(in UInt256 baseValue, in UInt256 exponent) =>
+        (UInt256)BigInteger.ModPow(ToBigInteger(baseValue), ToBigInteger(exponent), ExpModulus);
+
+    private static BigInteger ToBigInteger(in UInt256 value) => new(value.ToBigEndian(), isUnsigned: true, isBigEndian: true);
 
     private static List<UInt256> ExpExponentsFor(in UInt256 baseValue)
     {
@@ -2291,7 +2331,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(tracer.Pushes, Has.Count.EqualTo(exponents.Count * 3));
             for (int i = 0; i < exponents.Count; i++)
             {
-                UInt256.Exp(in baseValue, exponents[i], out UInt256 expected);
+                UInt256 expected = ExpReference(baseValue, exponents[i]);
                 Assert.That(new UInt256(tracer.Pushes[i * 3 + 2], isBigEndian: true), Is.EqualTo(expected), $"exponent {exponents[i]}");
             }
         }
@@ -2314,7 +2354,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
                 .PushData(baseValue)
                 .Op(Instruction.EXP)
                 .Op(Instruction.ADD);
-            UInt256.Exp(in baseValue, exponent, out UInt256 expected);
+            UInt256 expected = ExpReference(baseValue, exponent);
             UInt256.Multiply(expectedFold, multiplier, out expectedFold);
             UInt256.Add(expectedFold, expected, out expectedFold);
         }
