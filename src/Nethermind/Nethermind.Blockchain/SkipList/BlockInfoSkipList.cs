@@ -66,11 +66,28 @@ public sealed class BlockInfoSkipList(
         if (IsTotalDifficultyAlwaysZero()) return UInt256.Zero;
         if (header.Hash is not null && _totalDifficultyCache.TryGet(header.Hash.ValueHash256, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
 
-        UInt256? totalDifficulty = strategy.GetTotalDifficulty(header.Number, header.Hash?.ValueHash256 ?? default, header.Difficulty)
-            ?? (header.IsGenesis || header.ParentHash is null ? null : GetTotalDifficulty(header.Number - 1, header.ParentHash.ValueHash256) + header.Difficulty)
-            ?? (header.Hash is null ? null : GetTotalDifficulty(header.Number, header.Hash.ValueHash256));
+        UInt256? totalDifficulty = ResolveTotalDifficulty(header);
         if (header.Hash is not null && totalDifficulty is { } knownTotalDifficulty) _totalDifficultyCache.Set(header.Hash.ValueHash256, knownTotalDifficulty);
         return totalDifficulty;
+    }
+
+    /// <summary>Resolves the total difficulty of a header that may not be stored yet.</summary>
+    /// <remarks>Tries, in order: the strategy's anchor for the header, the parent's total difficulty plus the
+    /// header's difficulty, then the header's own entries.</remarks>
+    private UInt256? ResolveTotalDifficulty(BlockHeader header)
+    {
+        if (strategy.GetTotalDifficulty(header.Number, header.Hash?.ValueHash256 ?? default, header.Difficulty) is { } anchorTotalDifficulty)
+        {
+            return anchorTotalDifficulty;
+        }
+
+        if (!header.IsGenesis && header.ParentHash is not null
+            && GetTotalDifficulty(header.Number - 1, header.ParentHash.ValueHash256) is { } parentTotalDifficulty)
+        {
+            return parentTotalDifficulty + header.Difficulty;
+        }
+
+        return header.Hash is null ? null : GetTotalDifficulty(header.Number, header.Hash.ValueHash256);
     }
 
     private bool IsTotalDifficultyAlwaysZero() =>
