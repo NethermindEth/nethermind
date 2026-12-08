@@ -100,7 +100,8 @@ public sealed class ArkivStateSyncRunner(
     // The published install whose block left the chain, once that has been logged (ResumeInstall).
     private Hash256? _installReplaced;
     private DateTime _lastProgressLog = DateTime.MinValue;
-    // Whether the first fetch was announced, once per run, also when the run starts over after a failure.
+    // Whether the first fetch was announced: once per runner instance, so neither a start-over after a failure nor
+    // another call of Run on this instance announces it again.
     private bool _started;
 
     /// <remarks>
