@@ -412,6 +412,27 @@ public class ExecutionPayloadTests
         Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
     }
 
+    [TestCase(null, null, true)]
+    [TestCase(1UL, null, false)]
+    [TestCase(null, true, false)]
+    public void ValidateParams_for_V2_accepts_only_V1_and_V2_fields(ulong? slotNumber, bool? withBlockAccessList, bool expectedValid)
+    {
+        ExecutionPayload payload = new()
+        {
+            Withdrawals = [],
+            SlotNumber = slotNumber,
+            BlockAccessList = withBlockAccessList is null ? null : []
+        };
+
+        ValidationResult result = payload.ValidateParams(Shanghai.Instance, EngineApiVersions.NewPayload.V2, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedValid ? ValidationResult.Success : ValidationResult.Fail));
+            Assert.That(error, Is.EqualTo(expectedValid ? null : "ExecutionPayloadV2 expected"));
+        }
+    }
+
     [Test]
     public void Empty_withdrawal_commitment_preserves_absent_and_empty_payloads([Values] bool omitted)
     {
