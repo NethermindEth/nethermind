@@ -192,6 +192,30 @@ public class ArkivTransactionProcessorTests
     }
 
     [Test]
+    public void A_block_replayed_outside_a_block_is_refused_at_the_head()
+    {
+        // debug_trace* and trace_* replay a past block on the stock trace processor: each transaction with Commit alone,
+        // and the block's system calls with it, with no Arkiv block around them. At the head a call would run them
+        // natively and answer with outcomes the block never gave them.
+        Block head = RabdiFixture.Blocks[0];
+        UseChainAt(head, hold: false);
+        _chain.Execute(head, commit: true);
+        ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
+        ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
+        processor.SetBlockExecutionContext(head.Header);
+        Transaction system = new SystemTransaction { SenderAddress = Address.SystemUser, To = TestItem.AddressA, GasLimit = 30_000_000 };
+
+        TransactionResult[] results = [.. head.Transactions.Append(system).Select(tx => processor.Process(tx, NullTxTracer.Instance, ExecutionOptions.Commit))];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(results.Select(static r => r.ErrorDescription), Has.All.EqualTo(ArkivTransactionProcessor.NotTraceable));
+            Assert.That(results.Select(static r => r.TransactionExecuted), Has.All.False);
+            evm.DidNotReceiveWithAnyArgs().Process(default!, default!, default);
+        }
+    }
+
+    [Test]
     public void A_traced_call_from_the_system_sender_outside_a_block_never_reaches_the_evm()
     {
         // debug_traceCall runs Commit | SkipValidation, not a call's Restore or BuildUp: a SystemUser sender written by
