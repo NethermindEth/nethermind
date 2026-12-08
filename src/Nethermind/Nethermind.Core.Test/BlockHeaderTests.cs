@@ -253,6 +253,7 @@ public class BlockHeaderTests
     [TestCase(254, 6UL, 90_000_000UL, true)]
     [TestCase(255, 6UL, 0UL, false)]
     [TestCase(255, 10UL, 150_000_000UL, true)]
+    [TestCase(255, 20UL, 285_000_000UL, true)]
     public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(int baseFeeExponent, ulong elasticityMultiplier, ulong gasUsed, bool increases)
     {
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
