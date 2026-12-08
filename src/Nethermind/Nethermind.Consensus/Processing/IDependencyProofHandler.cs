@@ -22,8 +22,7 @@ public interface IDependencyProofHandler
 
     /// <summary>Checks a received block's transactions against <paramref name="proof"/> and readies them to execute.</summary>
     /// <param name="block">The block about to execute.</param>
-    /// <param name="proof">The proof the header commits to: empty for a block without dependencies, or
-    /// <see langword="null"/> for a <paramref name="trusted"/> block that arrived without it.</param>
+    /// <param name="proof">The committed proof; <see langword="null"/> for a <paramref name="trusted"/> block without it.</param>
     /// <param name="trusted">Whether the block is processed without validation, as when tracing.</param>
     /// <returns>Undoes what readying changed once the block has executed, or <see langword="null"/> when nothing did.</returns>
     /// <exception cref="Core.Exceptions.InvalidBlockException">The proof does not prove the block's dependencies.</exception>

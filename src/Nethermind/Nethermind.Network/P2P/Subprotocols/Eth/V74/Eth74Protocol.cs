@@ -36,8 +36,7 @@ public static class Eth74Protocol
     public static readonly TimeSpan MaxServeBacklog = TimeSpan.FromSeconds(1);
 
     /// <summary>The largest valid <c>DependencyProofs</c> message data, checked before decompression.</summary>
-    /// <remarks>A responder adds no proof once its entries reach <see cref="SoftResponseLimit"/>, so the last one may take them
-    /// past the limit by at most one EIP-8141 <c>MAX_DEPENDENCY_PROOF_BYTES</c> proof and its 4-byte prefix; the rest is the request ID
-    /// and the two list prefixes. Peers with a larger soft limit exceed this local cap.</remarks>
+    /// <remarks><see cref="SoftResponseLimit"/> plus one EIP-8141 <c>MAX_DEPENDENCY_PROOF_BYTES</c> proof with its 4-byte prefix,
+    /// the request ID and two list prefixes. Peers with a larger soft limit exceed this local cap.</remarks>
     public const int LocalMaxResponseBytes = SoftResponseLimit + Eip8141Constants.MaxDependencyProofBytes + 4 + 19;
 }

@@ -100,10 +100,8 @@ public class Eth74ProtocolHandler(
         }
     }
 
-    /// <remarks>EIP-8512 asks for rate limiting against amplification, so the budget is charged by the bytes served, not
-    /// the requests. A request arriving with too long a backlog, or once this peer's part of the node-wide
-    /// <see cref="DependencyProofServingBudget"/> is spent, is answered with no proofs, which its sender treats as unavailable
-    /// and asks another peer for.</remarks>
+    /// <remarks>EIP-8512 asks for rate limiting against amplification, so bytes served are charged. A backlogged request, or one
+    /// past this peer's <see cref="DependencyProofServingBudget"/> share, gets no proofs and the sender asks another peer.</remarks>
     private async Task<DependencyProofsMessage> Handle(GetDependencyProofsMessage request, CancellationToken cancellationToken)
     {
         using GetDependencyProofsMessage req = request;

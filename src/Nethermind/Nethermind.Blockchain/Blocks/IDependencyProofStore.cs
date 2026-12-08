@@ -29,9 +29,7 @@ public interface IDependencyProofStore
 public static class DependencyProofStoreExtensions
 {
     /// <summary>Returns <paramref name="block"/> carrying the stored proof its header commits to.</summary>
-    /// <returns>A copy carrying the stored proof, leaving the block store's cached instance without it; otherwise
-    /// <paramref name="block"/> itself, which lacks a committed proof only when it is not available or is the empty one,
-    /// which needs no carrying.</returns>
+    /// <returns>A copy carrying the stored proof, or <paramref name="block"/> itself when the proof is unavailable or empty.</returns>
     public static Block WithProof(this IDependencyProofStore proofStore, Block block)
     {
         if (block.DependencyProof is not null || block.Header.DependencyProofHash is not { } proofHash || proofHash == Keccak.OfAnEmptyString
