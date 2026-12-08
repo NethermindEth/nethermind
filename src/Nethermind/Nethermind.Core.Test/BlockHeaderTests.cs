@@ -252,6 +252,7 @@ public class BlockHeaderTests
     [TestCase(255, 3UL, 45_000_000UL, true)]
     [TestCase(254, 6UL, 90_000_000UL, true)]
     [TestCase(255, 6UL, 0UL, false)]
+    [TestCase(255, 10UL, 150_000_000UL, true)]
     public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(int baseFeeExponent, ulong elasticityMultiplier, ulong gasUsed, bool increases)
     {
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
@@ -271,7 +272,8 @@ public class BlockHeaderTests
 
         BigInteger gasDelta = increases ? gasUsed - gasTarget : gasTarget - gasUsed;
         BigInteger feeDelta = (BigInteger)parentBaseFee * gasDelta / gasTarget / (BigInteger)Eip1559Constants.DefaultBaseFeeMaxChangeDenominator;
-        UInt256 expected = (UInt256)(increases ? (BigInteger)parentBaseFee + feeDelta : (BigInteger)parentBaseFee - feeDelta);
+        BigInteger unbounded = increases ? (BigInteger)parentBaseFee + feeDelta : (BigInteger)parentBaseFee - feeDelta;
+        UInt256 expected = unbounded > (BigInteger)UInt256.MaxValue ? UInt256.MaxValue : (UInt256)unbounded;
 
         Assert.That(BaseFeeCalculator.Calculate(blockHeader, releaseSpec), Is.EqualTo(expected));
     }

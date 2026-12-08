@@ -42,7 +42,8 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
                 UInt256 feeDelta = UInt256.Max(
                     ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget, specFor1559.BaseFeeMaxChangeDenominator),
                     UInt256.One);
-                expectedBaseFee = parentBaseFee + feeDelta;
+                if (UInt256.AddOverflow(parentBaseFee, feeDelta, out expectedBaseFee))
+                    expectedBaseFee = UInt256.MaxValue;
             }
             else
             {
