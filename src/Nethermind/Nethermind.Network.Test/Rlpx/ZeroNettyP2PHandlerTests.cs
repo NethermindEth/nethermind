@@ -65,7 +65,7 @@ public class ZeroNettyP2PHandlerTests
         using Eth68ProtocolHandler protocol = CreateEthHandler(session, version, serializer, logManager);
         session.AddProtocolHandler(protocol);
         IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
-        protocol.RegisterWith(session, registrar);
+        protocol.Init(registrar);
         List<DisconnectEventArgs> disconnected = [];
         session.Disconnecting += (_, eventArgs) => disconnected.Add(eventArgs);
         ZeroNettyP2PHandler handler = new(session, logManager);
@@ -962,6 +962,9 @@ public class ZeroNettyP2PHandlerTests
     {
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
         ISyncServer sync = Substitute.For<ISyncServer>();
+        BlockHeader head = Build.A.BlockHeader.TestObject;
+        sync.Head.Returns(head);
+        sync.Genesis.Returns(head);
         ITxPool txPool = Substitute.For<ITxPool>();
         IGossipPolicy gossip = Substitute.For<IGossipPolicy>();
         IForkInfo forks = Substitute.For<IForkInfo>();
