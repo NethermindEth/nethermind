@@ -596,6 +596,33 @@ public sealed class ArkivChainCopyTests
     }
 
     [Test]
+    public void A_store_copy_holding_a_sibling_of_its_block_is_refused_and_an_older_copy_restored()
+    {
+        LevelLogger logger = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(new MemDb(), logs: logger.Manager);
+        using (chain)
+        {
+            // A sibling of block 100 (the same contents under another hash, so the same state root), followed from the
+            // copy at 50, leaves the copy at 100 holding it. That copy is then put under block 100's name.
+            Block sibling = RabdiFixture.Sibling(B(100));
+            _tree[sibling.Hash!] = sibling;
+            chain.Execute(sibling, commit: true);
+            string copy = Path.Combine(_directory, "store.checkpoints", $"{100:D12}-{B(100).Hash}");
+            Directory.Move(CheckpointAt(100), copy);
+
+            // A fork off block 100 finds the copy by its name, and its root is block 100's; but the block its store holds
+            // is not block 100, so it is refused, and the copy at 50 is restored and replayed instead.
+            Assert.That(chain.Execute(fork, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((101UL, fork.Hash!), fork.Hash!)));
+                Assert.That(logger.LevelsOf($"checkpoint store at {copy} could not be prepared or validated; trying an older store copy"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.LevelsOf($"checkpoint store head {sibling.Hash} is not the persisted head of checkpoint {B(100).Hash}"), Is.EqualTo(new[] { "Warn" }));
+            }
+        }
+    }
+
+    [Test]
     public void A_copy_at_a_height_copied_on_another_branch_keeps_the_common_older_copy()
     {
         (ArkivChain chain, _) = ImportWithCopies(new MemDb());
