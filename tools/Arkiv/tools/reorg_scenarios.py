@@ -15,10 +15,11 @@ starting head, the common ancestor of every branch it builds, so no node is told
 abandons. Only the builder gets payload attributes; the other nodes get that forkchoice without them. How often a
 node's forkchoice is sent again depends on when its own head reaches the target, so the number of calls differs
 between nodes. A step is done for a node when its head is the block forkchoice named; the time that took is reported,
-and a node that is not there within --timeout is reported stuck and skips the later steps. The timeout bounds the
-polling: every call made while polling gets the time that remains of it (at least 0.1 s) as its socket timeout, so a
-node that stops answering is given up on near the timeout, not a full call timeout later (a server that keeps
-trickling bytes can still hold one call longer). JWT is the shared secret's file (env JWT, default jwt.hex).
+and a node that has not shown it by --timeout (a head that arrives later does not count) is reported stuck and skips
+the later steps. The timeout bounds the polling: every call made while polling gets the time that remains of it as its
+socket timeout, with a floor of 0.1 s, so a node that stops answering is given up on at most about 0.1 s after the
+timeout (longer only if a server keeps trickling bytes); building a payload and submitting payloads use their own
+timeouts. JWT is the shared secret's file (env JWT, default jwt.hex).
 """
 import argparse, base64, hashlib, hmac, json, os, sys, time, urllib.request
 
@@ -88,27 +89,34 @@ def new_payload(node, p):
 def forkchoice(node, head_hash, finalized, timeout, slot=2.0):
     """Forkchoice to `head_hash`, sent again every slot as a consensus client does, until the node's head is that block.
     Nethermind answers newPayload SYNCING when processing takes longer than its timeout, and a forkchoice that arrives
-    before the block is processed does not wait for it. Each call gets the time that remains of `timeout`."""
-    t = time.time()
-    left = lambda: max(0.1, timeout - (time.time() - t))
-    status, sent = None, 0.0
-    while time.time() - t < timeout:
-        if time.time() - sent >= slot:
-            sent = time.time()
+    before the block is processed does not wait for it. Each call gets the time that remains of `timeout` as its socket
+    timeout, with a floor of 0.1 s, so a call can end up to 0.1 s after the deadline (longer if a server keeps trickling
+    bytes); a head that arrives after the deadline does not count as reached. Time is measured on the monotonic clock."""
+    t = time.monotonic()
+    elapsed = lambda: time.monotonic() - t
+    left = lambda: max(0.1, timeout - elapsed())
+    status, sent = None, None
+    while elapsed() < timeout:
+        if sent is None or time.monotonic() - sent >= slot:
+            sent = time.monotonic()
             try:
                 f = rpc(node.engine, "engine_forkchoiceUpdatedV3",
                         {"headBlockHash": head_hash, "safeBlockHash": finalized, "finalizedBlockHash": finalized}, None, auth=True, timeout=left())
                 status = status or f["payloadStatus"]["status"]
             except Exception as e:
                 status = status or f"error: {e}"
-        if time.time() - t >= timeout:
+        if elapsed() >= timeout:
             break
         try:
-            if node.head(timeout=left())["hash"] == head_hash: return status, time.time() - t, True
+            there = node.head(timeout=left())["hash"] == head_hash
         except Exception:
-            pass
-        time.sleep(0.2)
-    return status, time.time() - t, False
+            there = False
+        if elapsed() >= timeout:
+            break  # the answer came after the deadline
+        if there:
+            return status, elapsed(), True
+        time.sleep(max(0.0, min(0.2, timeout - elapsed())))
+    return status, elapsed(), False
 
 
 def step(nodes, label, payloads, head_hash, finalized, timeout, log):
