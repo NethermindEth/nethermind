@@ -884,6 +884,191 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
+    /// The node stops after the install of block 20 was published, and at the next start follows block 20's sibling, so
+    /// a peer's copy of block 10, on both chains, replaces the store. As the replacement publishes, after the stores were
+    /// swapped and as the followed chain is looked up a last time, the installed block is followed again, or the node
+    /// leaves state sync mode: the swap is rolled back, and the install is finished, or kept while the node waits for
+    /// that mode. Unchanged, the replacement is published and finished. A full-state lookup made meanwhile gets the stock
+    /// answer, not the block of the store being replaced, which it reports again once the swap is rolled back.
+    /// </summary>
+    [TestCase("returns", TestName = "A_replacement_is_rolled_back_when_its_publication_is_no_longer_wanted(installed block followed again)")]
+    [TestCase("leaves", TestName = "A_replacement_is_rolled_back_when_its_publication_is_no_longer_wanted(node leaves state sync mode)")]
+    [TestCase("unchanged", TestName = "A_replacement_is_rolled_back_when_its_publication_is_no_longer_wanted(unchanged)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_replacement_is_rolled_back_when_its_publication_is_no_longer_wanted(string change)
+    {
+        using ArkivChain first = ServingAt(20, out ArkivStoreCopy published);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = await InstallAndStop(Serving(first, published), trustedNodes);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 followed = sibling.Hash!;
+        SettableSelector selector = new(SyncMode.StateNodes);
+        ArkivChain? swapping = null;
+        IFullStateFinder? finder = null;
+        bool swapped = false;
+        Hash256? openAtLookup = null;
+        ulong? foundAtLookup = null;
+        using ArkivChain node = Joiner("node", db, () =>
+        {
+            // The first lookup of the followed chain once the stores are swapped is the publication's last.
+            if (!swapped && swapping is not null && Directory.Exists(swapping.StoreDirectory + ".restore-backup"))
+            {
+                swapped = true;
+                if (change == "returns") followed = B(20).Hash!;
+                if (change == "leaves") selector.Set(SyncMode.Full);
+                openAtLookup = NativeTag(swapping);
+                Task<ulong> lookup = Task.Run(() => finder!.FindBestFullState());
+                foundAtLookup = lookup.Wait(TimeSpan.FromSeconds(5)) ? lookup.Result : null;
+            }
+            return followed;
+        });
+        finder = Finder(node);
+        Assert.That(finder.FindBestFullState(), Is.Zero, "the installed block is not followed");
+        swapping = node;
+
+        using ArkivChain second = Open("another-server");
+        for (int n = 1; n <= 10; n++) second.Execute(B(n), commit: true);
+        IArkivSyncPeer peer = Serving(second, WaitForCopy(second, 10));
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector);
+
+        string backup = node.StoreDirectory + ".restore-backup";
+        if (change == "leaves")
+        {
+            // Out of state sync mode the runner waits for it: stopped once the swap is rolled back or published.
+            await RunUntil(runner, () => swapped && !Directory.Exists(backup));
+            // The installed block followed again, for the finder to show whether the installed store is reported.
+            followed = B(20).Hash!;
+        }
+        else
+        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+            await runner.Run(timeout.Token);
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(swapped, Is.True, "the followed chain looked up after the swap");
+            Assert.That(openAtLookup, Is.EqualTo(B(10).Hash), "the replacement was the open store then");
+            Assert.That(foundAtLookup, Is.Zero, "the stock answer while the stores are swapped");
+            if (change == "unchanged")
+            {
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+                Assert.That(node.Head, Is.EqualTo((10UL, B(10).Hash)), "the replacement published");
+                Assert.That(NativeTag(node), Is.EqualTo(B(10).Hash));
+            }
+            else
+            {
+                Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the swap rolled back");
+                Assert.That(NativeTag(node), Is.EqualTo(B(20).Hash));
+                Assert.That(finder.FindBestFullState(), Is.EqualTo(20UL), "the installed store reported again, its block followed");
+                store.DidNotReceive().FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+            }
+            if (change == "returns")
+            {
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+                Assert.That(node.PublishedInstall, Is.Null, "the install finished");
+            }
+            if (change == "leaves")
+            {
+                Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished outside state sync mode");
+                Assert.That(node.PublishedInstall?.Number, Is.EqualTo(20UL), "the install kept for the mode to come back");
+            }
+        }
+    }
+
+    /// <summary>
+    /// As <see cref="A_replacement_is_rolled_back_when_its_publication_is_no_longer_wanted"/>, with the change made while
+    /// the publication scans the entity archive, after the stores were swapped and before the followed chain is looked
+    /// up a last time. The replacement's own block leaving the followed chain then rolls the swap back too, and the
+    /// install is kept, unfinished.
+    /// </summary>
+    [TestCase("returns", TestName = "A_change_during_a_replacement_s_archive_scan_is_seen_by_its_publication(installed block followed again)")]
+    [TestCase("leaves", TestName = "A_change_during_a_replacement_s_archive_scan_is_seen_by_its_publication(node leaves state sync mode)")]
+    [TestCase("left", TestName = "A_change_during_a_replacement_s_archive_scan_is_seen_by_its_publication(replacement's block no longer followed)")]
+    [TestCase("unchanged", TestName = "A_change_during_a_replacement_s_archive_scan_is_seen_by_its_publication(unchanged)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_change_during_a_replacement_s_archive_scan_is_seen_by_its_publication(string change)
+    {
+        using ArkivChain first = ServingAt(20, out ArkivStoreCopy published);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        ScannedDb db = new();
+        await InstallAndStop(Serving(first, published), trustedNodes, db);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        Block offChain = RabdiFixture.Sibling(B(9));
+        _tree[sibling.Hash!] = sibling;
+        _tree[offChain.Hash!] = offChain;
+        Hash256 followed = sibling.Hash!;
+        SettableSelector selector = new(SyncMode.StateNodes);
+        using ArkivChain node = Joiner("node", db, () => Volatile.Read(ref followed));
+        IFullStateFinder finder = Finder(node);
+
+        using ArkivChain second = Open("another-server");
+        for (int n = 1; n <= 10; n++) second.Execute(B(n), commit: true);
+        IArkivSyncPeer peer = Serving(second, WaitForCopy(second, 10));
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector);
+        using ManualResetEventSlim scanning = new();
+        using ManualResetEventSlim resume = new();
+        db.AtScan = () =>
+        {
+            if (!Directory.Exists(node.StoreDirectory + ".restore-backup")) return;
+            db.AtScan = null;
+            scanning.Set();
+            if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("the test did not resume the archive scan");
+        };
+
+        using CancellationTokenSource stop = new(TimeSpan.FromMinutes(1));
+        Task run = Task.Run(() => runner.Run(stop.Token));
+        Assert.That(scanning.Wait(TimeSpan.FromSeconds(30)), Is.True, "the archive scanned after the swap");
+        Hash256 open = NativeTag(node);
+        if (change == "returns") Volatile.Write(ref followed, B(20).Hash!);
+        if (change == "left") Volatile.Write(ref followed, offChain.Hash!);
+        if (change == "leaves") selector.Set(SyncMode.Full);
+        ulong found = finder.FindBestFullState();
+        resume.Set();
+        if (change is "leaves" or "left")
+        {
+            // The runner waits for state sync mode, or for a copy of a block on the chain: stopped once the swap is
+            // rolled back or published.
+            Assert.That(() => !Directory.Exists(node.StoreDirectory + ".restore-backup") || run.IsCompleted, Is.True.After(60_000, 50));
+            await stop.CancelAsync();
+        }
+        await run;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(open, Is.EqualTo(B(10).Hash), "the replacement was the open store during the scan");
+            Assert.That(found, Is.Zero, "the stock answer while the stores are swapped");
+            if (change == "unchanged")
+            {
+                Assert.That(stop.IsCancellationRequested, Is.False, "the runner finished");
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+                Assert.That(node.Head, Is.EqualTo((10UL, B(10).Hash)), "the replacement published");
+            }
+            else
+            {
+                Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the swap rolled back");
+                Assert.That(NativeTag(node), Is.EqualTo(B(20).Hash));
+                store.DidNotReceive().FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+            }
+            if (change == "returns")
+            {
+                Assert.That(stop.IsCancellationRequested, Is.False, "the runner finished");
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+                Assert.That(node.PublishedInstall, Is.Null, "the install finished");
+            }
+            if (change is "leaves" or "left")
+            {
+                Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished");
+                Assert.That(node.PublishedInstall?.Number, Is.EqualTo(20UL), "the install kept");
+            }
+        }
+    }
+
+    /// <summary>
     /// A node that installed a peer's copy of block 20 and finished syncing from it starts again, its best known header
     /// 300 blocks past that block, on the installed store or on another store an operator put at that location (one at a
     /// sibling of block 10). The installed store is reported as full state, and nothing is fetched; the other store is
@@ -1063,6 +1248,18 @@ public class ArkivStateSyncTests
         public ulong FindBestFullState() => found;
     }
 
+    /// <summary>A database that runs <see cref="AtScan"/> as each scan of all its entries starts.</summary>
+    private sealed class ScannedDb : MemDb, IDb
+    {
+        public Action? AtScan { get; set; }
+
+        IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
+        {
+            AtScan?.Invoke();
+            return base.GetAll(ordered);
+        }
+    }
+
     /// <summary>
     /// The plugin's full-state finder over <paramref name="node"/> and the stock one, for a node whose head is block 0
     /// and whose best known header is 300 blocks past block 20, with the local trie of the installed block 20.
@@ -1135,11 +1332,11 @@ public class ArkivStateSyncTests
 
     /// <summary>
     /// A node that installs <paramref name="peer"/>'s copy and stops as it would finish syncing from it: the sync store's
-    /// finalization is where the stop lands. Returns the node's database.
+    /// finalization is where the stop lands. Returns the node's database, <paramref name="into"/> when given.
     /// </summary>
-    private async Task<MemDb> InstallAndStop(IArkivSyncPeer peer, TrustedNodesManager trustedNodes)
+    private async Task<MemDb> InstallAndStop(IArkivSyncPeer peer, TrustedNodesManager trustedNodes, MemDb? into = null)
     {
-        MemDb db = new();
+        MemDb db = into ?? new();
         using CancellationTokenSource stop = new(TimeSpan.FromMinutes(1));
         ITreeSyncStore stopping = Substitute.For<ITreeSyncStore>();
         stopping.When(static s => s.FinalizeSync(Arg.Any<BlockHeader>())).Do(_ =>

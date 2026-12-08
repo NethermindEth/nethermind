@@ -39,11 +39,15 @@ namespace Nethermind.Arkiv.Sync;
 /// <remarks>
 /// <para>
 /// A copy is fetched and installed only in state sync mode, and only while its block is on the chain this node follows
-/// (<see cref="ArkivChain.IsCanonical"/>): that is checked before the download, by the install itself, and again before
-/// the node finishes syncing from it. An install published before the node stopped (<see cref="ArkivChain.PublishedInstall"/>)
-/// is finished without a new download once its header is known, if its block is still on that chain, in any sync mode;
-/// otherwise a copy of a block that is replaces it. Its block can come back to that chain while the node waits for state
-/// sync mode or fetches the replacement: the install is then finished, and the replacement abandoned.
+/// (<see cref="ArkivChain.IsCanonical"/>): the block is checked before the download, by the install as it starts and as
+/// it publishes, and again before the node finishes syncing from it; the mode before the download, as each chunk
+/// arrives, around the local trie and as the install publishes. An install published before the node stopped
+/// (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new download once its header is known, if its block
+/// is still on that chain, in any sync mode; otherwise a copy of a block that is replaces it. Its block can come back to
+/// that chain while the node waits for state sync mode, fetches the replacement or installs it, up to the replacement's
+/// publication: the install is then finished, and the replacement abandoned, its swapped store rolled back. The mode
+/// and the install are checked last under the chain's execution lock, just before the publication's batch; a change
+/// after that is not seen, and a published store is finished in any mode.
 /// </para>
 /// <para>
 /// Only the copy's head commit is checked: its tag and the root the block's header carries. That does not authenticate
@@ -210,6 +214,8 @@ public sealed class ArkivStateSyncRunner(
     /// Throws <see cref="CopyNotWantedException"/> when no copy is to be fetched or installed any more: the node left state
     /// sync mode, in which it processes blocks on the store a copy would replace, or the store installed before the node
     /// stopped is of a block on the chain this node follows again, and is finished instead (<see cref="ResumeInstall"/>).
+    /// Asked before the download, as each chunk arrives, around the local trie and, under the chain's execution lock, as
+    /// the install publishes (<see cref="ArkivChain.InstallStore"/>): a refusal there rolls the swapped stores back.
     /// </summary>
     private void ThrowIfCopyNotWanted()
     {
@@ -257,7 +263,9 @@ public sealed class ArkivStateSyncRunner(
     /// fetches a copy of a block that is, whose install replaces the store. <see cref="Run"/> waits for the header before
     /// anything else and asks again while it waits for state sync mode, and every round of <see cref="TrySync"/> asks
     /// again. A replacement is abandoned once the block is followed again (<see cref="ThrowIfCopyNotWanted"/>, checked
-    /// before the download, after each chunk, and before and after the local trie is built), and the install finished.
+    /// before the download, after each chunk, before and after the local trie is built, and as the replacement publishes,
+    /// whose swap is then rolled back), and the install finished. Once the replacement is published it is the store, and
+    /// is finished in its place.
     /// </summary>
     private InstallResume ResumeInstall()
     {
@@ -347,8 +355,9 @@ public sealed class ArkivStateSyncRunner(
                 }
                 ThrowIfCopyNotWanted();
                 Stopwatch install = Stopwatch.StartNew();
-                // Checked again around the local trie, the longest step before the install publishes; a refusal there
-                // leaves the store as it was.
+                // Checked again around the local trie, the longest step before the install swaps the stores, and as the
+                // install publishes, after the swap and the archive scan: a refusal at any of these leaves the store as
+                // it was, the last by rolling the swap back.
                 IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = chain.InstallStore(
                     header,
                     held =>
@@ -357,12 +366,14 @@ public sealed class ArkivStateSyncRunner(
                         Hash256 trieRoot = BuildAccountTrie(held);
                         ThrowIfCopyNotWanted();
                         return trieRoot;
-                    });
-                // The chain is sampled before the download, as the install starts, before it publishes, and here, before the
-                // node finishes syncing; it can move in between. A store published at a block that left the chain stays
-                // published, and a copy of a block on the chain the node now follows replaces it (InstallResume.Replace).
-                // A store published as the node left state sync mode is finished here, as one published before a stop
-                // would be at the next start, in any mode.
+                    },
+                    ThrowIfCopyNotWanted);
+                // The copy's block is checked as the install starts and as it publishes, and here, before the node
+                // finishes syncing; the chain can move in between. A store published at a block that left the chain
+                // since stays published, and a copy of a block on the chain the node now follows replaces it
+                // (InstallResume.Replace). A store published before the node left state sync mode, or before the block
+                // of the install it replaced came back to the chain, is the store now: it is finished here, in any mode,
+                // as one published before a stop would be at the next start.
                 if (!chain.IsCanonical(manifest.Number, manifest.Hash))
                 {
                     if (_logger.IsWarn) _logger.Warn($"Arkiv state sync: block {manifest.Number} ({manifest.Hash}) left the chain this node follows as its store was installed: fetching a copy of a block on that chain");

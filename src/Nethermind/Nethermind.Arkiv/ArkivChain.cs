@@ -2990,14 +2990,16 @@ public sealed class ArkivChain : IDisposable
     /// the install records (<see cref="PublishedInstall"/>, <see cref="InstalledPeerStore"/>). The block must be on the
     /// chain this node follows (<see cref="IsCanonical"/>) as the install starts and again once every write of the
     /// publication is prepared, just before its batch opens; otherwise it throws <see cref="InvalidOperationException"/>.
-    /// Those are the two points checked: a forkchoice change after the second is left to the caller (the state-sync
-    /// runner checks again before it finishes the install). A copy of another genesis, block or root throws
-    /// <see cref="InvalidDataException"/>. A failure before publication rolls back to the previous store and head, at
-    /// the latest when the node next starts.
+    /// At that second point <paramref name="ensureWanted"/>, when given, is called under the execution lock and refuses
+    /// the install by throwing. Those are the points checked: a change after the second is left to the caller (the
+    /// state-sync runner checks the chain again before it finishes the install). A copy of another genesis, block or root
+    /// throws <see cref="InvalidDataException"/>. A failure or refusal before publication, including one after the stores
+    /// were swapped, rolls back to the previous store and head, at the latest when the node next starts, and is thrown on.
     /// </summary>
     internal IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(
         BlockHeader header,
-        Func<IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)>, Hash256> prepare)
+        Func<IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)>, Hash256> prepare,
+        Action? ensureWanted = null)
     {
         ArgumentNullException.ThrowIfNull(prepare);
         if (header.Hash is not { } expectedTag || header.StateRoot is not { } expectedRoot)
@@ -3046,11 +3048,12 @@ public sealed class ArkivChain : IDisposable
                 Directory.Move(staging, live);
                 OpenNative(recoverStartup: false);
                 Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
-                // The publication checks the followed chain again once its writes are prepared, after the archive
-                // scan; refused there, the swap is rolled back below like any failure before publication.
+                // The publication checks the followed chain and the caller's decision again once its writes are
+                // prepared, after the archive scan; refused there, the swap is rolled back below like any failure before
+                // publication.
                 PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage,
                     $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips",
-                    followed: header);
+                    followed: header, ensureWanted: ensureWanted);
                 CompletePublishedRestore(reopenedTag);
                 _installedStore = CheckInstalledStore();
             }
@@ -3231,7 +3234,12 @@ public sealed class ArkivChain : IDisposable
     /// opens (<see cref="InstallStore"/>'s last check); otherwise nothing is written and this throws
     /// <see cref="InvalidOperationException"/>.
     /// </param>
-    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason, BlockHeader? followed = null)
+    /// <param name="ensureWanted">
+    /// Called after <paramref name="followed"/>'s check, before the batch opens: by throwing, it refuses the publication,
+    /// and nothing is written.
+    /// </param>
+    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason,
+        BlockHeader? followed = null, Action? ensureWanted = null)
     {
         ulong? unknownBefore = UnknownEntityHistoryFrom();
         // Every read the publication needs (the scan of the entity archive) runs before its batch opens: a batch some
@@ -3243,6 +3251,7 @@ public sealed class ArkivChain : IDisposable
         WriteHead(writes, number, hash, truncateEntityHistory: false);
         // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
         if (followed is not null) EnsureCanonical(followed);
+        ensureWanted?.Invoke();
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             try
