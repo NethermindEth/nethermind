@@ -158,7 +158,8 @@ store was kept, since no import could bring that store back to block 1; it opens
 closes it again: restore the `arkiv` database kept with the store, or remove the store directory with the databases so
 that the store is made again from genesis. These checks create no store and write no block data. The start's recovery
 of an earlier restore, which comes before them, may already have moved or removed that restore's directories and
-cleared its journal in the `arkiv` database.
+cleared its journal in the `arkiv` database. A reopen after a failed swap runs the same recovery and the same checks,
+in the same order.
 
 Before a checkpoint or served copy copies any store data, the node checks that the drive has free space for the store
 (its size without lock files), where the drive reports it, and refuses the copy otherwise; preparing the copy, which
@@ -261,7 +262,9 @@ before that block's intent is written (an imported block with `HoldHeadBlock=fal
 build adopts, or a replayed block), even if that commit then fails; right after a store copy is restored; or at the
 first registered `arkiv_*` state read that the canonical-head check above admits. That call, and every other call that
 needs the execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still
-answer with an error. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a
+answer with an error. While a failed swap has left the store closed, a read that needs the native store first tries the
+store's reopen: a reopen that fails again is returned as the read's error, and the rebuild does not run. Reads of a
+past entity, which the `arkiv` database answers alone, do not reopen the store. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a
 build preparation over the current head, and a call refused before any of the three points (no known ancestry, no
 usable copy, no body for the first block to replay, or a block Arkiv's executor refuses before any block was
 committed) rebuild nothing. A replay that commits some blocks and then finds a later body missing keeps those blocks
