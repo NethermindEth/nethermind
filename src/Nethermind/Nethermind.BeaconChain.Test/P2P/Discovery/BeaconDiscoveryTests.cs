@@ -70,12 +70,12 @@ public class BeaconDiscoveryTests
     public void Attnets_take_the_next_metadata_sequence_and_a_restart_starts_past_it_with_none()
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        LocalMetadataSource running = new(new BeaconChainConfig(), new BeaconChainStore(db));
+        LocalMetadataSource running = new(new BeaconChainConfig(), new BeaconChainStore(db, BeaconChainSpec.Mainnet));
         ulong startSequence = running.Current.SeqNumber;
         Attnets attnets = Attnets.None.With(0).With(63);
 
         running.SetAttnets(attnets);
-        LocalMetadataSource restarted = new(new BeaconChainConfig(), new BeaconChainStore(db));
+        LocalMetadataSource restarted = new(new BeaconChainConfig(), new BeaconChainStore(db, BeaconChainSpec.Mainnet));
 
         using IDisposable assertions = Assert.EnterMultipleScope();
         Assert.That(running.Current.SeqNumber, Is.EqualTo(startSequence + 1));
@@ -309,7 +309,7 @@ public class BeaconDiscoveryTests
     public async Task Attnets_set_before_the_record_is_built_are_advertised_once_it_is()
     {
         using MemColumnsDb<BeaconChainDbColumns> columns = new();
-        BeaconChainStore store = new(columns);
+        BeaconChainStore store = new(columns, BeaconChainSpec.Mainnet);
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store,
             new RangeSyncTests.FixedIPResolver(PublicIp), Timestamper.Default, LimboLogs.Instance);
         Attnets attnets = Attnets.None.With(5);
