@@ -323,7 +323,9 @@ file static class SlabTracerSupport
 
             if (current is CancellationTxTracer cancelWrapper)
             {
-                if (!HasStockSlots(cancelWrapper, BaseCancellationTracerInstance, required))
+                // An exact CancellationTxTracer has the baseline's own slots, so only a subclass needs classifying.
+                if (cancelWrapper.GetType() != typeof(CancellationTxTracer)
+                    && !HasStockSlots(cancelWrapper, BaseCancellationTracerInstance, required))
                 {
                     return false;
                 }
