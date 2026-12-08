@@ -11,10 +11,29 @@
 # CLIENT_CPUS (e.g. 8-23) and FEEDER_CPUS (e.g. 6-7) pin the client and the feeder with taskset, so every run gets
 # the same cores; anything else on the host belongs on other cores. Besides wall time the result records the
 # client's CPU time (user + system) and the host's load average, so contention can be read off each run.
+#
+# OUT_DIR is created, or replaced when an earlier run of this script made it (it keeps a .arkiv-benchmark marker);
+# any other nonempty OUT_DIR is refused unless BENCHMARK_REPLACE=1. Nothing is removed before the arguments check out.
 set -euo pipefail
 pin_client=(); [ -n "${CLIENT_CPUS:-}" ] && pin_client=(taskset -c "$CLIENT_CPUS")
 pin_feeder=(); [ -n "${FEEDER_CPUS:-}" ] && pin_feeder=(taskset -c "$FEEDER_CPUS")
-client=$1; payloads=$2; out=$(realpath -m "$3"); rm -rf "$out"; mkdir -p "$out"
+fail() { echo "benchmark.sh: $*" >&2; exit 2; }
+[ $# -eq 3 ] || fail "usage: benchmark.sh nethermind|arkiv-reth PAYLOADS.jsonl OUT_DIR"
+client=$1; payloads=$2; out=$(realpath -m "$3"); marker=.arkiv-benchmark
+case "$client" in
+  nethermind) [ -f "${NETHERMIND:-}/nethermind.dll" ] || fail "NETHERMIND must be the Runner's output directory (no nethermind.dll in '${NETHERMIND:-}')" ;;
+  arkiv-reth) [ -x "${ARKIV_RETH:-}" ] || fail "ARKIV_RETH must be the arkiv-reth binary ('${ARKIV_RETH:-}')"
+              [ -s "${GENESIS:-}" ] || fail "GENESIS must be the network's genesis file ('${GENESIS:-}')" ;;
+  *) fail "unknown client $client (nethermind or arkiv-reth)" ;;
+esac
+[ -f "$payloads" ] && [ -s "$payloads" ] || fail "no payloads in $payloads"
+payloads=$(realpath "$payloads")
+[ "$out" != / ] || fail "refusing / as the output directory"
+case "$payloads" in "$out"/*) fail "the payloads file is inside the output directory $out" ;; esac
+if [ -e "$out" ] && { [ ! -d "$out" ] || [ -n "$(ls -A "$out")" ]; } && [ ! -f "$out/$marker" ] && [ "${BENCHMARK_REPLACE:-}" != 1 ]; then
+  fail "$out exists and is not this script's output: choose another directory, or set BENCHMARK_REPLACE=1 to replace it"
+fi
+rm -rf "$out"; mkdir -p "$out"; : > "$out/$marker"
 tools=$(dirname "$(realpath "$0")")
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$out/jwt.hex"
 case "$client" in
