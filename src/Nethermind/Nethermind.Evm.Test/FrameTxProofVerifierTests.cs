@@ -5,6 +5,7 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Security.Cryptography;
+using Ethereum.PostQuantum;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -87,10 +88,21 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         Assert.That(() => Verifier(Eip8141Constants.LeanSphincsVerifierAddress).Run(LeanInput(), Spec), Throws.TypeOf<NativeLeanBackendException>());
     }
 
-    /// <summary>A node verifies leanSPHINCS in managed code on every CPU; the native backend is only an explicit opt-in.</summary>
+    /// <summary>The node's verifier reaches a verdict on a leanVM signature.</summary>
     [Test]
-    public void LeanSphincsVerifier_Default_IsNotNative() =>
-        Assert.That(LeanSphincsProtocolVerifier.DefaultVerifier, Is.Not.InstanceOf<NativeLeanSphincsVerifier>());
+    public void LeanSphincsVerifier_Instance_VerifiesLeanVmSignature()
+    {
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
+        byte[] input = FrameTxTestFrames.ProofData(key.GetPublicKey(), Message.Bytes, key.Sign(Message.ToByteArray()));
+        byte[] tampered = (byte[])input.Clone();
+        tampered[^1] ^= 1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(LeanSphincsProtocolVerifier.Instance.Run(input, Spec).IsSuccess, Is.True);
+            Assert.That(LeanSphincsProtocolVerifier.Instance.Run(tampered, Spec).IsSuccess, Is.False);
+        }
+    }
 
     /// <summary>EIP-8141 § Protocol Verifiers: any message call to one halts, consuming the gas given to it, even with a
     /// valid proof as its input.</summary>
