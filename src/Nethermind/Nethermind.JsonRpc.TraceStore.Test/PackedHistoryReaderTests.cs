@@ -1126,11 +1126,23 @@ internal sealed class PackedHistoryFixture : IDisposable
         blocks[through].Hash!.Bytes.CopyTo(progress.AsSpan(8));
         byte[] binding = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            format = "PK64v1", scope = "fixture", sourcePath = System.IO.Path.Combine(_path.Path, "source"),
-            checkpointHex = Convert.ToHexString(checkpoint), schemaHex = Convert.ToHexString(sourceSchema), progressHex = Convert.ToHexString(progress),
-            from = 1, through, genesisHex = Convert.ToHexString(blocks[0].Hash!.Bytes), terminalHex = Convert.ToHexString(blocks[through].Hash!.Bytes),
-            codec = "p4nd1enc128v32", chunkCount = 4096, residualMax = int.MaxValue,
-            expectedR = through, expectedG = ids.Length, expectedP = ids.Length, sourceFilesMetaSha256 = ""
+            format = "PK64v1",
+            scope = "fixture",
+            sourcePath = System.IO.Path.Combine(_path.Path, "source"),
+            checkpointHex = Convert.ToHexString(checkpoint),
+            schemaHex = Convert.ToHexString(sourceSchema),
+            progressHex = Convert.ToHexString(progress),
+            from = 1,
+            through,
+            genesisHex = Convert.ToHexString(blocks[0].Hash!.Bytes),
+            terminalHex = Convert.ToHexString(blocks[through].Hash!.Bytes),
+            codec = "p4nd1enc128v32",
+            chunkCount = 4096,
+            residualMax = int.MaxValue,
+            expectedR = through,
+            expectedG = ids.Length,
+            expectedP = ids.Length,
+            sourceFilesMetaSha256 = ""
         });
         meta.Set("pk64/v1/schema"u8, binding);
         meta.Set("pk64/v1/canonical-copied"u8, binding);
@@ -1149,8 +1161,13 @@ internal sealed class PackedHistoryFixture : IDisposable
         }
         meta.Set("pk64/v1/complete"u8, JsonSerializer.SerializeToUtf8Bytes(new
         {
-            format = "PK64v1", bindingSha256 = Convert.ToHexString(SHA256.HashData(binding)), records = through,
-            groups = ids.Length, postings = ids.Length, chunks, rawEncodedBytes = encodedBytes
+            format = "PK64v1",
+            bindingSha256 = Convert.ToHexString(SHA256.HashData(binding)),
+            records = through,
+            groups = ids.Length,
+            postings = ids.Length,
+            chunks,
+            rawEncodedBytes = encodedBytes
         }));
         for (int i = 1; i <= through; i++)
         {
