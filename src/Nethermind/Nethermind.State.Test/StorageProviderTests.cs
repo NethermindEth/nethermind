@@ -3364,9 +3364,8 @@ public partial class StorageProviderTests(bool useFlat)
         }
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void Removed_account_storage_reads_zero_and_its_recreation_stores_a_rewrite_of_the_old_value(bool readAfterRemoval)
+    [Test]
+    public void Removed_account_storage_reads_zero_and_its_recreation_stores_a_rewrite_of_the_old_value([Values] bool readAfterRemoval)
     {
         using Context ctx = new(useFlat, setInitialState: false);
         WorldState worldState = ctx.StateProvider;
