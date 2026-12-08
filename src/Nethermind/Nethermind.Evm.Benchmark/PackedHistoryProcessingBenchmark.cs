@@ -84,6 +84,7 @@ public class PackedHistoryProcessingBenchmark
     private string _working = "";
     private int _invocation;
     private int _blockCount;
+    private int _finalityStep;
     private bool _background;
     private bool _previousWriterSwitch;
     private bool _succeeded;
@@ -140,6 +141,9 @@ public class PackedHistoryProcessingBenchmark
     {
         _blockCount = int.TryParse(Environment.GetEnvironmentVariable("NETHERMIND_PK64_BLOCKS"), out int count) ? count : 128;
         if (_blockCount is < 1 or > 256) throw new InvalidOperationException("NETHERMIND_PK64_BLOCKS must be in [1,256].");
+        string? finalityStep = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALITY_STEP");
+        _finalityStep = string.IsNullOrEmpty(finalityStep) ? 1 : int.Parse(finalityStep);
+        Require(_finalityStep is 1 or 32, "NETHERMIND_PK64_FINALITY_STEP must be 1 or 32.");
         string mode = Environment.GetEnvironmentVariable("NETHERMIND_PK64_SCHEDULING") ?? "serial";
         if (mode is not ("serial" or "background")) throw new InvalidOperationException("Scheduling must be serial or background.");
         _background = mode == "background";
@@ -273,6 +277,7 @@ public class PackedHistoryProcessingBenchmark
         long? peakTailBytes = null;
         int? peakCanonicalTailBlocks = null;
         BlockHeader parent = _genesis;
+        int finalizedHeight = 0;
         for (int i = 0; i < _blocks.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -291,11 +296,12 @@ public class PackedHistoryProcessingBenchmark
                     peakCanonicalTailBlocks = Math.Max(peakCanonicalTailBlocks ?? 0, tail.CanonicalBlocks);
                 }
             }
-            peakUnfinalized = Math.Max(peakUnfinalized, HoldFinality ? i + 1 : Math.Min(i + 1, 65));
+            peakUnfinalized = Math.Max(peakUnfinalized, i + 1 - finalizedHeight);
             long drainStart = Stopwatch.GetTimestamp();
             if (!HoldFinality && i >= 64)
             {
-                Hash256 finalized = _fixture[i - 64].Hash;
+                finalizedHeight = (i + 1 - 64) / _finalityStep * _finalityStep;
+                Hash256 finalized = finalizedHeight == 0 ? _genesis.Hash! : _fixture[finalizedHeight - 1].Hash;
                 _tree.ForkChoiceUpdated(finalized, finalized);
                 Require(_tree.FinalizedHash == finalized && _tree.SafeHash == finalized, "In-segment finality signal was not applied.");
             }
@@ -669,7 +675,9 @@ public class PackedHistoryProcessingBenchmark
             scheduling = _background ? "background" : "serial-inclusive-work",
             evidence = _evidence,
             scratch = _scratch,
-            finality = HoldFinality ? "genesis-held-then-head" : "head-minus-64-then-head",
+            finalityStep = _finalityStep,
+            finality = HoldFinality ? "genesis-held-then-head" : _finalityStep == 1
+                ? "head-minus-64-then-head" : "epoch32-head-minus-64-then-head",
             traceStoreEnabled = false,
             pageCache = "not-dropped",
             disposalTimed = false,

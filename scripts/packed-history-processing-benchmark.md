@@ -256,3 +256,19 @@ finalized prefix. Match segment length on both candidates and their no-index
 arms, and report these profiles separately; neither is a mature historical LSM
 compaction or full initial archive-sync benchmark. Empty workflow input keeps
 the fixture's 128-block default.
+
+## Finality cadence profiles
+
+`NETHERMIND_PK64_FINALITY_STEP=1` / workflow `pk64_finality_step=1` preserves the
+continuous head-minus-64 advancement stress profile. Use `32` for a separate
+epoch-step profile: each consecutive12-second fixture block represents one slot,
+so the finalized height is `floor((head-64)/32)*32`. Real Ethereum epochs have32
+slots and can contain missed slots; this is a synthetic cadence model, not CL
+finality simulation. Forkchoice is still signalled for each processed block.
+The held-finality arm continues holding genesis until the final head advance.
+
+Continuous one-block advancement can overstate A's observed-watermark sync
+frequency compared with epoch updates. Keep these profiles separate, including
+matching no-index controls. Proof records `finalityStep` and the explicit policy;
+older artifacts lacking the field use step1. Peak-unfinalized sampling uses the
+actual previously signalled height and can reach96 before an epoch update.

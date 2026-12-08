@@ -31,6 +31,14 @@ on:
         options:
           - serial
           - background
+      pk64_finality_step:
+        description: Packed-history finality advances each block or at 32-block epoch steps (synthetic consecutive slots).
+        required: false
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '32'
 
 permissions:
   contents: read
@@ -156,6 +164,7 @@ jobs:
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-base/evidence
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
           NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
+          NETHERMIND_PK64_FINALITY_STEP: ${{ inputs.pk64_finality_step || '1' }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-base"
@@ -177,6 +186,7 @@ jobs:
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-head/evidence
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
           NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
+          NETHERMIND_PK64_FINALITY_STEP: ${{ inputs.pk64_finality_step || '1' }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-head"
