@@ -85,7 +85,7 @@ public class Eth2MessageIdTests
 
     [TestCase("0x051068656c6c6f", SnappyDecodeResult.Decoded, "0x68656c6c6f", TestName = "decodes valid block data")]
     [TestCase("0xffffffff", SnappyDecodeResult.Invalid, null, TestName = "rejects corrupt data")]
-    [TestCase("0x8080c0051068656c6c6f", SnappyDecodeResult.Invalid, null, TestName = "rejects an oversized declared length its input cannot expand to")]
+    [TestCase("0x8080c0051068656c6c6f", SnappyDecodeResult.Oversized, null, TestName = "rejects an oversized declared length without decompressing")]
     [TestCase("0x8080800500", SnappyDecodeResult.Invalid, null, TestName = "rejects a declared length its input cannot expand to")]
     public void Capped_decompression_reports_the_outcome(string dataHex, SnappyDecodeResult expected, string? decompressedHex)
     {

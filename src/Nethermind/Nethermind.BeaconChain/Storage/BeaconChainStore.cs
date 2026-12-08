@@ -499,18 +499,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
 
     private static bool TryDecompressBlock(byte[] compressed, [NotNullWhen(true)] out byte[]? ssz)
     {
-        int length;
-        try
-        {
-            length = Snappy.GetUncompressedLength(compressed);
-        }
-        catch (InvalidDataException)
-        {
-            ssz = null;
-            return false;
-        }
-
-        ssz = length > ReqRespFraming.MaxPayloadSize ? null : Snappy.DecompressToArray(compressed);
+        ssz = Snappy.GetUncompressedLength(compressed) > ReqRespFraming.MaxPayloadSize ? null : Snappy.DecompressToArray(compressed);
         return ssz is not null;
     }
 
