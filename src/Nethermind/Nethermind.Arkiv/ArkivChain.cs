@@ -144,6 +144,16 @@ public sealed class ArkivChain : IDisposable
 
     /// <param name="availableSpace">The free bytes on the drive holding a directory, or null when unknown.</param>
     internal ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager, Func<string, long?> availableSpace)
+        : this(config, initConfig, arkivDb, blockTree, ecdsa, logManager, availableSpace, ProcessMountTable)
+    {
+    }
+
+    /// <param name="availableSpace">The free bytes on the drive holding a directory, or null when unknown.</param>
+    /// <param name="mountTable">
+    /// The process's mount table, as <c>/proc/self/mountinfo</c> lists it, or null where there is none to read; read once,
+    /// at the start (<see cref="RefuseUnswappableStoreDirectory"/>).
+    /// </param>
+    internal ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager, Func<string, long?> availableSpace, Func<string?> mountTable)
     {
         _availableSpace = availableSpace;
         _config = config;
@@ -157,7 +167,7 @@ public sealed class ArkivChain : IDisposable
         _storeDirectory = ConfiguredStoreDirectory(config, initConfig);
         _formerStoreEvidence = config.StoreDirectory is null ? FormerStoreEvidence(initConfig.BaseDbPath, _storeDirectory) : [];
         ArkivNative.Configure(config.NativeLibrary);
-        Open();
+        Open(mountTable);
         SweepCopies();
     }
 
@@ -263,13 +273,107 @@ public sealed class ArkivChain : IDisposable
     private static bool HasRestoreDirectories(string directory) =>
         Directory.Exists(directory + RestoreBackupSuffix) || Directory.Exists(directory + RestoreStagingSuffix);
 
-    private void Open()
+    private void Open(Func<string?> mountTable)
     {
         RefuseFormerStores();
+        RefuseUnswappableStoreDirectory(mountTable());
         RecoverRestore();
         EnsureStoreCanBeOpened();
         OpenNative();
     }
+
+    /// <summary>
+    /// Refuses a store directory that a restore or a state-sync install could not swap: a symbolic link, or a directory a
+    /// filesystem is mounted at (<paramref name="mountTable"/>, the process's mount table; null where there is none). A
+    /// swap renames the store directory to its backup beside it and its staging into its place. A mount point refuses
+    /// that rename, so every restore and install would fail, after a restart too; a link would be renamed itself and
+    /// replaced by the staging, a directory on the link's own filesystem, so the store would leave the disk the link
+    /// points to. Decided before anything is recovered, opened or created.
+    /// </summary>
+    private void RefuseUnswappableStoreDirectory(string? mountTable)
+    {
+        string store = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_storeDirectory));
+        string setting = $"Arkiv.{nameof(IArkivConfig.StoreDirectory)}";
+        string swap = $"a restore and a state-sync install swap the store by renaming this directory to {store}{RestoreBackupSuffix} and {store}{RestoreStagingSuffix} into its place";
+        if (new DirectoryInfo(store).LinkTarget is { } target)
+        {
+            throw new InvalidDataException(
+                $"Arkiv: the store directory {store} is a symbolic link to {target}; {swap}, which would replace the link with a directory " +
+                $"on the link's side and leave the store off the disk the link points to. Set {setting} to a directory that is not a link, such " +
+                "as the link's target if that is not a mount point. Nothing was opened or changed");
+        }
+        if (mountTable is not null && IsMountPoint(WithLinksResolved(store), mountTable))
+        {
+            throw new InvalidDataException(
+                $"Arkiv: the store directory {store} is a mount point; {swap}, which a mount point refuses, so every restore and install would fail. " +
+                $"Mount the volume at the parent directory {Path.GetDirectoryName(store)} instead, or set {setting} to a directory inside the volume " +
+                "and move the store's files there. Nothing was opened or changed");
+        }
+    }
+
+    /// <summary>The text of <c>/proc/self/mountinfo</c>, or null where it cannot be read (not Linux, no procfs).</summary>
+    private static string? ProcessMountTable()
+    {
+        try
+        {
+            return File.Exists(ProcessMountInfo) ? File.ReadAllText(ProcessMountInfo) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private const string ProcessMountInfo = "/proc/self/mountinfo";
+
+    /// <summary>
+    /// Whether a filesystem is mounted at <paramref name="directory"/>, an absolute path without links, in
+    /// <paramref name="mountTable"/>: lines as <c>/proc/self/mountinfo</c> has them, whose fifth field is the mount point,
+    /// with a space, tab, newline or backslash in it written as a backslash and three octal digits.
+    /// </summary>
+    internal static bool IsMountPoint(string directory, string mountTable)
+    {
+        foreach (string line in mountTable.Split('\n'))
+        {
+            string[] fields = line.Split(' ');
+            if (fields.Length > 4 && string.Equals(UnescapeMountField(fields[4]), directory, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    // A backslash is written as \134, so it is restored last: the other three never produce one.
+    private static string UnescapeMountField(string field) =>
+        field.Replace(@"\040", " ").Replace(@"\011", "\t").Replace(@"\012", "\n").Replace(@"\134", @"\");
+
+    /// <summary>
+    /// <paramref name="path"/>, absolute, with each symbolic link along it replaced by its target, as a mount table names
+    /// directories; after <see cref="MaxLinksResolved"/> links (a loop), the rest is taken as it is.
+    /// </summary>
+    private static string WithLinksResolved(string path)
+    {
+        string resolved = Path.GetPathRoot(path)!;
+        List<string> names = [.. path[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)];
+        int links = 0;
+        for (int i = 0; i < names.Count; i++)
+        {
+            string next = Path.Combine(resolved, names[i]);
+            string? target = links < MaxLinksResolved ? new DirectoryInfo(next).LinkTarget : null;
+            if (target is null)
+            {
+                resolved = next;
+                continue;
+            }
+            // On from the link's target, with the names after the link.
+            links++;
+            string full = Path.GetFullPath(target, resolved);
+            resolved = Path.GetPathRoot(full)!;
+            names = [.. full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries), .. names.Skip(i + 1)];
+            i = -1;
+        }
+        return resolved;
+    }
+
+    private const int MaxLinksResolved = 40;
 
     /// <summary>
     /// With the default location in use, refuses to start while a store or a restore's directories sit where earlier
@@ -2248,8 +2352,10 @@ public sealed class ArkivChain : IDisposable
         bool prepared = false;
         try
         {
-            // The candidate is copied beside the live directory, so each subsequent Directory.Move is a same-filesystem
-            // rename. The old live directory remains open and untouched while this copy is completed and checked.
+            // The candidate is copied beside the live directory, so each subsequent Directory.Move is a rename within
+            // one filesystem: the live directory is neither a mount point nor a link, as the start refuses both
+            // (RefuseUnswappableStoreDirectory). The old live directory remains open and untouched while this copy is
+            // completed and checked.
             CopyCandidate(copy, staging);
             try
             {
