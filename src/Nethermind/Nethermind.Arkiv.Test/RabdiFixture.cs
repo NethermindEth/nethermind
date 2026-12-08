@@ -99,6 +99,13 @@ public static class RabdiFixture
             : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace);
     }
 
+    /// <summary>Opens an <see cref="ArkivChain"/> as the node does, with <paramref name="mountTable"/> read as the process's mount table.</summary>
+    internal static ArkivChain OpenChainWithMountTable(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, Func<string?> mountTable)
+    {
+        RequireNativeLibrary();
+        return new ArkivChain(config, initConfig, db, new Lazy<IBlockTree>(blockTree), new EthereumEcdsa(ChainId), LimboLogs.Instance, _ => null, mountTable);
+    }
+
     private static void RequireNativeLibrary()
     {
         if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so"))) return;
