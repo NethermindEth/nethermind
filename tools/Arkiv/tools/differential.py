@@ -9,19 +9,26 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            at block X: balances, nonces, entities, entity counts and query counts. The reference serves state at its
            head only, so this is how past state is checked.
   live     at a block X that is the reference's head and, with the same hash, a block whose state the node retains
-           (its head, or with HoldHeadBlock the committed parent of the block it holds): balances, nonces, the
-           entityNonce view (eth_call), arkiv_query pages and counts, eth_getStorageAt, eth_getCode. --no-live skips it.
-  proofs   eth_getProof on the node for the accounts whose balance and nonce the reference gave at a block (the live
-           block and the vectors' blocks), checked against those values; a proof without an account proof fails. (The
-           reference has no eth_getProof, and its account proofs would be against GolemDB's root.)
+           (its head, or with HoldHeadBlock the committed parent of the block it holds): balances, nonces,
+           eth_getStorageAt, eth_getCode, arkiv_getEntity, entity counts and arkiv_query pages and counts. A slot in
+           which either side's block at X has another hash after the calls (a reorg at that height) is discarded. The
+           entityNonce view (eth_call) runs at the chain head only on the node, so it is compared only when the node's
+           head is X too; while the node holds the next block it is counted as skipped. --no-live skips the section.
+  proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
+           block's and the vectors'), the highest block first: the balance, and the nonce where the reference gave one,
+           must be the reference's, and the account proof must be a non-empty list of hex-encoded nodes. The Merkle
+           path itself is not verified. (The reference has no eth_getProof, and its account proofs would be against
+           GolemDB's root.)
 
 Fields compared are the consensus ones; presentation-only fields one client adds and the other does not are listed
 separately, not counted as mismatches. A call that fails on either side, or a block or receipt either side lacks, is
-counted as failed, never as compared; a vector the node cannot serve as neither client can (-32006 for a past query)
-is counted as skipped. The exit code is 1 when anything mismatched or failed, or when a section that ran (history,
-vectors when given, live unless --no-live) compared nothing.
+counted as failed, never as compared, and so is a failed fetch of the blocks and receipts the live and proof checks
+take their addresses and entities from. A recorded error is the reference's answer and is compared whole with the
+node's answer (a node error against a recorded result fails); a query vector the node answers -32006 at a block below
+its head, as neither client keeps past query state, is counted as skipped. The exit code is 1 when anything
+mismatched or failed, or when a section that ran (history, vectors when given, live unless --no-live) compared nothing.
 """
-import argparse, concurrent.futures, json, random, subprocess, sys, time
+import argparse, concurrent.futures, json, random, re, subprocess, sys, time
 
 REFERENCE = "https://rpc.rabdi.db-chain.testnet.arkiv.network"
 ARKIV = "0x4400000000000000000000000000000000000044"
@@ -230,13 +237,12 @@ def vectors(node, report, path, node_head, accounts):
             kind, label = f"vector:{c['method']}", f"{sample['block']}:{json.dumps(c['params'])[:80]}"
             expected = c["response"].get("result", c["response"].get("error"))
             got = a.get("result", a.get("error"))
-            if c["method"] == "eth_getBlockByNumber":
-                expected, got = norm_block(expected, False), norm_block(got, False)
             # Query results at a past block: neither client keeps them (GolemDB v1.0.0 reads at its head only). The
             # reference answered because the block was its head then; the node answers -32006 as the reference does
-            # now. Counted apart: a capability neither has, not a divergence.
-            if (c["method"] in ("arkiv_query", "arkiv_getEntityCount") and sample["block"] <= node_head
-                    and isinstance(got, dict) and got.get("code") == -32006):
+            # now. Counted apart: a capability neither has, not a divergence. A sample at the node's head is not a
+            # past block: there -32006 is the node's failure.
+            if (c["method"] in ("arkiv_query", "arkiv_getEntityCount") and sample["block"] < node_head
+                    and "error" in a and isinstance(got, dict) and got.get("code") == -32006):
                 report.unavailable[c["method"]] = report.unavailable.get(c["method"], 0) + 1
                 report.skip(kind, "-32006 at a past block, as on the reference")
                 continue
@@ -245,6 +251,10 @@ def vectors(node, report, path, node_head, accounts):
             if "error" in a and "error" not in c["response"]:
                 report.fail(kind, label, {"node": a["error"]})
                 continue
+            # Block fields are picked from two results only: an error object is compared whole, so two different
+            # errors never normalize to the same empty block.
+            if c["method"] == "eth_getBlockByNumber" and "error" not in a and "error" not in c["response"]:
+                expected, got = norm_block(expected, False), norm_block(got, False)
             report.compare(kind, label, got, expected)
             if c["method"] in ("eth_getBalance", "eth_getTransactionCount") and "result" in c["response"]:
                 field = "balance" if c["method"] == "eth_getBalance" else "nonce"
@@ -256,10 +266,23 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     """Head to head at one block X, the reference's head. Both answer arkiv_query only at the block whose state they
     retain: the reference at its head, the node at its head or, while it holds its head block (HoldHeadBlock), at that
     block's committed parent. Rabdi moves every 2 s, so a slot is used when the node has the reference's head block
-    (the same hash at X), and one batch of at most 50 calls goes to each; a slot in which either does not answer
-    state at X (-32006 / "chain head only": it moved on, or the node holds X) is retried. Adds the balances and nonces
-    the reference gave at X to `accounts`, for the proof check."""
+    (the same hash at X), and one batch of at most 50 calls both can serve at X goes to each; a slot in which either
+    does not answer state at X (-32006 / "chain head only": it moved on, or the node holds X) is retried, and so is one
+    in which either side's block at X has another hash after the batch (a reorg at that height: the answers may mix
+    two blocks). The node serves eth_call at its chain head only (an explicit call at the parent of a held block is
+    refused), so the entityNonce view is called separately, and compared only when the node's head is X as well, both
+    executing it over block X; while the node holds the next block it is counted as skipped. Adds the balances and
+    nonces the reference gave at X to `accounts`, for the proof check."""
     unpaced = Rpc(ref.url)
+    moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
+    hash_at = lambda rpc, at: (rpc.call("eth_getBlockByNumber", [at, False]).get("result") or {}).get("hash")
+
+    def both(calls):
+        # Both at once: a full entity count takes ~1 s on either client, and the slot is 2 s.
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            fn, fr = pool.submit(node.batch, calls), pool.submit(unpaced.batch, calls)
+            return fn.result(), fr.result()
+
     for attempt in range(60):
         head = unpaced.call("eth_getBlockByNumber", ["latest", False]).get("result")
         mine = head and node.call("eth_getBlockByNumber", [head["number"], False]).get("result")
@@ -270,24 +293,36 @@ def live(node, ref, report, addresses, entity_keys, accounts):
         calls = []
         for a in addresses[:6]:
             calls += [("eth_getBalance", [a, hx]), ("eth_getTransactionCount", [a, hx]),
-                      ("eth_call", [{"to": ARKIV, "data": entity_nonce_calldata(a)}, hx]),
                       ("eth_getStorageAt", [a, "0x0", hx]), ("eth_getCode", [a, hx])]
         for k in entity_keys[:6]:
             calls.append(("arkiv_getEntity", [k, x]))
         calls += [("arkiv_getEntityCount", [{"block": x}]), ("arkiv_query", ["*", {"atBlock": hx, "select": {"count": True}}]),
                   ("arkiv_query", ["*", {"atBlock": hx, "limit": "0x14", "select": {"key": True, "owner": True, "expiresAt": True, "attributes": True}}])]
-        # Both at once: a full entity count takes ~1 s on either client, and the slot is 2 s.
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            fn, fr = pool.submit(node.batch, calls), pool.submit(unpaced.batch, calls)
-            na, ra = fn.result(), fr.result()
-        moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
+        tip = [("eth_call", [{"to": ARKIV, "data": entity_nonce_calldata(a)}, hx]) for a in addresses[:6]]
+        na, ra = both(calls)
         if moved(na) or moved(ra):
+            time.sleep(0.2)
+            continue
+        nt = rt = None
+        if hash_at(node, "latest") != head["hash"]:
+            tip_skipped = "chain-head call: the node's head is past the paired block (it holds the next one)"
+        else:
+            nt, rt = both(tip)
+            tip_skipped = "chain-head call: a side moved on during it"
+            if moved(nt) or moved(rt) or hash_at(node, "latest") != head["hash"]:
+                nt = rt = None
+        if hash_at(node, hx) != head["hash"] or hash_at(unpaced, hx) != head["hash"]:
             time.sleep(0.2)
             continue
         for (m, p), a, b in zip(calls, na, ra):
             report.compare_calls(f"live:{m}", f"{x}:{json.dumps(p)[:80]}", a, b, required=False)
             if m in ("eth_getBalance", "eth_getTransactionCount") and "result" in b:
                 accounts.setdefault((x, p[0].lower()), {})["balance" if m == "eth_getBalance" else "nonce"] = b["result"]
+        for (m, p), a, b in zip(tip, nt or [None] * len(tip), rt or [None] * len(tip)):
+            if a is None:
+                report.skip(f"live:{m}", tip_skipped)
+            else:
+                report.compare_calls(f"live:{m}", f"{x}:{json.dumps(p)[:80]}", a, b, required=False)
         return x
     return None
 
@@ -300,10 +335,17 @@ def entity_nonce_calldata(address):
     return "0x" + ENTITY_NONCE_SELECTOR + "0" * 24 + address[2:].lower()
 
 
+def encoded_nodes(proof):
+    """A non-empty list of hex-encoded byte strings: the shape of an account proof, not a check of its Merkle path."""
+    return isinstance(proof, list) and bool(proof) and all(isinstance(n, str) and re.fullmatch(r"0x(?:[0-9a-fA-F]{2})+", n) for n in proof)
+
+
 def proofs(node, report, accounts, limit=30):
-    """The node's eth_getProof for accounts whose balance and nonce the reference gave at a block: the proof's balance
-    and nonce must be the reference's, and it must carry an account proof (an absent account has one too: the path
-    that shows it absent). The live block's accounts come first, then the vectors' from the newest block down."""
+    """The node's eth_getProof for at most `limit` (block, account) points whose balance the reference gave, the
+    highest block first (points at one height keep the order they were found in; the live block is the highest): the
+    proof's balance must be the reference's, its nonce too where the reference gave one, and its accountProof must be
+    a non-empty list of hex-encoded nodes (an absent account has one too: the path that shows it absent). The Merkle
+    path is not verified against a state root."""
     points = sorted(((b, a, v) for (b, a), v in accounts.items() if "balance" in v), key=lambda p: -p[0])[:limit]
     for block, address, ref in points:
         label = f"{block}:{address}"
@@ -311,8 +353,9 @@ def proofs(node, report, accounts, limit=30):
         p = r.get("result")
         if "error" in r or not isinstance(p, dict):
             report.fail("eth_getProof", label, {"node": r.get("error", "null result")})
-        elif not p.get("accountProof") or "balance" not in p:
-            report.fail("eth_getProof", label, {"node": "no account proof" if not p.get("accountProof") else "no balance"})
+        elif not p.get("accountProof") or "balance" not in p or not encoded_nodes(p["accountProof"]):
+            report.fail("eth_getProof", label, {"node": "no account proof" if not p.get("accountProof") else "no balance"
+                                                if "balance" not in p else "account proof is not a list of encoded nodes"})
         else:
             report.compare("eth_getProof(balance)", label, p["balance"], ref["balance"])
             if "nonce" in ref:
@@ -344,10 +387,19 @@ def main():
     accounts = {}
     used_vectors = vectors(node, report, args.vectors, node_head, accounts) if args.vectors else 0
 
-    # Addresses and entities from the sampled blocks, for the live and proof checks.
-    blocks = [b.get("result") or {} for b in node.batch([("eth_getBlockByNumber", [hex(h), True]) for h in heights[-40:]])]
+    # Addresses and entities from the sampled blocks, for the live and proof checks; a fetch that fails is a failure,
+    # not an empty block.
+    found = node.batch([("eth_getBlockByNumber", [hex(h), True]) for h in heights[-40:]])
+    for h, b in zip(heights[-40:], found):
+        if "error" in b or not b.get("result"):
+            report.fail("discovery:eth_getBlockByNumber", h, {"node": b.get("error", "null result")})
+    blocks = [b.get("result") or {} for b in found]
     addresses = sorted({t["from"] for b in blocks for t in b.get("transactions", [])} | {"0x000000000000000000000000000000000000dead", ARKIV})[:15]
-    receipts = node.batch([("eth_getTransactionReceipt", [t["hash"]]) for b in blocks for t in b.get("transactions", [])][:60])
+    tx_hashes = [t["hash"] for b in blocks for t in b.get("transactions", [])][:60]
+    receipts = node.batch([("eth_getTransactionReceipt", [t]) for t in tx_hashes])
+    for t, r in zip(tx_hashes, receipts):
+        if "error" in r or not r.get("result"):
+            report.fail("discovery:eth_getTransactionReceipt", t, {"node": r.get("error", "null result")})
     keys = sorted({l["topics"][1] for r in receipts for l in (r.get("result") or {}).get("logs", []) if l["address"].lower() == ARKIV and len(l["topics"]) > 1})[:15]
     live_block = None if args.no_live else live(node, ref, report, addresses, keys, accounts)
     if not args.no_live and live_block is None:
