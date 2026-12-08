@@ -342,15 +342,20 @@ dropped because its block left the chain the node follows does not count as fail
 only while the node is in state-sync mode: one in flight when the node leaves that mode is abandoned, its requests are
 cancelled and awaited, the store stays as it was, nothing is recorded as failed, and the copy is fetched again once
 the node is back in that mode. Nor is a copy taken while the store's recorded head is on the chain the node follows
-past the copy's block (a store the node executed, or installed and finished, whose branch it follows again), once the
-recorded head moves after the node decided to fetch it (the node processed a block), or, when it would replace an
-install that was the open store, once that install's block is followed again. These checks run before the download,
+past the copy's block (a store on which the node adopted blocks, or that it installed and finished, whose branch it
+follows again), unless
+that head is the block of a published install that is not the open store (another store sits at the location): the
+head then names that install, not the store open there, whose own height the node does not know, and a copy of any
+followed block replaces that store, even one below the store's own head. Nor is a copy taken once the recorded head
+moves after the node decided to fetch it (the node processed a block), or, when it would replace an install that was
+the open store, once that install's block is followed again. These checks run before the download,
 as each chunk arrives and around the local trie; the last comes as the install publishes, after the stores were
 swapped and the archive scanned and just before its batch, under the execution lock: a change found there rolls the
 swap back and keeps the old store, again without counting as failed. When a copy is not taken for one of these
-reasons, when an offered copy is behind such a head, or when the store moved while the node waited for a peer's
-manifest, the node decides again: it finishes an install followed again, or leaves state sync if it now reports synced
-state. A change after the last check is not seen, and a store published as the node leaves the mode is still finished
+reasons, when an offered copy is behind such a head, or when the store moved while the node asked a peer for a
+manifest (whether or not one came), the node decides again: it finishes an install followed again, or, when no
+install still waits or needs replacing, leaves state sync if it now reports synced state. A change after the last
+check is not seen, and a store published as the node leaves the mode is still finished
 if its block is on the chain the node follows.
 
 State sync does not end on a failure of its own outside a copy's handling (reading the block tree or the `arkiv`
@@ -367,9 +372,12 @@ sync: the copy is fetched and installed only while the node is in state-sync mod
 the node leaves that mode. If the installed block returns to the chain the node follows while the node waits for
 state-sync mode, during a transfer or as the replacement publishes (its swap is then rolled back), and that install's
 store is the open one, the node finishes that install instead. Finishing does not look for the block's local account
-trie; only the report of synced state below does. An install is finished only while the root written for its block is
-still the install's: once an import of that block, accepted after the install, writes another root for it, the
-install is never finished, and the block counts as synced state only through the trie of that later root. A store
+trie; only the report of synced state below does. At a start the install is taken as waiting only while the root
+written for its block equals the install's: an import of that block accepted after the install with another root hides
+the record. The node then does not finish that install; when it holds the trie of the later root it ends state sync
+as with any state of its own, and records the block as the oldest with state, so `eth_capabilities` reports state
+available. Writing the install's root for the block again can make the record read again. The settlement right after
+an install publishes is apart from this: it checks only that the block is on the chain the node follows. A store
 installed by an earlier version has no install record: such a node starts as any other, so it downloads again unless
 Nethermind's own search for synced state finds the store's block. If an earlier build left an install waiting to be
 finished but no record of the installed store, the node does not take that store as the install: in state-sync mode a
@@ -381,13 +389,18 @@ above and builds its local account trie from the store's accounts. Then it execu
 state sync. The installed block counts as the node's synced state however far its headers moved on during the download
 (a cold search of Nethermind's own finder checks 128 candidate headers down from each of the head and the best known
 header, and a warm one can also reach back to the height it found last), so the node leaves state sync once the store
-is installed. The node records the installed block, and the block counts only while that store is the open one at
-that block (its own head and the recorded head name it, until a block is executed on it) and the node holds the local
-account trie whose root was written for that block last (the install's, or that of an import of the same block
-accepted after it; a root only staged for the block does not count): a restart on it fetches nothing again
+is installed. The node records the installed block, and the plugin's own answer counts the block only while that
+store is the open one at that block (its own head and the recorded head name it, until a block is adopted on it; a
+block executed and held is not yet adopted) and the node holds the local account trie whose root was written for that
+block last (the install's, or that of an import of the same block accepted after it). A root only staged for the
+block cannot give that answer, and a trie staged for it meanwhile does not take it away while the written one is held;
+Nethermind's own search, whose answer stands when it reaches the block, looks blocks up as usual and can count a staged
+trie near the head. The chain sets the installed block's identity under its staging lock; the finder reads it without
+that lock, looks the trie up and reads it again, so its answer follows the writes completed before it, and a lookup
+that overlaps a write can be answered as of before it. A restart on that store fetches nothing again
 as long as that block is still on the chain the node follows. Once the install is finished, another store at that
-location, a store an earlier version installed and a store the node executed blocks on are left to Nethermind's own
-search. The node has no entity
+location, a store an earlier version installed and a store on which a block was adopted are left to Nethermind's
+own search. The node has no entity
 history for the blocks it did not execute (from block 1 on a new node), so past entity lookups at those blocks and
 later ones return `-32006`; later imports do not fill it (see [Prototype limits](#prototype-limits)). arkiv-reth
 watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only
