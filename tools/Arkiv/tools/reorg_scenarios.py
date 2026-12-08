@@ -10,11 +10,13 @@ A consensus-layer mock that puts execution clients through the forks arkiv#287 d
 
 Each NODE is name=rpc_url,engine_url; BUILDER names the node that builds the payloads (forkchoiceUpdatedV3 with
 attributes, then getPayloadV4) and must be one of them. Every node gets the same engine_newPayloadV4 and
-engine_forkchoiceUpdatedV3 calls in the same order. A step is done for a node when its head is the block forkchoice
-named; the time that took is reported, and a node that is not there within --timeout is reported stuck. JWT is the
-shared secret's file (env JWT, default jwt.hex).
+engine_forkchoiceUpdatedV3 calls in the same order: the forkchoice that asks the builder for a payload goes to the
+other nodes too, without attributes. Safe and finalized stay at the scenario's starting head, the common ancestor of
+every branch it builds, so no node is told a block is final that a later step abandons. A step is done for a node
+when its head is the block forkchoice named; the time that took is reported, and a node that is not there within
+--timeout is reported stuck. JWT is the shared secret's file (env JWT, default jwt.hex).
 """
-import base64, hashlib, hmac, json, os, sys, time, urllib.request
+import argparse, base64, hashlib, hmac, json, os, sys, time, urllib.request
 
 SECRET = bytes.fromhex(open(os.environ.get("JWT", "jwt.hex")).read().strip().removeprefix("0x"))
 
@@ -47,12 +49,19 @@ ROOT = "0x" + "22" * 32
 randao = iter(range(1, 1 << 30))
 
 
-def build(builder, parent, offset=2):
-    """A payload on `parent` from the builder; a fresh prevRandao each time, so every build is a distinct block."""
+def build(builder, nodes, parent, finalized, timeout, offset=2):
+    """A payload on `parent` from the builder; a fresh prevRandao each time, so every build is a distinct block. The
+    other nodes get the same forkchoice (their head is `parent` already, so it moves nothing)."""
     attrs = {"timestamp": hex(int(parent["timestamp"], 16) + offset), "prevRandao": "0x" + f"{next(randao):064x}",
              "suggestedFeeRecipient": "0x" + "c0" * 20, "withdrawals": [], "parentBeaconBlockRoot": ROOT}
-    state = {"headBlockHash": parent["hash"], "safeBlockHash": parent["hash"], "finalizedBlockHash": parent["hash"]}
-    payload_id = rpc(builder.engine, "engine_forkchoiceUpdatedV3", state, attrs, auth=True, timeout=1800)["payloadId"]
+    state = {"headBlockHash": parent["hash"], "safeBlockHash": finalized, "finalizedBlockHash": finalized}
+    for node in nodes:
+        if node is not builder and not node.stuck:
+            try:
+                rpc(node.engine, "engine_forkchoiceUpdatedV3", state, None, auth=True, timeout=timeout)
+            except Exception as e:
+                print(f"  {node.name:12s} forkchoice {parent['hash'][:10]} before a build: error: {e}", flush=True)
+    payload_id = rpc(builder.engine, "engine_forkchoiceUpdatedV3", state, attrs, auth=True, timeout=timeout)["payloadId"]
     time.sleep(0.5)
     built = rpc(builder.engine, "engine_getPayloadV4", payload_id, auth=True)
     p = built["executionPayload"]
@@ -111,58 +120,67 @@ def step(nodes, label, payloads, head_hash, finalized, timeout, log):
         log.append({"node": node.name, "step": label, "detail": parts, "reached": there, "seconds": took})
 
 
+SCENARIOS = ("late", "flip", "burst", "deep")
+
+
 def scenario(name, builder, nodes, timeout, log):
     base = builder.head()
+    # Safe and finalized for every forkchoice of the scenario, the builder's included: the common ancestor.
     final = base["hash"]
+    make = lambda parent, offset=2: build(builder, nodes, parent, final, timeout, offset)
     print(f"== {name} from #{int(base['number'], 16)} {base['hash'][:10]}", flush=True)
     if name in ("late", "flip"):
-        a, b = build(builder, base), build(builder, base)
+        a, b = make(base), make(base)
         step(nodes, "A", [a], a["hash"], final, timeout, log)
         step(nodes, "B (competes with A)", [b], b["hash"], final, timeout, log)
         winner = b if name == "late" else a
         if name == "flip": step(nodes, "back to A", [], a["hash"], final, timeout, log)
-        child = build(builder, winner)
+        child = make(winner)
         step(nodes, f"child of {'B' if winner is b else 'A'}", [child], child["hash"], final, timeout, log)
     elif name == "burst":
-        siblings = [build(builder, base) for _ in range(6)]
+        siblings = [make(base) for _ in range(6)]
         for i, s in enumerate(siblings):
             step(nodes, f"sibling {i + 1}/6", [s], s["hash"], final, timeout, log)
-        child = build(builder, siblings[-1])
+        child = make(siblings[-1])
         step(nodes, "child of sibling 6", [child], child["hash"], final, timeout, log)
     elif name == "deep":
         # Both branches' first blocks are built over the base before either is imported. B2 is built once B1 is the
-        # builder's head, as a proposer on that branch would; that is a reorg on the builder too.
-        a1, b1 = build(builder, base), build(builder, base, offset=4)
+        # head, as a proposer on that branch would; that is a reorg on the builder too.
+        a1, b1 = make(base), make(base, offset=4)
         step(nodes, "A1", [a1], a1["hash"], final, timeout, log)
-        a2 = build(builder, a1)
+        a2 = make(a1)
         step(nodes, "A2", [a2], a2["hash"], final, timeout, log)
         step(nodes, "B1 (competes with A1)", [b1], b1["hash"], final, timeout, log)
-        b2 = build(builder, b1)
+        b2 = make(b1)
         step(nodes, "B2 (B branch wins, 2-block reorg)", [b2], b2["hash"], final, timeout, log)
 
 
 def main():
-    args = sys.argv[1:]
-    opt = lambda flag, default: args[args.index(flag) + 1] if flag in args else default
-    for flag in ("--scenarios", "--timeout", "--report"):
-        if flag in args: del args[args.index(flag):args.index(flag) + 2]
-    builder_name, specs = args[0], args[1:]
-    nodes = [Node(s) for s in specs]
-    builder = next(n for n in nodes if n.name == builder_name)
-    timeout = float(opt("--timeout", "1800"))
+    ap = argparse.ArgumentParser(description="A consensus-layer mock that drives execution clients through tip reorgs.")
+    ap.add_argument("builder", help="the name of the node that builds the payloads")
+    ap.add_argument("nodes", nargs="+", metavar="NODE", help="name=rpc_url,engine_url")
+    ap.add_argument("--scenarios", default=",".join(SCENARIOS), help="comma-separated, from " + ", ".join(SCENARIOS))
+    ap.add_argument("--timeout", type=float, default=1800, help="seconds a node may take to reach a step's head")
+    ap.add_argument("--report", help="write the steps as JSON to this file")
+    args = ap.parse_intermixed_args()
+    names = args.scenarios.split(",")
+    if any(n not in SCENARIOS for n in names): ap.error(f"unknown scenario in {args.scenarios}; known: {', '.join(SCENARIOS)}")
+    nodes = [Node(s) for s in args.nodes]
+    builder = next((n for n in nodes if n.name == args.builder), None)
+    if builder is None: ap.error(f"the builder {args.builder} is not one of the nodes")
+    timeout = args.timeout
     log = []
     heads = {n.name: n.head()["hash"] for n in nodes}
     if len(set(heads.values())) != 1: sys.exit(f"the nodes do not share a head: {heads}")
-    for name in opt("--scenarios", "late,flip,burst,deep").split(","):
+    for name in names:
         scenario(name, builder, nodes, timeout, log)
     print("== result", flush=True)
     for node in nodes:
         head = node.head()
         print(f"  {node.name:12s} head #{int(head['number'], 16)} {head['hash'][:10]} root {head['stateRoot'][:10]}"
               + (f" STUCK since '{node.stuck}'" if node.stuck else ""), flush=True)
-    report = opt("--report", None)
-    if report:
-        with open(report, "w") as f: json.dump(log, f, indent=1)
+    if args.report:
+        with open(args.report, "w") as f: json.dump(log, f, indent=1)
 
 
 if __name__ == "__main__":
