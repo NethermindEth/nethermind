@@ -34,8 +34,9 @@ public class SimulateTxExecutor<TTrace>(
     private readonly long _callsPerBlockLimit = rpcConfig.MaxSimulateCallsPerBlockCap ?? 5000;
     private readonly ulong _secondsPerSlot = secondsPerSlot ?? new BlocksConfig().SecondsPerSlot;
 
-    private Result<SimulatePayload<TransactionWithSourceDetails>> Prepare(SimulatePayload<TransactionForRpc> call, BlockHeader header)
+    private Result<SimulatePayload<TransactionWithSourceDetails>> Prepare(SimulatePayload<TransactionForRpc> call, BlockHeader header, out int errorCode)
     {
+        errorCode = ErrorCodes.InvalidInput;
         List<BlockStateCall<TransactionWithSourceDetails>>? blockStateCalls = null;
 
         if (call.BlockStateCalls is not null)
@@ -67,11 +68,20 @@ public class SimulateTxExecutor<TTrace>(
                         bool hadGasLimitInRequest = asLegacy?.Gas is not null;
                         bool hadNonceInRequest = asLegacy?.Nonce is not null;
 
-                        // As in geth, a priority fee above the fee cap fails with or without validation.
-                        Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap, validateUserInput: call.Validation);
+                        Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap,
+                            validateUserInput: call.Validation, validateFeeCapOrder: false);
                         if (!txResult.Success(out Transaction? tx, out string? error))
                         {
                             return error;
+                        }
+
+                        // After London a priority fee above the fee cap fails with or without validation: as invalid
+                        // params, as in geth's simulate, or as invalid input for calls, as eth_call fails it.
+                        if (callTransactionModel is EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee }
+                            && feeCap < priorityFee)
+                        {
+                            errorCode = callSemantics ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
+                            return RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap, priorityFee);
                         }
 
                         // An unsigned legacy transaction has a v of 0, which carries no EIP-155 chain id.
@@ -220,9 +230,9 @@ public class SimulateTxExecutor<TTrace>(
             call.BlockStateCalls = [.. completeBlockStateCalls];
         }
 
-        Result<SimulatePayload<TransactionWithSourceDetails>> prepareResult = Prepare(call, header);
+        Result<SimulatePayload<TransactionWithSourceDetails>> prepareResult = Prepare(call, header, out int prepareErrorCode);
         return !prepareResult.Success(out SimulatePayload<TransactionWithSourceDetails>? data, out string? error)
-            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, ErrorCodes.InvalidInput)
+            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, prepareErrorCode)
             : Execute(header.Clone(), data, stateOverride, cancellationToken);
     }
 

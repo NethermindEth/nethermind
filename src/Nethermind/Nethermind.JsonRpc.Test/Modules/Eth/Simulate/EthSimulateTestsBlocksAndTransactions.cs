@@ -126,20 +126,38 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(ErrorCode(response), Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
+    private const string FeeCapBelowPriorityFee = ",\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x2\"";
+
     [Test]
     public async Task Simulate_rejects_a_priority_fee_above_the_fee_cap(
         [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool validation)
     {
         using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
 
-        string response = await SimulateWithFees(chain, method, ",\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x2\"", validation);
+        string response = await SimulateWithFees(chain, method, FeeCapBelowPriorityFee, validation);
 
+        AssertError(response, ErrorCodes.InvalidParams, RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2));
+    }
+
+    [TestCase(false, ",\"gasPrice\":\"0x1\"", RpcTransactionErrors.GasPriceInEip1559, TestName = "Simulate reports gasPrice with EIP-1559 fees before the fee order")]
+    [TestCase(true, "", "maxFeePerGas (1) < maxPriorityFeePerGas (2)", TestName = "Simulate reports the fee order in place of the fork error before London")]
+    public async Task Simulate_reports_a_conversion_error_with_the_fee_order_as_invalid_input(bool beforeLondon, string fields, string expectedMessage)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(beforeLondon ? Berlin.Instance : London.Instance);
+
+        string response = await SimulateWithFees(chain, "eth_simulateV1", FeeCapBelowPriorityFee + fields, validation: true);
+
+        AssertError(response, ErrorCodes.InvalidInput, expectedMessage);
+    }
+
+    private static void AssertError(string response, int expectedCode, string expectedMessage)
+    {
         using JsonDocument document = JsonDocument.Parse(response);
         JsonElement error = document.RootElement.GetProperty("error");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidInput), response);
-            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2)), response);
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(expectedCode), response);
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(expectedMessage), response);
         }
     }
 
