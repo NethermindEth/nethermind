@@ -174,6 +174,13 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    /// <summary>
+    /// The earlier form of the case above, for callers that pass whether the change lands during the install, while
+    /// its trie is built, rather than before it.
+    /// </summary>
+    public void An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(bool duringInstall) =>
+        An_install_of_a_block_the_node_no_longer_follows_is_refused_and_the_store_kept(duringInstall ? WhileItsTrieIsBuilt : BeforeTheInstall);
+
     [Test]
     public void A_published_install_is_recorded_until_the_node_finishes_syncing_from_it()
     {
@@ -621,34 +628,237 @@ public sealed class ArkivChainCopyTests
         config.ServedCopyAge = 0;
         InitConfig init = new() { BaseDbPath = _directory };
         MemDb db = new();
-        string served = Path.Combine(_directory, "store.served"), saved = Path.Combine(_directory, "copy-at-5");
-        string atFive = $"{5:D12}-{B(5).Hash}";
+        string served = ServedThreeAfterAStop(config, init, db, tree);
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree).FollowedBy(tree, _tree);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.ServedCopy(5)?.Number, Is.EqualTo(7UL));
+            Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(B(6), B(7))));
+        }
+    }
+
+    [Test]
+    public void A_start_offers_the_served_copy_published_last_though_it_is_at_a_lower_block_and_charges_there()
+    {
+        Block lower = RabdiFixture.Sibling(B(7)), next = RabdiFixture.OnParent(B(8), lower);
+        _tree[lower.Hash!] = lower;
+        _tree[next.Hash!] = next;
+        Hash256 tip = B(9).Hash!;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip);
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip));
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = Path.Combine(_directory, "store.served"), saved = Path.Combine(_directory, "saved");
+        using (ArkivChain server = RabdiFixture.OpenChain(config, init, db, tree))
+        {
+            for (int n = 1; n <= 9; n++) server.Execute(B(n), commit: true);
+            SaveCopy(WaitForCopy(server, 9), saved);
+            tip = B(10).Hash!;
+            server.Execute(B(10), commit: true);
+            WaitForCopy(server, 10);
+            for (int n = 11; n <= 12; n++) server.Execute(B(n), commit: true);
+
+            // A copy queued at 12 waits for the execution lock while a reorg to a sibling of 7 lands: it is published at
+            // 7, after the copies at 9 and 10.
+            tip = lower.Hash!;
+            lock (ExecutionLock(server))
+            {
+                Assert.That(server.ServedCopy(7), Is.Null);
+                server.Execute(lower, commit: true);
+            }
+            AwaitWorker(server);
+            Assert.That(server.ServedCopy(7)?.Hash, Is.EqualTo(lower.Hash));
+        }
+
+        // A stop after the copy at 7 was labelled and before the rotation removed the one at 9.
+        RestoreCopy(saved, served);
+        ArkivStoreCopy? offered, atEight;
+        string[] kept;
+        using (ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree))
+        {
+            offered = reopened.ServedCopy(7);
+            kept = ServedNames(served);
+
+            // Charged at the copy published last: with ServedCopyAge 0, a request at the next block starts a copy there.
+            tip = next.Hash!;
+            reopened.Execute(next, commit: true);
+            Assert.That(reopened.ServedCopy(8), Is.Null);
+            AwaitWorker(reopened);
+            atEight = reopened.ServedCopy(8);
+        }
+
+        using ArkivChain again = RabdiFixture.OpenChain(config, init, db, tree);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(offered?.Hash, Is.EqualTo(lower.Hash), "the copy published last");
+            Assert.That(kept, Is.EquivalentTo(CopyNames(lower, B(10))), "it and the one published before it are kept");
+            Assert.That(atEight?.Hash, Is.EqualTo(next.Hash), "a copy at 8, as charged at 7");
+            Assert.That(again.ServedCopy(7)?.Hash, Is.EqualTo(next.Hash), "after another start, the copy at 8 is the newest");
+        }
+    }
+
+    [Test]
+    public void A_start_keeps_the_two_served_copies_published_last_of_three_at_one_height()
+    {
+        // Three branches at 10, followed in turn, each copied: published from the greatest name down, so that the names
+        // alone would keep the two published first.
+        Block[] published = [B(10), RabdiFixture.Sibling(B(10)), RabdiFixture.Sibling(RabdiFixture.Sibling(B(10)))];
+        published = published.OrderByDescending(block => block.Hash!.ToString(), StringComparer.Ordinal).ToArray();
+        foreach (Block block in published) _tree[block.Hash!] = block;
+        Hash256 tip = B(9).Hash!;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip);
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip));
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = Path.Combine(_directory, "store.served"), saved = Path.Combine(_directory, "saved");
+        using (ArkivChain server = RabdiFixture.OpenChain(config, init, db, tree))
+        {
+            for (int n = 1; n <= 9; n++) server.Execute(B(n), commit: true);
+            foreach (Block block in published)
+            {
+                tip = block.Hash!;
+                server.Execute(block, commit: true);
+                ArkivStoreCopy copy = WaitForCopy(server, 10);
+                Assert.That(copy.Hash, Is.EqualTo(block.Hash));
+                if (block == published[0]) SaveCopy(copy, saved);
+            }
+        }
+
+        // A stop after the third copy was labelled and before the rotation removed the first.
+        RestoreCopy(saved, served);
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree);
+        ArkivStoreCopy? offered = reopened.ServedCopy(10);
+        tip = published[1].Hash!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(offered?.Hash, Is.EqualTo(published[2].Hash), "the copy published last");
+            Assert.That(reopened.ServedCopy(10)?.Hash, Is.EqualTo(published[1].Hash), "and the one before it, once its branch is followed");
+            Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(published[1], published[2])));
+        }
+    }
+
+    [Test]
+    public void A_start_removes_no_served_copy_while_a_label_holds_no_publication_number()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = ServedThreeAfterAStop(config, init, db, tree);
+        // Labels as an earlier build wrote them, with the block hash alone: which copy was published last is not known.
+        foreach (Block block in (Block[])[B(5), B(6), B(7)])
+        {
+            File.WriteAllText(Path.Combine(served, $"{block.Number:D12}-{block.Hash}.label"), $"{block.Hash}\n");
+        }
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree).FollowedBy(tree, _tree);
+        ArkivStoreCopy? offered = reopened.ServedCopy(5);
+        string[] kept = ServedNames(served);
+        reopened.Execute(B(8), commit: true);
+        WaitForCopy(reopened, 8);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(offered?.Number, Is.EqualTo(7UL), "by name, as before");
+            Assert.That(kept, Is.EquivalentTo(CopyNames(B(5), B(6), B(7))), "none removed at the start");
+            Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(B(7), B(8))), "the next copy removes the extra one");
+        }
+    }
+
+    [Test]
+    [Platform(Include = "Linux")] // Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_served_copy_a_start_cannot_remove_leaves_the_others_offered_and_goes_before_the_next_copy()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = ServedThreeAfterAStop(config, init, db, tree);
+        // The copy at 5 holds files its owner may not remove, root included once the test thread gives up the
+        // capabilities that override file modes.
+        string atFive = Path.Combine(served, $"{5:D12}-{B(5).Hash}");
+        File.SetUnixFileMode(atFive, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        LevelLogger logger = new();
+        List<bool> atFiveAtSpaceCheck = [];
+        long? Probe(string root)
+        {
+            atFiveAtSpaceCheck.Add(Directory.Exists(atFive));
+            return long.MaxValue;
+        }
+        try
+        {
+            using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree, logger.Manager, Probe).FollowedBy(tree, _tree);
+            ArkivStoreCopy? offered;
+            using (new WithoutFileOverride()) offered = reopened.ServedCopy(6);
+            bool labelLeft = File.Exists(atFive + ".label");
+
+            // Removable again, as once the operator has fixed it: the next copy removes it before its space check.
+            File.SetUnixFileMode(atFive, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            reopened.Execute(B(8), commit: true);
+            WaitForCopy(reopened, 8);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(offered?.Number, Is.EqualTo(7UL), "the copies kept are offered");
+                Assert.That(logger.LevelsOf($"could not remove the served store copy {atFive}"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(labelLeft, Is.False, "its label goes first, so a start would not offer what is left of it");
+                Assert.That(atFiveAtSpaceCheck, Is.EqualTo(new[] { false }), "removed before the next copy's space check");
+                Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(B(7), B(8))));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(atFive)) File.SetUnixFileMode(atFive, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// Served copies at 5, 6 and 7, as a node over <paramref name="db"/> leaves them when it stops after the copy at 7
+    /// was labelled and before the rotation removed the one at 5; returns the copies' directory.
+    /// </summary>
+    private string ServedThreeAfterAStop(ArkivConfig config, InitConfig init, IDb db, IBlockTree tree)
+    {
+        string saved = Path.Combine(_directory, "saved");
         using (ArkivChain server = RabdiFixture.OpenChain(config, init, db, tree).FollowedBy(tree, _tree))
         {
             for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
-            WaitForCopy(server, 5);
-            ArkivChain.CopyDirectory(Path.Combine(served, atFive), saved);
-            File.Copy(Path.Combine(served, atFive + ".label"), saved + ".label");
+            SaveCopy(WaitForCopy(server, 5), saved);
             for (int n = 6; n <= 7; n++)
             {
                 server.Execute(B(n), commit: true);
                 WaitForCopy(server, (ulong)n);
             }
         }
-
-        // A stop after the copy at 7 was labelled and before the rotation removed the one at 5.
-        Directory.Move(saved, Path.Combine(served, atFive));
-        File.Move(saved + ".label", Path.Combine(served, atFive + ".label"));
-        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree).FollowedBy(tree, _tree);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(reopened.ServedCopy(5)?.Number, Is.EqualTo(7UL));
-            Assert.That(Directory.GetFileSystemEntries(served).Select(Path.GetFileName), Is.EquivalentTo(new[]
-            {
-                $"{6:D12}-{B(6).Hash}", $"{6:D12}-{B(6).Hash}.label", $"{7:D12}-{B(7).Hash}", $"{7:D12}-{B(7).Hash}.label",
-            }));
-        }
+        string served = Path.Combine(_directory, "store.served");
+        RestoreCopy(saved, served);
+        return served;
     }
+
+    /// <summary>Saves a served copy and its label under <paramref name="saved"/>, the copy's name inside.</summary>
+    private static void SaveCopy(ArkivStoreCopy copy, string saved)
+    {
+        string name = Path.GetFileName(copy.Directory);
+        ArkivChain.CopyDirectory(copy.Directory, Path.Combine(saved, name));
+        File.Copy(copy.Directory + ".label", Path.Combine(saved, name + ".label"));
+    }
+
+    /// <summary>Puts a copy <see cref="SaveCopy"/> saved back under <paramref name="served"/>, with its label.</summary>
+    private static void RestoreCopy(string saved, string served)
+    {
+        string name = Path.GetFileName(Directory.GetDirectories(saved).Single());
+        Directory.Move(Path.Combine(saved, name), Path.Combine(served, name));
+        File.Move(Path.Combine(saved, name + ".label"), Path.Combine(served, name + ".label"));
+    }
+
+    private static string[] ServedNames(string served) => new DirectoryInfo(served).GetFileSystemInfos().Select(entry => entry.Name).ToArray();
+
+    /// <summary>The names of the served copies of <paramref name="blocks"/> and of their labels.</summary>
+    private static string[] CopyNames(params Block[] blocks) =>
+        blocks.SelectMany(block => (string[])[$"{block.Number:D12}-{block.Hash}", $"{block.Number:D12}-{block.Hash}.label"]).ToArray();
 
     [TestCase(false, TestName = "A_swap_whose_archive_scan_fails_writes_none_of_its_publication(restore)")]
     [TestCase(true, TestName = "A_swap_whose_archive_scan_fails_writes_none_of_its_publication(install)")]
