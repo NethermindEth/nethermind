@@ -3684,6 +3684,28 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
+    /// Forgets the install record of <paramref name="install"/>, once the node has finished syncing from it, only while
+    /// the record reads as that install (<see cref="PublishedInstall"/>: its block still the recorded head and the root
+    /// written for the block last still its root). A record hidden by a later acceptance of the block, another install's
+    /// record, or none, is left as it is. The record is read and dropped under the lock every write of a mapping takes,
+    /// so an acceptance of the block lands before the read, and keeps the record, or after the record is dropped.
+    /// </summary>
+    /// <returns>Whether the record was dropped.</returns>
+    internal bool FinishInstall((ulong Number, Hash256 Hash, Hash256 TrieRoot) install)
+    {
+        lock (_lock)
+        {
+            lock (_stagedLock)
+            {
+                if (PublishedInstall != install) return false;
+                using IWriteBatch batch = _db.StartWriteBatch();
+                batch.Set(InstallKey, null);
+                return true;
+            }
+        }
+    }
+
+    /// <summary>
     /// Whether the install record of block <paramref name="hash"/> is kept: the node has not finished syncing from that
     /// install (<see cref="FinishInstall"/>), whether or not <see cref="PublishedInstall"/> reads the record.
     /// </summary>
