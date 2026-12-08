@@ -15,11 +15,13 @@ starting head, the common ancestor of every branch it builds, so no node is told
 abandons. Only the builder gets payload attributes; the other nodes get that forkchoice without them. How often a
 node's forkchoice is sent again depends on when its own head reaches the target, so the number of calls differs
 between nodes. A step is done for a node when its head is the block forkchoice named; the time that took is reported,
-and a node that has not shown it by --timeout (a head that arrives later does not count) is reported stuck and skips
-the later steps. The timeout bounds the polling: every call made while polling gets the time that remains of it as its
-socket timeout, with a floor of 0.1 s, so a node that stops answering is given up on at most about 0.1 s after the
-timeout (longer only if a server keeps trickling bytes); building a payload and submitting payloads use their own
-timeouts. JWT is the shared secret's file (env JWT, default jwt.hex).
+and a node that has not shown it by --timeout is reported stuck and skips the later steps. --timeout is an acceptance
+deadline on the monotonic clock: only a head seen before it counts. It is not a bound on the elapsed time: every call
+made while polling gets the time that remains as its socket timeout, with a floor of 0.1 s, but a socket timeout
+covers each blocking socket operation, not the whole call, so name resolution, connecting, a slow or trickling server
+and scheduling can make a step end later. Building a payload and submitting payloads use their own timeouts. Once the
+scenarios have run, the report is written, stuck nodes included, and the exit code is 1 when a node got stuck in a
+requested step. JWT is the shared secret's file (env JWT, default jwt.hex).
 """
 import argparse, base64, hashlib, hmac, json, os, sys, time, urllib.request
 
@@ -89,9 +91,10 @@ def new_payload(node, p):
 def forkchoice(node, head_hash, finalized, timeout, slot=2.0):
     """Forkchoice to `head_hash`, sent again every slot as a consensus client does, until the node's head is that block.
     Nethermind answers newPayload SYNCING when processing takes longer than its timeout, and a forkchoice that arrives
-    before the block is processed does not wait for it. Each call gets the time that remains of `timeout` as its socket
-    timeout, with a floor of 0.1 s, so a call can end up to 0.1 s after the deadline (longer if a server keeps trickling
-    bytes); a head that arrives after the deadline does not count as reached. Time is measured on the monotonic clock."""
+    before the block is processed does not wait for it. `timeout` is an acceptance deadline on the monotonic clock: a
+    head seen after it does not count as reached. Each call gets the time that remains as its socket timeout, with a
+    floor of 0.1 s; that bounds each blocking socket operation, not the call, so the step can end later than the
+    deadline (name resolution, connecting, a slow server, scheduling)."""
     t = time.monotonic()
     elapsed = lambda: time.monotonic() - t
     left = lambda: max(0.1, timeout - elapsed())
@@ -189,13 +192,16 @@ def main():
     if len(set(heads.values())) != 1: sys.exit(f"the nodes do not share a head: {heads}")
     for name in names:
         scenario(name, builder, nodes, timeout, log)
+    if args.report:  # before the final heads are asked for, so a node that stopped answering still leaves the report
+        with open(args.report, "w") as f: json.dump(log, f, indent=1)
     print("== result", flush=True)
     for node in nodes:
         head = node.head()
         print(f"  {node.name:12s} head #{int(head['number'], 16)} {head['hash'][:10]} root {head['stateRoot'][:10]}"
               + (f" STUCK since '{node.stuck}'" if node.stuck else ""), flush=True)
-    if args.report:
-        with open(args.report, "w") as f: json.dump(log, f, indent=1)
+    stuck = [f"{n.name} since '{n.stuck}'" for n in nodes if n.stuck]
+    if stuck:
+        sys.exit("stuck: " + ", ".join(stuck))
 
 
 if __name__ == "__main__":
