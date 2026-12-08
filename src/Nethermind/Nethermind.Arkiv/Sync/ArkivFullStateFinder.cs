@@ -13,7 +13,7 @@ namespace Nethermind.Arkiv.Sync;
 /// Nethermind's full-state finder, which also reports the block of a peer's store copy this node installed
 /// (<see cref="ArkivChain.InstalledPeerStore"/>) while the open native store is that copy at that block, the block is on
 /// the chain this node follows (<see cref="ArkivChain.IsCanonical"/>), and the local account trie whose root was written
-/// for the install is there, however far below the head and the best known header the block is. Everywhere else the
+/// for that block last is there, however far below the head and the best known header the block is. Everywhere else the
 /// stock answer stands.
 /// </summary>
 /// <remarks>
@@ -29,9 +29,11 @@ namespace Nethermind.Arkiv.Sync;
 /// Which store is open, and at which block, is checked by the chain as the store opens and as an install publishes, not
 /// here: while an install swaps the stores, after a start on a store other than the installed copy, and from the moment
 /// a block is adopted on the store, the stock answer stands; a swap rolled back restores the installed one. The trie is
-/// looked up by the root written for the install, not by a root staged for the block since, which block processing
-/// reads first. The stock answer, when it is the installed block or past it, is returned without any further lookup;
-/// the installed block's answer allocates nothing once its lookup header is made.
+/// looked up by the root written for the block last (the install's, or that of an acceptance of the block after it),
+/// not by a root only staged for the block: block processing (<see cref="ArkivChain.TrieRootOf"/>) reads a cached
+/// written root first, and on a miss a staged one before the written one. The stock answer, when it is the installed
+/// block or past it, is returned without any further lookup. The identity and the lookup header are kept, so the
+/// installed block's answer reads no head and makes no header per call; the trie lookup itself can allocate.
 /// </para>
 /// </remarks>
 public sealed class ArkivFullStateFinder(IFullStateFinder inner, ArkivChain chain, IBlockTree blockTree, IStateReader stateReader) : IFullStateFinder
@@ -53,8 +55,9 @@ public sealed class ArkivFullStateFinder(IFullStateFinder inner, ArkivChain chai
     }
 
     /// <summary>
-    /// The installed block's header with the trie root written for the install as its state root, and no hash: a state
-    /// reader that maps a block's hash to a local trie root (the staged mapping first) passes it on unchanged.
+    /// The installed block's header with the trie root written for the block last as its state root, and no hash: a
+    /// state reader that maps a block's hash to its local trie root (<see cref="ArkivChain.TrieRootOf"/>) passes a header
+    /// without one on unchanged.
     /// </summary>
     private BlockHeader? Lookup((ulong Number, Hash256 Hash, Hash256 TrieRoot) installed)
     {

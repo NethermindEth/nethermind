@@ -450,7 +450,7 @@ public sealed class ArkivChain : IDisposable
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
             if (recoverStartup) EnsureHistoryTracking(tag);
             // A swap's own reopen is checked once the swap publishes; until then the handle is not the checked one.
-            if (recoverStartup) _installedStore = CheckInstalledStore();
+            if (recoverStartup) CheckInstalledStore();
         }
         catch
         {
@@ -1351,7 +1351,10 @@ public sealed class ArkivChain : IDisposable
         if (staged.Count == 0) _stagedRoots.Remove(blockHash);
     }
 
-    // Under _stagedLock: written, then cached. A mapping that settles an owed one forgets it in the same batch.
+    // Under _stagedLock: written, then cached. A mapping that settles an owed one forgets it in the same batch. The
+    // installed store's identity (InstalledPeerStore) then names the root written last for its block, as a start reads
+    // it (CheckInstalledStore); it is replaced only while it is still the one read here, so a withdrawal in between
+    // (Adopt) stands.
     private void WriteRoot(Hash256 blockHash, Hash256 trieRoot, bool settles)
     {
         if (!settles) _db.PutSpan(Key(RootPrefix, blockHash.Bytes), trieRoot.Bytes);
@@ -1370,6 +1373,10 @@ public sealed class ArkivChain : IDisposable
             }
         }
         _roots.Set(blockHash, trieRoot);
+        if (_installedStore is { } installed && installed.Hash == blockHash && installed.TrieRoot != trieRoot)
+        {
+            System.Threading.Interlocked.CompareExchange(ref _installedStore, installed with { TrieRoot = trieRoot }, installed);
+        }
     }
 
     private static int IndexOf(List<StagedRoot> staged, object owner)
@@ -3463,7 +3470,7 @@ public sealed class ArkivChain : IDisposable
                     $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips",
                     followed: header, ensureWanted: ensureWanted);
                 CompletePublishedRestore(reopenedTag);
-                _installedStore = CheckInstalledStore();
+                CheckInstalledStore();
             }
             catch
             {
@@ -3514,7 +3521,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// The block of the last peer's store copy installed (<see cref="InstallStore"/>), with the local trie root written
-    /// for it, while the open native store is that copy at that block. That is checked as the store opens at a start, or
+    /// for that block last (an acceptance of the block after the install writes its own over the install's, and the
+    /// root here follows it), while the open native store is that copy at that block. That is checked as the store opens at a start, or
     /// again after a failed swap, and as an install publishes, not on each read: the native head and the recorded head
     /// must both name the block, and the written root mapping must be there (a mapping only staged for the block does
     /// not count). The answer belongs to the native handle it was checked on: it is null from the moment another handle,
@@ -3527,14 +3535,27 @@ public sealed class ArkivChain : IDisposable
     internal (ulong Number, Hash256 Hash, Hash256 TrieRoot)? InstalledPeerStore =>
         _installedStore is { } store && store.Handle == System.Threading.Volatile.Read(ref _handle) ? (store.Number, store.Hash, store.TrieRoot) : null;
 
-    /// <summary>The last installed peer store, if the open native store is it at its block (<see cref="InstalledPeerStore"/>).</summary>
-    private InstalledStoreState? CheckInstalledStore()
+    /// <summary>
+    /// Sets <see cref="InstalledPeerStore"/> to the last installed peer store, if the open native store is it at its block,
+    /// and to none otherwise. The root is read and the answer set under the lock every write of a mapping takes
+    /// (<see cref="WriteRoot"/>): a write of the block's mapping lands before the read, or after the answer is set, and
+    /// then replaces its root.
+    /// </summary>
+    private void CheckInstalledStore()
     {
-        if (_db.Get(InstalledStoreKey) is not { Length: sizeof(ulong) + Hash256.Size } record) return null;
-        ulong number = BinaryPrimitives.ReadUInt64BigEndian(record);
-        Hash256 hash = new(record.AsSpan(sizeof(ulong), Hash256.Size));
-        if (NativeHeadHash(ArkivNative.Head(_handle)) != hash || Head != (number, hash)) return null;
-        return WrittenRoot(RootPrefix, hash) is { } trieRoot ? new InstalledStoreState(number, hash, trieRoot, _handle) : null;
+        (ulong Number, Hash256 Hash)? open = null;
+        if (_db.Get(InstalledStoreKey) is { Length: sizeof(ulong) + Hash256.Size } record)
+        {
+            ulong number = BinaryPrimitives.ReadUInt64BigEndian(record);
+            Hash256 hash = new(record.AsSpan(sizeof(ulong), Hash256.Size));
+            if (NativeHeadHash(ArkivNative.Head(_handle)) == hash && Head == (number, hash)) open = (number, hash);
+        }
+        lock (_stagedLock)
+        {
+            _installedStore = open is { } at && WrittenRoot(RootPrefix, at.Hash) is { } trieRoot
+                ? new InstalledStoreState(at.Number, at.Hash, trieRoot, _handle)
+                : null;
+        }
     }
 
     private static byte[] InstalledStoreValue(ulong number, Hash256 hash)

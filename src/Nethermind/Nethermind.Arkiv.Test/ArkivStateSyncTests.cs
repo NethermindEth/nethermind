@@ -1311,6 +1311,225 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
+    /// The node's store is at block 20, executed by the node or installed from a copy and finished, while the node follows
+    /// a sibling of block 20: a copy of block 10 is asked for. The node then follows block 20 again, as the copy's first
+    /// chunk arrives or as its manifest does. The copy is not taken back along that chain: the store stays at block 20
+    /// and nothing is finished from a copy. With block 20 reported as state, state sync ends without asking again;
+    /// without it, the node asks again, and the copy is not taken either.
+    /// </summary>
+    [TestCase("executed", "chunk", true, TestName = "A_copy_below_a_store_followed_again_is_not_taken(executed store, as a chunk arrives)")]
+    [TestCase("installed", "chunk", true, TestName = "A_copy_below_a_store_followed_again_is_not_taken(finished install, as a chunk arrives)")]
+    [TestCase("installed", "chunk", false, TestName = "A_copy_below_a_store_followed_again_is_not_taken(finished install, as a chunk arrives, no state reported)")]
+    [TestCase("executed", "manifest", true, TestName = "A_copy_below_a_store_followed_again_is_not_taken(executed store, as the manifest arrives)")]
+    [TestCase("installed", "manifest", true, TestName = "A_copy_below_a_store_followed_again_is_not_taken(finished install, as the manifest arrives)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_below_a_store_followed_again_is_not_taken(string kept, string when, bool stateReported)
+    {
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        MemDb db = new();
+        if (kept == "installed")
+        {
+            using (ArkivChain first = ServingAt(20, out ArkivStoreCopy published)) db = await InstallAndStop(Serving(first, published), trustedNodes);
+            using ArkivChain restarted = Joiner("node", db, () => B(20).Hash);
+            using CancellationTokenSource finish = new(TimeSpan.FromSeconds(30));
+            await Runner(restarted, Joining(), Pool(), trustedNodes).Run(finish.Token);
+            Assert.That(restarted.PublishedInstall, Is.Null, "the install finished");
+        }
+        Hash256 followed = B(20).Hash!;
+        using ArkivChain node = Joiner("node", db, () => Volatile.Read(ref followed));
+        if (kept == "executed")
+        {
+            for (int n = 1; n <= 20; n++) node.Execute(B(n), commit: true);
+        }
+        Volatile.Write(ref followed, sibling.Hash!);
+        using ArkivChain second = Open("another-server");
+        for (int n = 1; n <= 10; n++) second.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(second, 10);
+        IArkivSyncPeer peer = Serving(second, copy);
+        bool returned = false;
+        void FollowBlock20Again()
+        {
+            if (returned) return;
+            returned = true;
+            Volatile.Write(ref followed, B(20).Hash!);
+        }
+        if (when == "chunk")
+        {
+            peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c =>
+            {
+                FollowBlock20Again();
+                return second.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? [];
+            });
+        }
+        else
+        {
+            peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                FollowBlock20Again();
+                return new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = copy.Files };
+            });
+        }
+        // Nethermind's finder, or Arkiv's for the installed store, reports block 20 while it is followed.
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => stateReported && node.Head.Hash == B(20).Hash && node.IsCanonical(20, B(20).Hash!) ? 20UL : 0UL);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(stateReported ? 30 : 5));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, progress).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(returned, Is.True, "block 20 followed again as the copy arrived");
+            Assert.That(timeout.IsCancellationRequested, Is.Not.EqualTo(stateReported), "the runner ended on its own only with state reported");
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the store kept at block 20");
+            Assert.That(NativeTag(node), Is.EqualTo(B(20).Hash));
+            if (stateReported) Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "not asked again");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished from a copy");
+        }
+    }
+
+    /// <summary>
+    /// An install published at block 20 whose block left the chain waits to be replaced, and a copy is asked for. While
+    /// the manifest is awaited, the chain returns to block 20 and the node processes block 21, which is reported as
+    /// state. The manifest offers a copy of block 10 (behind the store), of a block whose header the node does not have,
+    /// or of block 22, which the peer offers from then on. Whatever the offer, the round's decision is retired and taken
+    /// again: state sync ends without asking again, and the node keeps block 21.
+    /// </summary>
+    [TestCase("older", TestName = "A_store_moved_while_the_manifest_was_awaited_ends_state_sync_with_state_reported(older offer)")]
+    [TestCase("unknown", TestName = "A_store_moved_while_the_manifest_was_awaited_ends_state_sync_with_state_reported(offer of an unknown block)")]
+    [TestCase("newer", TestName = "A_store_moved_while_the_manifest_was_awaited_ends_state_sync_with_state_reported(newer offer)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_store_moved_while_the_manifest_was_awaited_ends_state_sync_with_state_reported(string offer)
+    {
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db;
+        using (ArkivChain first = ServingAt(20, out ArkivStoreCopy published)) db = await InstallAndStop(Serving(first, published), trustedNodes);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 followed = sibling.Hash!;
+        using ArkivChain node = Joiner("node", db, () => Volatile.Read(ref followed));
+        using ArkivChain older = Open("older-server");
+        for (int n = 1; n <= 10; n++) older.Execute(B(n), commit: true);
+        ArkivStoreCopy earlier = WaitForCopy(older, 10);
+        using ArkivChain newer = Open("newer-server");
+        for (int n = 1; n <= 22; n++) newer.Execute(B(n), commit: true);
+        ArkivStoreCopy later = WaitForCopy(newer, 22);
+        IArkivSyncPeer peer = Serving(newer, later);
+        SettableSelector selector = new(SyncMode.StateNodes);
+        int manifests = 0;
+        peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            if (Interlocked.Increment(ref manifests) > 1) return new StoreManifestMessage { Number = later.Number, Hash = later.Hash, Files = later.Files };
+            selector.Set(SyncMode.Full);
+            Volatile.Write(ref followed, B(22).Hash!);
+            node.Execute(B(21), commit: true);
+            selector.Set(SyncMode.StateNodes);
+            return offer switch
+            {
+                "older" => new StoreManifestMessage { Number = earlier.Number, Hash = earlier.Hash, Files = earlier.Files },
+                "unknown" => new StoreManifestMessage { Number = later.Number, Hash = Keccak.Compute("a block this node has no header of"), Files = later.Files },
+                _ => new StoreManifestMessage { Number = later.Number, Hash = later.Hash, Files = later.Files },
+            };
+        });
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => node.Head.Hash == B(21).Hash ? 21UL : 0UL);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector, progress).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner ended on its own");
+            Assert.That(Volatile.Read(ref manifests), Is.EqualTo(1), "not asked again");
+            Assert.That(node.Head, Is.EqualTo((21UL, B(21).Hash)), "the processed block kept");
+            Assert.That(NativeTag(node), Is.EqualTo(B(21).Hash));
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished from a copy");
+        }
+    }
+
+    /// <summary>
+    /// An import stages block 20's root before a copy of block 20 is installed, and accepts it after: the root written
+    /// last for the block is the import's. The finder looks the installed block up by that root, as block processing
+    /// reads it and as a start finds it: with only the install's trie held it reports no state, with only the import's
+    /// it reports block 20, while the node runs and after a restart.
+    /// </summary>
+    [TestCase(true, TestName = "The_finder_follows_an_acceptance_of_the_installed_block_after_the_install(only the install's trie held)")]
+    [TestCase(false, TestName = "The_finder_follows_an_acceptance_of_the_installed_block_after_the_install(only the accepted trie held)")]
+    public void The_finder_follows_an_acceptance_of_the_installed_block_after_the_install(bool installHeld)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        MemDb db = new();
+        Hash256 hash = B(20).Hash!;
+        NodeStorage installTrie = new(new MemDb()), importTrie = new(new MemDb());
+        Hash256 installRoot = TrieWith(installTrie, 7), importRoot = TrieWith(importTrie, 8);
+        IStateReader trie = new StateReader(new RawTrieStore(installHeld ? installTrie : importTrie), new MemDb(), LimboLogs.Instance);
+        ulong expected = installHeld ? 0UL : 20UL;
+        using (ArkivChain node = Joiner("node", db))
+        {
+            object import = new();
+            node.StageRoot(hash, importRoot, import);
+            ArkivChain.CopyDirectory(copy.Directory, node.IncomingStoreDirectory);
+            node.InstallStore(B(20).Header, _ => installRoot);
+            Assert.That(node.AcceptRoot(hash, import), Is.True);
+            ArkivStateReader reader = new(trie, new ArkivRoots(node));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.TrieRootOf(hash), Is.EqualTo(importRoot), "the root written last");
+                Assert.That(reader.HasStateForBlock(B(20).Header), Is.EqualTo(!installHeld), "block processing");
+                Assert.That(node.InstalledPeerStore?.TrieRoot, Is.EqualTo(importRoot), "the installed store's identity");
+                Assert.That(new ArkivFullStateFinder(new FixedAnswer(0), node, RabdiFixture.BlockTreeOver(_tree), reader).FindBestFullState(), Is.EqualTo(expected), "while the node runs");
+            }
+        }
+        using ArkivChain restarted = Joiner("node", db);
+        ArkivStateReader after = new(trie, new ArkivRoots(restarted));
+        Assert.That(new ArkivFullStateFinder(new FixedAnswer(0), restarted, RabdiFixture.BlockTreeOver(_tree), after).FindBestFullState(), Is.EqualTo(expected), "after a restart");
+    }
+
+    /// <summary>
+    /// An import accepts block 20's mapping while a copy of block 20 publishes, just as the installed store's identity
+    /// reads the mapping the install wrote: the acceptance is written after the install's, so its root is the one written
+    /// last, and the identity names it once both are done.
+    /// </summary>
+    [Test]
+    public void An_acceptance_as_the_installed_store_is_checked_is_followed()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        Hash256 hash = B(20).Hash!;
+        Hash256 installRoot = Keccak.Compute("the install's trie"), importRoot = Keccak.Compute("the import's trie");
+        using ArkivChain node = Joiner("node", db);
+        object import = new();
+        node.StageRoot(hash, importRoot, import);
+        ArkivChain.CopyDirectory(copy.Directory, node.IncomingStoreDirectory);
+        Task<bool>? acceptance = null;
+        // Armed as the publication's batch opens: the next mapping read is the installed store's check, after its value.
+        node.InstallStore(B(20).Header, _ => installRoot, ensureWanted: () => db.InsideNextRootRead(() =>
+        {
+            acceptance = Task.Run(() => node.AcceptRoot(hash, import));
+            // Time to land inside the check, which it must not.
+            acceptance.Wait(TimeSpan.FromSeconds(1));
+        }));
+
+        Assert.That(acceptance, Is.Not.Null, "accepted as the installed store was checked");
+        Assert.That(acceptance!.Wait(TimeSpan.FromSeconds(30)) && acceptance.Result, Is.True, "accepted");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.TrieRootOf(hash), Is.EqualTo(importRoot), "the root written last");
+            Assert.That(node.InstalledPeerStore?.TrieRoot, Is.EqualTo(importRoot), "the installed store's identity");
+        }
+    }
+
+    /// <summary>A trie in <paramref name="nodes"/> holding one account with <paramref name="balance"/>; returns its root.</summary>
+    private static Hash256 TrieWith(NodeStorage nodes, ulong balance)
+    {
+        StateTree state = new(new Nethermind.Trie.Pruning.RawScopedTrieStore(nodes), LimboLogs.Instance);
+        state.Set(TestItem.AddressA, new Account(1, balance));
+        state.Commit();
+        return state.RootHash;
+    }
+
+    /// <summary>
     /// The node stopped before finishing the install of block 20, and starts on that store or on another one put at its
     /// location (a store at a sibling of block 10), with the install's arkiv database. Out of state sync mode, only the
     /// installed store is finished as the install. In state sync mode, the install whose store is not open does not stop

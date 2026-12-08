@@ -46,15 +46,17 @@ namespace Nethermind.Arkiv.Sync;
 /// arrives, around the local trie and as the install publishes. An install published before the node stopped
 /// (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new download once its header is known, in any sync
 /// mode, if its block is still on that chain and the open store is that install's (<see cref="ArkivChain.InstalledPeerStore"/>);
-/// otherwise a copy of a block on that chain replaces it. No copy takes the store back along that chain: one of a block
-/// below a recorded head on it is not fetched. A copy replaces the store as the round that asked for it
-/// found it: it is abandoned once the store's recorded head moves (the node processed a block meanwhile), or once the
-/// install's block comes back to that chain, if the open store was that install's, and the round then decides again
-/// whether state sync is needed, finishing an install that is followed again. That is checked before the download, as
-/// each chunk arrives, around the local trie and, with the mode, last under the chain's execution lock, after the stores
-/// are swapped and just before the publication's batch, where a refusal rolls the swap back. A change after that is not
-/// seen: a published store is finished in any mode, and one whose block left the chain by then stays published until a
-/// copy of a block on that chain replaces it.
+/// otherwise a copy of a block on that chain replaces it. A copy of a block below the store's recorded head is not taken
+/// while that head is on that chain (the store holds later state, executed by the node or installed and finished), and
+/// a copy replaces the store only as the round that asked for it found it: it is abandoned once the recorded head moves
+/// (the node processed a block meanwhile), or once the install's block comes back to that chain, if the open store was
+/// that install's. The head is checked as each offer is judged; all of it before the download, as each chunk arrives,
+/// around the local trie and, with the mode, last under the chain's execution lock, after the stores are swapped and
+/// just before the publication's batch, where a refusal rolls the swap back. When a copy is abandoned, an offer is
+/// behind such a head, or the store moved while a manifest was awaited, the round decides again whether state sync is
+/// needed: an install followed again is finished, and a node with no install waiting that reports state of its own
+/// ends state sync. A change after the publication's batch is not seen: a published store is finished in any mode, and
+/// one whose block left the chain by then stays published until a copy of a block on that chain replaces it.
 /// </para>
 /// <para>
 /// Only the copy's head commit is checked: its tag and the root the block's header carries. That does not authenticate
@@ -219,18 +221,25 @@ public sealed class ArkivStateSyncRunner(
     }
 
     /// <summary>
-    /// Throws <see cref="CopyNotWantedException"/> when no copy is to be fetched or installed any more: the node left state
-    /// sync mode, in which it processes blocks on the store a copy would replace; the store's recorded head moved since
-    /// the round decided to fetch a copy (<see cref="CopyBasis"/>), as when the node processed a block meanwhile; or the
-    /// store installed before the node stopped, open as that store when the round decided, is of a block on the chain
-    /// this node follows again, and is finished instead (<see cref="ResumeInstall"/>). Asked before the download, as each
-    /// chunk arrives, around the local trie and, under the chain's execution lock, as the install publishes
-    /// (<see cref="ArkivChain.InstallStore"/>): a refusal there rolls the swapped stores back. The round then decides
-    /// again whether state sync is needed.
+    /// Throws <see cref="CopyNotWantedException"/> when the copy of block <paramref name="copyNumber"/> is not to be
+    /// fetched or installed any more: the node left state sync mode, in which it processes blocks on the store a copy
+    /// would replace; the store's recorded head is on the chain this node follows past the copy's block
+    /// (<see cref="HeadPast"/>), as when the node follows again the branch of a store it executed or installed and
+    /// finished itself; the recorded head moved since the round decided to fetch a copy (<see cref="CopyBasis"/>), as
+    /// when the node processed a block meanwhile; or the store installed before the node stopped, open as that store
+    /// when the round decided, is of a block on the chain this node follows again, and is finished instead
+    /// (<see cref="ResumeInstall"/>). Asked before the download, as each chunk arrives, around the local trie and, under
+    /// the chain's execution lock, as the install publishes (<see cref="ArkivChain.InstallStore"/>): a refusal there
+    /// rolls the swapped stores back. The round then decides again whether state sync is needed
+    /// (<see cref="SyncNoLongerNeeded"/>).
     /// </summary>
-    private void ThrowIfCopyNotWanted()
+    private void ThrowIfCopyNotWanted(ulong copyNumber)
     {
         if (!InStateSyncMode) throw new CopyNotWantedException("the node is no longer in state sync mode");
+        if (HeadPast(copyNumber) is { } past)
+        {
+            throw new CopyNotWantedException($"the store is at block {past.Number} ({past.Hash}), past the copy's block on the chain this node follows");
+        }
         if (_replacing is not { } basis) return;
         if (chain.Head != basis.Head)
         {
@@ -245,6 +254,40 @@ public sealed class ArkivStateSyncRunner(
     }
 
     private sealed class CopyNotWantedException(string reason) : Exception(reason);
+
+    /// <summary>
+    /// The store's recorded head, read afresh, when it is on the chain this node follows past block
+    /// <paramref name="number"/>: the store then holds later state on that chain than a copy of that block, whether the
+    /// node executed the blocks itself or installed a copy and finished it, and no such copy is taken. A head at the
+    /// copy's block does not count: a copy of that block replaces a store installed there that is not open.
+    /// </summary>
+    private (ulong Number, Hash256 Hash)? HeadPast(ulong number)
+    {
+        (ulong headNumber, Hash256 headHash) = chain.Head;
+        return headNumber > number && chain.IsCanonical(headNumber, headHash) ? (headNumber, headHash) : null;
+    }
+
+    /// <summary>
+    /// Decides again whether state sync is needed once the round's decision is retired: a copy it asked for is not
+    /// taken, or a manifest is not judged against it (the store moved while the manifest was awaited, or holds later
+    /// state than the copy offered). An install followed again is finished, and a node with no install waiting that has
+    /// state of its own now (it processed blocks, or the branch of a store it has came back) needs no copy. An install
+    /// that waits for its header, or that a copy is to replace, keeps the node syncing.
+    /// </summary>
+    /// <returns>True when state sync has ended.</returns>
+    private bool SyncNoLongerNeeded()
+    {
+        switch (ResumeInstall())
+        {
+            case InstallResume.Finished:
+                return true;
+            case InstallResume.None when syncProgressResolver.FindBestFullState() != 0:
+                if (_logger.IsInfo) _logger.Info("Arkiv state sync unnecessary - already have state.");
+                return true;
+            default:
+                return false;
+        }
+    }
 
     /// <summary>
     /// What a copy asked for in a round of <see cref="TrySync"/> would replace, as the round decided to fetch one: the
@@ -303,7 +346,10 @@ public sealed class ArkivStateSyncRunner(
     /// was the open store when the round decided is abandoned once the install's block is followed again
     /// (<see cref="ThrowIfCopyNotWanted"/>, checked before the download, after each chunk, before and after the local
     /// trie is built, and as the replacement publishes, whose swap is then rolled back), and the install finished. Once
-    /// the replacement is published it is the store, and is finished in its place.
+    /// the replacement is published it is the store, and is finished in its place. An install recorded by a build that
+    /// kept no record of the installed store is never taken as the open store (<see cref="ArkivChain.InstalledPeerStore"/>
+    /// is none for it): in state sync mode a copy replaces it, even where Nethermind's own finder reports state at its
+    /// block.
     /// </summary>
     private InstallResume ResumeInstall()
     {
@@ -354,7 +400,8 @@ public sealed class ArkivStateSyncRunner(
         }
         // A copy this round asks for replaces what is decided here; once that moves, the copy is not taken (ThrowIfCopyNotWanted).
         (ulong Number, Hash256 Hash, Hash256 TrieRoot)? incumbent = chain.PublishedInstall;
-        _replacing = new CopyBasis(chain.Head, incumbent, incumbent is { } current && IsOpenStore(current));
+        CopyBasis decided = new(chain.Head, incumbent, incumbent is { } current && IsOpenStore(current));
+        _replacing = decided;
 
         // Nethermind's forward sync starts after its sync pivot, so the state has to be at a block past it.
         ulong minNumber = blockTree.SyncPivot.BlockNumber + 1;
@@ -369,6 +416,13 @@ public sealed class ArkivStateSyncRunner(
             {
                 if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: no manifest from {peer}: {e.Message}");
                 continue;
+            }
+            // The store moved while the manifest was awaited (the node processed a block): the round's decision is
+            // retired before any offer is judged against it, and taken again.
+            if (chain.Head != decided.Head)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: the store moved on from block {decided.Head.Number} ({decided.Head.Hash}) while a manifest was awaited");
+                return SyncNoLongerNeeded();
             }
             if (manifest.Number < minNumber) continue;
             if (_failedCopies.IsWaiting(key, manifest, DateTime.UtcNow))
@@ -390,18 +444,19 @@ public sealed class ArkivStateSyncRunner(
                 continue;
             }
             // Nor does a copy take the store back along that chain: a store whose recorded head is on it past the copy's
-            // block holds later state, as when the node processed blocks itself after a copy was asked for.
-            (ulong headNumber, Hash256 headHash) = chain.Head;
-            if (headNumber > manifest.Number && chain.IsCanonical(headNumber, headHash))
+            // block holds later state. Its branch can have come back since the round decided, so whether state sync is
+            // still needed is decided again before another offer is looked at.
+            if (HeadPast(manifest.Number) is { } past)
             {
-                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), behind block {headNumber} ({headHash}) the store is at on the chain this node follows");
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), behind block {past.Number} ({past.Hash}) the store is at on the chain this node follows");
+                if (SyncNoLongerNeeded()) return true;
                 continue;
             }
 
             string incoming = chain.IncomingStoreDirectory;
             try
             {
-                ThrowIfCopyNotWanted();
+                ThrowIfCopyNotWanted(manifest.Number);
                 if (Directory.Exists(incoming)) Directory.Delete(incoming, recursive: true);
                 if (!await Download(peer, manifest, incoming, token))
                 {
@@ -410,7 +465,8 @@ public sealed class ArkivStateSyncRunner(
                     if (_logger.IsInfo) _logger.Info($"Arkiv state sync: {peer} stopped serving the store copy at block {manifest.Number} ({manifest.Hash}) part-way, and it is not fetched from that peer again for up to {FailedCopyRetryDelay} unless it changes");
                     continue;
                 }
-                ThrowIfCopyNotWanted();
+                ulong copyNumber = manifest.Number;
+                ThrowIfCopyNotWanted(copyNumber);
                 Stopwatch install = Stopwatch.StartNew();
                 // Checked again around the local trie, the longest step before the install swaps the stores, and as the
                 // install publishes, after the swap and the archive scan: a refusal at any of these leaves the store as
@@ -419,12 +475,12 @@ public sealed class ArkivStateSyncRunner(
                     header,
                     held =>
                     {
-                        ThrowIfCopyNotWanted();
+                        ThrowIfCopyNotWanted(copyNumber);
                         Hash256 trieRoot = BuildAccountTrie(held);
-                        ThrowIfCopyNotWanted();
+                        ThrowIfCopyNotWanted(copyNumber);
                         return trieRoot;
                     },
-                    ThrowIfCopyNotWanted);
+                    () => ThrowIfCopyNotWanted(copyNumber));
                 // The copy's block is checked as the install starts and as it publishes, and here, before the node
                 // finishes syncing; the chain can move in between. A store published at a block that left the chain
                 // since stays published, and a copy of a block on the chain the node now follows replaces it
@@ -443,18 +499,7 @@ public sealed class ArkivStateSyncRunner(
             catch (CopyNotWantedException e)
             {
                 if (_logger.IsInfo) _logger.Info($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) is not fetched or installed: {e.Message}");
-                // Whether state sync is still needed is decided again: an install followed again is finished, and a node
-                // that has state of its own now (it processed blocks meanwhile) needs no copy.
-                switch (ResumeInstall())
-                {
-                    case InstallResume.Finished:
-                        return true;
-                    case InstallResume.None when syncProgressResolver.FindBestFullState() != 0:
-                        if (_logger.IsInfo) _logger.Info("Arkiv state sync unnecessary - already have state.");
-                        return true;
-                    default:
-                        return false;
-                }
+                return SyncNoLongerNeeded();
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
@@ -558,7 +603,7 @@ public sealed class ArkivStateSyncRunner(
                     Task<(long Offset, int Attempt, byte[] Data)> done = await Task.WhenAny(inFlight);
                     inFlight.Remove(done);
                     (long at, int attempt, byte[] data) = await done;
-                    ThrowIfCopyNotWanted();
+                    ThrowIfCopyNotWanted(manifest.Number);
                     int expected = (int)Math.Min(ChunkSize, size - at);
                     if (data.Length != expected)
                     {
