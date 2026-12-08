@@ -781,6 +781,8 @@ public class ArkivChainTests
         {
             Assert.That(refused!.Message, Does.Contain($"the store directory {store} holds other entries but no store"));
             Assert.That(refused.Message.Contains("reset the arkiv database's head to genesis"), Is.EqualTo(progress));
+            Assert.That(refused.Message.Contains("or use an empty directory"), Is.EqualTo(!progress), "an empty directory only for a database without progress");
+            Assert.That(refused.Message, Does.Contain("may already have been cleaned up by the start's recovery"), "the no-change statement qualified");
             Assert.That(Directory.GetFileSystemEntries(store).Select(Path.GetFileName), Is.EqualTo(new[] { "lost+found" }), "no store was created");
             Assert.That(Rows(), Is.EqualTo(before), "the head and the entity history are kept");
             Assert.That(before.Length > 0, Is.EqualTo(progress), "rows to keep only with recorded progress");
@@ -802,6 +804,7 @@ public class ArkivChainTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(refused!.Message, Does.Contain("is past genesis").And.Contain("the arkiv database holds nothing"));
+            Assert.That(refused.Message, Does.Contain("opened only to read its head and closed again").And.Contain("may already have been cleaned up by the start's recovery"));
             Assert.That(emptied.GetAllKeys(), Is.Empty, "nothing was written to it");
             Assert.That(kept.Head, Is.EqualTo((3UL, B(3).Hash!)), "the store opens again beside its own database");
         }

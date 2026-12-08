@@ -470,8 +470,13 @@ public sealed class ArkivChain : IDisposable
         throw new InvalidDataException(
             $"Arkiv: the store at {_storeDirectory} is past genesis (its head is block {tag}), but the arkiv database holds nothing: it was created " +
             "anew or emptied while the store was kept, and no import could bring the store to the chain from there. Restore the arkiv database " +
-            $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. Nothing was changed");
+            $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. The store was " +
+            $"opened only to read its head and closed again, and nothing was written; {RecoveredBeforeRefusal}");
     }
+
+    // Each refusal of the store directory's contents comes after the start recovered any earlier restore.
+    private const string RecoveredBeforeRefusal =
+        "a restore's directories beside the store may already have been cleaned up by the start's recovery before this check";
 
     /// <summary>
     /// Lets a store be opened, or a new one be created, only where that loses nothing: a directory holding the store's
@@ -488,10 +493,14 @@ public sealed class ArkivChain : IDisposable
         if (Directory.Exists(_storeDirectory) && Directory.EnumerateFileSystemEntries(_storeDirectory).Any())
         {
             string reset = recordedBeyondGenesis ? ", which would also reset the arkiv database's head to genesis and remove its entity history" : string.Empty;
+            // An empty directory is refused too while the arkiv database records progress (below).
+            string empty = recordedBeyondGenesis
+                ? " (an empty directory would be refused too, as the arkiv database records progress)"
+                : ", or use an empty directory";
             throw new InvalidDataException(
                 $"Arkiv: the store directory {_storeDirectory} holds other entries but no store (no {StoreDataFile}); refusing to create a new store " +
-                $"among them{reset}. Restore the store's files there, set Arkiv.{nameof(IArkivConfig.StoreDirectory)} to the directory that holds them, " +
-                "or use an empty directory. No store was opened or created");
+                $"among them{reset}. Restore the store's files there, or set Arkiv.{nameof(IArkivConfig.StoreDirectory)} to the directory that holds " +
+                $"them{empty}. No store was opened or created and the entries were left as they are; {RecoveredBeforeRefusal}");
         }
 
         string? backup = RestoreBackupPathIfSafe(_storeDirectory);
