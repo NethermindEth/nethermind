@@ -227,10 +227,11 @@ commits some blocks and then finds a later body missing has run it at the first 
 for a commit is certified, with the stamp described below, only once that block is committed and recorded: if the
 commit or its record fails, or the process stops before the stamp, nothing is certified, and the next such call or
 start rebuilds again. One run after a restore or for a read is certified at once. Past entity reads are refused
-until a rebuild is certified. It deletes every entity-history row, walks the headers reached by parent hash from the recorded head down to block 1, and records again the entities of the blocks
-below the lowest one whose cached result is missing or does not reach its header's state root (none when a header is
-missing). Without such a block the archive is complete and answers past reads as before; otherwise entity history
-stays unknown from that block (from block 1 when a header is missing).
+until a rebuild is certified. It deletes every entity-history row, walks the headers reached by parent hash from the
+recorded head down to block 1, and records again the entities of the blocks below the lowest one whose cached result
+is missing or does not reach its header's state root (none when a header is missing). Without such a block the
+archive is complete and answers past reads as before; otherwise entity history stays unknown from that block (from
+block 1 when a header is missing).
 
 The rebuild checks the database in three separate steps. Its deletion scan finds the old rows, and it reads back the
 first one it removed (with none, no deletion is shown). Its later snapshot scan, for which it requests key order, has
@@ -247,13 +248,12 @@ scan of the database needs (RocksDB iterates in order; an in-memory database sor
 rebuild logs at Info when it starts and every 100,000 blocks; once certified, at Info when the archive is complete, and
 at Warn, naming the block, when a gap remains. A rebuild that stops at any point before the stamp leaves none (a stop
 between the height and the stamp, which for a commit comes after the block is recorded, leaves the new height
-unstamped): the next such call, in the same run or after a
-restart, deletes the rows again, recomputes the height and starts over. With `EntityHistory=false` such a database is
-not rebuilt: its entity history is unknown from block 1, with a warning when the start newly sets that height, or moves
-it down, to block 1 (one already there is kept without a message). When the store is past genesis but the `arkiv`
-database records no head past genesis, entity history is unknown from block 1 too, whatever the setting, with a warning
-that names the missing head under the same condition: only when the start newly sets that height or moves it down to
-block 1. To recover complete history, rebuild from
+unstamped): the next such call, in the same run or after a restart, deletes the rows again, recomputes the height and
+starts over. With `EntityHistory=false` such a database is not rebuilt: its entity history is unknown from block 1,
+with a warning when the start newly sets that height, or moves it down, to block 1 (one already there is kept without a
+message). When the store is past genesis but the `arkiv` database records no head past genesis, entity history is
+unknown from block 1 too, whatever the setting, with a warning that names the missing head under the same condition:
+only when the start newly sets that height or moves it down to block 1. To recover complete history, rebuild from
 genesis or restore a verified matching native store and managed archive.
 
 Local account-trie roots are now indexed by block hash rather than by GolemDB root. Existing experimental plugin databases need replay or resync to rebuild historical local-root mappings.
