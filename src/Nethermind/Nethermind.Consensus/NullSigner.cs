@@ -26,8 +26,8 @@ namespace Nethermind.Consensus
 
         public PrivateKey? Key { get; } = null;
 
-        public void SetSigner(PrivateKey key) { }
+        public void SetSigner(PrivateKey? key) { }
 
-        public void SetSigner(IProtectedPrivateKey key) { }
+        public void SetSigner(IProtectedPrivateKey? key) { }
     }
 }

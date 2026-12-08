@@ -50,9 +50,9 @@ public class ClefSigner : ISigner, ISignerStore
             : accounts[0];
     }
 
-    public void SetSigner(PrivateKey key) => ThrowInvalidOperationSetSigner();
+    public void SetSigner(PrivateKey? key) => ThrowInvalidOperationSetSigner();
 
-    public void SetSigner(IProtectedPrivateKey key) => ThrowInvalidOperationSetSigner();
+    public void SetSigner(IProtectedPrivateKey? key) => ThrowInvalidOperationSetSigner();
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

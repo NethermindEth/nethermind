@@ -2180,7 +2180,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
             }
 
-            nint shared = Entry(&ExecuteOpcode<MCopyOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<MCopyOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
 
         Dispatch:
@@ -2794,6 +2794,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 {
                     if (gas - (nuint)readGas >= value)
                     {
+                        // Only a body that opens with a PUSH or a JUMPDEST can be an additive loop; others skip the scan.
+                        byte body = Unsafe.Add(ref opcode, 8);
+                        if (body == (byte)Instruction.JUMPDEST || (uint)(body - (byte)Instruction.PUSH1) < 32)
+                        {
+                            nint loop = Entry(&ExecuteGasGuardFallThrough);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, loop);
+                        }
+
                         gas -= (nuint)fallGas;
                         ip = ref Unsafe.Add(ref ip, 8);
                         goto Dispatch;
@@ -2836,6 +2844,81 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
+        /// <summary>Executes a fall-through gas guard, including whole iterations of a constant-cost additive loop.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteGasGuardFallThrough(
+            ref EvmStack stack, nuint gas, ref DispatchState state, ref byte ip, nint head, nint* handlers, ref byte code, ref byte sp)
+        {
+            nuint readGas = (nuint)(VeryLowGasCost.GasCost + BaseGasCost.GasCost);
+            nuint guardGas = readGas + (nuint)(2 * VeryLowGasCost.GasCost + JumpIGasCost.GasCost);
+            nint start = Unsafe.ByteOffset(ref code, ref ip);
+            if (head != 0 && start > 0 && AlignedStack(ref stack).IsAnalyzedJumpDestination((nuint)(start - 1)))
+            {
+                // Bound the lookahead even for a long sequence that ultimately fails to close the loop.
+                int length = (int)Math.Min(64, AlignedStack(ref stack).CodeLength - start - 8);
+                ReadOnlySpan<byte> body = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref ip, 8), length);
+                if (TryReadAdditiveLoop(body, (nuint)(start - 1), guardGas, out nuint iterationGas, out UInt256 addend))
+                {
+                    nuint bound = ReadBigEndianUInt16(ref Unsafe.Add(ref ip, 1));
+                    // The last guard may pass with too little gas to reach the back-edge. Run that iteration normally.
+                    nuint iterations = Math.Min(gas / iterationGas, 1 + (gas - readGas - bound) / iterationGas);
+                    if (iterations != 0)
+                    {
+                        ref UInt256 counter = ref Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 1));
+                        counter += addend * (ulong)iterations;
+                        gas -= iterations * iterationGas;
+                        nint guard = NextHandler(handlers, ref ip);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, guard);
+                    }
+                }
+            }
+
+            gas -= guardGas;
+            ip = ref Unsafe.Add(ref ip, 8);
+            nint next = NextHandler(handlers, ref ip);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+        }
+
+        private static bool TryReadAdditiveLoop(ReadOnlySpan<byte> body, nuint destination, nuint guardGas,
+            out nuint iterationGas, out UInt256 addend)
+        {
+            iterationGas = guardGas;
+            addend = default;
+            while (!body.IsEmpty)
+            {
+                Instruction opcode = (Instruction)body[0];
+                if (opcode == Instruction.JUMPDEST)
+                {
+                    iterationGas += (nuint)JumpDestGasCost.GasCost;
+                    body = body[1..];
+                    continue;
+                }
+
+                int width = (int)opcode - (int)Instruction.PUSH1 + 1;
+                if (width is < 1 or > 32 || body.Length <= width + 1)
+                    return false;
+
+                iterationGas += (nuint)VeryLowGasCost.GasCost;
+                switch ((Instruction)body[width + 1])
+                {
+                    case Instruction.ADD:
+                        addend += new UInt256(body.Slice(1, width), isBigEndian: true);
+                        iterationGas += (nuint)VeryLowGasCost.GasCost;
+                        break;
+                    case Instruction.POP:
+                        iterationGas += (nuint)BaseGasCost.GasCost;
+                        break;
+                    case Instruction.JUMP:
+                        iterationGas += (nuint)(JumpGasCost.GasCost + JumpDestGasCost.GasCost);
+                        return new UInt256(body.Slice(1, width), isBigEndian: true) == (ulong)destination;
+                    default:
+                        return false;
+                }
+                body = body[(width + 2)..];
+            }
+            return false;
+        }
+
         /// <summary>MSTORE of a word that needs no new backing, growing the active memory over it when it has to.</summary>
         /// <remarks>
         /// A word inside the active, initialized memory is stored here, frameless; growing the memory, which calls out,
@@ -2868,19 +2951,25 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         nint next = NextHandler(handlers, ref ip);
                         return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
                     }
+
+                    if ((nint)gas >= 0)
+                    {
+                        nint growing = Entry(&ExecuteMStoreGrowing);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, growing);
+                    }
                 }
 
                 gas += (nuint)VeryLowGasCost.GasCost;
             }
 
-            nint growing = Entry(&ExecuteMStoreGrowing);
-            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, growing);
+            nint shared = Entry(&ExecuteOpcode<MStoreOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
         /// <summary><see cref="ExecuteMStoreInsideBacking"/> where the word is outside the active or initialized memory.</summary>
         /// <remarks>
-        /// Every other case - short gas or stack, a word that outgrows the backing, an offset of 2^32 or more, which runs
-        /// out of gas - runs the shared MSTORE handler instead.
+        /// The caller has checked the stack and offset and charged the base gas. If expansion cannot use the backing or
+        /// costs more gas than remains, the shared handler receives its original gas and stack.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2894,28 +2983,20 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
         {
-            if (head > 1 && TryCharge(ref gas, VeryLowGasCost.GasCost))
+            Debug.Assert(head > 1 && (nint)gas >= 0);
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
+            ref byte destination = ref AlignedMemory(ref state).TryPrepareWordOverwrite(offset, ref gas);
+            if (!Unsafe.IsNullRef(ref destination))
             {
-                ref ulong offset = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
-                if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) == 0)
-                {
-                    // Charged in the carried gas: a separate copy would take a callee-saved register.
-                    ref byte destination = ref AlignedMemory(ref state).TryPrepareWordOverwrite(offset, ref gas);
-                    if (!Unsafe.IsNullRef(ref destination))
-                    {
-                        // The value is the word below the offset; memory holds it big-endian.
-                        StoreMemoryWord(ref destination, ref offset);
-                        head -= 2;
-                        sp = ref Moved(ref sp, -2);
-                        ip = ref Unsafe.Add(ref ip, 1);
-                        nint next = NextHandler(handlers, ref ip);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
-                    }
-                }
-
-                gas += (nuint)VeryLowGasCost.GasCost;
+                StoreMemoryWord(ref destination, ref offset);
+                head -= 2;
+                sp = ref Moved(ref sp, -2);
+                ip = ref Unsafe.Add(ref ip, 1);
+                nint next = NextHandler(handlers, ref ip);
+                return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
             }
 
+            gas += (nuint)VeryLowGasCost.GasCost;
             nint shared = Entry(&ExecuteOpcode<MStoreOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
@@ -3780,7 +3861,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas += (nuint)VeryLowGasCost.GasCost;
             }
 
-            nint shared = Entry(&ExecuteOpcode<CallDataLoadOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<CallDataLoadOpcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 

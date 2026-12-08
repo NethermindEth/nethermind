@@ -1858,7 +1858,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         Assert.That(callTrace, Is.EqualTo(expectedCallTrace));
     }
 
-    public enum RejectedAction { CallBalance, CreateBalance, Create2Collision }
+    public enum RejectedAction { CallBalance, CreateBalance, CreateNonceOverflow, Create2Collision }
 
     [Test]
     public void Test_CallTrace_RejectedAction_RecordsFailedFrame([Values] RejectedAction scenario)
@@ -1871,10 +1871,13 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         Address collision = ContractAddress.From(TestItem.AddressB, salt, initCode);
         TestState.CreateAccount(collision, 0);
         TestState.InsertCode(collision, Prepare.EvmCode.Op(Instruction.STOP).Done, Spec);
+        if (scenario == RejectedAction.CreateNonceOverflow)
+            TestState.CreateAccount(Recipient, 0, nonce: ulong.MaxValue);
         Prepare rejectedAction = scenario switch
         {
             RejectedAction.CallBalance => Prepare.EvmCode.CallWithValue(TestItem.AddressC, 50000, 1000.Ether),
             RejectedAction.CreateBalance => Prepare.EvmCode.Create(initCode, 1000.Ether),
+            RejectedAction.CreateNonceOverflow => Prepare.EvmCode.Create(initCode, 0),
             _ => Prepare.EvmCode.Create2(initCode, salt, 0),
         };
         byte[] code = rejectedAction.Op(Instruction.POP).STOP().Done;
@@ -1890,11 +1893,16 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             Assert.That(rejected.GetProperty("type").GetString(), Is.EqualTo(scenario switch
             {
                 RejectedAction.CallBalance => "CALL",
-                RejectedAction.CreateBalance => "CREATE",
-                _ => "CREATE2",
+                RejectedAction.Create2Collision => "CREATE2",
+                _ => "CREATE",
             }), "type");
-            Assert.That(rejected.GetProperty("error").GetString(),
-                Is.EqualTo(collided ? "contract address collision" : "insufficient balance for transfer"), "error");
+            Assert.That(rejected.GetProperty("input").GetString(), Is.EqualTo(scenario == RejectedAction.CallBalance ? "0x" : initCode.ToHexString(withZeroX: true)), "input");
+            Assert.That(rejected.GetProperty("error").GetString(), Is.EqualTo(scenario switch
+            {
+                RejectedAction.Create2Collision => "contract address collision",
+                RejectedAction.CreateNonceOverflow => "nonce uint64 overflow",
+                _ => "insufficient balance for transfer",
+            }), "error");
             // A failed precheck returns all the gas; a collision consumes it.
             Assert.That(rejected.GetProperty("gasUsed").GetString(),
                 Is.EqualTo(collided ? rejected.GetProperty("gas").GetString() : "0x0"), "gasUsed");

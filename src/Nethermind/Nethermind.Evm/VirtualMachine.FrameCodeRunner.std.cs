@@ -120,7 +120,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private static OpcodeBodySet DescribeBodies(IReleaseSpec spec, bool opcodeHooks = false)
     {
         Dictionary<nint, OpcodeBody>? outer = _bodyRecorder;
-        Dictionary<nint, OpcodeBody> recorder = [with(2 * FallbackHandlersOffset)];
+        Dictionary<nint, OpcodeBody> recorder = [with(OpcodeTableSize)];
         _bodyRecorder = recorder;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] table;
         try

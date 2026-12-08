@@ -2946,6 +2946,8 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         [AllocationBurstChildArgument] => Task.FromResult(RunAllocationBurst()),
         [UnsampledCallChildArgument] => Task.FromResult(RunUnsampledCall()),
         [PrecompileFaultTests.NativeLoadFailureChildArgument, string call] => Task.FromResult(PrecompileFaultTests.RunNativeLoadFailureChild(call)),
+        [PrecodeStubResolverTests.LiveResolutionChildArgument, string fixture, string body, .. string[] arguments] =>
+            Task.FromResult(PrecodeStubResolverTests.RunLiveResolutionChild(fixture, body, arguments)),
         _ => MicrosoftTestingPlatformEntryPoint.Main(args)
     };
 
