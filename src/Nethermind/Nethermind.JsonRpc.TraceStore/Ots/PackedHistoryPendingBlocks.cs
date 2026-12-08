@@ -47,11 +47,9 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
             {
                 using IEnumerator<byte[]> keys = db.GetAllKeys().GetEnumerator();
                 Require(!keys.MoveNext(), "Cannot adopt a nonempty pending membership database");
-                using (IWriteBatch batch = db.StartWriteBatch())
-                {
-                    try { batch.Set(SchemaKey, binding); batch.Set(ManifestKey, []); }
-                    catch { batch.Clear(); throw; }
-                }
+                using IWriteBatch batch = db.StartWriteBatch();
+                try { batch.Set(SchemaKey, binding); batch.Set(ManifestKey, []); }
+                catch { batch.Clear(); throw; }
             }
             else
             {

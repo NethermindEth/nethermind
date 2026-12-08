@@ -288,7 +288,7 @@ internal sealed class PackedHistoryLiveIndex : IDisposable
         byte[]? bytes = _meta.Get(ManifestKey(address));
         if (bytes is null) return [];
         Require(bytes.Length > 0 && bytes.Length % 8 == 0 && bytes.Length / 8 <= MaxManifestEntries, "Live manifest width/bound");
-        List<ulong> result = new(bytes.Length / 8);
+        List<ulong> result = [with(bytes.Length / 8)];
         for (int i = 0; i < bytes.Length; i += 8)
         {
             ulong first = BinaryPrimitives.ReadUInt64BigEndian(bytes.AsSpan(i));
