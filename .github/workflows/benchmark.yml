@@ -152,7 +152,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/bdn-base"
           dotnet run -c Release -- --filter "${patterns[@]}" --join --buildTimeout 900 --artifacts "${RUNNER_TEMP}/bdn-base" 2>&1 | tee "${RUNNER_TEMP}/bdn-base/console.log"
           if [[ "${FILTER}" == *PackedHistoryProcessingBenchmark* ]]; then
-            grep -vE '^// Exceptions: [0-9]+[[:space:]]*$' "${RUNNER_TEMP}/bdn-base/console.log" > "${RUNNER_TEMP}/bdn-base/runtime-audit.log"
+            grep -vE '^// Exceptions:[[:space:]]+[0-9]+[[:space:]]*$' "${RUNNER_TEMP}/bdn-base/console.log" > "${RUNNER_TEMP}/bdn-base/runtime-audit.log"
             if grep -nE 'Exception|Invalid Blocks?|Unhandled|Fatal|ERROR|PK64_FAILURE' "${RUNNER_TEMP}/bdn-base/runtime-audit.log"; then
               echo "::error::Packed history benchmark emitted a severe runtime signal"
               exit 1
@@ -172,7 +172,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/bdn-head"
           dotnet run -c Release -- --filter "${patterns[@]}" --join --buildTimeout 900 --artifacts "${RUNNER_TEMP}/bdn-head" 2>&1 | tee "${RUNNER_TEMP}/bdn-head/console.log"
           if [[ "${FILTER}" == *PackedHistoryProcessingBenchmark* ]]; then
-            grep -vE '^// Exceptions: [0-9]+[[:space:]]*$' "${RUNNER_TEMP}/bdn-head/console.log" > "${RUNNER_TEMP}/bdn-head/runtime-audit.log"
+            grep -vE '^// Exceptions:[[:space:]]+[0-9]+[[:space:]]*$' "${RUNNER_TEMP}/bdn-head/console.log" > "${RUNNER_TEMP}/bdn-head/runtime-audit.log"
             if grep -nE 'Exception|Invalid Blocks?|Unhandled|Fatal|ERROR|PK64_FAILURE' "${RUNNER_TEMP}/bdn-head/runtime-audit.log"; then
               echo "::error::Packed history benchmark emitted a severe runtime signal"
               exit 1
