@@ -184,9 +184,13 @@ past reads return `-32006` (see [Prototype limits](#prototype-limits)).
 Native RPC reads share the execution lock because a commit invalidates their native views. An expensive query can delay block import; use a separate RPC node for public queries. A safe timeout needs native query cancellation or independent snapshots and is still outstanding.
 
 Execution witnesses are not supported. A witness proves state against the header's state root, which on Arkiv is
-GolemDB's commitment, not a trie the node keeps (the local account trie's root is not in any header). The methods that
-build one, `engine_newPayloadWithWitness*` among them, refuse an Arkiv block with an error that says witnesses are not
-supported for Arkiv blocks, and the node does not advertise them in `engine_exchangeCapabilities`.
+GolemDB's commitment, not a trie the node keeps (the local account trie's root is not in any header). An Arkiv node
+answers `engine_newPayloadWithWitnessV4`, `V5` and `V6`, `debug_executionWitness` and `proof_call` with error `-32601`
+and the message "Execution witnesses are not supported for Arkiv blocks: a block's state root is GolemDB's commitment,
+which no account-trie witness proves"; the engine methods refuse before they touch the payload, so they import nothing.
+It does not advertise those engine methods or the SSZ witness endpoints in `engine_exchangeCapabilities` (the builder
+behind those endpoints refuses the same way), and it captures no witness as it processes blocks. Plain
+`engine_newPayload` is unchanged.
 
 `CheckpointInterval=0` stops the node from making checkpoints, so a reorg below the committed store head can recover only from usable copies already on disk; the bundled Rabdi configurations set 50,000. Operators must choose a checkpoint interval appropriate to their reorg and disk-copy budget. A restore stages a full copy of a checkpoint beside the live store and keeps the old store as a backup during the swap. Reserve temporary disk in addition to the checkpoint copies.
 Creating a checkpoint copies the live MDBX and immutable files while holding the execution lock, so native writes cannot interleave and produce a mixed-state copy; the pinned store exposes no atomic backup primitive for these files. Block import therefore pauses for the whole copy every `CheckpointInterval` blocks, on the Rabdi configurations too: in the [benchmark](docs/benchmark.md)'s full-chain run the slowest `newPayload`, 2.449 s, included such a copy of a store of about 4 GB.
@@ -276,18 +280,28 @@ every block from genesis, as both Rabdi presets do; with it, `Sync.FastSync` and
 for a trusted peer that serves a copy. Serving a copy requires `Arkiv.ServeState=true`, and `arkiv/1` is advertised only
 by a node that serves or may download copies. `Arkiv.MaxStateSyncBytes` bounds the total accepted manifest size (64 GiB
 by default); with state sync allowed, a value of 0 or less admits no copy and is refused at startup (exit code 107).
-Downloads require enough free disk space.
+Downloads require enough free disk space. A download goes to `<store>.incoming` beside the store; one that a stopped
+node left there is removed at the next start, as the node is composed, whatever the sync settings (a failure to remove
+it is logged as a warning).
 
 A copy is used only when its block is past the sync pivot, its header is known and its block is on the chain the node
 follows. The node checks that chain before the download, as the install starts, once the install has gathered its
 writes just before it publishes them, and before it finishes syncing; the chain can move in between, and a store
 published at a block that has left it stays until a copy of a block on the followed chain replaces it. An empty chunk
 is asked for up to 3 times, 2 s apart (the peer replaced its copy, or each request expired in its queue) before the
-copy is given up. A copy that failed or was given up is not fetched from the same peer again for 5 minutes, unless the
+copy is given up. A copy that failed or was given up is not fetched from the same peer again for up to 5 minutes, unless the
 peer names another copy, and the node tries its other trusted peers meanwhile; it remembers the last 64 such failures,
 so many others can end that wait early. However a file's transfer ends, its outstanding requests are cancelled and
 awaited before the node moves on. A copy dropped because its block left the chain the node follows does not count as
-failed.
+failed. A copy is fetched and installed only while the node is in state-sync mode: one in flight when the node leaves
+that mode is abandoned, its requests are cancelled and awaited, the store stays as it was, nothing is recorded as
+failed, and the copy is fetched again once the node is back in that mode. The last such check comes once the copy's
+local account trie is built; the swap that installs the store then runs to its end, and a store installed as the node
+leaves the mode is still finished if its block is on the chain the node follows.
+
+State sync does not end on a failure of its own outside a copy's handling (reading the block tree or the `arkiv`
+database, say): the node logs `Arkiv state sync failed, and starts over in <n> s` at Error and starts it over, after 2 s
+and then twice as long after each further failure, up to a minute. Only shutdown ends it unfinished.
 
 A node that stops after an install was published but before it finished syncing from it settles that install when its
 state sync runs again, which needs `Sync.FastSync` and `Arkiv.AllowUnverifiedStateSync` still on. Before it looks for
@@ -302,7 +316,9 @@ record: such a node starts as any other, so it downloads again unless it already
 With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
 GolemDB store copy from a trusted peer running this plugin, over the `arkiv/1` devp2p capability. It makes the checks
 above and builds its local account trie from the store's accounts. Then it executes blocks from there on, as after any
-state sync. The node has no entity history for the blocks it did not execute (from block 1 on a new node), so past
+state sync. The installed block counts as the node's synced state however far its headers moved on during the download
+(Nethermind's own search for synced state looks only 128 blocks back from the head and the best header), so the node
+leaves state sync once the store is installed, and a restart after that fetches nothing again. The node has no entity history for the blocks it did not execute (from block 1 on a new node), so past
 entity lookups at those blocks and later ones return `-32006`; later imports do not fill it (see
 [Prototype limits](#prototype-limits)). arkiv-reth
 watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only when `Arkiv.ServeState=true`, and the node uses whichever of its trusted peers does.
