@@ -1152,6 +1152,59 @@ public sealed class ArkivChainCopyTests
     }
 
     [Test]
+    public void A_served_copy_published_again_is_labelled_with_that_publication_and_a_start_finds_it_published_last()
+    {
+        Block other = RabdiFixture.Sibling(B(10)), off = RabdiFixture.Sibling(B(9));
+        _tree[other.Hash!] = other;
+        _tree[off.Hash!] = off;
+        Hash256 tip = B(10).Hash!;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip);
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip));
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = Path.Combine(_directory, "store.served");
+        using (ArkivChain server = RabdiFixture.OpenChain(config, init, db, tree))
+        {
+            for (int n = 1; n <= 10; n++) server.Execute(B(n), commit: true);
+            WaitForCopy(server, 10);
+            tip = other.Hash!;
+            server.Execute(other, commit: true);
+            Assert.That(WaitForCopy(server, 10).Hash, Is.EqualTo(other.Hash));
+
+            // A copy is asked for while neither copy is on the chain followed. Before it starts, the store is brought back
+            // to block 10, followed again, which already has a copy: that copy is published again.
+            tip = off.Hash!;
+            lock (ExecutionLock(server))
+            {
+                Assert.That(server.ServedCopy(10), Is.Null);
+                server.PrepareBuild(B(11).Header);
+                tip = B(10).Hash!;
+            }
+            AwaitWorker(server);
+            Assert.That(server.ServedCopy(10)?.Hash, Is.EqualTo(B(10).Hash));
+        }
+        string republished = File.ReadAllText(Path.Combine(served, $"{10:D12}-{B(10).Hash}.label"));
+        string before = File.ReadAllText(Path.Combine(served, $"{10:D12}-{other.Hash}.label"));
+
+        // After a start, the copy published again is the one published last: the next copy keeps it and removes the other.
+        tip = B(11).Hash!;
+        using ArkivChain reopened = RabdiFixture.OpenChain(config, init, db, tree);
+        reopened.Execute(B(11), commit: true);
+        Assert.That(reopened.ServedCopy(11), Is.Null);
+        AwaitWorker(reopened);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(republished, Is.EqualTo($"{B(10).Hash}\n3\n"), "its block, and the number of the publication that made it the newest again");
+            Assert.That(before, Is.EqualTo($"{other.Hash}\n2\n"));
+            Assert.That(reopened.ServedCopy(11)?.Hash, Is.EqualTo(B(11).Hash));
+            Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(B(10), B(11))), "the next copy keeps the one published last before it");
+            Assert.That(File.ReadAllText(Path.Combine(served, $"{11:D12}-{B(11).Hash}.label")), Is.EqualTo($"{B(11).Hash}\n4\n"));
+        }
+    }
+
+    [Test]
     [Platform(Include = "Linux")] // Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_served_copy_a_start_cannot_remove_leaves_the_others_offered_and_goes_before_the_next_copy()
