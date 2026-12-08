@@ -175,9 +175,9 @@ Notes:
 - A copy is checked against the chain the node follows before its download, as its install starts, just before the
   install publishes its writes, and before the node finishes syncing from it; the chain can move in between. A copy
   that failed, or that its peer stopped serving part-way (an empty chunk, three times), is not fetched from that peer
-  again for up to 5 minutes unless the peer names another copy, while the node tries its other trusted peers; it remembers
-  the last 64 such failures, so many others can end that wait early. However a file's transfer ends, its outstanding
-  requests are cancelled and awaited before the node moves on
+  again for up to 5 minutes unless the peer names another copy, while the node tries its other trusted peers; it
+  remembers the last 64 such failures, so many others can end that wait early. However a file's transfer ends, its
+  outstanding requests are cancelled and awaited before the node moves on
   (`ArkivStateSyncTests.A_transfer_given_up_asks_its_peer_for_nothing_more`).
 - In these runs, made with an earlier build, Nethermind's sync took about a minute after the install to start executing
   blocks: it looked for synced state only within 128 blocks of its head and its best header, which reached the synced

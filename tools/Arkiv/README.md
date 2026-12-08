@@ -6,8 +6,8 @@ Runs Nethermind as an execution node of an [Arkiv](https://docs.arkiv.network) d
 Lighthouse, archive mode, and the `arkiv_*` RPC namespace.
 
 The plugin hooks into Nethermind through existing services (it decorates the Engine API's forkchoice-update handler,
-its advertised capabilities and its witness methods, and the full-state finder, from its own project). Outside its own projects it adds its registration, the Rabdi chain spec and presets, and these
-changes:
+its advertised capabilities and its witness methods, and the full-state finder, from its own project). Outside its own
+projects it adds its registration, the Rabdi chain spec and presets, and these changes:
 
 - `BlockValidator` gains an overridable per-transaction step; the stock validator passes it the same arguments as
   before, so its behaviour is unchanged.
@@ -291,13 +291,13 @@ published at a block that has left it stays until a copy of a block on the follo
 is asked for up to 3 times, 2 s apart (the peer replaced its copy, or each request expired in its queue) before the
 copy is given up. A copy that failed or was given up is not fetched from the same peer again for up to 5 minutes,
 unless the peer names another copy, and the node tries its other trusted peers meanwhile; it remembers the last 64 such
-failures, so many others can end that wait early. However a file's transfer ends, its outstanding requests are cancelled and
-awaited before the node moves on. A copy dropped because its block left the chain the node follows does not count as
-failed. A copy is fetched and installed only while the node is in state-sync mode: one in flight when the node leaves
-that mode is abandoned, its requests are cancelled and awaited, the store stays as it was, nothing is recorded as
-failed, and the copy is fetched again once the node is back in that mode. The last such check comes once the copy's
-local account trie is built; the swap that installs the store then runs to its end, and a store installed as the node
-leaves the mode is still finished if its block is on the chain the node follows.
+failures, so many others can end that wait early. However a file's transfer ends, its outstanding requests are
+cancelled and awaited before the node moves on. A copy dropped because its block left the chain the node follows does
+not count as failed. A copy is fetched and installed only while the node is in state-sync mode: one in flight when the
+node leaves that mode is abandoned, its requests are cancelled and awaited, the store stays as it was, nothing is
+recorded as failed, and the copy is fetched again once the node is back in that mode. The last such check comes once
+the copy's local account trie is built; the swap that installs the store then runs to its end, and a store installed as
+the node leaves the mode is still finished if its block is on the chain the node follows.
 
 State sync does not end on a failure of its own outside a copy's handling (reading the block tree or the `arkiv`
 database, say): the node logs `Arkiv state sync failed, and starts over in <n> s` at Error and starts it over, after 2 s
@@ -320,10 +320,10 @@ above and builds its local account trie from the store's accounts. Then it execu
 state sync. The installed block counts as the node's synced state however far its headers moved on during the download
 (Nethermind's own search for synced state looks only 128 blocks back from the head and the best header), so the node
 leaves state sync once the store is installed, and a restart after that fetches nothing again. The node has no entity
-history for the blocks it did not execute (from block 1 on a new node), so past
-entity lookups at those blocks and later ones return `-32006`; later imports do not fill it (see
-[Prototype limits](#prototype-limits)). arkiv-reth
-watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only when `Arkiv.ServeState=true`, and the node uses whichever of its trusted peers does.
+history for the blocks it did not execute (from block 1 on a new node), so past entity lookups at those blocks and
+later ones return `-32006`; later imports do not fill it (see [Prototype limits](#prototype-limits)). arkiv-reth
+watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only
+when `Arkiv.ServeState=true`, and the node uses whichever of its trusted peers does.
 
 Finding such a peer: Rabdi's own nodes run with discovery off and are reached through the enodes the network publishes
 (the configs' static peers), so there is no discovery network to find a Nethermind node through yet. Until Nethermind
