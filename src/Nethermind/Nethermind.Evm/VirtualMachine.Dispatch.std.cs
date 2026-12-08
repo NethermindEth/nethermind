@@ -21,6 +21,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>* OpcodeHandlers;
         public VirtualMachine<TGasPolicy> Vm;
 
+        /// <summary>The running frame's memory, which the memory fast paths reach without going through <see cref="Vm"/>.</summary>
+        /// <remarks>
+        /// Captured as the chain starts, so it holds for that frame only: a handler that changes the running frame must
+        /// leave the chain, as every call, create and halt does, or refresh this field.
+        /// </remarks>
+        public ref EvmPooledMemory Memory;
+
         /// <summary>Where the chain stopped. Written only as the chain leaves.</summary>
         /// <remarks>
         /// This and <see cref="OpCodeCount"/> ride the dispatch signature while the chain runs. A counter
@@ -166,6 +173,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     Gas = ref Unsafe.AsRef(in gas),
                     OpcodeHandlers = opcodeHandlers,
                     Vm = this,
+                    Memory = ref VmState.Memory,
                 };
 
                 byte opcode = Unsafe.Add(ref stack.Code, programCounter);
@@ -185,6 +193,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Gas = ref Unsafe.AsRef(in gas),
                 OpcodeHandlers = opcodeHandlers,
                 Vm = this,
+                Memory = ref VmState.Memory,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
                 CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
             };
