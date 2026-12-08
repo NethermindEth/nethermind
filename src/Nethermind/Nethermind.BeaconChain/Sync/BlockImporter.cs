@@ -165,7 +165,7 @@ public sealed class BlockImporter : IBlockImporter
         FailedBlockRoots? failedBlocks = null,
         CommitteeCacheLru? committees = null)
     {
-        _committees = committees ?? new CommitteeCacheLru(CommitteeCacheLru.DefaultCapacity);
+        _committees = committees ?? new CommitteeCacheLru();
         _lineageCache = new(_committees) { Hasher = new CachedBeaconStateHasher() };
         _gloasLineageCache = new(_committees) { Hasher = new CachedBeaconStateHasher() };
         _spec = spec;

@@ -65,7 +65,7 @@ internal sealed class PostStateCache(
     Func<Hash256, IEnumerable<Hash256>>? ancestors = null,
     CommitteeCacheLru? committees = null) : IForkChoiceStateProvider, IGloasBlockStateProvider
 {
-    private readonly CommitteeCacheLru _committees = committees ?? new(CommitteeCacheLru.DefaultCapacity);
+    private readonly CommitteeCacheLru _committees = committees ?? new();
     private readonly ILogger _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<PostStateCache>();
 
     private const int RetainedStateCount = 8;
