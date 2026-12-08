@@ -1590,7 +1590,9 @@ public class ArkivChainTests
         File.WriteAllText(Path.Combine(source, "data"), "x");
         string destination = source + suffix.Replace('/', Path.DirectorySeparatorChar);
 
-        Assert.Throws<IOException>(() => ArkivChain.CopyDirectory(source, destination));
+        // Refused by the copy's own check, by its message: copying a file onto itself fails with an IOException too.
+        Assert.That(() => ArkivChain.CopyDirectory(source, destination), Throws.TypeOf<IOException>()
+            .With.Message.EqualTo($"Arkiv: refusing to copy {source} to {destination}, which is the source itself or lies inside it"));
 
         Assert.That(Directory.GetFileSystemEntries(source).Select(Path.GetFileName), Is.EqualTo(new[] { "data" }));
         ArkivChain.CopyDirectory(source, source + "-sibling");
