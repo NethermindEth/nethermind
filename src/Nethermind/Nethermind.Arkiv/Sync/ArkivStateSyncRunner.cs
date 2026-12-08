@@ -46,7 +46,8 @@ namespace Nethermind.Arkiv.Sync;
 /// arrives, around the local trie and as the install publishes. An install published before the node stopped
 /// (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new download once its header is known, in any sync
 /// mode, if its block is still on that chain and the open store is that install's (<see cref="ArkivChain.InstalledPeerStore"/>);
-/// otherwise a copy of a block on that chain replaces it. A copy replaces the store as the round that asked for it
+/// otherwise a copy of a block on that chain replaces it. No copy takes the store back along that chain: one of a block
+/// below a recorded head on it is not fetched. A copy replaces the store as the round that asked for it
 /// found it: it is abandoned once the store's recorded head moves (the node processed a block meanwhile), or once the
 /// install's block comes back to that chain, if the open store was that install's, and the round then decides again
 /// whether state sync is needed, finishing an install that is followed again. That is checked before the download, as
@@ -386,6 +387,14 @@ public sealed class ArkivStateSyncRunner(
             if (!chain.IsCanonical(manifest.Number, manifest.Hash))
             {
                 if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), which is not on the chain this node follows");
+                continue;
+            }
+            // Nor does a copy take the store back along that chain: a store whose recorded head is on it past the copy's
+            // block holds later state, as when the node processed blocks itself after a copy was asked for.
+            (ulong headNumber, Hash256 headHash) = chain.Head;
+            if (headNumber > manifest.Number && chain.IsCanonical(headNumber, headHash))
+            {
+                if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), behind block {headNumber} ({headHash}) the store is at on the chain this node follows");
                 continue;
             }
 

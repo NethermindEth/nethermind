@@ -1248,12 +1248,14 @@ public class ArkivStateSyncTests
     /// and comes back to that mode before the next check. With an install published at block 20 whose block left the
     /// chain (a copy of block 10 replaces it), the chain returns to block 20 and the node processes block 21; without an
     /// install, the node processes block 1 instead of a copy of block 20. The copy is not taken: the node keeps the head
-    /// it processed, which the finder now reports as state, and state sync ends without asking again.
+    /// it processed, which the finder now reports as state, and state sync ends without asking again. Where the finder
+    /// reports no state, the node asks again, and the older copy is not taken back along the chain it follows either.
     /// </summary>
-    [TestCase(true, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(install replaced, its chain returned)")]
-    [TestCase(false, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(no install)")]
+    [TestCase(true, true, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(install replaced, its chain returned)")]
+    [TestCase(false, true, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(no install)")]
+    [TestCase(true, false, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(install replaced, its chain returned, no state reported)")]
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
-    public async Task A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(bool replacing)
+    public async Task A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(bool replacing, bool stateReported)
     {
         TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
         Block sibling = RabdiFixture.Sibling(B(20));
@@ -1292,18 +1294,18 @@ public class ArkivStateSyncTests
         });
         // Nethermind's finder reports the state of a block the node processed.
         ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
-        progress.FindBestFullState().Returns(_ => node.Head.Hash == processed.Hash ? processed.Number : 0UL);
+        progress.FindBestFullState().Returns(_ => stateReported && node.Head.Hash == processed.Hash ? processed.Number : 0UL);
         ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(stateReported ? 30 : 4));
         await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector, progress).Run(timeout.Token);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(moved, Is.True, "the node processed a block as the copy arrived");
-            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner ended on its own");
+            Assert.That(timeout.IsCancellationRequested, Is.Not.EqualTo(stateReported), "the runner ended on its own only with state reported");
             Assert.That(node.Head, Is.EqualTo((processed.Number, processed.Hash)), "the processed block kept");
             Assert.That(NativeTag(node), Is.EqualTo(processed.Hash));
-            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "not asked again");
+            if (stateReported) Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "not asked again");
             Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished from a copy");
         }
     }
