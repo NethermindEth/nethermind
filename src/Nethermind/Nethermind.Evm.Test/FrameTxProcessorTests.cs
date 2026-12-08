@@ -634,6 +634,27 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    // EIP-7851 writes a delegation between frames, so a later frame calling the same account runs a delegate
+    // that the prestate tracer must record too.
+    [Test]
+    public void Execute_SetSelfDelegateInAFrameTracedWithPrestateTracer_RecordsTheNewDelegate()
+    {
+        UseBogotaWithFrames(eip7851: true);
+        Address wallet = TestItem.AddressD;
+        Address newDelegate = TestItem.AddressF;
+        Address caller = TestItem.AddressE;
+        DeployContract(wallet, Prepare.EvmCode.SETSELFDELEGATE(newDelegate).POP().STOP().Done);
+        DeployContract(newDelegate, Prepare.EvmCode.STOP().Done);
+        DeployContract(Observer, [.. Eip7702Constants.DelegationHeader, .. wallet.Bytes]);
+        DeployContract(caller, Prepare.EvmCode.Call(Observer, 100_000).POP().STOP().Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+
+        using JsonDocument document = TraceThroughReceiptsTracer(FrameTx(nonce: 0, SelfVerifyFrame(),
+            Frame(FrameMode.Sender, target: caller), Frame(FrameMode.Sender, target: caller)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
+
+        Assert.That(document.RootElement.TryGetProperty(newDelegate.ToString(), out _), Is.True);
+    }
+
     [Test]
     public void Execute_LaterFrameFundsATcreateAccount_ChargesTheEip8360StateGas([Values] bool creatingFrameReverts)
     {
