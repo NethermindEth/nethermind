@@ -3,7 +3,6 @@
 
 using System.Net;
 using Nethermind.Core;
-using Nethermind.Kademlia;
 using Nethermind.Network.Discovery.Discv4.Messages;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -19,7 +18,6 @@ public sealed record NodeSession(INodeStats NodeStats, ITimestamper Timestamper)
     private int _authenticatedRequestFailureCount;
     private long _lastPingSentTicks;
     private long _lastPingToken;
-    private int _bondVerdict = -1;
     private readonly Lock _endpointBondLock = new();
     private EndpointBondTable _receivedPings;
     private EndpointBondTable _receivedPongs;
@@ -86,27 +84,6 @@ public sealed record NodeSession(INodeStats NodeStats, ITimestamper Timestamper)
 
     public void ResetAuthenticatedRequestFailure() => Interlocked.Exchange(ref _authenticatedRequestFailureCount, 0);
     public void OnAuthenticatedRequestFailure() => Interlocked.Increment(ref _authenticatedRequestFailureCount);
-
-    /// <summary>Records the routing-table verdict observed when the bonding pong for this peer arrived.</summary>
-    /// <param name="verdict">The pong-receipt-time verdict to carry for the outbound publish gate.</param>
-    /// <remarks>
-    /// The outbound publish gate runs after an ENR round-trip, so it consumes this carried verdict
-    /// instead of recording liveness again: re-recording receipt-time evidence after that wait would
-    /// clear a refresh generation armed in between. A pong always completes its pending bond before
-    /// the bonder reads the verdict, so a bond that succeeded has a verdict carried.
-    /// </remarks>
-    public void SetBondVerdict(BucketAddResult verdict) => Interlocked.Exchange(ref _bondVerdict, (int)verdict);
-
-    /// <summary>Reads the verdict carried by <see cref="SetBondVerdict"/> without recording liveness.</summary>
-    /// <param name="verdict">The carried pong-receipt-time verdict, when one was recorded.</param>
-    /// <returns>Whether a bonding pong verdict was carried for this peer.</returns>
-    public bool TryGetBondVerdict(out BucketAddResult verdict)
-    {
-        // Sentinel never aliases a real verdict (every BucketAddResult member is non-negative).
-        int raw = Volatile.Read(ref _bondVerdict);
-        verdict = (BucketAddResult)raw;
-        return raw >= 0;
-    }
 
     public void OnPongReceived(IPEndPoint endpoint)
     {

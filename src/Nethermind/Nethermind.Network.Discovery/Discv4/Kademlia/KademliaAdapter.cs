@@ -81,7 +81,7 @@ public class KademliaAdapter(
         if (nodeSession.NotTooManyFailure && nodeSession.HasReceivedPingFrom(endpoint)) return true;
 
         if (Logger.IsTrace) TraceEnsureSession(node);
-        PongMsg? pong = await TryBond(node, nodeSession, token);
+        (PongMsg? pong, BucketAddResult? verdict) = await TryBond(node, nodeSession, token);
         if (pong is null) return false;
         // Allow the remote peer's reciprocal ping/pong before sending an authenticated request.
         if (!await TaskExtensions.DelaySafe(_waitAfterPongDelay, token)) return false;
@@ -89,8 +89,9 @@ public class KademliaAdapter(
         await RefreshRemoteRecordIfNewer(node, pong.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
         // A missing verdict fail-closes on purpose: recording liveness again after this wait
-        // would clear a refresh generation armed in between.
-        if (ShouldPublishCandidate(nodeSession))
+        // would clear a refresh generation armed in between. Consume the verdict carried by the
+        // matched response, not the session-wide field a later bond may have overwritten.
+        if (ShouldPublishCandidate(verdict))
         {
             PublishNode(node, nodeSession, signedPing: null, pong.EnrSequence);
         }
@@ -271,7 +272,7 @@ public class KademliaAdapter(
     {
         if (token.IsCancellationRequested) return false;
         NodeSession session = GetSession(receiver);
-        PongMsg? pong = await TryBond(receiver, session, token, chargeTimeoutFailure);
+        (PongMsg? pong, BucketAddResult? verdict) = await TryBond(receiver, session, token, chargeTimeoutFailure);
         if (pong is null)
         {
             return false;
@@ -280,22 +281,23 @@ public class KademliaAdapter(
         await RefreshRemoteRecordIfNewer(receiver, pong.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
         // A missing verdict fail-closes on purpose: recording liveness again after this wait
-        // would clear a refresh generation armed in between.
-        if (ShouldPublishCandidate(session))
+        // would clear a refresh generation armed in between. Consume the verdict carried by the
+        // matched response, not the session-wide field a later bond may have overwritten.
+        if (ShouldPublishCandidate(verdict))
         {
             PublishNode(receiver, session, signedPing: null, pong.EnrSequence);
         }
         return true;
     }
 
-    private async Task<PongMsg?> TryBond(Node receiver, NodeSession session, CancellationToken token, bool chargeTimeoutFailure = true)
+    private async Task<(PongMsg? Pong, BucketAddResult? Verdict)> TryBond(Node receiver, NodeSession session, CancellationToken token, bool chargeTimeoutFailure = true)
     {
         IPEndPoint endpoint = receiver.DiscoveryAddress;
         AddressFamily family = DiscoveryAddressSupport.GetFamily(endpoint.Address);
         IIPResolver.NethermindIp resolvedIp = await _ipResolver.Resolve(token);
         if (!TryGetSourceAddress(family, resolvedIp, out IPEndPoint? sourceAddress))
         {
-            return null;
+            return (null, null);
         }
 
         PingMsg msg = new(endpoint, CalculateExpirationTime(), sourceAddress, GetSourceTcpPort(family), 0)
@@ -306,10 +308,10 @@ public class KademliaAdapter(
         try
         {
             DiscoveryResponse<PongMsg> response = await CallAndWaitForResponse(MsgType.Pong, new PongMsgHandler(msg), receiver, session, msg, _pingTimeout, token, chargeTimeoutFailure);
-            if (!response.HasResponse) return null;
+            if (!response.HasResponse) return (null, null);
 
             session.OnPongReceived(endpoint);
-            return response.Value;
+            return (response.Value, response.AdmissionVerdict);
         }
         finally
         {
@@ -517,7 +519,7 @@ public class KademliaAdapter(
         PongMsg? bondingPong = null;
         if (!session.HasEndpointBond(endpoint))
         {
-            bondingPong = await TryBond(node, session, token);
+            (bondingPong, _) = await TryBond(node, session, token);
             if (bondingPong is null)
             {
                 return false;
@@ -534,17 +536,19 @@ public class KademliaAdapter(
     }
 
     /// <summary>Checks whether the freshly bonded peer may be offered as a peer candidate.</summary>
-    /// <param name="session">The session carrying the bonding pong's receipt-time verdict.</param>
+    /// <param name="verdict">The routing-table verdict carried by the matched pong response.</param>
     /// <returns>Whether the carried verdict admits the peer; missing verdicts never admit.</returns>
     /// <remarks>
     /// The table owns the only bucket-aware subnet verdict, so a bucket-rejected endpoint must not
     /// reach the candidate stream even though the table-wide probe in NodeSource would still admit it.
     /// The gate consumes the verdict carried when the bonding pong arrived and never records liveness
     /// itself, as recording receipt-time evidence again after the ENR wait would clear a refresh
-    /// generation armed in between. The inbound-ping gate below instead records once at handling time.
+    /// generation armed in between. Carrying it on the response keeps the decision with the ping that
+    /// produced the waiter, so a later bond for the same peer cannot replace it. The inbound-ping gate
+    /// below instead records once at handling time.
     /// </remarks>
-    private static bool ShouldPublishCandidate(NodeSession session) =>
-        session.TryGetBondVerdict(out BucketAddResult verdict) && verdict != BucketAddResult.Rejected;
+    private static bool ShouldPublishCandidate(BucketAddResult? verdict) =>
+        verdict is { } v && v != BucketAddResult.Rejected;
 
     private bool ShouldPublishCandidate(Node node) =>
         // The table owns the only bucket-aware subnet verdict, so a bucket-rejected endpoint must not
@@ -768,31 +772,36 @@ public class KademliaAdapter(
     /// <param name="node">The sender the pong was attributed to.</param>
     /// <param name="pong">The pong to match against the pending bond.</param>
     /// <remarks>
-    /// The outbound publish gate runs after an ENR round-trip, so the verdict is stored on the session
-    /// before the pong handler wakes the bonder: the woken bonder then only reads this pong's verdict
-    /// or a newer one, never a missing or stale one. An unmatched pong records nothing, as before.
+    /// The outbound publish gate runs after an ENR round-trip, so the verdict is stored on the matched
+    /// handler before it wakes the bonder: the woken bonder then reads exactly this pong's verdict, and
+    /// a later bond for the same peer cannot replace it. An unmatched pong records nothing, as before.
     /// </remarks>
     private void HandlePongResponse(Node node, PongMsg pong)
     {
-        if (!HasMatchingPongHandler(node, pong)) return;
+        PongMsgHandler? handler = GetMatchingPongHandler(node, pong);
+        if (handler is null) return;
 
-        NodeSession responseSession = GetSession(node);
-        responseSession.RecordStatsForIncomingMsg(pong);
-        BucketAddResult verdict = nodeHealthTracker.Value.OnIncomingMessageFrom(node);
-        responseSession.SetBondVerdict(verdict);
+        GetSession(node).RecordStatsForIncomingMsg(pong);
+        // Record the verdict on the matched handler before the waiter wakes; the handler publishes it
+        // onto the response it completes, so the gate never observes another bond's decision.
+        handler.AdmissionVerdict = nodeHealthTracker.Value.OnIncomingMessageFrom(node);
         HandleViaMessageHandlers(node, pong);
     }
 
-    private bool HasMatchingPongHandler(Node node, PongMsg pong)
+    /// <summary>Finds the pending bond whose ping the pong echoes.</summary>
+    /// <param name="node">The sender the pong was attributed to.</param>
+    /// <param name="pong">The pong to match.</param>
+    /// <returns>The matching handler, or <see langword="null"/> when the pong completes no pending bond.</returns>
+    private PongMsgHandler? GetMatchingPongHandler(Node node, PongMsg pong)
     {
         (ValueHash256 IdHash, MsgType MsgType) key = (node.IdHash.ValueHash256, pong.MsgType);
-        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers)) return false;
+        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers)) return null;
         foreach (IMessageHandler handler in handlers!)
         {
-            if (handler is PongMsgHandler pongHandler && pongHandler.Matches(pong)) return true;
+            if (handler is PongMsgHandler pongHandler && pongHandler.Matches(pong)) return pongHandler;
         }
 
-        return false;
+        return null;
     }
 
     public ValueTask DisposeAsync()
