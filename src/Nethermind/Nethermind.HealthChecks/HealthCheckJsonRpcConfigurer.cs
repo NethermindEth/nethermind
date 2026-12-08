@@ -94,14 +94,10 @@ public class HealthCheckJsonRpcConfigurer(
     }
 
     private bool HasHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
-        urlCollection.Values.Any(static url =>
-            url.RpcEndpoint.HasFlag(RpcEndpoint.Http) && url.IsModuleEnabled(ModuleType.Health));
+        urlCollection.Values.Any(static url => url.IsModuleEnabled(ModuleType.Health));
 
     private bool HasConfiguredUiEndpoint(IJsonRpcUrlCollection urlCollection) =>
-        urlCollection.Values.Any(url =>
-            url.Port == jsonRpcConfig.Port &&
-            url.RpcEndpoint.HasFlag(RpcEndpoint.Http) &&
-            url.IsModuleEnabled(ModuleType.Health));
+        urlCollection.Values.Any(url => url.Port == jsonRpcConfig.Port && url.IsModuleEnabled(ModuleType.Health));
 
     private string BuildEndpointForUi()
     {

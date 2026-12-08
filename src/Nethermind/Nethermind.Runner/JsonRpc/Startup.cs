@@ -25,15 +25,20 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using Nethermind.Api;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.Receipts;
+using Nethermind.Consensus.Processing;
 using Nethermind.Config;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.HealthChecks;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Hosting;
@@ -42,6 +47,8 @@ using Nethermind.Logging;
 using Nethermind.Runner.Monitoring;
 using Nethermind.Serialization.Json;
 using Nethermind.Sockets;
+using Nethermind.Synchronization.Peers;
+using Nethermind.TxPool;
 
 namespace Nethermind.Runner.JsonRpc;
 
@@ -100,6 +107,15 @@ public class Startup : IStartup
 
     public void ConfigureServices(IServiceCollection services)
     {
+        services.TryAddSingleton<DataFeedFactory>(static provider => new DataFeedFactory(
+            provider.GetRequiredService<ITxPool>(),
+            provider.GetRequiredService<ISpecProvider>(),
+            provider.GetRequiredService<IReceiptFinder>(),
+            provider.GetRequiredService<IBlockTree>(),
+            provider.GetRequiredService<ISyncPeerPool>(),
+            provider.GetRequiredService<IMainProcessingContext>(),
+            provider.GetService<ILogManager>() ?? NullLogManager.Instance));
+
         ServiceProvider sp = Build(services);
         IConfigProvider? configProvider = sp.GetService<IConfigProvider>() ?? throw new ApplicationException($"{nameof(IConfigProvider)} could not be resolved");
         IJsonRpcConfig jsonRpcConfig = configProvider.GetConfig<IJsonRpcConfig>();

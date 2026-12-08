@@ -189,8 +189,7 @@ namespace Nethermind.Runner.Ethereum
             if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
             _dataFeedFactory.Stop();
-            await DisposeHostAsync(_webApp);
-            await DisposeHostAsync(_engineWebApp);
+            await Task.WhenAll(DisposeHostAsync(_webApp), DisposeHostAsync(_engineWebApp));
             if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
         }
 

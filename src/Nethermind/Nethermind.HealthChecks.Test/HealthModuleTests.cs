@@ -15,9 +15,11 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Network;
 using NSubstitute;
@@ -47,6 +49,31 @@ namespace Nethermind.HealthChecks.Test
                 Assert.That(execution.LastExecuted, Is.GreaterThan(DateTime.MinValue));
             }
             nodeHealthService.Received(1).CheckHealth();
+        }
+
+        [Test]
+        public void Configurer_registers_health_services_for_websocket_only_health_url()
+        {
+            INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
+            HealthChecksConfig healthChecksConfig = new() { Enabled = true, UIEnabled = true };
+            JsonRpcConfig jsonRpcConfig = new() { Enabled = true, Host = "localhost", Port = 1, EnabledModules = [ModuleType.Health] };
+            ServiceCollection services = new();
+            JsonRpcUrlCollection urls = new(LimboLogs.Instance, jsonRpcConfig, includeWebSockets: false);
+            urls[1].RpcEndpoint = RpcEndpoint.Ws;
+
+            new HealthCheckJsonRpcConfigurer(
+                nodeHealthService,
+                healthChecksConfig,
+                Substitute.For<IIPResolver>(),
+                new MetricsConfig(),
+                jsonRpcConfig,
+                LimboLogs.Instance).Configure(services, urls);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(services.Any(descriptor => descriptor.ServiceType == typeof(HealthCheckService)), Is.True);
+                Assert.That(services.Any(descriptor => descriptor.ServiceType == typeof(IHealthCheckReportCollector)), Is.True);
+            }
         }
 
         [Test]
