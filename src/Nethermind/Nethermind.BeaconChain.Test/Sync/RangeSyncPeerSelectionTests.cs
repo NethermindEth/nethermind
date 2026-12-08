@@ -7,13 +7,11 @@ using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using static Nethermind.BeaconChain.Test.P2P.RangeSyncTests;
 
@@ -658,7 +656,7 @@ public class RangeSyncPeerSelectionTests
         public static ColumnBatch Create()
         {
             ColumnBatch batch = new();
-            batch._discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, batch.Chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+            batch._discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, batch.Chain.Spec, BeaconTestServices.CreateBeaconChainStore(), new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
             batch._discovery.CreateDiscv5Services(IPAddress.Loopback);
             batch.Sampled = [.. new DiscoveryNodeCustodySource(batch._discovery).Current!.SampledColumns];
             batch.Blocks =

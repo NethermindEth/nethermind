@@ -65,7 +65,7 @@ public class PubkeyCacheTests
     {
         byte[][] compressed = [.. Enumerable.Range(0, 3).Select(CompressedPubkey)];
         Validator[] validators = [.. compressed.Select(static pk => new Validator { Pubkey = new BlsPublicKey(pk) })];
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
 
         PubkeyCache cache = new();
         cache.Build(validators[..2]);
@@ -177,7 +177,7 @@ public class PubkeyCacheTests
     public void A_persisted_infinity_point_is_not_loaded()
     {
         Validator[] validators = [.. Enumerable.Range(0, 3).Select(static i => new Validator { Pubkey = new BlsPublicKey(CompressedPubkey(i)) })];
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         PubkeyCache cache = new();
         cache.Build(validators);
         cache.Persist(store);
@@ -227,7 +227,7 @@ public class PubkeyCacheTests
             new Validator { Pubkey = new BlsPublicKey(CompressedPubkey(0)) },
             new Validator { Pubkey = OffSubgroupKeys.WithTorsion(DeriveKey(1)) },
         ];
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         PubkeyCache cache = new();
         cache.Build(validators);
         cache.Persist(store);

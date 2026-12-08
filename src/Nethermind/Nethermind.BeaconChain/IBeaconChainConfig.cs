@@ -78,7 +78,4 @@ public interface IBeaconChainConfig : IConfig
 
     [ConfigItem(Description = "The most execution payload envelopes held in memory.", DefaultValue = "4096", HiddenFromDocs = true)]
     int ExecutionPayloadEnvelopePoolCapacity { get; set; }
-
-    [ConfigItem(Description = "The most epoch committee shufflings kept in the committee cache.", DefaultValue = "4", HiddenFromDocs = true)]
-    int CommitteeCacheCapacity { get; set; }
 }

@@ -8,7 +8,6 @@ using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Db;
 
 namespace Nethermind.BeaconChain.Test.Sync;
 
@@ -47,7 +46,7 @@ public partial class BeaconSyncOrchestratorTests
 
             case ImportEntryPoint.Replay:
                 {
-                    BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+                    BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
                     (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 101, 102);
                     TestChain.Persist(store, anchor, anchorRoot, chain);
                     harness = CreateHarness(store: store);
