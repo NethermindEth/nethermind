@@ -168,14 +168,16 @@ The default `serial-inclusive-work` mode is a deterministic serial cost benchmar
 false, including its final no-work pass. The optional background mode includes the
 real worker's idle polling (currently up to a second) and a 10ms coverage probe
 wait. It does not secretly race a second manual writer or subtract idle delays.
-Use background mode for concurrency/lag qualification; readiness is committed
-checkpoint coverage, not a worker-idle/compaction barrier. Alternative A must also
-reach `FinalizedCoverage.To == head`; recent-tail query coverage alone is never
-accepted as a completed final packed advance. Post-publication housekeeping
-and final worker shutdown may finish during cleanup. Until a candidate-specific
-idle barrier is supplied, **do not interpret background readiness timings as an
-all-housekeeping-inclusive throughput comparison**. Serial mode is the inclusive
-comparison baseline.
+Background mode waits for committed coverage; Alternative A must also reach
+`FinalizedCoverage.To == head`, never recent-tail query coverage alone. With the
+segment head fixed and all staging complete, one serialized builder pass must
+return **no advancement**: it acknowledges final post-publication pruning without
+stealing publication work from the background worker. Total/final-advance timing
+includes that pass, poll waits and state flush. The worker remains alive until
+cleanup; this is **not** an idle/compaction/close barrier or a continuous-chain
+throughput model. Dispatch `pk64_scheduling=background` for this distinct profile;
+serial inclusive work remains the primary comparison baseline. Earlier readiness-
+only background smokes do not establish this stronger acknowledgement.
 
 Iteration cleanup, outside timing, checks every processed block hash/state root/
 receipt root, exact encoded consensus receipts and success status, canonical

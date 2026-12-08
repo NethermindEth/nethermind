@@ -23,6 +23,14 @@ on:
         description: Optional packed-history segment length (128 for initial window, 256 to exercise mutable journal pruning).
         required: false
         type: string
+      pk64_scheduling:
+        description: Packed-history scheduling (serial or background, including final publication/pruning acknowledgement).
+        required: false
+        default: serial
+        type: choice
+        options:
+          - serial
+          - background
 
 permissions:
   contents: read
@@ -147,6 +155,7 @@ jobs:
           FILTER: ${{ inputs.filter }}
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-base/evidence
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
+          NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-base"
@@ -167,6 +176,7 @@ jobs:
           FILTER: ${{ inputs.filter }}
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-head/evidence
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
+          NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-head"

@@ -307,7 +307,7 @@ public class PackedHistoryProcessingBenchmark
         _tree.ForkChoiceUpdated(parent.Hash, parent.Hash);
         if (_index is { } index)
         {
-            if (_background) index.AwaitCoverage((ulong)_blocks.Length, token);
+            if (_background) index.AwaitCompletedWork((ulong)_blocks.Length, token);
             else index.Drain(token);
         }
         long finalAdvanceTicks = Stopwatch.GetTimestamp() - finalStart;
@@ -322,7 +322,7 @@ public class PackedHistoryProcessingBenchmark
             writeBefore is { } before && PhysicalWrites() is { } after ? after - before : null,
             process.WorkingSet64, process.PeakWorkingSet64, 0, IndexEnabled ? peakObservedLag : null,
             peakUnfinalized, peakTailRecords, peakTailBytes, peakCanonicalTailBlocks,
-            _background ? "background-including-poll-wait" : "serial-inclusive-work");
+            _background ? "background-including-poll-wait-and-housekeeping" : "serial-inclusive-work");
         _succeeded = true;
     }
 
@@ -337,9 +337,15 @@ public class PackedHistoryProcessingBenchmark
                 VerifyStorageCounters(_timing.Results[^1].Item1.Header, "measured");
                 if (_index is { } index) VerifyMembership(index);
                 _sample = _sample is { } captured ? captured with { LogicalDbFileBytes = DirectoryBytes(_working) } : null;
+                bool parallelBal = _main.LifetimeScope.Resolve<BlockAccessListManager>().ParallelExecutionEnabled;
+                Require(parallelBal == (BalEnabled && !IndexEnabled), "Actual BAL execution policy differs from the requested arm.");
                 string sample = JsonSerializer.Serialize(new
                 {
-                    Case, sample = _sample, verified = true, indexImplementation = _index?.Implementation ?? "none"
+                    Case,
+                    sample = _sample,
+                    verified = true,
+                    indexImplementation = _index?.Implementation ?? "none",
+                    balParallelExecution = parallelBal
                 });
                 File.AppendAllText(Path.Combine(_evidence, "samples.jsonl"), sample + Environment.NewLine);
                 Console.WriteLine("// PK64_SAMPLE " + sample);
@@ -617,7 +623,12 @@ public class PackedHistoryProcessingBenchmark
             FixtureBlock entry = _fixture[i];
             string line = JsonSerializer.Serialize(new
             {
-                Shape, BalEnabled, number = i + 1, hash = entry.Hash.ToString(), state = entry.StateRoot.ToString(), receipts = entry.ReceiptsRoot.ToString(),
+                Shape,
+                BalEnabled,
+                number = i + 1,
+                hash = entry.Hash.ToString(),
+                state = entry.StateRoot.ToString(),
+                receipts = entry.ReceiptsRoot.ToString(),
                 blockSha256 = Convert.ToHexString(SHA256.HashData(entry.EncodedBlock)),
                 balSha256 = entry.Bal is null ? null : Convert.ToHexString(SHA256.HashData(entry.Bal)),
                 receiptSha256 = entry.Receipts.Select(static r => Convert.ToHexString(SHA256.HashData(r))),
@@ -642,7 +653,10 @@ public class PackedHistoryProcessingBenchmark
                 path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj", "Unagreed core change: " + path);
         string proof = JsonSerializer.Serialize(new
         {
-            Case, core = CoreRevision, candidate = revision, fixtureSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))),
+            Case,
+            core = CoreRevision,
+            candidate = revision,
+            fixtureSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))),
             assemblyPath = typeof(PackedHistoryProcessingBenchmark).Assembly.Location,
             assemblySha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(PackedHistoryProcessingBenchmark).Assembly.Location))),
             pluginAssemblyPath = typeof(TraceStorePlugin).Assembly.Location,
@@ -650,10 +664,16 @@ public class PackedHistoryProcessingBenchmark
             availablePackedCoordinator = typeof(TraceStorePlugin).Assembly.GetType("Nethermind.JsonRpc.TraceStore.Ots.PackedHistory")?.FullName
                 ?? "Nethermind.JsonRpc.TraceStore.Ots.TraceAddressIndex",
             runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-            os = System.Runtime.InteropServices.RuntimeInformation.OSDescription, blocks = _blockCount,
-            scheduling = _background ? "background" : "serial-inclusive-work", evidence = _evidence, scratch = _scratch,
-            finality = HoldFinality ? "genesis-held-then-head" : "head-minus-64-then-head", traceStoreEnabled = false,
-            pageCache = "not-dropped", disposalTimed = false, suggestedBlockValidation = "production-validateHashes-true-before-timing"
+            os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+            blocks = _blockCount,
+            scheduling = _background ? "background" : "serial-inclusive-work",
+            evidence = _evidence,
+            scratch = _scratch,
+            finality = HoldFinality ? "genesis-held-then-head" : "head-minus-64-then-head",
+            traceStoreEnabled = false,
+            pageCache = "not-dropped",
+            disposalTimed = false,
+            suggestedBlockValidation = "production-validateHashes-true-before-timing"
         });
         File.WriteAllText(Path.Combine(_evidence, "proof.json"), proof);
         Console.WriteLine("// PK64_PROOF " + proof);
@@ -832,7 +852,14 @@ public class PackedHistoryProcessingBenchmark
             Require(Property<int>(coverage, "From") == 1 && Property<int>(coverage, "To") == (int)head, "Incomplete packed coverage.");
             Require(FinalizedAt(head), "Finalized-tail index has not durably packed the final head.");
         }
-        public void AwaitCoverage(ulong head, CancellationToken token)
+        public void AwaitCompletedWork(ulong head, CancellationToken token)
+        {
+            AwaitCoverage(head, token);
+            // Static head, no further staging: this serialized no-advance pass acknowledges final pruning after publication.
+            Require(!_build(token), "Background coverage was observed before all publication completed.");
+            Require(CoverageTo() == (int)head && FinalizedAt(head), "Completed background coverage changed.");
+        }
+        private void AwaitCoverage(ulong head, CancellationToken token)
         {
             // Observe committed checkpoints only: a query may refresh a tail and must not substitute for worker work.
             while (true)
