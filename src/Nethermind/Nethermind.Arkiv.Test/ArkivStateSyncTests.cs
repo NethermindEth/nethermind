@@ -1449,6 +1449,87 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
+    /// An import stages block 20's root before a copy of block 20 is installed, and accepts it after: the root written
+    /// last for the block is the import's. The finder looks the installed block up by that root, as block processing
+    /// reads it and as a start finds it: with only the install's trie held it reports no state, with only the import's
+    /// it reports block 20, while the node runs and after a restart.
+    /// </summary>
+    [TestCase(true, TestName = "The_finder_follows_an_acceptance_of_the_installed_block_after_the_install(only the install's trie held)")]
+    [TestCase(false, TestName = "The_finder_follows_an_acceptance_of_the_installed_block_after_the_install(only the accepted trie held)")]
+    public void The_finder_follows_an_acceptance_of_the_installed_block_after_the_install(bool installHeld)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        MemDb db = new();
+        Hash256 hash = B(20).Hash!;
+        NodeStorage installTrie = new(new MemDb()), importTrie = new(new MemDb());
+        Hash256 installRoot = TrieWith(installTrie, 7), importRoot = TrieWith(importTrie, 8);
+        IStateReader trie = new StateReader(new RawTrieStore(installHeld ? installTrie : importTrie), new MemDb(), LimboLogs.Instance);
+        ulong expected = installHeld ? 0UL : 20UL;
+        using (ArkivChain node = Joiner("node", db))
+        {
+            object import = new();
+            node.StageRoot(hash, importRoot, import);
+            ArkivChain.CopyDirectory(copy.Directory, node.IncomingStoreDirectory);
+            node.InstallStore(B(20).Header, _ => installRoot);
+            Assert.That(node.AcceptRoot(hash, import), Is.True);
+            ArkivStateReader reader = new(trie, new ArkivRoots(node));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.TrieRootOf(hash), Is.EqualTo(importRoot), "the root written last");
+                Assert.That(reader.HasStateForBlock(B(20).Header), Is.EqualTo(!installHeld), "block processing");
+                Assert.That(node.InstalledPeerStore?.TrieRoot, Is.EqualTo(importRoot), "the installed store's identity");
+                Assert.That(new ArkivFullStateFinder(new FixedAnswer(0), node, RabdiFixture.BlockTreeOver(_tree), reader).FindBestFullState(), Is.EqualTo(expected), "while the node runs");
+            }
+        }
+        using ArkivChain restarted = Joiner("node", db);
+        ArkivStateReader after = new(trie, new ArkivRoots(restarted));
+        Assert.That(new ArkivFullStateFinder(new FixedAnswer(0), restarted, RabdiFixture.BlockTreeOver(_tree), after).FindBestFullState(), Is.EqualTo(expected), "after a restart");
+    }
+
+    /// <summary>
+    /// An import accepts block 20's mapping while a copy of block 20 publishes, just as the installed store's identity
+    /// reads the mapping the install wrote: the acceptance is written after the install's, so its root is the one written
+    /// last, and the identity names it once both are done.
+    /// </summary>
+    [Test]
+    public void An_acceptance_as_the_installed_store_is_checked_is_followed()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        Hash256 hash = B(20).Hash!;
+        Hash256 installRoot = Keccak.Compute("the install's trie"), importRoot = Keccak.Compute("the import's trie");
+        using ArkivChain node = Joiner("node", db);
+        object import = new();
+        node.StageRoot(hash, importRoot, import);
+        ArkivChain.CopyDirectory(copy.Directory, node.IncomingStoreDirectory);
+        Task<bool>? acceptance = null;
+        // Armed as the publication's batch opens: the next mapping read is the installed store's check, after its value.
+        node.InstallStore(B(20).Header, _ => installRoot, ensureWanted: () => db.InsideNextRootRead(() =>
+        {
+            acceptance = Task.Run(() => node.AcceptRoot(hash, import));
+            // Time to land inside the check, which it must not.
+            acceptance.Wait(TimeSpan.FromSeconds(1));
+        }));
+
+        Assert.That(acceptance, Is.Not.Null, "accepted as the installed store was checked");
+        Assert.That(acceptance!.Wait(TimeSpan.FromSeconds(30)) && acceptance.Result, Is.True, "accepted");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.TrieRootOf(hash), Is.EqualTo(importRoot), "the root written last");
+            Assert.That(node.InstalledPeerStore?.TrieRoot, Is.EqualTo(importRoot), "the installed store's identity");
+        }
+    }
+
+    /// <summary>A trie in <paramref name="nodes"/> holding one account with <paramref name="balance"/>; returns its root.</summary>
+    private static Hash256 TrieWith(NodeStorage nodes, ulong balance)
+    {
+        StateTree state = new(new Nethermind.Trie.Pruning.RawScopedTrieStore(nodes), LimboLogs.Instance);
+        state.Set(TestItem.AddressA, new Account(1, balance));
+        state.Commit();
+        return state.RootHash;
+    }
+
+    /// <summary>
     /// The node stopped before finishing the install of block 20, and starts on that store or on another one put at its
     /// location (a store at a sibling of block 10), with the install's arkiv database. Out of state sync mode, only the
     /// installed store is finished as the install. In state sync mode, the install whose store is not open does not stop
