@@ -274,8 +274,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             // The chain carries the instruction's address; the shared bodies count in offsets.
             nint pc = (nint)Unsafe.ByteOffset(ref code, ref ip);
-            // A shortfall the guest's handlers left untested ends here, before a body reads the gas.
-            if ((nint)gas < 0)
+            // A shortfall the guest's handlers left untested ends here, before a body reads the gas. An untraced checked
+            // body tests the sign as it charges its fixed cost, which a shortfall fails as well.
+            if ((!TOpcode.HasCheckedBody || TTracingInst.IsActive) && (nint)gas < 0)
                 return ExitChain(ref state, 0, pc, head, EvmExceptionType.OutOfGas);
             nint entryHead = head;
             // Only a traced run reads the opcode out of the bytecode, and the tracer reads the head from memory.
@@ -292,9 +293,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmExceptionType exceptionType;
             if (TOpcode.HasCheckedBody)
             {
-                LoadFixedGas(out TGasPolicy fixedGas, gas);
+                // Sign-extended, so a 32-bit guest's shortfall also reads as negative to the charge.
+                LoadFixedGas(out TGasPolicy fixedGas, (ulong)(nint)gas);
                 if (!TOpcode.TryConsumeGas(ref fixedGas))
+                {
+                    ReportFixedGasHalt(ref state.Gas, gas, EvmExceptionType.OutOfGas);
                     return ExitChain(ref state, GetExecutionGas(ref fixedGas), pc, head, EvmExceptionType.OutOfGas);
+                }
                 gas = ChainGas(GetExecutionGas(ref fixedGas));
 
                 if (TOpcode.StackInputs != 0 && TOpcode.StackGrowth > 0)
@@ -350,6 +355,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 stack.Head = head;
                 exceptionType = TOpcode.Execute(ref stack, ref fixedGas, TOpcode.UsesVm ? state.Vm : null!, ref pc);
                 head = stack.Head;
+                if (exceptionType == EvmExceptionType.OutOfGas)
+                {
+                    ReportFixedGasHalt(ref state.Gas,
+                        typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OffFlag>) || typeof(TOpcode) == typeof(Push2Opcode<OffFlag, OnFlag>)
+                            ? FusedPush2HaltGas(gas, ref code, pc)
+                            : gas,
+                        exceptionType);
+                }
                 gas = ChainGas(GetExecutionGas(ref fixedGas));
             }
             else
@@ -473,6 +486,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ? EvmInstructions.InstructionJumpIf(ref stack, ref fixedGas, vm, pc)
                 : EvmInstructions.InstructionJumpIfAndSkipJumpDest(ref stack, ref fixedGas, vm, pc);
             head = stack.Head;
+            if (result.Exception == EvmExceptionType.OutOfGas)
+                ReportFixedGasHalt(ref state.Gas, FusedJumpHaltGas<GasPolicy.JumpIGasCost>(gas), result.Exception);
             gas = ChainGas(GetExecutionGas(ref fixedGas));
             pc = result.ProgramCounter;
             handlers = state.OpcodeHandlers;

@@ -20,6 +20,7 @@ using Nethermind.Init.Modules;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Db.Test;
 

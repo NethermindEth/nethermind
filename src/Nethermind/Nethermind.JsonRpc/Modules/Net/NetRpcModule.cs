@@ -1,31 +1,23 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
+#nullable enable
 using Nethermind.Core;
-using Nethermind.Logging;
 
 namespace Nethermind.JsonRpc.Modules.Net
 {
-    public class NetRpcModule : INetRpcModule
+    public class NetRpcModule(INetBridge netBridge) : INetRpcModule
     {
-        private readonly INetBridge _netBridge;
-        private readonly string _netVersionString;
+        private readonly string _netVersionString = netBridge.NetworkId.ToString();
 
-        public NetRpcModule(ILogManager logManager, INetBridge netBridge)
-        {
-            _netBridge = netBridge ?? throw new ArgumentNullException(nameof(netBridge));
-            _netVersionString = _netBridge.NetworkId.ToString();
-        }
+        public ResultWrapper<Address> net_localAddress() => ResultWrapper<Address>.Success(netBridge.LocalAddress);
 
-        public ResultWrapper<Address> net_localAddress() => ResultWrapper<Address>.Success(_netBridge.LocalAddress);
-
-        public ResultWrapper<string> net_localEnode() => ResultWrapper<string>.Success(_netBridge.LocalEnode);
+        public ResultWrapper<string> net_localEnode() => ResultWrapper<string>.Success(netBridge.LocalEnode);
 
         public ResultWrapper<string> net_version() => ResultWrapper<string>.Success(_netVersionString);
 
         public ResultWrapper<bool> net_listening() => ResultWrapper<bool>.Success(true);
 
-        public ResultWrapper<long> net_peerCount() => ResultWrapper<long>.Success(_netBridge.PeerCount);
+        public ResultWrapper<long> net_peerCount() => ResultWrapper<long>.Success(netBridge.PeerCount);
     }
 }

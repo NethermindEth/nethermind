@@ -25,7 +25,6 @@ using Nethermind.Core.Timers;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
@@ -122,7 +121,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 Assert.That(_handler.Name, Is.EqualTo("eth62"));
                 Assert.That(_handler.ProtocolVersion, Is.EqualTo(62));
                 Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(8));
-                Assert.That(_handler.IncludeInTxPool, Is.True);
                 Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
                 Assert.That(_handler.HeadHash, Is.Null);
                 Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -1142,15 +1140,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             await Assert.ThrowsAsync<TaskCanceledException>(async () => await request1);
             await Assert.ThrowsAsync<TaskCanceledException>(async () => await request2);
-        }
-
-        [Test]
-        public void Add_remove_listener()
-        {
-            static void HandlerOnSubprotocolRequested(object sender, ProtocolEventArgs e) { }
-
-            _handler.SubprotocolRequested += HandlerOnSubprotocolRequested;
-            _handler.SubprotocolRequested -= HandlerOnSubprotocolRequested;
         }
 
         private static Transaction[] BuildTransactionsWithEqualSerializedLength(int txCount, int dataSize)

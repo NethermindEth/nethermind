@@ -23,9 +23,11 @@ public class SimulateBlockValidationTransactionsExecutor(
             return;
         }
 
+        // Keep the incoming PREVRANDAO: a chain may set it from something other than the header.
         baseTransactionExecutor.SetBlockExecutionContext(
-            new BlockExecutionContext(blockExecutionContext.Header,
+            BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(blockExecutionContext.Header,
                 blockExecutionContext.Spec,
+                blockExecutionContext.PrevRandao,
                 simulateState.BlobBaseFeeOverride.Value)
         );
     }

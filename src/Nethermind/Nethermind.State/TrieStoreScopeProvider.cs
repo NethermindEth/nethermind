@@ -147,7 +147,7 @@ public partial class TrieStoreScopeProvider(
             CancelHintBal();
 
             // Legacy trie-store path: no trie warmer, so HintBal only does work when a sink is given.
-            if (sink is null) return Task.CompletedTask;
+            if (sink is null or ParallelApplyHint) return Task.CompletedTask;
 
             int accountCount = bal.AccountChanges.Count;
             if (accountCount == 0) return Task.CompletedTask;

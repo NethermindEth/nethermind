@@ -316,12 +316,6 @@ public class FlatBalHealing(
     private const int MinParallelAccounts = 4;
     private const int MinWritesToHashInParallel = 64;
 
-    [InlineArray(BasePersistence.PrefetchSamples)]
-    private struct AccountSamples
-    {
-        private Address _element0;
-    }
-
     [SkipLocalsInit]
     private static void ReadPreChunkAccounts(
         IPersistence.IPersistenceReader reader,
@@ -339,7 +333,7 @@ public class FlatBalHealing(
 
         if (reader is IPersistence.IPrefetchingReader { SupportsPrefetch: true } prefetcher)
         {
-            AccountSamples samples = default;
+            BasePersistence.AccountSamples samples = default;
             Span<Address> sampleSpan = samples;
             sampleSpan = sampleSpan[..BasePersistence.FillSamples<Address>(uniqueAddresses, sampleSpan)];
             IPersistence.PrefetchColumns columns = prefetcher.PlanPrefetch(sampleSpan, default);

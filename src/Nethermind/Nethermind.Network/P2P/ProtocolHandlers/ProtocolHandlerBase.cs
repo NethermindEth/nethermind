@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using DotNetty.Buffers;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -14,6 +16,7 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Utils;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -29,8 +32,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected internal ISession Session { get; }
         protected long Counter;
         private IProtocolRegistrar? _protocolRegistrar;
-        private EventHandler<ProtocolInitializedEventArgs>? _protocolInitialized;
-        private EventHandler<ProtocolEventArgs>? _subprotocolRequested;
 
         private readonly TaskCompletionSource<MessageBase> _initCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -254,6 +255,43 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected void HandleInBackground<TReq>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask> handle) where TReq : P2PMessage =>
             BackgroundTaskScheduler.TryScheduleBackgroundTask(DeserializeAndReport<TReq>(message), handle);
 
+        /// <summary>
+        /// Deserializes <paramref name="message"/> into a request that leases the packet's buffer, and schedules
+        /// <paramref name="handle"/> on the background task scheduler.
+        /// </summary>
+        /// <remarks>
+        /// The leased buffer counts against the handler's retained-byte budget for sync-serve requests until the request finishes,
+        /// so a peer cannot hold more than that budget in queued requests. Ownership is as for
+        /// <see cref="HandleInBackground{TReq, TRes}(ZeroPacket, Func{TReq, CancellationToken, ValueTask{TRes}})"/>.
+        /// </remarks>
+        private protected void HandleLeasingRequestInBackground<TReq, TRes>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask<TRes>> handle)
+            where TReq : P2PMessage
+            where TRes : P2PMessage
+        {
+            int leasedBytes = GetLeasedBytes(message);
+            BackgroundTaskScheduler.TryScheduleSyncServe(DeserializeAndReport<TReq>(message), handle, leasedBytes);
+        }
+
+        /// <summary>Gets the size of the buffer that a lease on the packet's content keeps from being reused.</summary>
+        private static int GetLeasedBytes(ZeroPacket packet) => packet switch
+        {
+            PooledPacket pooled => pooled.Buffer.Length,
+            // Capacity is the size requested; a pooled DotNetty arena can round it up to a power of two, so that is charged as an upper bound.
+            NettyBufferPacket netty => (int)BitOperations.RoundUpToPowerOf2((uint)GetRootBuffer(netty.Buffer).Capacity),
+            _ => packet.Content.Length
+        };
+
+        // A slice or duplicate keeps its whole parent buffer alive.
+        private static IByteBuffer GetRootBuffer(IByteBuffer buffer)
+        {
+            while (buffer.Unwrap() is { } parent)
+            {
+                buffer = parent;
+            }
+
+            return buffer;
+        }
+
         private TReq DeserializeAndReport<TReq>(ZeroPacket message) where TReq : P2PMessage
         {
             TReq messageObject = Deserialize<TReq>(message);
@@ -261,32 +299,17 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             return messageObject;
         }
 
-        public virtual void RegisterWith(ISession session, IProtocolRegistrar registrar)
+        public void Init(IProtocolRegistrar registrar)
         {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
-        }
-
-        protected void SetProtocolRegistrar(IProtocolRegistrar registrar) =>
             _protocolRegistrar = registrar ?? throw new ArgumentNullException(nameof(registrar));
+            Init();
+        }
 
-        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args)
-        {
-            _protocolInitialized?.Invoke(this, args);
+        protected void NotifyProtocolInitialized(ProtocolInitializedEventArgs args) =>
             _protocolRegistrar?.OnProtocolInitialized(Session, this, args);
-        }
 
-        protected void NotifySubprotocolRequested(string protocolCode, int version)
-        {
-            _subprotocolRequested?.Invoke(this, new ProtocolEventArgs(protocolCode, version));
+        protected void NotifySubprotocolRequested(string protocolCode, int version) =>
             _protocolRegistrar?.OnSubprotocolRequested(Session, this, protocolCode, version);
-        }
-
-        protected void ClearProtocolEvents()
-        {
-            _protocolInitialized = null;
-            _subprotocolRequested = null;
-        }
 
         public abstract void Dispose();
 
@@ -301,17 +324,5 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public abstract void HandleMessage(Packet message);
 
         public abstract void DisconnectProtocol(DisconnectReason disconnectReason, string details);
-
-        public virtual event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized
-        {
-            add => _protocolInitialized += value;
-            remove => _protocolInitialized -= value;
-        }
-
-        public virtual event EventHandler<ProtocolEventArgs> SubprotocolRequested
-        {
-            add => _subprotocolRequested += value;
-            remove => _subprotocolRequested -= value;
-        }
     }
 }
