@@ -192,22 +192,23 @@ namespace Nethermind.Network.Test.P2P
             PacketSender packetSender = new(serializer, LimboLogs.Instance, delay);
             packetSender.HandlerAdded(context);
 
-            // Distinct packet types so the assertion checks FIFO order, not write spacing.
-            TestMessage first = new() { AdaptivePacketType = 1 };
-            TestMessage second = new() { AdaptivePacketType = 2 };
-            TestMessage third = new() { AdaptivePacketType = 3 };
-            packetSender.Enqueue(first);
-            packetSender.Enqueue(second);
-            packetSender.Enqueue(third);
+            // Same delay + many packets: FIFO with enqueue-time delay, not post-send pacing.
+            // Three packets still pass against a pacing sender; ten expose the difference.
+            const int packetCount = 10;
+            for (int i = 1; i <= packetCount; i++)
+            {
+                packetSender.Enqueue(new TestMessage { AdaptivePacketType = i });
+            }
 
             await Task.Delay(delay * 4);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(writes, Has.Count.EqualTo(3));
-                Assert.That(writes[0].GetByte(writes[0].ReaderIndex), Is.EqualTo(1));
-                Assert.That(writes[1].GetByte(writes[1].ReaderIndex), Is.EqualTo(2));
-                Assert.That(writes[2].GetByte(writes[2].ReaderIndex), Is.EqualTo(3));
+                Assert.That(writes, Has.Count.EqualTo(packetCount));
+                for (int i = 0; i < packetCount; i++)
+                {
+                    Assert.That(writes[i].GetByte(writes[i].ReaderIndex), Is.EqualTo(i + 1));
+                }
             }
 
             foreach (IByteBuffer buffer in writes)
