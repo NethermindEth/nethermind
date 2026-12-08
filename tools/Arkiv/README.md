@@ -14,8 +14,9 @@ projects it adds its registration, the Rabdi chain spec and presets, and these c
 - `BlockToProduce` carries two optional properties, `MandatoryPrefix` and `Settle`, which a stock producer leaves unset.
 - Both testing methods of the Merge plugin (`testing_buildBlockV1`, `testing_commitBlockV1`) compare an explicit
   transaction list with the built block transaction by transaction, so a stock node now also refuses a list of the
-  right length that carries another transaction. To a producer that asks for it (Arkiv's does), they report whether
-  the block was kept, also when processing or the commit fails; the commit's own error still reaches the caller.
+  right length that carries another transaction. To a producer that asks for it (Arkiv's does), they report once
+  whether the block was kept, also when processing or the commit fails: after a commit that threw, as the chain has
+  the block by then, or as kept when the chain cannot tell. The commit's own error still reaches the caller.
 - The Runner's tests gain cases for the Rabdi presets, and CI gains jobs for the plugin's tests.
 
 It is off unless `Arkiv.Enabled` is set (`--config rabdi` sets it).
