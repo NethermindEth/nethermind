@@ -302,10 +302,12 @@ public sealed class ArkivChain : IDisposable
     /// The end of a start, and the whole of a reopen after a failed swap (<see cref="ReopenAfterRestoreFailure"/>,
     /// <see cref="ReopenAfterFailedRollback"/>): recovers a restore from its journal (<see cref="RecoverRestore"/>), checks
     /// what the store directory then holds (<see cref="EnsureStoreCanBeOpened"/>), and opens the store as a start does
-    /// (<see cref="OpenNative"/>). A missing or emptied store directory, while the arkiv database records progress, is
-    /// refused before anything is created or written, so a reopen does not make a genesis store over the node's
-    /// progress, as a start does not. The checks of the configured location that come before it in a start
-    /// (<see cref="RefuseFormerStores"/>, <see cref="RefuseUnswappableStoreDirectory"/>) are not repeated.
+    /// (<see cref="OpenNative"/>). The journal's recovery comes first and completes: it can move a restore's directories
+    /// (a pending swap's backup is put back in the store's place) or remove them, and clear the journal in the arkiv
+    /// database. The check then refuses a missing or emptied store directory while the arkiv database records progress,
+    /// before a store is created or opened and before anything else is written, so a reopen does not make a genesis
+    /// store over the node's progress, as a start does not. The checks of the configured location that come before it
+    /// in a start (<see cref="RefuseFormerStores"/>, <see cref="RefuseUnswappableStoreDirectory"/>) are not repeated.
     /// </summary>
     private void RecoverAndOpen()
     {
@@ -496,10 +498,11 @@ public sealed class ArkivChain : IDisposable
             $"opened only to read its head and closed again, and no block data was written; {RecoveredBeforeRefusal}");
     }
 
-    // Each refusal of the store directory's contents comes after the start recovered any earlier restore, which can move
-    // or remove its directories and clear its journal in the arkiv database.
+    // Each refusal of the store directory's contents comes after the recovery of a restore's journal, at a start or at a
+    // reopen after a failed swap, which can move or remove the restore's directories and clear its journal in the arkiv
+    // database.
     private const string RecoveredBeforeRefusal =
-        "a restore's directories beside the store may already have been cleaned up by the start's recovery before this check, " +
+        "a restore's directories beside the store may already have been moved or removed by the recovery of its journal before this check, " +
         "and its journal cleared from the arkiv database";
 
     /// <summary>
