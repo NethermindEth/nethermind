@@ -19,7 +19,6 @@
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.Extensions" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
     <PackageReference Include="Nethermind.Crypto.Bls" />
-    <PackageReference Include="Ethereum.LeanPq" />
   </ItemGroup>
 
   <!-- leanSPHINCS vendored from nethermind-pq (see PQ/README.md). Tests link the signer; the zkVM guest does not build it yet. -->

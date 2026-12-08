@@ -6,10 +6,10 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using Ethereum.PostQuantum;
-using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 
-namespace Nethermind.Crypto;
+namespace Nethermind.Core.Test.Crypto;
 
 /// <summary>Checks leanSPHINCS signatures with leanVM's native backend from the <c>Ethereum.LeanPq</c> package.</summary>
 /// <remarks>A missing library, a protocol mismatch or a native fault throws <see cref="NativeLeanBackendException"/> instead of

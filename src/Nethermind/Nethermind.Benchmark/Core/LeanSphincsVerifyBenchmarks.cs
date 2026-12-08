@@ -5,6 +5,7 @@ using BenchmarkDotNet.Attributes;
 using Ethereum.PostQuantum;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Crypto;
 using Nethermind.Crypto;
 
 namespace Nethermind.Benchmarks.Core;
