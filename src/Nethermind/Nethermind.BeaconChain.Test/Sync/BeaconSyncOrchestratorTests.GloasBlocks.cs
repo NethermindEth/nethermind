@@ -586,14 +586,14 @@ public partial class BeaconSyncOrchestratorTests
         SignedGloasChain.EnvelopeEngine engine = new();
         StubPool pool = new(peers ?? []);
         BlockImporter importer = chain.CreateImporter(engine, store: store, gloasAnchor: gloasAnchor, clock: importOnClock ? slotClock : null);
-        BeaconSyncOrchestrator orchestrator = new(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             spec,
             store,
             new ScriptedFactory(importer),
             engine,
             pool,
-            new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
+            BeaconTestServices.CreateRangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             slotClock,
             router ?? BeaconTestServices.CreateGossipRouter(spec, slotClock, LimboLogs.Instance),
             new BeaconChainStatusHolder(spec, timestamper),

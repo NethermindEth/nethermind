@@ -40,8 +40,8 @@ public class LocalBlobTests
         discovery.CreateDiscv5Services(System.Net.IPAddress.Loopback);
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         NodeColumnCustody custody = new(discovery.LocalCustody.NodeId, config.CustodyGroupCount);
-        BlockImporterFactory factory = new(chain.Spec, store, chain.Pubkeys, TestEngineDriver.Create(EngineTests.CreateDetector(engine, out _), custody: custody),
-            config, LimboLogs.Instance, pool, chain.ClockAtSlot(1), committees: BeaconTestServices.CreateCommitteeCacheLru(), discovery);
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, store, chain.Pubkeys, TestEngineDriver.Create(EngineTests.CreateDetector(engine, out _), custody: custody),
+            config, LimboLogs.Instance, pool, chain.ClockAtSlot(1), committees: BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(discovery));
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         if (!validSignature) chain.Block.Signature = default;
 

@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -27,7 +26,7 @@ namespace Nethermind.BeaconChain.Sync;
 /// No columns are requested before <see cref="DataAvailabilityBoundary"/> (fulu/fork-choice.md is_data_available).
 /// </remarks>
 /// <param name="clock">The wall clock shared with the importer's availability gate so both use the same window.</param>
-public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, DataColumnSidecarPool sidecarPool, BeaconChainSpec spec, SlotClock clock, BeaconDiscovery? discovery = null)
+public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, DataColumnSidecarPool sidecarPool, BeaconChainSpec spec, SlotClock clock, INodeColumnCustodySource custodySource)
 {
     /// <summary>Half-epoch batches avoid response rate limits, timeouts and exhaustion of scarce peers' failure budgets.</summary>
     public const ulong DefaultBatchSize = 16;
@@ -48,8 +47,6 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
 
     private readonly ILogger _logger = logManager.GetClassLogger<RangeSync>();
-
-    private readonly INodeColumnCustodySource _custodySource = new DiscoveryNodeCustodySource(discovery);
 
     /// <summary>The wall slot of a peer's first block that missed an anchor, kept across rounds; see <see cref="CountAnchorMismatches"/>.</summary>
     private AnchorMiss? _firstAnchorMiss;
@@ -389,7 +386,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
         }
 
         // Discovery has not resolved this node's identity yet; nothing to demand columns as.
-        if (_custodySource.Current is not { } custody)
+        if (custodySource.Current is not { } custody)
         {
             return;
         }
@@ -773,7 +770,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
             return true;
         }
 
-        if (_custodySource.Current is not { } custody)
+        if (custodySource.Current is not { } custody)
         {
             return false;
         }
@@ -862,7 +859,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
             return true;
         }
 
-        if (_custodySource.Current is not { } custody)
+        if (custodySource.Current is not { } custody)
         {
             return false;
         }
@@ -952,7 +949,7 @@ public class RangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, Dat
             bidsByRoot[roots[i]] = (message.Slot, bid);
         }
 
-        if (bidsByRoot.Count == 0 || _custodySource.Current is not { } custody)
+        if (bidsByRoot.Count == 0 || custodySource.Current is not { } custody)
         {
             return;
         }

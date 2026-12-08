@@ -68,10 +68,6 @@ public class DiscoveryNodeCustodySourceTests
         Assert.That(demanded.SampledColumns, Has.Count.EqualTo((int)Eip7594DasConstants.SamplesPerSlot));
     }
 
-    [Test]
-    public void Without_discovery_there_is_no_identity() =>
-        Assert.That(new DiscoveryNodeCustodySource(null).Current, Is.Null);
-
     private static BeaconDiscovery NewDiscovery(BeaconChainStore store) =>
         BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
 }

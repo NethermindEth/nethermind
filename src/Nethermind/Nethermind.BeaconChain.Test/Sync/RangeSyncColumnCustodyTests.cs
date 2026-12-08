@@ -134,7 +134,7 @@ public class RangeSyncColumnCustodyTests
         await using Fixture fixture = Fixture.Create();
         StubPeer bystander = fixture.Peer("bystander", [.. Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(static c => (ulong)c).Except(fixture.Sampled)]);
         TestLogRecorder log = new();
-        RangeSync sync = new(new StubPool(bystander), new OneLoggerLogManager(new ILogger(log)), fixture.SidecarPool, fixture.Chain.Spec, fixture.Clock, fixture.Discovery);
+        RangeSync sync = new(new StubPool(bystander), new OneLoggerLogManager(new ILogger(log)), fixture.SidecarPool, fixture.Chain.Spec, fixture.Clock, new DiscoveryNodeCustodySource(fixture.Discovery));
 
         if (byRoot)
         {
@@ -191,7 +191,7 @@ public class RangeSyncColumnCustodyTests
         await using Fixture fixture = Fixture.Create();
         StubPeer cutShort = fixture.FailingColumnPeer("cut-short", columns => throw new PartialSidecarsException(new TimeoutException("request timed out"), fixture.ServeColumns(columns[..1])));
         TestLogRecorder log = new();
-        RangeSync sync = new(new StubPool(cutShort), new OneLoggerLogManager(new ILogger(log)), fixture.SidecarPool, fixture.Chain.Spec, fixture.Clock, fixture.Discovery);
+        RangeSync sync = new(new StubPool(cutShort), new OneLoggerLogManager(new ILogger(log)), fixture.SidecarPool, fixture.Chain.Spec, fixture.Clock, new DiscoveryNodeCustodySource(fixture.Discovery));
 
         await DrainAsync(sync.Run(fixture.Chain.AnchorRoot, fixture.Chain.AnchorBlock.Message!.Slot, () => fixture.Chain.Block.Message!.Slot, token));
 
@@ -357,7 +357,7 @@ public class RangeSyncColumnCustodyTests
             served = columns;
             return [.. fixture.ServeColumns(columns), .. fixture.ServeColumns(columns)];
         });
-        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, fixture.SidecarPool, oneBlobSpec, fixture.Clock, fixture.Discovery);
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, fixture.SidecarPool, oneBlobSpec, fixture.Clock, new DiscoveryNodeCustodySource(fixture.Discovery));
 
         await DrainAsync(sync.Run(fixture.Chain.AnchorRoot, fixture.Chain.AnchorBlock.Message!.Slot, () => fixture.Chain.Block.Message!.Slot, token));
 
@@ -537,7 +537,7 @@ public class RangeSyncColumnCustodyTests
         public DataColumnSidecar[] ServeColumns(ulong[] columns) => [.. columns.Select(c => Chain.Columns[(int)c])];
 
         public RangeSync CreateRangeSync(IBeaconSyncPeer[] peers) =>
-            new(new StubPool(peers), LimboLogs.Instance, SidecarPool, Chain.Spec, Clock, Discovery);
+            new(new StubPool(peers), LimboLogs.Instance, SidecarPool, Chain.Spec, Clock, new DiscoveryNodeCustodySource(Discovery));
 
         public async Task<IReadOnlyList<ForkedSignedBeaconBlock>> RunOneRoundAsync(IBeaconSyncPeer[] peers, CancellationToken token) =>
             await CollectAsync(CreateRangeSync(peers).Run(Chain.AnchorRoot, Chain.AnchorBlock.Message!.Slot, () => Chain.Block.Message!.Slot, token));
@@ -545,21 +545,19 @@ public class RangeSyncColumnCustodyTests
         public BeaconSyncOrchestrator CreateOrchestrator(params IBeaconSyncPeer[] peers)
         {
             StubPool pool = new(peers);
-            BeaconSyncOrchestrator orchestrator = new(
+            BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
                 new BeaconChainConfig(),
                 Chain.Spec,
                 fixture.Store,
-                new BlockImporterFactory(Chain.Spec, fixture.Store, Chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, BeaconTestServices.CreateCommitteeCacheLru(), Discovery),
+                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, fixture.Store, Chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(Discovery)),
                 new NoOpEngineDriver(),
                 pool,
                 CreateRangeSync(peers),
                 Clock,
                 BeaconTestServices.CreateGossipRouter(Chain.Spec, Clock, LimboLogs.Instance),
                 new BeaconChainStatusHolder(Chain.Spec, Timestamper.Default),
-                LimboLogs.Instance)
-            {
-                GossipStarted = true,
-            };
+                LimboLogs.Instance);
+            orchestrator.GossipStarted = true;
             orchestrator.Initialize(Importer, new ForkedSignedBeaconBlock.OfFulu(Chain.AnchorBlock), Chain.AnchorRoot);
             return orchestrator;
         }

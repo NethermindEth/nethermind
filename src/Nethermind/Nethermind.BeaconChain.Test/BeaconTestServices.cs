@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.DataAvailability;
+using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
@@ -23,6 +25,7 @@ using NSubstitute;
 using IIPResolver = Nethermind.Network.IIPResolver;
 using INetworkStorage = Nethermind.Network.INetworkStorage;
 using NetworkStorage = Nethermind.Network.NetworkStorage;
+using static Nethermind.BeaconChain.Test.Engine.TestEngineDriver;
 using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
 namespace Nethermind.BeaconChain.Test;
@@ -123,6 +126,43 @@ internal static class BeaconTestServices
             pubkeys is null ? UncheckedProposerSignatures.Instance : new PubkeyProposerSignatureCheck(spec, pubkeys),
             proposerLookahead is null ? NoExpectedProposerRule.Instance : new LookaheadExpectedProposerRule(proposerLookahead),
             failedBlocks ?? new());
+
+    public static RangeSync CreateRangeSync(IBeaconSyncPeerPool peerPool, ILogManager logManager, DataColumnSidecarPool sidecarPool, BeaconChainSpec spec,
+        SlotClock clock, INodeColumnCustodySource? custodySource = null) =>
+        new(peerPool, logManager, sidecarPool, spec, clock, custodySource ?? new FixedCustodySource(null));
+
+    public static BlockImporterFactory CreateBlockImporterFactory(BeaconChainSpec spec, BeaconChainStore store, PubkeyCache pubkeys, IEngineDriver engine,
+        IBeaconChainConfig config, ILogManager logManager, DataColumnSidecarPool pool, SlotClock clock, CommitteeCacheLru committees,
+        INodeColumnCustodySource? custody = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null, ProposerLookaheadHolder? proposerLookaheads = null,
+        FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? columnRouter = null) =>
+        new(spec, store, pubkeys, engine, config, logManager, pool, clock, committees, custody ?? new FixedCustodySource(null), forkChoiceSnapshots ?? new(),
+            proposerLookaheads ?? new(), failedBlocks ?? new(), columnRouter ?? CreateColumnGossipRouter(spec, clock, logManager, pool, store));
+
+    /// <summary>A backfill with no custody to sample: run, it waits for one until cancelled.</summary>
+    public static ColumnBackfill CreateIdleColumnBackfill(BeaconChainStore store, DataColumnSidecarPool pool, ILogManager logManager)
+    {
+        SlotClock clock = new(FuluSpec, Timestamper.Default);
+        IBeaconSyncPeerPool peers = Substitute.For<IBeaconSyncPeerPool>();
+        return new(store, pool, CreateRangeSync(peers, logManager, pool, FuluSpec, clock), peers, clock, FuluSpec, new BeaconChainStatusHolder(FuluSpec, Timestamper.Default),
+            new FixedCustodySource(null), logManager);
+    }
+
+    public static BeaconSyncOrchestrator CreateBeaconSyncOrchestrator(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store,
+        IBlockImporterFactory importerFactory, IEngineDriver engine, IBeaconSyncPeerPool peerPool, RangeSync rangeSync, SlotClock slotClock,
+        GossipRouter gossipRouter, BeaconChainStatusHolder statusHolder, ILogManager logManager, BeaconP2P? p2p = null, PeerManager? peerManager = null,
+        BeaconDiscovery? discovery = null, ColumnGossipRouter? columnRouter = null, DataColumnSidecarPool? columnPool = null,
+        ExecutionPayloadEnvelopePool? envelopePool = null, HeadSnapshotHolder? headSnapshots = null, ColumnBackfill? columnBackfill = null,
+        ForkChoiceSnapshotHolder? forkChoiceSnapshots = null)
+    {
+        columnPool ??= CreateDataColumnSidecarPool(config: config);
+        envelopePool ??= CreateExecutionPayloadEnvelopePool(store);
+        p2p ??= CreateBeaconP2P(config, spec, store, statusHolder, logManager, slotClock, columnPool, envelopePool);
+        discovery ??= CreateBeaconDiscovery(config, spec, store, Timestamper.Default, logManager);
+        return new(config, spec, store, importerFactory, engine, peerPool, rangeSync, slotClock, gossipRouter, statusHolder, logManager, p2p,
+            peerManager ?? CreatePeerManager(p2p, config, statusHolder, logManager, discovery, store: store, spec: spec), discovery,
+            columnRouter ?? CreateColumnGossipRouter(spec, slotClock, logManager, columnPool, store, statusHolder), columnPool, envelopePool, headSnapshots ?? new(),
+            columnBackfill ?? CreateIdleColumnBackfill(store, columnPool, logManager), forkChoiceSnapshots ?? new());
+    }
 
     public static BeaconBlocksByHeadProtocolV1 CreateBeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconChainStore store, SlotClock? clock = null) =>
         new(spec, store, clock ?? GenesisClock(spec));

@@ -771,7 +771,7 @@ public class GloasAnchorImportTests
     {
         PubkeyCache pubkeys = new();
         pubkeys.Build(validators);
-        return new BlockImporterFactory(chain.Spec, store, pubkeys, engine, new BeaconChainConfig(), logManager ?? LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock, BeaconTestServices.CreateCommitteeCacheLru(),
+        return BeaconTestServices.CreateBlockImporterFactory(chain.Spec, store, pubkeys, engine, new BeaconChainConfig(), logManager ?? LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock, BeaconTestServices.CreateCommitteeCacheLru(),
             forkChoiceSnapshots: forkChoiceSnapshots);
     }
 
@@ -791,21 +791,20 @@ public class GloasAnchorImportTests
     private static BeaconSyncOrchestrator CreateOrchestrator(SignedGloasChain chain, BeaconChainStore store, IEngineDriver engine, SlotClock clock, ColumnGossipRouter? columnRouter = null)
     {
         IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
-        return new BeaconSyncOrchestrator(
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             chain.Spec,
             store,
             Substitute.For<IBlockImporterFactory>(),
             engine,
             pool,
-            new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
+            BeaconTestServices.CreateRangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
             clock,
             BeaconTestServices.CreateGossipRouter(chain.Spec, clock, LimboLogs.Instance),
             new BeaconChainStatusHolder(chain.Spec, Timestamper.Default),
             LimboLogs.Instance,
-            columnRouter: columnRouter)
-        {
-            GossipStarted = true,
-        };
+            columnRouter: columnRouter);
+        orchestrator.GossipStarted = true;
+        return orchestrator;
     }
 }

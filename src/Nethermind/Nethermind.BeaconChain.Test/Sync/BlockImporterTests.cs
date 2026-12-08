@@ -469,7 +469,7 @@ public class BlockImporterTests
         NodeColumnCustody custody = new DiscoveryNodeCustodySource(discovery).Current!;
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         Hold(pool, chain, custody.SampledColumns);
-        BlockImporterFactory factory = new(chain.Spec, store, chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), discovery);
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, store, chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(discovery));
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
@@ -486,7 +486,7 @@ public class BlockImporterTests
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         Hold(pool, chain, Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(c => (ulong)c));
-        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru());
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru());
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
@@ -538,7 +538,7 @@ public class BlockImporterTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         ForkChoiceSnapshotHolder snapshots = new();
-        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), new SlotClock(chain.Spec, Timestamper.Default), committees: BeaconTestServices.CreateCommitteeCacheLru(), forkChoiceSnapshots: snapshots);
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), new SlotClock(chain.Spec, Timestamper.Default), committees: BeaconTestServices.CreateCommitteeCacheLru(), forkChoiceSnapshots: snapshots);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         importer.ComputeHead();
@@ -551,7 +551,7 @@ public class BlockImporterTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         ProposerLookaheadHolder lookaheads = new();
-        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), proposerLookaheads: lookaheads);
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), proposerLookaheads: lookaheads);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
@@ -609,7 +609,7 @@ public class BlockImporterTests
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         ForkChoiceSnapshotHolder snapshots = new();
         ProposerLookaheadHolder lookaheads = new();
-        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), forkChoiceSnapshots: snapshots, proposerLookaheads: lookaheads);
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), committees: BeaconTestServices.CreateCommitteeCacheLru(), forkChoiceSnapshots: snapshots, proposerLookaheads: lookaheads);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
         importer.ComputeHead();
@@ -650,7 +650,7 @@ public class BlockImporterTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
         SlotClock pastTheWindow = chain.ClockAtEpoch(Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests + 1);
-        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), pastTheWindow, committees: BeaconTestServices.CreateCommitteeCacheLru());
+        BlockImporterFactory factory = BeaconTestServices.CreateBlockImporterFactory(chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), pastTheWindow, committees: BeaconTestServices.CreateCommitteeCacheLru());
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Test.Engine;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -1566,8 +1567,9 @@ public partial class BeaconSyncOrchestratorTests
         router ??= BeaconTestServices.CreateGossipRouter(Spec, slotClock, LimboLogs.Instance, BeaconTestServices.CreateStoreHoldingBlocks(Spec, wallSlot, Hash256.Zero, GossipMessageValidatorTests.AggregateVotedRoot));
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
         ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
-        RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);
-        BeaconSyncOrchestrator orchestrator = new(
+        RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec),
+            discovery is null ? new TestEngineDriver.FixedCustodySource(null) : new DiscoveryNodeCustodySource(discovery));
+        BeaconSyncOrchestrator orchestrator = BeaconTestServices.CreateBeaconSyncOrchestrator(
             new BeaconChainConfig(),
             Spec,
             store,
