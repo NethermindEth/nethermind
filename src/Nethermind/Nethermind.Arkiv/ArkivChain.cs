@@ -3644,30 +3644,46 @@ public sealed class ArkivChain : IDisposable
         ensureWanted?.Invoke();
         // The block's mapping is written, made durable and cached as one step, under the lock that every other writer of
         // the map and every lookup filling the cache from the database take (WriteRoot, TrieRootOf): the cache then ends
-        // with the value the database ends with. That value is not always the install's: an acceptance of the block
-        // after this step writes its own mapping over it, and PublishedInstall then reads no install. The lock is taken
-        // after the checks above and inside the execution lock; no holder of it takes the execution lock.
+        // with the value the database ends with. The lock is taken after the checks above and inside the execution lock;
+        // no holder of it takes the execution lock.
+        // That value is the one written last, not always the install's. An acceptance of the block, by an import that
+        // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
+        // and PublishedInstall then reads no install; one that came before is written over here. The two roots hold the
+        // same balances and nonces, read from the same GolemDB state at the block; the imported one also holds the
+        // storage the block's system calls wrote, which the install's trie, built from the accounts alone, does not.
         lock (_stagedLock)
         {
-            using (IWriteBatch batch = _db.StartWriteBatch())
+            try
             {
-                try
+                using (IWriteBatch batch = _db.StartWriteBatch())
                 {
-                    writes.WriteTo(batch);
-                    if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-                    // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces
-                    // any earlier install that waits to be finished.
-                    batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
-                    if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
-                    batch.Set(RestoreKey, [RestoreJournalPublished]);
+                    try
+                    {
+                        writes.WriteTo(batch);
+                        if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+                        // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy
+                        // replaces any earlier install that waits to be finished.
+                        batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
+                        if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
+                        batch.Set(RestoreKey, [RestoreJournalPublished]);
+                    }
+                    catch
+                    {
+                        batch.Clear();
+                        throw;
+                    }
                 }
-                catch
-                {
-                    batch.Clear();
-                    throw;
-                }
+                _db.SyncWal();
             }
-            _db.SyncWal();
+            catch when (trieRoot is not null)
+            {
+                // The batch can be written though the step failed (the sync after it threw, or a database whose batch
+                // writes each change at once failed part way), and a journal written as published keeps the new store
+                // when the swap's failure is recovered. The block's older mapping is dropped from the cache, so the
+                // next lookup reads what the database holds, whichever store was kept.
+                _roots.Delete(hash);
+                throw;
+            }
             if (trieRoot is not null) _roots.Set(hash, trieRoot);
         }
         _publishedRestorePending = true;

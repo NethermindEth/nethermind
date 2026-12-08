@@ -259,6 +259,55 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    /// <summary>
+    /// An install whose batch is written but whose sync of the write-ahead log then fails is kept, as the journal it
+    /// wrote reads as published when the failure is recovered, and leaves no older mapping of its block read live: the
+    /// chain, its database, the install waiting to be finished and the native store all name the install, as a chain
+    /// opened again over them does.
+    /// </summary>
+    [Test]
+    public void An_install_whose_sync_fails_after_its_batch_leaves_no_older_mapping_of_its_block_read()
+    {
+        ArkivStoreCopy copy = ServedCopyAt(20);
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        string node = Path.Combine(_directory, "node");
+        Hash256 hash = B(20).Hash!;
+        Hash256 earlier = Keccak.Compute("an earlier mapping of the block"), installedRoot = Keccak.Compute("the install's root");
+        // The managed database's key of the block's root mapping.
+        byte[] rootKey = [0x02, .. hash.Bytes];
+        Hash256? cachedBefore, live, written;
+        (ulong, Hash256, Hash256)? published;
+        (ulong, Hash256)? installedStore;
+        Hash256 nativeTag;
+        using (ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree)))
+        {
+            chain.MapRoot(hash, earlier);
+            cachedBefore = chain.TrieRootOf(hash);
+            ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
+            // Armed as the install passes its last check, so the sync that fails is its publication's.
+            Assert.That(() => chain.InstallStore(B(20).Header, _ => installedRoot,
+                    ensureWanted: () => db.InsideNextWalSync(static () => throw new IOException("injected failure of the publication's sync"))),
+                Throws.TypeOf<IOException>().With.Message.Contains("injected failure"));
+            live = chain.TrieRootOf(hash);
+            written = db.Get(rootKey) is { } stored ? new Hash256(stored) : null;
+            published = chain.PublishedInstall;
+            installedStore = chain.InstalledPeerStore;
+            nativeTag = NativeTag(chain);
+        }
+
+        using ArkivChain reopened = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cachedBefore, Is.EqualTo(earlier), "the earlier mapping was read live");
+            Assert.That(written, Is.EqualTo(installedRoot), "the batch was written");
+            Assert.That(nativeTag, Is.EqualTo(hash), "the journal read as published: the new store kept");
+            Assert.That(published, Is.EqualTo((20UL, hash, installedRoot)), "the install waits to be finished");
+            Assert.That(installedStore, Is.EqualTo((20UL, hash)));
+            Assert.That(live, Is.EqualTo(written), "read live as written");
+            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(written));
+        }
+    }
+
     private const string WhileAnAcceptanceWrites = "while an acceptance of its block writes its mapping",
         WhileTheInstallSyncs = "while the install makes its publication durable";
 
