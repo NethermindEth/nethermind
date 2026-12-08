@@ -54,25 +54,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         protected BackgroundTaskSchedulerWrapper BackgroundTaskScheduler { get; }
 
-        protected T Deserialize<T>(byte[] data) where T : P2PMessage
-        {
-            int size = data.Length;
-            try
-            {
-                return _serializer.Deserialize<T>(data);
-            }
-            catch (RlpLimitException e)
-            {
-                HandleRlpLimitException<T>(size, e);
-                throw;
-            }
-            catch (RlpReaderException e)
-            {
-                HandleRlpException<T>(size, e);
-                throw;
-            }
-        }
-
         private void HandleRlpException<T>(int dataLength, RlpReaderException e) where T : P2PMessage
         {
             if (Logger.IsTrace) TraceRlpException(typeof(T).Name, e);
@@ -321,7 +302,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         public abstract void Init();
 
-        public abstract void HandleMessage(Packet message);
+        public abstract void HandleMessage(ZeroPacket message);
 
         public abstract void DisconnectProtocol(DisconnectReason disconnectReason, string details);
     }
