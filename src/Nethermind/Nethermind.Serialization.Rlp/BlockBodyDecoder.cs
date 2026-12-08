@@ -32,12 +32,6 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
     // Increased here for compatibility with execution spec tests and benchmarks
     public static readonly RlpLimit WithdrawalsCountLimit = RlpLimit.For<BlockBody>(64_000, nameof(BlockBody.Withdrawals));
 
-    /// <summary>Returns an error when <paramref name="withdrawals"/> exceed <see cref="WithdrawalsCountLimit"/>, otherwise <see langword="null"/>.</summary>
-    public static string? GetWithdrawalsCountError(Withdrawal[]? withdrawals) =>
-        withdrawals?.Length > WithdrawalsCountLimit.Limit
-            ? $"Withdrawals count {withdrawals.Length} is over limit {WithdrawalsCountLimit.Limit}"
-            : null;
-
     private readonly TxDecoder _txDecoder = TxDecoder.Instance;
     private readonly IHeaderDecoder _headerDecoder = headerDecoder ?? new HeaderDecoder();
     private readonly WithdrawalDecoder _withdrawalDecoderDecoder = new();

@@ -225,7 +225,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <returns>The decoded execution block or a decoding error.</returns>
     public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
     {
-        if (BlockBodyDecoder.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
+        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
         {
             return withdrawalsCountError;
         }

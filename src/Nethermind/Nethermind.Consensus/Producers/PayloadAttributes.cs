@@ -336,7 +336,7 @@ public class PayloadAttributes
         {
             >= PayloadAttributesVersions.V2 when Withdrawals is null => $"{nameof(Withdrawals)} must be provided",
             >= PayloadAttributesVersions.V2 when Array.Exists(Withdrawals, static w => w is null) => $"{nameof(Withdrawals)} must not contain null entries",
-            >= PayloadAttributesVersions.V2 when BlockBodyDecoder.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError => withdrawalsCountError,
+            >= PayloadAttributesVersions.V2 when GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError => withdrawalsCountError,
             >= PayloadAttributesVersions.V3 when ParentBeaconBlockRoot is null => $"{nameof(ParentBeaconBlockRoot)} must be provided",
             >= PayloadAttributesVersions.V4 when SlotNumber is null => $"{nameof(SlotNumber)} must be provided",
             >= PayloadAttributesVersions.V4 when TargetGasLimit is null => $"{nameof(TargetGasLimit)} must be provided",
@@ -346,6 +346,12 @@ public class PayloadAttributes
             _ => null
         };
     }
+
+    /// <summary>Returns an error when <paramref name="withdrawals"/> exceed <see cref="BlockBodyDecoder.WithdrawalsCountLimit"/>, otherwise <see langword="null"/>.</summary>
+    public static string? GetWithdrawalsCountError(Withdrawal[]? withdrawals) =>
+        withdrawals?.Length > BlockBodyDecoder.WithdrawalsCountLimit.Limit
+            ? $"Withdrawals count {withdrawals.Length} is over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}"
+            : null;
 }
 
 public enum PayloadAttributesValidationResult : byte { Success, InvalidPayloadAttributes, UnsupportedFork };
