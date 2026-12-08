@@ -180,7 +180,8 @@ public class PackedHistoryPendingBlocksTests
         {
             Genesis = mismatch == "genesis" ? TestItem.KeccakB : Anchor.Genesis,
             Hash = mismatch == "hash" ? TestItem.KeccakB : Anchor.Hash,
-            From = mismatch == "from" ? 1 : 0, To = mismatch == "to" || mismatch == "from" ? 1 : 0
+            From = mismatch == "from" ? 1 : 0,
+            To = mismatch == "to" || mismatch == "from" ? 1 : 0
         };
         Assert.Throws<InvalidDataException>(() => new PackedHistoryPendingBlocks(db, changed));
     }

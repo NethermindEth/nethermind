@@ -74,7 +74,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
         try
         {
             _pending = new(_factory.CreateDb(new(PackedHistoryPendingBlocks.DbName, "otsPackedHistoryTail")
-                { PersistRepairMarkerUntilAcknowledged = true }), anchor);
+            { PersistRepairMarkerUntilAcknowledged = true }), anchor);
             _finalized = finalized;
         }
         catch { finalized.Dispose(); throw; }

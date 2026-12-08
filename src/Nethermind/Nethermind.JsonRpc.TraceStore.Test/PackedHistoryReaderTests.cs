@@ -58,9 +58,12 @@ public class PackedHistoryReaderTests
     {
         ulong[][] chunks = corruption switch
         {
-            "order" => [[65537, 65536]], "overlap" => [[65536, 65537], [65537]],
-            "nonmaximal" => [[65536], [65537]], "span" => [[65536, 65536ul + int.MaxValue + 1]],
-            "coverage" => [[0]], _ => [[]]
+            "order" => [[65537, 65536]],
+            "overlap" => [[65536, 65537], [65537]],
+            "nonmaximal" => [[65536], [65537]],
+            "span" => [[65536, 65536ul + int.MaxValue + 1]],
+            "coverage" => [[0]],
+            _ => [[]]
         };
         Assert.Throws<InvalidDataException>(() => PackedHistoryReader.SelectBlocks(chunks, 0, ulong.MaxValue, false, 26,
             new(1, 100000, TestItem.KeccakA, TestItem.KeccakB), CancellationToken.None));
@@ -90,7 +93,9 @@ public class PackedHistoryReaderTests
             else if (corruption == "identity") meta.Set(PackedHistoryFixture.BlockKey(1), new byte[63]);
             else meta.PutSpan(System.Text.Encoding.UTF8.GetBytes(corruption switch
             {
-                "canonical" => "pk64/v1/canonical-copied", "next" => "pk64/v1/canonical-next", _ => $"pk64/v1/{corruption}"
+                "canonical" => "pk64/v1/canonical-copied",
+                "next" => "pk64/v1/canonical-next",
+                _ => $"pk64/v1/{corruption}"
             }), "{}"u8);
         });
         Assert.That(() => { using PackedHistoryReader reader = new(fixture.Path); }, Throws.Exception);
@@ -126,11 +131,23 @@ internal sealed class PackedHistoryFixture : IDisposable
         blocks[through].Hash!.Bytes.CopyTo(progress.AsSpan(8));
         byte[] binding = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            format = "PK64v1", scope = "fixture", sourcePath = System.IO.Path.Combine(_path.Path, "source"),
-            checkpointHex = Convert.ToHexString(checkpoint), schemaHex = Convert.ToHexString(sourceSchema), progressHex = Convert.ToHexString(progress),
-            from = 1, through, genesisHex = Convert.ToHexString(blocks[0].Hash!.Bytes), terminalHex = Convert.ToHexString(blocks[through].Hash!.Bytes),
-            codec = "p4nd1enc128v32", chunkCount = 4096, residualMax = int.MaxValue,
-            expectedR = through, expectedG = ids.Length, expectedP = ids.Length, sourceFilesMetaSha256 = ""
+            format = "PK64v1",
+            scope = "fixture",
+            sourcePath = System.IO.Path.Combine(_path.Path, "source"),
+            checkpointHex = Convert.ToHexString(checkpoint),
+            schemaHex = Convert.ToHexString(sourceSchema),
+            progressHex = Convert.ToHexString(progress),
+            from = 1,
+            through,
+            genesisHex = Convert.ToHexString(blocks[0].Hash!.Bytes),
+            terminalHex = Convert.ToHexString(blocks[through].Hash!.Bytes),
+            codec = "p4nd1enc128v32",
+            chunkCount = 4096,
+            residualMax = int.MaxValue,
+            expectedR = through,
+            expectedG = ids.Length,
+            expectedP = ids.Length,
+            sourceFilesMetaSha256 = ""
         });
         meta.Set("pk64/v1/schema"u8, binding);
         meta.Set("pk64/v1/canonical-copied"u8, binding);
@@ -146,8 +163,13 @@ internal sealed class PackedHistoryFixture : IDisposable
         }
         meta.Set("pk64/v1/complete"u8, JsonSerializer.SerializeToUtf8Bytes(new
         {
-            format = "PK64v1", bindingSha256 = Convert.ToHexString(SHA256.HashData(binding)), records = through,
-            groups = ids.Length, postings = ids.Length, chunks, rawEncodedBytes = encodedBytes
+            format = "PK64v1",
+            bindingSha256 = Convert.ToHexString(SHA256.HashData(binding)),
+            records = through,
+            groups = ids.Length,
+            postings = ids.Length,
+            chunks,
+            rawEncodedBytes = encodedBytes
         }));
         for (int i = 1; i <= through; i++) meta.Set(BlockKey(i), [.. blocks[i].Hash!.Bytes, .. blocks[i].ParentHash!.Bytes]);
         mutate?.Invoke(meta, packed, db.GetColumnDb(Columns.Default));

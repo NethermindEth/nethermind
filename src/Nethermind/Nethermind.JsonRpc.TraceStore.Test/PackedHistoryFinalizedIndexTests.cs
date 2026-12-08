@@ -109,7 +109,8 @@ public class PackedHistoryFinalizedIndexTests
         TraceAddressIndex.Checkpoint anchor = corruption switch
         {
             "genesis" => Anchor with { Genesis = TestItem.KeccakB, Hash = TestItem.KeccakB },
-            "anchor" => new(0, 1, Anchor.Genesis, TestItem.KeccakB), _ => Anchor
+            "anchor" => new(0, 1, Anchor.Genesis, TestItem.KeccakB),
+            _ => Anchor
         };
         IDb meta = db.GetColumnDb(PackedHistoryFinalizedColumns.Meta);
         if (corruption == "checkpoint") meta.Set("pk64-finalized/v1/current"u8, [1]);
