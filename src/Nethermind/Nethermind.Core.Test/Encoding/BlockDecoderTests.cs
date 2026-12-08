@@ -418,11 +418,11 @@ public class BlockDecoderTests
     [Test]
     public void Frame_transaction_hash_is_the_identifying_hash_on_every_encoded_block_path()
     {
-        // The "mixed" vector of the EIP's test cases.
+        // The RLP "mixed" vector of EIP-8141 before EIPs#12845, hashed as its SSZ transaction.
         Transaction frameTx = TxDecoder.Instance.Decode(Bytes.FromHexString(
             "0x06f901420107941111111111111111111111111111111111111111f8f8f8610480942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610408942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014"),
             RlpBehaviors.SkipTypedWrapping)!;
-        Hash256 expected = new("0xf9ef856570f47b17fa78c4016d5f3121c9f8ee402a280643752ff8ccfa8fe66a");
+        Hash256 expected = new("0x638aa19fb18dffcac0600adcf1680a6f2fdfc06ab336832216146d9d89be1d58");
         Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
         Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
         BlockDecoder decoder = new();

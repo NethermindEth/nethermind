@@ -97,14 +97,14 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
         {
             if (!HasProof(frame)) continue;
             if (count == proofRoots.Length) proofRoots = Grow(proofRoots);
-            proofRoots[count++] = ProofRoot(frame);
+            proofRoots[count++] = ByteListRoot(frame.Proof.Span);
         }
 
         return ComputeTxHash(PayloadRoot(transaction), proofRoots[..count]);
     }
 
     /// <summary>The transaction hash from the payload root and the root of each proof, in frame order.</summary>
-    /// <remarks>The form a holder of segregated or stripped proofs computes it in: a proof's root stands in for its bytes.</remarks>
+    /// <remarks>EIP-8141 § Aggregation: a proof's root stands in for its bytes, so a stripped proof keeps the hash.</remarks>
     public static ValueHash256 ComputeTxHash(in UInt256 payloadRoot, ReadOnlySpan<UInt256> proofRoots)
     {
         UInt256 txRoot = THasher.Hash(payloadRoot, ListRoot(THasher.MerkleizeProgressive(proofRoots), proofRoots.Length));
@@ -121,7 +121,7 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
         Address sender = transaction.SenderAddress ?? Address.Zero;
         TxFrame[] frames = transaction.Frames ?? [];
         Span<UInt256> frameRoots = frames.Length <= MaxStackChunks ? stackalloc UInt256[frames.Length] : new UInt256[frames.Length];
-        for (int i = 0; i < frames.Length; i++) frameRoots[i] = FrameRoot(frames[i], sender);
+        for (int i = 0; i < frames.Length; i++) frameRoots[i] = FrameRoot(frames[i]);
 
         UInt256[] nonceKeys = transaction.NonceKeys ?? [];
         byte[]?[] blobHashes = transaction.BlobVersionedHashes ?? [];
@@ -179,13 +179,11 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
     public static ValueHash256 ToHash(in UInt256 root) => new(MemoryMarshal.AsBytes(new ReadOnlySpan<UInt256>(in root)));
 
     /// <summary>Whether <paramref name="frame"/> is a <c>ProofFrame</c>, with an entry in <c>tx.proofs</c>.</summary>
-    /// <remarks>A proof frame too short to hold its claim, which validation rejects, hashes as a frame with data instead.</remarks>
-    private static bool HasProof(TxFrame frame) => frame.IsProof && (frame.IsProofStripped || frame.Data.Length >= TxFrame.ClaimLength);
+    /// <remarks>A proof frame without a target or too short to hold its claim, which validation rejects, hashes as a frame
+    /// with data instead, apart from every <c>ProofFrame</c>.</remarks>
+    private static bool HasProof(TxFrame frame) => frame.IsProof && frame.Target is not null && frame.Data.Length >= TxFrame.ClaimLength;
 
-    private static UInt256 ProofRoot(TxFrame frame) =>
-        frame.StrippedProofRoot is { } root ? BytesChunk(root.Bytes) : ByteListRoot(frame.Proof.Span);
-
-    private static UInt256 FrameRoot(TxFrame frame, Address sender)
+    private static UInt256 FrameRoot(TxFrame frame)
     {
         UInt256 limits = GasAmounts(frame.ExecutionGasLimit, frame.StateGasLimit);
         UInt256 mode = SszMode(frame.Mode);
@@ -195,9 +193,9 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
             ReadOnlySpan<byte> data = frame.Data.Span;
             ReadOnlySpan<UInt256> proofFields =
             [
-                mode, flags, BytesChunk((frame.Target ?? sender).Bytes), limits, default, default,
+                mode, flags, BytesChunk(frame.Target!.Bytes), limits, default, default,
                 THasher.Hash(BytesChunk(data[..32]), BytesChunk(data[32..TxFrame.ClaimLength])),
-                (ulong)frame.ProofLength,
+                (ulong)frame.Proof.Length,
             ];
             return Selected(ProgressiveContainer(proofFields, ActiveFieldsProofFrame), FrameSelectorProof);
         }

@@ -43,6 +43,7 @@ public static class FrameTxValidation
     public const string ProofFrameNotLeading = "PROOF frames must precede every other frame";
     public const string ProofFrameWithStateGas = "PROOF frames must have a zero state gas limit";
     public const string ProofFrameWithoutClaim = "PROOF frame data must start with a 64-byte claim";
+    public const string ProofFrameWithoutTarget = "PROOF frame must name its verifier as target";
     public const string ProofFrameZeroKey = "PROOF frame key must not be zero";
 
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
@@ -231,6 +232,7 @@ public static class FrameTxValidation
         TxFrame frame = frames[index];
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
             : (frame.Flags & ~TxFrame.ProofFlagsMask) != 0 ? InvalidFlags
+            : frame.Target is null ? ProofFrameWithoutTarget
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
             : frame.Data.Length < TxFrame.ClaimLength ? ProofFrameWithoutClaim
             : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey

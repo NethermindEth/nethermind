@@ -196,6 +196,9 @@ public class FrameTxValidationTests
         yield return Case("ProofFrameZeroKey_ProofFrameZeroKey",
             static tx => tx.Frames = [Frame(FrameMode.Proof, target: Eip8141Constants.Secp256k1VerifierAddress, data: ProofData(0x00, 0x01)), SelfVerifyFrame()],
             FrameTxValidation.ProofFrameZeroKey);
+        yield return Case("ProofFrameWithoutTarget_ProofFrameWithoutTarget",
+            static tx => tx.Frames = [Frame(FrameMode.Proof, target: null, data: ProofData(0x01, 0x00)), SelfVerifyFrame()],
+            FrameTxValidation.ProofFrameWithoutTarget);
         // Bit 3, PROOF_COMMIT_FLAG until EIPs#12845 made a proof frame's flags zero, is reserved.
         yield return Case("ProofFrameWithBit3_InvalidFlags",
             static tx => tx.Frames = [ProofFrame(flags: (FrameFlags)0x08), SelfVerifyFrame()], FrameTxValidation.InvalidFlags);

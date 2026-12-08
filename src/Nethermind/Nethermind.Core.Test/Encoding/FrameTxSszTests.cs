@@ -143,11 +143,13 @@ public class FrameTxSszTests
         Assert.That(FrameTxSsz<Sha256SszTreeHasher>.ToHash(root), Is.EqualTo(new ValueHash256(expected)));
     }
 
-    [Test]
-    public void Stripped_and_segregated_proofs_keep_the_tx_hash([Values] bool sha256)
+    /// <summary>The "partial" of the mixed vector: the first proof known only by its root.</summary>
+    [TestCase("0xf3abe425964ebe16fce826fe9710e0b061a4e80507073a0ea486634ccd2a3a9c", "0x40b0779a82c634cd580d156fe13213430d5708fb1b0fa33c12b3cf5d5f9f1fdc", false, TestName = "Partial_form_Keccak")]
+    [TestCase("0x5f8857ab640922df918a9bbed93808aaf3b0e7731bbdcd196ee76739347c89e4", "0x830121497b6b7c47cb9f4207b546163446d7b615a2078fb7ea0ccd5c43c34bee", true, TestName = "Partial_form_Sha256")]
+    public void Partial_form_reconstructs_the_tx_hash(string firstProofRoot, string txHash, bool sha256)
     {
-        if (sha256) AssertStrippingInvariance<Sha256SszTreeHasher>();
-        else AssertStrippingInvariance<KeccakTreeHasher>();
+        if (sha256) AssertPartialForm<Sha256SszTreeHasher>(firstProofRoot, txHash);
+        else AssertPartialForm<KeccakTreeHasher>(firstProofRoot, txHash);
     }
 
     [Test]
@@ -165,6 +167,24 @@ public class FrameTxSszTests
         }
     }
 
+    /// <summary>A proof frame without a target has no <c>ProofFrame</c> form, so it does not share the hash of one whose
+    /// target is the sender.</summary>
+    [Test]
+    public void Proof_frame_without_target_does_not_alias_one_targeting_the_sender()
+    {
+        Transaction explicitSender = Build(Mixed);
+        Transaction implicitTarget = Build(Mixed);
+        TxFrame proof = explicitSender.Frames![0];
+        explicitSender.Frames[0] = new TxFrame(FrameMode.Proof, proof.Flags, SenderAddress, proof.ExecutionGasLimit, 0, UInt256.Zero, proof.Data);
+        implicitTarget.Frames![0] = new TxFrame(FrameMode.Proof, proof.Flags, null, proof.ExecutionGasLimit, 0, UInt256.Zero, proof.Data);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxHash.ComputeValue(implicitTarget), Is.Not.EqualTo(FrameTxHash.ComputeValue(explicitSender)), "tx hash");
+            Assert.That(FrameTxSigHash.ComputeValue(implicitTarget), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(explicitSender)), "sig hash");
+        }
+    }
+
     private static void AssertVector<THasher>(string name, string payloadRoot, string sigHash, string txHash)
         where THasher : struct, ISszTreeHasher
     {
@@ -177,31 +197,18 @@ public class FrameTxSszTests
         }
     }
 
-    private static void AssertStrippingInvariance<THasher>() where THasher : struct, ISszTreeHasher
+    private static void AssertPartialForm<THasher>(string firstProofRoot, string txHash) where THasher : struct, ISszTreeHasher
     {
-        Transaction complete = Build(Mixed);
-        UInt256[] proofRoots = [.. Array.ConvertAll(Mixed.Proofs, static p => FrameTxSsz<THasher>.ProofRoot(p.Bytes))];
-        ValueHash256 txHash = FrameTxSsz<THasher>.ComputeTxHash(complete);
-
-        Transaction stripped = Build(Mixed);
-        stripped.Frames![0] = Strip(stripped.Frames[0], FrameTxSsz<THasher>.ToHash(proofRoots[0]));
-        Transaction segregated = Build(Mixed);
-        segregated.Frames = Array.ConvertAll(segregated.Frames!, static f => f.IsProof ? Strip(f, default) : f);
+        UInt256 payloadRoot = FrameTxSsz<THasher>.PayloadRoot(Build(Mixed));
+        UInt256 kept = MemoryMarshal.Read<UInt256>(Bytes.FromHexString(firstProofRoot));
+        UInt256 second = FrameTxSsz<THasher>.ProofRoot(ExplicitProof.Bytes);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FrameTxSsz<THasher>.ComputeTxHash(stripped), Is.EqualTo(txHash), "stripped");
-            Assert.That(FrameTxSsz<THasher>.ComputeTxHash(FrameTxSsz<THasher>.PayloadRoot(segregated), proofRoots), Is.EqualTo(txHash), "segregated");
-            Assert.That(FrameTxSsz<THasher>.ComputeSigHash(stripped), Is.EqualTo(FrameTxSsz<THasher>.ComputeSigHash(complete)), "sig hash");
-            Assert.That(FrameTxSsz<THasher>.ComputeSigHash(segregated), Is.EqualTo(FrameTxSsz<THasher>.ComputeSigHash(complete)), "sig hash, segregated");
-
-            Transaction otherRoot = Build(Mixed);
-            otherRoot.Frames![0] = Strip(otherRoot.Frames[0], FrameTxSsz<THasher>.ToHash(proofRoots[1]));
-            Assert.That(FrameTxSsz<THasher>.ComputeTxHash(otherRoot), Is.Not.EqualTo(txHash), "another kept root");
+            Assert.That(FrameTxSsz<THasher>.ProofRoot(SigHashProof.Bytes), Is.EqualTo(kept), "the kept root is the proof's");
+            Assert.That(FrameTxSsz<THasher>.ComputeTxHash(payloadRoot, [kept, second]), Is.EqualTo(new ValueHash256(txHash)), "kept root");
+            Assert.That(FrameTxSsz<THasher>.ComputeTxHash(payloadRoot, [second, second]), Is.Not.EqualTo(new ValueHash256(txHash)), "another root");
         }
-
-        static TxFrame Strip(TxFrame frame, in ValueHash256 root) =>
-            TxFrame.CreateStripped(frame.Target!, frame.ExecutionGasLimit, frame.Data[..TxFrame.ClaimLength], frame.ProofLength, root);
     }
 
     private static Transaction Build(Scenario scenario)

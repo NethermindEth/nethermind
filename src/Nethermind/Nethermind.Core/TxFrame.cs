@@ -137,32 +137,8 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// stands for the canonical signature hash.</summary>
     public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
 
-    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; empty while <see cref="IsProofStripped"/>.</summary>
+    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
-
-    private int _strippedProofLength = -1;
-
-    /// <summary>Whether the frame carries only its claim, its proof stripped and kept as <see cref="StrippedProofRoot"/>.</summary>
-    public bool IsProofStripped => _strippedProofLength >= 0;
-
-    /// <summary>The length of <see cref="Proof"/>, also once it is stripped.</summary>
-    public int ProofLength => IsProofStripped ? _strippedProofLength : Proof.Length;
-
-    /// <summary>The SSZ <c>hash_tree_root</c> of the stripped proof, which stands in for it in the transaction hash.</summary>
-    public ValueHash256? StrippedProofRoot { get; private init; }
-
-    /// <summary>A proof frame that carries only <paramref name="claim"/>, its proof of <paramref name="proofLength"/> bytes
-    /// stripped to its <paramref name="proofRoot"/>.</summary>
-    public static TxFrame CreateStripped(Address target, ulong executionGasLimit, ReadOnlyMemory<byte> claim, int proofLength, in ValueHash256 proofRoot)
-    {
-        ArgumentOutOfRangeException.ThrowIfNotEqual(claim.Length, ClaimLength);
-        ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
-        return new(FrameMode.Proof, FrameFlags.None, target, executionGasLimit, 0, UInt256.Zero, claim)
-        {
-            _strippedProofLength = proofLength,
-            StrippedProofRoot = proofRoot,
-        };
-    }
 
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
