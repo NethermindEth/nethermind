@@ -49,6 +49,11 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         ulong cumulativeStateGasBefore = receiptsTracer?.BlockStateGasUsed ?? 0;
         ExecutionOptions mode = simulateRequestState.Validate ? ExecutionOptions.Commit : ExecutionOptions.SkipValidationAndCommit;
         TransactionResult result = transactionProcessor.Process(transaction, txTracer, mode | ExecutionOptions.SkipRollupFees);
+        if (result.Error == TransactionResult.ErrorType.GasLimitBelowIntrinsicGas)
+        {
+            // Like geth's applyMessageWithEVM, whose wrapped error eth_simulateV1 returns as is.
+            result = TransactionResult.WithDetail(result.Error, $"err: {result.ErrorDescription} (supplied gas {transaction.GasLimit})");
+        }
 
         ulong blockGasUsed = transaction.BlockGasUsed;
         ulong blockStateGasUsed = receiptsTracer?.BlockStateGasUsed.SaturatingSub(cumulativeStateGasBefore) ?? 0;

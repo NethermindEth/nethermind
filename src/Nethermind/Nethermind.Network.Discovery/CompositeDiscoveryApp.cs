@@ -66,7 +66,7 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
         _channelFactory = channelFactory;
         _logger = logManager.GetClassLogger<CompositeDiscoveryApp>();
         _discoveryApps = discoveryApps;
-        _compositeNodeSource = new CompositeNodeSource(_discoveryApps);
+        _compositeNodeSource = new CompositeNodeSource(_discoveryApps, logManager);
         _budgetAppIndex = budgetAppIndex;
     }
 
