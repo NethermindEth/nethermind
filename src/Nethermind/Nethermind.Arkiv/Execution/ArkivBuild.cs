@@ -14,8 +14,9 @@ namespace Nethermind.Arkiv.Execution;
 /// commits when it is imported like any other.
 /// </summary>
 /// <remarks>
-/// Over an <see cref="ArkivBuildSession"/>, every call runs under the chain's execution lock and fails locally once the
-/// store's head or the store itself is no longer the one the build was opened over.
+/// Over an <see cref="ArkivBuildSession"/>, every call runs under the chain's execution lock; once the store's head or
+/// the store itself is no longer the one the build was opened over, <see cref="Apply"/>, <see cref="ReportAccounts"/>
+/// and <see cref="Finish"/> fail locally, and <see cref="Dispose"/> does nothing.
 /// </remarks>
 public sealed class ArkivBuild : IDisposable
 {
