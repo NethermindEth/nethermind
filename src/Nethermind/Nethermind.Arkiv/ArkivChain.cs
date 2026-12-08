@@ -3846,12 +3846,15 @@ public sealed class ArkivChain : IDisposable
         ensureWanted?.Invoke();
         // The block's mapping is written, cached and made durable under the lock that every other writer of the map and
         // every lookup filling the cache from the database take (WriteRoot, TrieRootOf), so no other write of a mapping
-        // or fill of the cache lands in between. Once the whole batch is written, its root enters the cache, before the
-        // WAL sync. A batch that fails leaves the cache as it was. On a database whose batch writes each change at once
-        // (MemDb's, the read-only overlay's) the writes before the failure stay, which can include this root, one the
-        // cache has then not adopted; the production database's batch applies its writes when it is disposed, and a
-        // failed one is cleared first, so there it writes nothing. The lock is taken after the checks above and inside
-        // the execution lock; no holder of it takes the execution lock.
+        // or fill of the cache lands in between. The cache and the store a failure's recovery keeps are settled apart.
+        // The cache: once the whole batch is written, its root enters the cache, before the WAL sync; a batch that
+        // fails leaves the cache as it was. The store: recovery keeps the one the journal names as the database reads
+        // it then (below). The production database's batch (RocksDB's) applies its writes when it is disposed: a
+        // failure while it is filled clears it before disposal, so none of it is written, and the WAL sync can still
+        // fail after it is applied. A batch that writes each change at once (MemDb's, the read-only overlay's) keeps
+        // the writes made before a failure, which can include this root and the journal's published phase, while the
+        // cache still holds the old mapping. The lock is taken after the checks above and inside the execution lock;
+        // no holder of it takes the execution lock.
         // That value is the one written last, not always the install's. An acceptance of the block, by an import that
         // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
         // and PublishedInstall then reads no install, unless the two roots are equal; one that came before is written
@@ -3882,12 +3885,15 @@ public sealed class ArkivChain : IDisposable
             // written, before the sync. A sync that fails after it leaves the batch written and the journal reading as
             // published, so the failure's recovery keeps the new store and this mapping, which a lookup then reads in
             // place of an older one and of one staged for the block (an import of it not accepted yet), as after a
-            // publication that succeeded. A step that fails before this point leaves the cache as it was and the old
-            // store kept. A failure before the root is written leaves the block looked up as before, whatever mapping of
-            // it the database already holds, the install's root or another. A failure after it, on a database whose
-            // batch writes each change at once, leaves this root written but not cached: a cached mapping of the block
-            // is still read until it is evicted, and a lookup without one reads a mapping staged for the block first,
-            // then this root. The entry is read while the bounded cache keeps it: once it is evicted, a
+            // publication that succeeded. A step that fails before this point leaves the cache as it was. The store its
+            // recovery keeps is the one the journal names: the old store while the journal reads pending, and the new
+            // store once it reads published, as it already can after a failure that comes after the journal's write on
+            // a database whose batch writes each change at once. A failure before the root is written leaves the block
+            // looked up as before, whatever mapping of it the database already holds, the install's root or another. A
+            // failure after it, on a database whose batch writes each change at once, leaves this root written but not
+            // cached, whichever store is kept: a cached mapping of the block is still read until it is evicted, and a
+            // lookup without one reads a mapping staged for the block first, then this root. The entry is read while
+            // the bounded cache keeps it: once it is evicted, a
             // mapping staged for the block is read before the written one again, as after any write of a mapping.
             if (trieRoot is not null) _roots.Set(hash, trieRoot);
             _db.SyncWal();
