@@ -4,6 +4,7 @@
 using System;
 using System.Threading;
 using Autofac.Features.AttributeFilters;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
@@ -47,6 +48,7 @@ namespace Nethermind.Merge.Plugin
         private readonly ISyncConfig _syncConfig;
         private readonly IDb _metadataDb;
         private readonly IBlockTree _blockTree;
+        private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly ISpecProvider _specProvider;
         private readonly ChainSpec _chainSpec;
         private readonly ILogger _logger;
@@ -65,6 +67,7 @@ namespace Nethermind.Merge.Plugin
             ISyncConfig syncConfig,
             [KeyFilter(DbNames.Metadata)] IDb metadataDb,
             IBlockTree blockTree,
+            IBlockInfoSkipList blockInfoSkipList,
             ISpecProvider specProvider,
             ChainSpec chainSpec,
             ILogManager logManager)
@@ -73,6 +76,7 @@ namespace Nethermind.Merge.Plugin
             _syncConfig = syncConfig;
             _metadataDb = metadataDb;
             _blockTree = blockTree;
+            _blockInfoSkipList = blockInfoSkipList;
             _specProvider = specProvider;
             _chainSpec = chainSpec;
             _logger = logManager.GetClassLogger<PoSSwitcher>();
@@ -139,7 +143,7 @@ namespace Nethermind.Merge.Plugin
                 return true;
 
             // Head is processed and durable, so it remains valid evidence after restart.
-            return _blockTree.Head?.Header is { } head && _blockTree.GetTotalDifficulty(head) >= terminalTotalDifficulty;
+            return _blockTree.Head?.Header is { } head && _blockInfoSkipList.GetTotalDifficulty(head) >= terminalTotalDifficulty;
         }
 
         private bool HasPostTerminalTotalDifficultyPivot(UInt256 terminalTotalDifficulty) =>
@@ -174,7 +178,7 @@ namespace Nethermind.Merge.Plugin
             BlockHeader? header = _blockTree.Head?.Header;
             for (int depth = 0; depth < MaxTerminalReconcileDepth; depth++)
             {
-                if (header is null || _blockTree.GetTotalDifficulty(header) is not { } totalDifficulty || totalDifficulty < terminalTotalDifficulty)
+                if (header is null || _blockInfoSkipList.GetTotalDifficulty(header) is not { } totalDifficulty || totalDifficulty < terminalTotalDifficulty)
                     return;
 
                 if (TryUpdateTerminalBlock(header))
@@ -200,7 +204,7 @@ namespace Nethermind.Merge.Plugin
                 // metadata for it is wrong on a MergeConfig or command-line override too.
                 if (_terminalBlockExplicitSpecified || _finalizedBlockHash != Keccak.Zero
                     || header.IsGenesis && TerminalTotalDifficulty?.IsZero == true
-                    || !header.IsTerminalBlock(_blockTree.GetTotalDifficulty(header), _specProvider))
+                    || !header.IsTerminalBlock(_blockInfoSkipList.GetTotalDifficulty(header), _specProvider))
                 {
                     return false;
                 }
@@ -284,7 +288,7 @@ namespace Nethermind.Merge.Plugin
                 isTerminal = false;
                 isPostMerge = true;
             }
-            else if ((totalDifficulty = _blockTree.GetTotalDifficulty(header)) is not null && totalDifficulty < _specProvider.TerminalTotalDifficulty)
+            else if ((totalDifficulty = _blockInfoSkipList.GetTotalDifficulty(header)) is not null && totalDifficulty < _specProvider.TerminalTotalDifficulty)
             {
                 // In a hive test, a block is requested from EL with total difficulty < TTD. so IsPostMerge does not work.
                 isTerminal = false;

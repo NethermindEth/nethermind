@@ -11,6 +11,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Facade.Filters;
 using Nethermind.Blockchain.Find;
@@ -60,6 +61,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         private JsonRpcConfig _jsonRpcConfig = null!;
         private IJsonRpcDuplexClient _jsonRpcDuplexClient = null!;
         private ISpecProvider _specProvider = null!;
+        private IBlockInfoSkipList _blockInfoSkipList = null!;
         private IReceiptMonitor _receiptCanonicalityMonitor = null!;
         private ISyncConfig _syncConfig = null!;
         private ISyncProgressResolver _syncProgressResolver = null!;
@@ -78,7 +80,8 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             _logManager = Substitute.For<ILogManager>();
             _blockTree = Substitute.For<IBlockTree>();
-            _blockTree.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
+            _blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
+            _blockInfoSkipList.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
             _txPool = Substitute.For<ITxPool>();
             _receiptStorage = Substitute.For<IReceiptStorage>();
             _specProvider = Substitute.For<ISpecProvider>();
@@ -95,7 +98,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             SubscriptionFactory subscriptionFactory = new();
 
             // Register the standard subscription types in the dictionary
-            subscriptionFactory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, _receiptCanonicalityMonitor, _filterStore, _txPool, _ethSyncingInfo, new BlockForRpcFactory(_blockTree), new BlocksConfig().SecondsPerSlot);
+            subscriptionFactory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, _receiptCanonicalityMonitor, _filterStore, _txPool, _ethSyncingInfo, new BlockForRpcFactory(_blockInfoSkipList), new BlocksConfig().SecondsPerSlot);
 
             _jsonRpcConfig = new JsonRpcConfig();
             _subscriptionManager = new SubscriptionManager(
@@ -135,7 +138,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             IReceiptMonitor monitor = Substitute.For<IReceiptMonitor>();
             SubscriptionFactory factory = new();
             factory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, monitor, _filterStore,
-                _txPool, _ethSyncingInfo, new BlockForRpcFactory(_blockTree), new BlocksConfig().SecondsPerSlot);
+                _txPool, _ethSyncingInfo, new BlockForRpcFactory(_blockInfoSkipList), new BlocksConfig().SecondsPerSlot);
             object source = kind switch
             {
                 "logs" or "transactionReceipts" => monitor,
@@ -171,7 +174,7 @@ namespace Nethermind.JsonRpc.Test.Modules
 
         private JsonRpcResult GetBlockAddedToMainResult(BlockReplacementEventArgs blockReplacementEventArgs, out string subscriptionId, TransactionsOption? options = null, bool shouldReceiveResult = true)
         {
-            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(_blockTree), options);
+            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(_blockInfoSkipList), options);
 
             JsonRpcResult jsonRpcResult = new();
 
@@ -478,7 +481,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 .WithSpecProvider(specProvider)
                 .TestObject;
 
-            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(blockTree));
+            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>()));
             ConcurrentQueue<JsonRpcResult> jsonRpcResult = new();
 
             Block block0 = Build.A.Block.Genesis.TestObject;
@@ -532,7 +535,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 .WithSpecProvider(specProvider)
                 .TestObject;
 
-            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(blockTree));
+            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>()));
             ConcurrentQueue<JsonRpcResult> jsonRpcResult = new();
 
             Block block0 = Build.A.Block.Genesis.WithDifficulty(0).TestObject;
@@ -1357,7 +1360,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                         blockTree: blockTree,
                         specProvider: new TestSpecProvider(new ReleaseSpec()),
                         logManager: LimboLogs.Instance,
-                        blockForRpcFactory: new BlockForRpcFactory(blockTree)
+                        blockForRpcFactory: new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>())
                     );
 
                 for (int i = 0; i < messages; i++)
@@ -1469,7 +1472,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
             client.SendJsonRpcResult(Arg.Any<JsonRpcResult>()).Returns(new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
-            using NewHeadSubscription subscription = new(client, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(_blockTree));
+            using NewHeadSubscription subscription = new(client, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(_blockInfoSkipList));
 
             (WeakReference queuedBlock, WeakReference previousBlock) = RaiseBlockAddedToMainEvents();
             GC.Collect();

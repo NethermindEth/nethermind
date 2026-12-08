@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
@@ -45,7 +45,7 @@ public sealed class XdcBlockHeaderForRpc(XdcBlockHeader header, ISpecProvider? s
 /// Subnet is matched before mainnet because <see cref="XdcSubnetBlockHeader"/> derives from
 /// <see cref="XdcBlockHeader"/>; the reverse order would give subnet blocks the mainnet shape.
 /// </remarks>
-public sealed class XdcBlockForRpcFactory(IBlockFinder blockFinder) : BlockForRpcFactory(blockFinder)
+public sealed class XdcBlockForRpcFactory(IBlockInfoSkipList blockInfoSkipList) : BlockForRpcFactory(blockInfoSkipList)
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header switch

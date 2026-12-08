@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
@@ -44,6 +45,7 @@ namespace Nethermind.Synchronization.Blocks
         private readonly IBlockTree _blockTree;
 
         private readonly IForkChoice _forkChoice;
+        private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly IBlockValidator _blockValidator;
         private readonly ISyncReport _syncReport;
         private readonly IReceiptStorage _receiptStorage;
@@ -88,6 +90,7 @@ namespace Nethermind.Synchronization.Blocks
 
         public BlockDownloader(
             IBlockTree blockTree,
+            IBlockInfoSkipList blockInfoSkipList,
             IForkChoice forkChoice,
             IBlockValidator blockValidator,
             ISyncReport syncReport,
@@ -105,6 +108,7 @@ namespace Nethermind.Synchronization.Blocks
         {
             _blockTree = blockTree;
             _forkChoice = forkChoice;
+            _blockInfoSkipList = blockInfoSkipList;
             _blockValidator = blockValidator;
             _syncReport = syncReport;
             _receiptStorage = receiptStorage;
@@ -1163,7 +1167,7 @@ namespace Nethermind.Synchronization.Blocks
         {
             void UpdatePeerInfo(PeerInfo peer, BlockHeader header)
             {
-                if (peer?.SyncPeer is not null && header.Hash is not null && _blockTree.GetTotalDifficulty(header) is { } totalDifficulty
+                if (peer?.SyncPeer is not null && header.Hash is not null && _blockInfoSkipList.GetTotalDifficulty(header) is { } totalDifficulty
                     && _betterPeerStrategy.Compare((totalDifficulty, header.Number), peer.SyncPeer) > 0)
                 {
                     peer.SyncPeer.TotalDifficulty = totalDifficulty;

@@ -10,6 +10,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
@@ -39,6 +40,7 @@ namespace Nethermind.Synchronization.Peers
         public const int MaxAllocationSlots = byte.MaxValue;
 
         private readonly IBlockTree _blockTree;
+        private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly ILogger _logger;
         private readonly Channel<RefreshTotalDiffTask> _peerRefreshQueue = Channel.CreateUnbounded<RefreshTotalDiffTask>();
 
@@ -65,12 +67,13 @@ namespace Nethermind.Synchronization.Peers
         private Timer? _upgradeTimer;
 
         public SyncPeerPool(IBlockTree blockTree,
+            IBlockInfoSkipList blockInfoSkipList,
             INodeStatsManager nodeStatsManager,
             IBetterPeerStrategy betterPeerStrategy,
             INetworkConfig networkConfig,
             ISyncConfig syncConfig,
             ILogManager logManager)
-        : this(blockTree, nodeStatsManager, betterPeerStrategy, logManager, networkConfig.MaxActivePeers, networkConfig.PriorityPeersMaxCount, syncConfig.AllocationSlots)
+        : this(blockTree, blockInfoSkipList, nodeStatsManager, betterPeerStrategy, logManager, networkConfig.MaxActivePeers, networkConfig.PriorityPeersMaxCount, syncConfig.AllocationSlots)
         {
 
         }
@@ -79,6 +82,7 @@ namespace Nethermind.Synchronization.Peers
         // win Autofac's "greediest resolvable constructor" race over the INetworkConfig/ISyncConfig overload.
         // Tests reach this via [assembly: InternalsVisibleTo("Nethermind.Synchronization.Test")].
         internal SyncPeerPool(IBlockTree blockTree,
+            IBlockInfoSkipList blockInfoSkipList,
             INodeStatsManager nodeStatsManager,
             IBetterPeerStrategy betterPeerStrategy,
             ILogManager logManager,
@@ -88,6 +92,7 @@ namespace Nethermind.Synchronization.Peers
             int allocationsUpgradeIntervalInMsInMs = DefaultUpgradeIntervalInMs)
         {
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
+            _blockInfoSkipList = blockInfoSkipList;
             _stats = nodeStatsManager ?? throw new ArgumentNullException(nameof(nodeStatsManager));
             _betterPeerStrategy = betterPeerStrategy ?? throw new ArgumentNullException(nameof(betterPeerStrategy));
             PeerMaxCount = peersMaxCount;
@@ -477,7 +482,7 @@ namespace Nethermind.Synchronization.Peers
                         UpgradeAllocations();
                         // cases when we want other nodes to resolve the impasse (check Goerli discussion on 5 out of 9 validators)
                         if (NotifyPeerBlock is { } notifyPeerBlock && syncPeer.TotalDifficulty is { } syncPeerTD &&
-                            _blockTree.BestSuggestedHeader is { } best && syncPeerTD == _blockTree.GetTotalDifficulty(best) && syncPeer.HeadHash != best.Hash)
+                            _blockTree.BestSuggestedHeader is { } best && syncPeerTD == _blockInfoSkipList.GetTotalDifficulty(best) && syncPeer.HeadHash != best.Hash)
                         {
                             Block block = _blockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None);
                             if (block is not null) // can be null if fast syncing headers only
@@ -702,7 +707,7 @@ namespace Nethermind.Synchronization.Peers
         {
             if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number}");
             BlockHeader? parent = _blockTree.FindParentHeader(header, BlockTreeLookupOptions.None);
-            if (parent is not null && _blockTree.GetTotalDifficulty(parent) is { IsZero: false } parentTotalDifficulty)
+            if (parent is not null && _blockInfoSkipList.GetTotalDifficulty(parent) is { IsZero: false } parentTotalDifficulty)
             {
                 UInt256 newTotalDifficulty = parentTotalDifficulty + header.Difficulty;
                 // For the peer's own head, the total difficulty derived from the locally known parent replaces the claimed one.

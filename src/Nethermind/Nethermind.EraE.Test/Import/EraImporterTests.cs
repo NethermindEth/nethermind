@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Core.Specs;
@@ -66,7 +67,7 @@ public class EraImporterTests
 
         for (ulong i = 1; i < chainLength; i++)
         {
-            Assert.That(env.TargetTree.FindBlock(i, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should have been imported");
+            Assert.That(env.TargetTree.FindBlock(env.SourceCtx.Resolve<IBlockTree>().FindHash(i)!, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should have been imported");
         }
 
         Block expectedFinalizedBlock = env.SourceCtx.Resolve<IBlockTree>().FindBlock((ulong)chainLength - 1)!;
@@ -173,7 +174,7 @@ public class EraImporterTests
         await env.Sut.Import(env.ExportPath, 0, 15, null);
 
         for (ulong i = 1; i <= 15; i++)
-            Assert.That(env.TargetTree.FindBlock(i, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should have been imported");
+            Assert.That(env.TargetTree.FindBlock(env.SourceCtx.Resolve<IBlockTree>().FindHash(i)!, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should have been imported");
 
         Assert.That(env.TargetTree.FindBlock(16, BlockTreeLookupOptions.None), Is.Null, "block 16 is outside the requested range");
     }
@@ -356,7 +357,7 @@ public class EraImporterTests
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            Assert.That(targetTree.GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
+            Assert.That(targetCtx.Resolve<IBlockInfoSkipList>().GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)

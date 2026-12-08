@@ -6,9 +6,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
-using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
@@ -31,11 +29,9 @@ internal class XdcBlockTree(
     ISpecProvider? specProvider,
     ISyncConfig? syncConfig,
     IStateBoundary? stateBoundary,
-    IBlockInfoSkipList blockInfoSkipList,
-    ITotalDifficultyStrategy totalDifficultyStrategy,
     ILogManager? logManager,
     BlockTreeMutationLock mutationLock,
-    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, blockInfoSkipList, totalDifficultyStrategy, logManager, mutationLock, genesisBlockNumber)
+    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber)
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
 

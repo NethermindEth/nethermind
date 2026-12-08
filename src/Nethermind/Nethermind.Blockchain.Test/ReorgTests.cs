@@ -121,6 +121,7 @@ public class ReorgTests
 
         _blockchainProcessor = new BlockchainProcessor(
             _blockTree,
+            _blockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance),
             branchProcessor,
             [new RecoverSignatures(
                 ecdsa,

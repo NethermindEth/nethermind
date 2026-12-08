@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
@@ -47,6 +48,7 @@ namespace Nethermind.Synchronization
     {
         private readonly IBlockTree _blockTree;
         private readonly IForkChoice _forkChoice;
+        private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly IBlockStore _blockStore;
         private readonly IHeaderStore _headerStore;
         private readonly IHeaderDecoder _headerDecoder;
@@ -89,6 +91,7 @@ namespace Nethermind.Synchronization
             IWorldStateManager worldStateManager,
             [KeyFilter(DbNames.Code)] IReadOnlyKeyValueStore codeDb,
             IBlockTree blockTree,
+            IBlockInfoSkipList blockInfoSkipList,
             IForkChoice forkChoice,
             IBlockStore blockStore,
             IHeaderStore headerStore,
@@ -120,6 +123,7 @@ namespace Nethermind.Synchronization
             _codeDb = codeDb ?? throw new ArgumentNullException(nameof(codeDb));
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
             _forkChoice = forkChoice;
+            _blockInfoSkipList = blockInfoSkipList;
             _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
             _headerStore = headerStore ?? throw new ArgumentNullException(nameof(headerStore));
             _headerDecoder = headerDecoder ?? throw new ArgumentNullException(nameof(headerDecoder));
@@ -164,7 +168,7 @@ namespace Nethermind.Synchronization
             }
         }
 
-        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockTree.GetTotalDifficulty(header);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockInfoSkipList.GetTotalDifficulty(header);
 
         // The advertised range covers bodies and receipts, so the honest earliest is the later of the two
         // download frontiers - the block tree's boundary is only the truth once the pruner has published one.
@@ -744,8 +748,8 @@ namespace Nethermind.Synchronization
             }
 
             Block block = blockEventArgs.Block;
-            UInt256? bestSuggestedTotalDifficulty = _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
-            if (_blockTree.GetTotalDifficulty(block.Header) is { } totalDifficulty && (bestSuggestedTotalDifficulty ?? 0) <= totalDifficulty)
+            UInt256? bestSuggestedTotalDifficulty = _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockInfoSkipList.GetTotalDifficulty(bestSuggestedHeader) : null;
+            if (_blockInfoSkipList.GetTotalDifficulty(block.Header) is { } totalDifficulty && (bestSuggestedTotalDifficulty ?? 0) <= totalDifficulty)
             {
                 BroadcastBlock(block, totalDifficulty, true, _recentlySuggested.Get(block.Hash));
             }

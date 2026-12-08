@@ -59,7 +59,7 @@ public class BeaconPivotTests
             .TestObject;
         IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, LimboLogs.Instance);
 
-        BlockHeader pivotHeader = blockTree.FindHeader(10, BlockTreeLookupOptions.AllowInvalid)!;
+        BlockHeader pivotHeader = blockTree.FindHeader(blockTree.FindLevel(10)!.BlockInfos[0].BlockHash, BlockTreeLookupOptions.AllowInvalid, 10)!;
         pivot.EnsurePivot(pivotHeader);
         using (Assert.EnterMultipleScope())
         {

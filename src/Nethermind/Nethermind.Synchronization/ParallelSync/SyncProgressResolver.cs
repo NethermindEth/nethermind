@@ -3,6 +3,7 @@
 
 using System;
 using Autofac.Features.AttributeFilters;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -14,6 +15,7 @@ namespace Nethermind.Synchronization.ParallelSync
 {
     public class SyncProgressResolver(
         IBlockTree blockTree,
+        IBlockInfoSkipList blockInfoSkipList,
         IFullStateFinder fullStateFinder,
         ISyncConfig syncConfig,
         [KeyFilter(nameof(HeadersSyncFeed))] ISyncFeed<HeadersSyncBatch?> headersSyncFeed,
@@ -39,7 +41,7 @@ namespace Nethermind.Synchronization.ParallelSync
         public ulong FindBestProcessedBlock() => _blockTree.Head?.Number ?? ulong.MaxValue;
         public UInt256 ChainDifficulty => GetTotalDifficulty(_blockTree.BestSuggestedBody) ?? GetTotalDifficulty(_blockTree.Head) ?? UInt256.Zero;
 
-        private UInt256? GetTotalDifficulty(Block? block) => block is null ? null : _blockTree.GetTotalDifficulty(block.Header);
+        private UInt256? GetTotalDifficulty(Block? block) => block is null ? null : blockInfoSkipList.GetTotalDifficulty(block.Header);
 
         public UInt256? GetTotalDifficulty(Hash256 blockHash)
         {
@@ -49,16 +51,16 @@ namespace Nethermind.Synchronization.ParallelSync
             {
                 if (best.Hash == blockHash)
                 {
-                    return _blockTree.GetTotalDifficulty(best);
+                    return blockInfoSkipList.GetTotalDifficulty(best);
                 }
 
                 if (best.ParentHash == blockHash)
                 {
-                    return _blockTree.GetTotalDifficulty(best) - best.Difficulty;
+                    return blockInfoSkipList.GetTotalDifficulty(best) - best.Difficulty;
                 }
             }
 
-            return _blockTree.FindHeader(blockHash) is { } header ? _blockTree.GetTotalDifficulty(header) : null;
+            return _blockTree.FindHeader(blockHash) is { } header ? blockInfoSkipList.GetTotalDifficulty(header) : null;
         }
 
         public bool IsFastBlocksHeadersFinished() => !IsFastBlocks() || !_syncConfig.DownloadHeadersInFastSync || headersSyncFeed.IsFinished;

@@ -4,6 +4,7 @@
 using System;
 using System.Net;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -91,7 +92,7 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
                 ISnapServer snapServer = ctx.Resolve<ISnapServer>();
                 ISnapSyncPeer? snapSyncPeer = snapServer.CanServe ? new MockSnapSyncPeer(snapServer) : null;
 
-                return new SyncPeerMock(blockTree, syncServer, enode.PublicKey, snapSyncPeer: snapSyncPeer);
+                return new SyncPeerMock(blockTree, ctx.Resolve<IBlockInfoSkipList>(), syncServer, enode.PublicKey, snapSyncPeer: snapSyncPeer);
             })
 
             .AddDecorator<ISyncConfig>((_, syncConfig) =>

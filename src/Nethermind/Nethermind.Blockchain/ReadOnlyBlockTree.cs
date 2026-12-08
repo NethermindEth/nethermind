@@ -10,7 +10,6 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
 
 namespace Nethermind.Blockchain
 {
@@ -44,7 +43,6 @@ namespace Nethermind.Blockchain
         public Block Head => _wrapped.Head;
         public void MarkChainAsProcessed(IReadOnlyList<Block> blocks) => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(MarkChainAsProcessed)} calls");
         public (BlockInfo Info, ChainLevelInfo Level) GetInfo(ulong number, Hash256 blockHash) => _wrapped.GetInfo(number, blockHash);
-        public UInt256? GetTotalDifficulty(BlockHeader header) => _wrapped.GetTotalDifficulty(header);
         public bool CanAcceptNewBlocks { get; } = false;
 
         public Task Accept(IBlockTreeVisitor blockTreeVisitor, CancellationToken cancellationToken)

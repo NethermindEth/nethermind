@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using FastEnumUtility;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Int256;
 using Nethermind.Stats;
@@ -22,18 +23,20 @@ namespace Nethermind.Synchronization.Peers.AllocationStrategies
         }
 
         private readonly IPeerAllocationStrategy _strategy;
+        private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly TotalDiffSelectionType _selectionType;
 
-        public TotalDiffStrategy(IPeerAllocationStrategy strategy, TotalDiffSelectionType selectionType = TotalDiffSelectionType.Better)
+        public TotalDiffStrategy(IPeerAllocationStrategy strategy, IBlockInfoSkipList blockInfoSkipList, TotalDiffSelectionType selectionType = TotalDiffSelectionType.Better)
         {
             if (!FastEnum.IsDefined(selectionType)) throw new InvalidEnumArgumentException(nameof(selectionType), (int)selectionType, typeof(TotalDiffSelectionType));
             _strategy = strategy ?? throw new ArgumentNullException(nameof(strategy));
+            _blockInfoSkipList = blockInfoSkipList;
             _selectionType = selectionType;
         }
 
         public PeerInfo? Allocate(PeerInfo? currentPeer, IEnumerable<PeerInfo> peers, INodeStatsManager nodeStatsManager, IBlockTree blockTree)
         {
-            UInt256? currentDiffOrNull = blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
+            UInt256? currentDiffOrNull = blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockInfoSkipList.GetTotalDifficulty(bestSuggestedHeader) : null;
             if (currentDiffOrNull is null)
             {
                 return _strategy.Allocate(currentPeer, peers, nodeStatsManager, blockTree);

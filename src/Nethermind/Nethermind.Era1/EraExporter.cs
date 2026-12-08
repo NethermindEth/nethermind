@@ -3,6 +3,7 @@
 
 using System.IO.Abstractions;
 using System.Buffers;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -19,6 +20,7 @@ namespace Nethermind.Era1;
 public class EraExporter(
     IFileSystem fileSystem,
     IBlockTree blockTree,
+    IBlockInfoSkipList blockInfoSkipList,
     IBlockStore blockStore,
     IReceiptStorage receiptStorage,
     ISpecProvider specProvider,
@@ -227,7 +229,7 @@ public class EraExporter(
                             throw new EraException($"Could not find receipts for block {block.ToString(Block.Format.FullHashAndNumber)} {receiptStorage.GetHashCode()}");
                         }
 
-                        if (blockTree.GetTotalDifficulty(block.Header) is not { } totalDifficulty)
+                        if (blockInfoSkipList.GetTotalDifficulty(block.Header) is not { } totalDifficulty)
                         {
                             throw new EraException($"Block {block.ToString(Block.Format.FullHashAndNumber)} does not have total difficulty specified");
                         }

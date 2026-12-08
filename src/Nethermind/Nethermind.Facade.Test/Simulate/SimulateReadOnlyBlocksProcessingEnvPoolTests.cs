@@ -192,7 +192,7 @@ public class SimulateReadOnlyBlocksProcessingEnvPoolTests
             BeginCount++;
             if (throwOnBegin) throw new InvalidOperationException("simulated begin failure");
             return new SimulateReadOnlyBlocksProcessingScope(
-                null!, null!, null!, null!, RequestState, null!,
+                null!, null!, null!, null!, null!, RequestState, null!,
                 Substitute.For<IReadOnlyDbProvider>(),
                 BlockhashCache,
                 new NoopDisposable(),

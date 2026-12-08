@@ -5,15 +5,14 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Autofac.Features.AttributeFilters;
-using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Int256;
-using Nethermind.State.Repositories;
 
 namespace Nethermind.Blockchain.SkipList;
 
@@ -35,9 +34,9 @@ namespace Nethermind.Blockchain.SkipList;
 /// </remarks>
 public sealed class BlockInfoSkipList(
     [KeyFilter(DbNames.BlockInfoSkipList)] IDb db,
-    IHeaderStore headerStore,
-    IChainLevelInfoRepository chainLevelInfoRepository,
-    ITotalDifficultyStrategy strategy) : IBlockInfoSkipList
+    IBlockTree blockTree,
+    ITotalDifficultyStrategy strategy,
+    ISpecProvider specProvider) : IBlockInfoSkipList
 {
     private const int CacheSize = 4096;
     private const int KeyLength = 40;
@@ -61,6 +60,27 @@ public sealed class BlockInfoSkipList(
         return totalDifficulty;
     }
 
+    /// <inheritdoc/>
+    public UInt256? GetTotalDifficulty(BlockHeader header)
+    {
+        if (IsTotalDifficultyAlwaysZero()) return UInt256.Zero;
+        if (header.Hash is not null && _totalDifficultyCache.TryGet(header.Hash.ValueHash256, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
+
+        UInt256? totalDifficulty = strategy.GetTotalDifficulty(header.Number, header.Hash?.ValueHash256 ?? default, header.Difficulty)
+            ?? (header.IsGenesis || header.ParentHash is null ? null : GetTotalDifficulty(header.Number - 1, header.ParentHash.ValueHash256) + header.Difficulty)
+            ?? (header.Hash is null ? null : GetTotalDifficulty(header.Number, header.Hash.ValueHash256));
+        if (header.Hash is not null && totalDifficulty is { } knownTotalDifficulty) _totalDifficultyCache.Set(header.Hash.ValueHash256, knownTotalDifficulty);
+        return totalDifficulty;
+    }
+
+    private bool IsTotalDifficultyAlwaysZero() =>
+        // In some Ethereum tests and possible testnets difficulty of all blocks might be zero
+        // We also checking TTD is zero to ensure that block after genesis have zero difficulty
+        blockTree.Genesis?.Difficulty == 0 && specProvider.TerminalTotalDifficulty == 0;
+
+    private BlockHeader? FindHeader(in ValueHash256 hash, ulong number) =>
+        blockTree.FindHeader(new Hash256(hash), BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
+
     private UInt256? Walk(ulong number, ValueHash256 hash)
     {
         UInt256 accumulated = UInt256.Zero;
@@ -74,7 +94,7 @@ public sealed class BlockInfoSkipList(
                 // Checked before the header, which a database written by an earlier version may not have.
                 if (GetLegacyTotalDifficulty(number, hash) is { } legacyTotalDifficulty) return legacyTotalDifficulty + accumulated;
                 legacyChecked = true;
-                current = headerStore.Get(new Hash256(hash), number);
+                current = FindHeader(hash, number);
                 if (current is null) return null;
             }
 
@@ -192,7 +212,7 @@ public sealed class BlockInfoSkipList(
                 break;
             }
 
-            if (entry is null && recursive && headerStore.Get(new Hash256(hash), number) is { } ancestor)
+            if (entry is null && recursive && FindHeader(hash, number) is { } ancestor)
             {
                 entry = BuildEntry(ancestor, recursive);
             }
@@ -215,9 +235,9 @@ public sealed class BlockInfoSkipList(
     /// <remarks>Spares a database written by an earlier version from building entries for its whole history.</remarks>
     private bool TryGetLegacyRange(ulong number, in ValueHash256 hash, ulong skipNumber, out UInt256 rangeDifficulty, out ValueHash256 skipHash)
     {
-        if (chainLevelInfoRepository.LoadLevel(number)?.MainChainBlock is { TotalDifficulty.IsZero: false } block
+        if (blockTree.FindLevel(number)?.MainChainBlock is { TotalDifficulty.IsZero: false } block
             && block.BlockHash.ValueHash256 == hash
-            && chainLevelInfoRepository.LoadLevel(skipNumber)?.MainChainBlock is { TotalDifficulty.IsZero: false } skipBlock
+            && blockTree.FindLevel(skipNumber)?.MainChainBlock is { TotalDifficulty.IsZero: false } skipBlock
             && skipBlock.TotalDifficulty <= block.TotalDifficulty)
         {
             rangeDifficulty = block.TotalDifficulty - skipBlock.TotalDifficulty;
@@ -232,7 +252,7 @@ public sealed class BlockInfoSkipList(
 
     private UInt256? GetLegacyTotalDifficulty(ulong number, in ValueHash256 hash)
     {
-        if (chainLevelInfoRepository.LoadLevel(number) is not { } level) return null;
+        if (blockTree.FindLevel(number) is not { } level) return null;
         foreach (BlockInfo blockInfo in level.BlockInfos)
         {
             if (blockInfo.BlockHash.ValueHash256 == hash) return blockInfo.TotalDifficulty.IsZero ? null : blockInfo.TotalDifficulty;

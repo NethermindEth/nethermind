@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Rewards;
@@ -178,7 +179,7 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = 2;
             MergeConfig? mergeConfig = new() { };
             _ = new BlockCacheService();
-            return new PoSSwitcher(mergeConfig, new SyncConfig(), db, blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
+            return new PoSSwitcher(mergeConfig, new SyncConfig(), db, blockTree, Substitute.For<IBlockInfoSkipList>(), specProvider, new ChainSpec(), LimboLogs.Instance);
         }
 
     }

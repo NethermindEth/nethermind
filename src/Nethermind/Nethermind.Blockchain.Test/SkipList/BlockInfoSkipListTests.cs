@@ -8,10 +8,13 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Int256;
+using Nethermind.Specs;
 using Nethermind.State.Repositories;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Blockchain.Test.SkipList;
@@ -151,7 +154,16 @@ public class BlockInfoSkipListTests
 
         public ChainLevelInfoRepository Levels { get; } = new(new MemDb());
 
-        public BlockInfoSkipList Index => field ??= new BlockInfoSkipList(new MemDb(), _headerStore, Levels, strategy);
+        public BlockInfoSkipList Index => field ??= CreateIndex();
+
+        private BlockInfoSkipList CreateIndex()
+        {
+            IBlockTree blockTree = Substitute.For<IBlockTree>();
+            blockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())
+                .Returns(call => _headerStore.Get(call.Arg<Hash256>(), shouldCache: false, call.Arg<ulong?>()));
+            blockTree.FindLevel(Arg.Any<ulong>()).Returns(call => Levels.LoadLevel(call.Arg<ulong>()));
+            return new BlockInfoSkipList(new MemDb(), blockTree, strategy, MainnetSpecProvider.Instance);
+        }
 
         public void Store(BlockHeader[] headers, Insertion insertion)
         {

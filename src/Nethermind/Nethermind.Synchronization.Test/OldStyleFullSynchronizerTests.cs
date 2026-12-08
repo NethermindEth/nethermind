@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Specs;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -77,7 +78,7 @@ namespace Nethermind.Synchronization.Test
         public void Retrieves_missing_blocks_in_batches()
         {
             _remoteBlockTree = Build.A.BlockTree(_genesisBlock).OfChainLength(SyncBatchSizeMax * 2).TestObject;
-            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree);
+            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree, _remoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             ManualResetEvent resetEvent = new(false);
             Synchronizer.SyncEvent += (_, args) =>
@@ -96,7 +97,7 @@ namespace Nethermind.Synchronization.Test
         public void Syncs_with_empty_peer()
         {
             _remoteBlockTree = Build.A.BlockTree(_genesisBlock).OfChainLength(1).TestObject;
-            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree);
+            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree, _remoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             SyncPeerPool.Start();
             Synchronizer.Start();
@@ -111,7 +112,7 @@ namespace Nethermind.Synchronization.Test
             _blockTree = Build.A.BlockTree(_genesisBlock).OfChainLength(SyncBatchSizeMax * 2).TestObject;
             _remoteBlockTree = Build.A.BlockTree(_genesisBlock).OfChainLength(2).TestObject;
             Assert.That(_remoteBlockTree.Head?.Number, Is.Not.EqualTo(0));
-            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree);
+            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree, _remoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             ManualResetEvent resetEvent = new(false);
             Synchronizer.SyncEvent += (_, _) => { resetEvent.Set(); };
@@ -128,7 +129,7 @@ namespace Nethermind.Synchronization.Test
         public void Can_resync_if_missed_a_block()
         {
             _remoteBlockTree = Build.A.BlockTree(_genesisBlock).OfChainLength(SyncBatchSizeMax).TestObject;
-            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree);
+            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree, _remoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             SemaphoreSlim semaphore = new(0);
             Synchronizer.SyncEvent += (_, args) =>
@@ -140,7 +141,7 @@ namespace Nethermind.Synchronization.Test
             SyncPeerPool.AddPeer(peer);
 
             BlockTreeBuilder.ExtendTree(_remoteBlockTree, SyncBatchSizeMax * 2);
-            SyncServer.AddNewBlock(_remoteBlockTree.RetrieveHeadBlock()!, _remoteBlockTree.GetTotalDifficulty(_remoteBlockTree.Head!.Header)!.Value, peer);
+            SyncServer.AddNewBlock(_remoteBlockTree.RetrieveHeadBlock()!, _remoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(_remoteBlockTree.Head!.Header)!.Value, peer);
 
             semaphore.Wait(_standardTimeoutUnit);
             semaphore.Wait(_standardTimeoutUnit);
@@ -154,7 +155,7 @@ namespace Nethermind.Synchronization.Test
             _remoteBlockTree = Build.A
                 .BlockTree(_genesisBlock)
                 .OfChainLength(SyncBatchSizeMax).TestObject;
-            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree);
+            ISyncPeer peer = new SyncPeerMock(_remoteBlockTree, _remoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             ManualResetEvent resetEvent = new(false);
             Synchronizer.SyncEvent += (_, args) =>
@@ -169,7 +170,7 @@ namespace Nethermind.Synchronization.Test
             Block block = Build.A.Block
                 .WithParent(_remoteBlockTree.Head!)
                 .TestObject;
-            SyncServer.AddNewBlock(block, _remoteBlockTree.GetTotalDifficulty(block.Header)!.Value, peer);
+            SyncServer.AddNewBlock(block, _remoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(block.Header)!.Value, peer);
 
             resetEvent.WaitOne(_standardTimeoutUnit);
 
@@ -180,7 +181,7 @@ namespace Nethermind.Synchronization.Test
         public void Can_sync_on_split_of_length_1()
         {
             BlockTree miner1Tree = Build.A.BlockTree(_genesisBlock).OfChainLength(6).TestObject;
-            ISyncPeer miner1 = new SyncPeerMock(miner1Tree);
+            ISyncPeer miner1 = new SyncPeerMock(miner1Tree, miner1Tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             SyncPeerPool.Start();
             Synchronizer.Start();
@@ -202,7 +203,7 @@ namespace Nethermind.Synchronization.Test
 
             Assert.That(splitBlockChild.Header, Is.EqualTo(miner1Tree.BestSuggestedHeader).UsingBlockHeaderComparer());
 
-            SyncServer.AddNewBlock(splitBlockChild, miner1Tree.GetTotalDifficulty(splitBlockChild.Header)!.Value, miner1);
+            SyncServer.AddNewBlock(splitBlockChild, miner1Tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(splitBlockChild.Header)!.Value, miner1);
 
             Assert.That(() => _blockTree.BestSuggestedHeader?.Number, Is.EqualTo(miner1Tree.BestSuggestedHeader!.Number).After((int)_standardTimeoutUnit.TotalMilliseconds, 100));
             Assert.That(_blockTree.BestSuggestedHeader!.Hash, Is.EqualTo(miner1Tree.BestSuggestedHeader!.Hash), "client agrees with miner after split");
@@ -212,7 +213,7 @@ namespace Nethermind.Synchronization.Test
         public void Can_sync_on_split_of_length_6()
         {
             BlockTree miner1Tree = Build.A.BlockTree(_genesisBlock).OfChainLength(6).TestObject;
-            ISyncPeer miner1 = new SyncPeerMock(miner1Tree);
+            ISyncPeer miner1 = new SyncPeerMock(miner1Tree, miner1Tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             SyncPeerPool.Start();
             Synchronizer.Start();
@@ -224,7 +225,7 @@ namespace Nethermind.Synchronization.Test
 
             Assert.That(() => _blockTree.BestSuggestedHeader!.Hash, Is.Not.EqualTo(miner1Tree.BestSuggestedHeader.Hash).After((int)_standardTimeoutUnit.TotalMilliseconds, 100), "client does not agree with miner after split");
 
-            SyncServer.AddNewBlock(miner1Tree.RetrieveHeadBlock()!, miner1Tree.GetTotalDifficulty(miner1Tree.Head!.Header)!.Value, miner1);
+            SyncServer.AddNewBlock(miner1Tree.RetrieveHeadBlock()!, miner1Tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(miner1Tree.Head!.Header)!.Value, miner1);
 
             Assert.That(() => _blockTree.BestSuggestedHeader!.Hash, Is.EqualTo(miner1Tree.BestSuggestedHeader.Hash).After((int)_standardTimeoutUnit.TotalMilliseconds, 100), "client agrees with miner after split");
         }
@@ -234,7 +235,7 @@ namespace Nethermind.Synchronization.Test
         public async Task Does_not_do_full_sync_when_not_needed()
         {
             BlockTree minerTree = Build.A.BlockTree(_genesisBlock).OfChainLength(6).TestObject;
-            ISyncPeer miner1 = new SyncPeerMock(minerTree);
+            ISyncPeer miner1 = new SyncPeerMock(minerTree, minerTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             AutoResetEvent resetEvent = new(false);
             Synchronizer.SyncEvent += (_, args) =>
@@ -272,7 +273,7 @@ namespace Nethermind.Synchronization.Test
         public async Task Does_not_do_full_sync_when_not_needed_with_split()
         {
             BlockTree minerTree = Build.A.BlockTree(_genesisBlock).OfChainLength(6).TestObject;
-            ISyncPeer miner1 = new SyncPeerMock(minerTree);
+            ISyncPeer miner1 = new SyncPeerMock(minerTree, minerTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance));
 
             AutoResetEvent resetEvent = new(false);
             Synchronizer.SyncEvent += (_, args) =>

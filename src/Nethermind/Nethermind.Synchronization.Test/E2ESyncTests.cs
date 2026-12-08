@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
@@ -644,7 +645,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         BlockHeader pivot = serverBlockTree.FindHeader(serverHeadNumber - headPivotDistance)!;
         syncConfig.PivotHash = pivot.Hash!.ToString();
         syncConfig.PivotNumber = pivot.Number;
-        syncConfig.PivotTotalDifficulty = serverBlockTree.GetTotalDifficulty(pivot)!.Value.ToString();
+        syncConfig.PivotTotalDifficulty = server.Resolve<IBlockInfoSkipList>().GetTotalDifficulty(pivot)!.Value.ToString();
     }
 
     [Test]

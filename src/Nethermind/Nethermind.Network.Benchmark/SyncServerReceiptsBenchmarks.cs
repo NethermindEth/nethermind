@@ -4,6 +4,7 @@
 using System;
 using System.Linq;
 using BenchmarkDotNet.Attributes;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
@@ -158,12 +159,14 @@ public class SyncServerReceiptsBenchmarks
         PersistentReceiptStorage storage = new(
             receiptsDb, specProvider, new ReceiptsRecovery(ecdsa, specProvider), blockTree, blockStore, new ReceiptConfig())
         { MigratedBlockNumber = 0 };
+        IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
 
         return new SyncServer(
             Substitute.For<IWorldStateManager>(),
             new MemDb(),
             blockTree,
-                new TotalDifficultyForkChoice(blockTree, specProvider),
+            blockInfoSkipList,
+                new TotalDifficultyForkChoice(blockTree, blockInfoSkipList, specProvider),
             blockStore,
             headerStore,
             new HeaderDecoder(),

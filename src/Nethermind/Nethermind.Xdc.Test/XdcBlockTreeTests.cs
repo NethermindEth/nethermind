@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.SkipList;
-using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
@@ -208,7 +206,6 @@ internal class XdcBlockTreeTests
         BlockTreeBuilder builder = Build.A.BlockTree(MainnetSpecProvider.Instance)
             .WithHeaderStore(xdcHeaderStore)
             .WithoutSettingHead;
-        CumulativeTotalDifficultyStrategy totalDifficultyStrategy = new(builder.SyncConfig);
 
         XdcBlockTree blockTree = new(
             consensus,
@@ -222,8 +219,6 @@ internal class XdcBlockTreeTests
             MainnetSpecProvider.Instance,
             builder.SyncConfig,
             builder.StateBoundary,
-            new BlockInfoSkipList(builder.BlockInfoSkipListDb, xdcHeaderStore, builder.ChainLevelInfoRepository, totalDifficultyStrategy),
-            totalDifficultyStrategy,
             LimboLogs.Instance,
             new BlockTreeMutationLock());
 

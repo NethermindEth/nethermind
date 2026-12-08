@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Facade.Eth;
@@ -74,10 +74,10 @@ public class BlockForRpcTests
         }
 
         Block block = Build.A.Block.WithNumber(1).WithDifficulty(preMergeBlock ? 17UL : 0UL).TestObject;
-        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        blockFinder.GetTotalDifficulty(block.Header).Returns((UInt256?)17);
+        IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
+        blockInfoSkipList.GetTotalDifficulty(block.Header).Returns((UInt256?)17);
         bool chainNeverMerges = !hasTerminalTotalDifficulty && !hasMergeBlock;
 
-        Assert.That(new BlockForRpcFactory(blockFinder).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
+        Assert.That(new BlockForRpcFactory(blockInfoSkipList).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
     }
 }

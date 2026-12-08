@@ -226,7 +226,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),
-            @this.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(@this.BlockTree),
+            @this.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(@this.BlockInfoSkipList),
             @this.Container.ResolveOptional<HashesOnlyBlockReader>(),
             @this.ReceiptFinder);
 
@@ -287,7 +287,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             }
 
             // simulating restarts - we stopped the old blockchain processor and create the new one
-            BlockchainProcessor newProcessor = new(BlockTree, BranchProcessor,
+            BlockchainProcessor newProcessor = new(BlockTree, BlockInfoSkipList, BranchProcessor,
                 BlockPreprocessorSteps, StateReader, LimboLogs.Instance, Nethermind.Consensus.Processing.BlockchainProcessor.Options.Default, Substitute.For<IProcessingStats>(), Container.Resolve<BlockTreeMutationLock>(), Container.Resolve<BlockProcessingTracker>());
             _currentBlockchainProcessor = newProcessor;
             newProcessor.Start();

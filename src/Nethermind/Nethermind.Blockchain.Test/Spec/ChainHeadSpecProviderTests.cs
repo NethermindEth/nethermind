@@ -10,7 +10,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Int256;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -306,6 +305,5 @@ public class ChainHeadSpecProviderTests
         public bool IsMainChain(BlockHeader blockHeader) => throw new NotSupportedException();
         public bool IsMainChain(Hash256 blockHash, bool throwOnMissingHash = true) => throw new NotSupportedException();
         public ulong GetLowestBlock() => throw new NotSupportedException();
-        public UInt256? GetTotalDifficulty(BlockHeader header) => throw new NotSupportedException();
     }
 }

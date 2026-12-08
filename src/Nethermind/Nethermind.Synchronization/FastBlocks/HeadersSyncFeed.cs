@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ConcurrentCollections;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
@@ -35,6 +36,7 @@ namespace Nethermind.Synchronization.FastBlocks
         private readonly ISyncPeerPool _syncPeerPool;
         protected readonly ISyncReport _syncReport;
         protected readonly IBlockTree _blockTree;
+        protected readonly IBlockInfoSkipList _blockInfoSkipList;
         protected readonly ISyncConfig _syncConfig;
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IHeaderStore _headerStore;
@@ -157,6 +159,7 @@ namespace Nethermind.Synchronization.FastBlocks
 
         public HeadersSyncFeed(
             IBlockTree? blockTree,
+            IBlockInfoSkipList blockInfoSkipList,
             ISyncPeerPool? syncPeerPool,
             ISyncConfig? syncConfig,
             ISyncReport? syncReport,
@@ -168,6 +171,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _syncPeerPool = syncPeerPool ?? throw new ArgumentNullException(nameof(syncPeerPool));
             _syncReport = syncReport ?? throw new ArgumentNullException(nameof(syncReport));
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
+            _blockInfoSkipList = blockInfoSkipList;
             _syncConfig = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
             _logger = logManager?.GetClassLogger<HeadersSyncFeed>() ?? throw new ArgumentNullException(nameof(logManager));
             _chainLevelInfoRepository = chainLevelInfoRepository ?? throw new ArgumentNullException(nameof(chainLevelInfoRepository));
@@ -1049,6 +1053,7 @@ namespace Nethermind.Synchronization.FastBlocks
             if (headersToAdd.Count == 0) return;
 
             _blockTree.BulkInsertHeader(headersToAdd);
+            _blockInfoSkipList.BuildEntries(headersToAdd);
         }
 
         protected void SetExpectedNextHeaderToParent(BlockHeader header) => _expectedNextHeader = new NextHeader(header.ParentHash);

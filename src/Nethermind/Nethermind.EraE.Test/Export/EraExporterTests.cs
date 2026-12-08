@@ -3,6 +3,7 @@
 
 using System.IO.Abstractions;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -44,7 +45,7 @@ public class EraExporterTests
             for (ulong i = 0; i < ChainLength; i++)
             {
                 Block block = blockTree.FindBlock(i, BlockTreeLookupOptions.DoNotCreateLevelIfMissing)!;
-                await writer.Add(block, blockTree.GetTotalDifficulty(block.Header), receiptStorage.Get(block, true, false));
+                await writer.Add(block, container.Resolve<IBlockInfoSkipList>().GetTotalDifficulty(block.Header), receiptStorage.Get(block, true, false));
             }
 
             await writer.Finalize();

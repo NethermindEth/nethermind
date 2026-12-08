@@ -335,7 +335,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(parent.Hash, Is.EqualTo(localTree.Head!.Hash));
-            Assert.That(remoteTree.GetTotalDifficulty(parent), Is.LessThan(ttd));
+            Assert.That(remoteTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(parent), Is.LessThan(ttd));
         }
 
         // The chain continues past the zero-difficulty block.
@@ -467,7 +467,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(lastBestSuggestedBlock!.Hash, Is.EqualTo(lastHeader.Hash!));
-            Assert.That(notSyncedTree.GetTotalDifficulty(lastBestSuggestedBlock.Header), Is.Not.Null.And.Not.EqualTo(UInt256.Zero));
+            Assert.That(notSyncedTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(lastBestSuggestedBlock.Header), Is.Not.Null.And.Not.EqualTo(UInt256.Zero));
         }
     }
 

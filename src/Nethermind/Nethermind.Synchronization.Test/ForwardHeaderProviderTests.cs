@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
@@ -363,7 +364,8 @@ public partial class ForwardHeaderProviderTests
     [Test]
     public async Task Does_not_allocate_peer_that_cannot_improve_chain()
     {
-        await using IContainer node = CreateNode();
+        IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
+        await using IContainer node = CreateNode(builder => builder.AddSingleton(blockInfoSkipList));
         Context ctx = node.Resolve<Context>();
 
         IPeerAllocationStrategy? strategy = null;
@@ -384,7 +386,7 @@ public partial class ForwardHeaderProviderTests
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         BlockHeader bestSuggested = Build.A.BlockHeader.WithNumber(1).TestObject;
         blockTree.BestSuggestedHeader.Returns(bestSuggested);
-        blockTree.GetTotalDifficulty(bestSuggested).Returns((UInt256?)10_000_000);
+        blockInfoSkipList.GetTotalDifficulty(bestSuggested).Returns((UInt256?)10_000_000);
         blockTree.Head.Returns(Build.A.Block.WithDifficulty(100_000).TestObject);
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
 
@@ -794,10 +796,11 @@ public partial class ForwardHeaderProviderTests
         int maxHeadersPerRequest,
         ISealValidator sealValidator,
         IBlockTree blockTree,
+        IBlockInfoSkipList blockInfoSkipList,
         ISyncPeerPool syncPeerPool,
         ISyncReport syncReport,
         ILogManager logManager
-    ) : PowForwardHeaderProvider(sealValidator, blockTree, syncPeerPool, syncReport, logManager)
+    ) : PowForwardHeaderProvider(sealValidator, blockTree, blockInfoSkipList, syncPeerPool, syncReport, logManager)
     {
         protected override int GetMaxHeadersPerRequest(PeerInfo peer) => maxHeadersPerRequest;
     }
@@ -1147,7 +1150,7 @@ public partial class ForwardHeaderProviderTests
 
             HeadNumber = BlockTree.Head!.Number;
             HeadHash = BlockTree.HeadHash!;
-            TotalDifficulty = BlockTree.GetTotalDifficulty(BlockTree.Head.Header) ?? 0;
+            TotalDifficulty = BlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(BlockTree.Head.Header) ?? 0;
         }
 
         public Node Node { get; } = null!;

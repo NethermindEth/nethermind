@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Autofac;
 using NSubstitute;
 using Nethermind.Api;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.ForkChoice;
@@ -181,7 +182,7 @@ namespace Nethermind.Hive.Test
             fileSystem.File.ReadAllBytes(Arg.Any<string>()).Returns(_ => throw readFailure);
             HiveRunner hiveRunner = new(
                 blockTree,
-                new TotalDifficultyForkChoice(blockTree, MainnetSpecProvider.Instance),
+                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
                 blockProcessingQueue,
                 new HiveConfig { BlocksDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")) },
                 LimboLogs.Instance,
@@ -240,7 +241,7 @@ namespace Nethermind.Hive.Test
 
             HiveRunner hiveRunner = new(
                 blockTree,
-                new TotalDifficultyForkChoice(blockTree, MainnetSpecProvider.Instance),
+                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
                 blockProcessingQueue,
                 new HiveConfig
                 {
@@ -335,7 +336,7 @@ namespace Nethermind.Hive.Test
 
             HiveRunner hiveRunner = new(
                 blockTree,
-                new TotalDifficultyForkChoice(blockTree, MainnetSpecProvider.Instance),
+                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
                 blockProcessingQueue,
                 new HiveConfig
                 {

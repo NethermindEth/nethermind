@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
@@ -57,7 +58,8 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IWorldStateManager>(),
                 Substitute.For<IReadOnlyKeyValueStore>(),
                 blockTree,
-                new TotalDifficultyForkChoice(blockTree, Substitute.For<ISpecProvider>()),
+                Substitute.For<IBlockInfoSkipList>(),
+                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), Substitute.For<ISpecProvider>()),
                 Substitute.For<IBlockStore>(),
                 Substitute.For<IHeaderStore>(),
                 new HeaderDecoder(),

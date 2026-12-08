@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -9,7 +10,7 @@ using Nethermind.Int256;
 namespace Nethermind.Consensus.ForkChoice;
 
 /// <summary>Chooses the block of the highest total difficulty until the terminal total difficulty, and follows the consensus client after it.</summary>
-public sealed class TotalDifficultyForkChoice(IBlockTree blockTree, ISpecProvider specProvider) : IForkChoice
+public sealed class TotalDifficultyForkChoice(IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList, ISpecProvider specProvider) : IForkChoice
 {
     public bool ImprovesBestSuggested(BlockHeader header)
     {
@@ -33,5 +34,5 @@ public sealed class TotalDifficultyForkChoice(IBlockTree blockTree, ISpecProvide
         return !BlockExtensions.IsPostTTD(totalDifficulty, specProvider) && totalDifficulty < GetTotalDifficulty(blockTree.BestSuggestedHeader);
     }
 
-    private UInt256? GetTotalDifficulty(BlockHeader? header) => header is null ? null : blockTree.GetTotalDifficulty(header);
+    private UInt256? GetTotalDifficulty(BlockHeader? header) => header is null ? null : blockInfoSkipList.GetTotalDifficulty(header);
 }

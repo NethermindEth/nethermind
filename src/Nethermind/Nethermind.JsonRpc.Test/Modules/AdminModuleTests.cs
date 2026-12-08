@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
@@ -61,6 +62,7 @@ public class AdminModuleTests
     private IReceiptMonitor _receiptCanonicalityMonitor = null!;
     private IJsonRpcDuplexClient _jsonRpcDuplexClient = null!;
     private IBlockTree _blockTree = null!;
+    private IBlockInfoSkipList _blockInfoSkipList = null!;
     private IStateReader _stateReader = null!;
     private ISubscriptionManager _subscriptionManager = null!;
     private IPeerPool _peerPool = null!;
@@ -75,7 +77,9 @@ public class AdminModuleTests
         _txPool = Substitute.For<ITxPool>();
         _receiptStorage = Substitute.For<IReceiptStorage>();
         _jsonRpcDuplexClient = Substitute.For<IJsonRpcDuplexClient>();
-        _blockTree = Build.A.BlockTree().OfChainLength(5).TestObject;
+        BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree().OfChainLength(5);
+        _blockTree = blockTreeBuilder.TestObject;
+        _blockInfoSkipList = blockTreeBuilder.BlockInfoSkipList;
         _receiptCanonicalityMonitor = new ReceiptCanonicalityMonitor(_receiptStorage, _blockTree, _logManager, MainnetSpecProvider.Instance);
         _stateReader = Substitute.For<IStateReader>();
         // Distinct ports, so a result that swaps them shows.
@@ -103,6 +107,7 @@ public class AdminModuleTests
 
         _adminRpcModule = new AdminRpcModule(
             _blockTree,
+            _blockInfoSkipList,
             _networkConfig,
             peerPool,
             Substitute.For<IStaticNodesManager>(),
@@ -166,7 +171,7 @@ public class AdminModuleTests
             Assert.That(nodeInfo.Ports.Listener, Is.EqualTo(_networkConfig.P2PPort), "listener port comes from network config");
 
             Assert.That(nodeInfo.Protocols, Has.Count.EqualTo(1), "only the eth protocol is registered in this test setup");
-            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(_blockTree.GetTotalDifficulty(_blockTree.Head!.Header)), "difficulty mirrors the head total difficulty");
+            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(_blockInfoSkipList.GetTotalDifficulty(_blockTree.Head!.Header)), "difficulty mirrors the head total difficulty");
             Assert.That(nodeInfo.Protocols["eth"].HeadHash, Is.EqualTo(_blockTree.HeadHash), "head hash mirrors the block tree head");
             Assert.That(nodeInfo.Protocols["eth"].GenesisHash, Is.EqualTo(_blockTree.GenesisHash), "genesis hash mirrors the block tree genesis");
             Assert.That(nodeInfo.Protocols["eth"].NetworkId, Is.EqualTo(_blockTree.NetworkId), "network id mirrors the block tree network id");
@@ -1025,9 +1030,10 @@ public class AdminModuleTests
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.Head.Returns(head);
         blockTree.HeadHash.Returns(TestItem.KeccakA);
-        blockTree.GetTotalDifficulty(head.Header).Returns((UInt256?)42);
+        IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
+        blockInfoSkipList.GetTotalDifficulty(head.Header).Returns((UInt256?)42);
 
-        NodeInfo nodeInfo = (await BuildAdminRpcModuleWith(blockTree: blockTree).admin_nodeInfo()).Data;
+        NodeInfo nodeInfo = (await BuildAdminRpcModuleWith(blockTree: blockTree, blockInfoSkipList: blockInfoSkipList).admin_nodeInfo()).Data;
 
         using (Assert.EnterMultipleScope())
         {
@@ -1043,11 +1049,13 @@ public class AdminModuleTests
         IBlockProcessingPauseControl? blockProcessingPauseControl = null,
         INodeRecordProvider? nodeRecordProvider = null,
         string enode = _enodeString,
-        IBlockTree? blockTree = null)
+        IBlockTree? blockTree = null,
+        IBlockInfoSkipList? blockInfoSkipList = null)
     {
         ChainSpec chainSpec = new() { Parameters = new ChainParameters() };
         return new AdminRpcModule(
             blockTree ?? _blockTree,
+            blockInfoSkipList ?? _blockInfoSkipList,
             _networkConfig,
             peerPool ?? Substitute.For<IPeerPool>(),
             staticNodesManager ?? Substitute.For<IStaticNodesManager>(),
@@ -1108,12 +1116,13 @@ public class AdminModuleTests
 
     private static AdminRpcModule CreateMinimalAdminModule(IPeerPool peerPool)
     {
-        BlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
+        BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree().OfChainLength(1);
         NetworkConfig networkConfig = new();
         IStateReader stateReader = Substitute.For<IStateReader>();
         ISubscriptionManager subscriptionManager = Substitute.For<ISubscriptionManager>();
         return new AdminRpcModule(
-            blockTree,
+            blockTreeBuilder.TestObject,
+            blockTreeBuilder.BlockInfoSkipList,
             networkConfig,
             peerPool,
             Substitute.For<IStaticNodesManager>(),

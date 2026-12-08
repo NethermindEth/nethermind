@@ -564,7 +564,7 @@ public partial class EngineModuleTests
             ResultWrapper<PayloadStatusV1> payloadStatus = await rpc.engine_newPayloadV1(r);
             AssertSyncingLevel(payloadStatus, chain.BlockTree.FindLevel(r.BlockNumber),
                 BlockMetadata.BeaconBody | BlockMetadata.BeaconHeader | BlockMetadata.BeaconMainChain);
-            Assert.That(chain.BlockTree.GetTotalDifficulty(chain.BlockTree.FindHeader(r.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, r.BlockNumber)!), Is.EqualTo(chain.BlockTree.GetTotalDifficulty(chain.BlockTree.Genesis!)));
+            Assert.That(chain.BlockInfoSkipList.GetTotalDifficulty(chain.BlockTree.FindHeader(r.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, r.BlockNumber)!), Is.EqualTo(chain.BlockInfoSkipList.GetTotalDifficulty(chain.BlockTree.Genesis!)));
         }
 
         AssertBeaconPivotValues(chain.BeaconPivot!, block.Header);
@@ -723,7 +723,7 @@ public partial class EngineModuleTests
         BlockInfo? blockInfo = chain.BlockTree.FindLevel(newBlock2.Number!)?.BlockInfos[0];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.BlockTree.GetTotalDifficulty(newBlock2.Header), Is.Not.Null);
+            Assert.That(chain.BlockInfoSkipList.GetTotalDifficulty(newBlock2.Header), Is.Not.Null);
             Assert.That(blockInfo?.Metadata, Is.EqualTo(BlockMetadata.None));
         }
     }
@@ -1014,7 +1014,7 @@ public partial class EngineModuleTests
                 SnapSync = true,
                 PivotNumber = syncedBlockTree.Head?.Number ?? 0,
                 PivotHash = syncedBlockTree.HeadHash?.ToString() ?? "",
-                PivotTotalDifficulty = syncedBlockTree.GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
+                PivotTotalDifficulty = syncedBlockTree.CreateBlockInfoSkipList(tmpChain.SpecProvider).GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
             };
         }
 
@@ -1046,7 +1046,7 @@ public partial class EngineModuleTests
                 SnapSync = true,
                 PivotNumber = syncedBlockTree.Head?.Number ?? 0,
                 PivotHash = syncedBlockTree.HeadHash?.ToString() ?? "",
-                PivotTotalDifficulty = syncedBlockTree.GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
+                PivotTotalDifficulty = syncedBlockTree.CreateBlockInfoSkipList(tmpChain.SpecProvider).GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
             };
         }
 
@@ -1080,7 +1080,7 @@ public partial class EngineModuleTests
                 SnapSync = true,
                 PivotNumber = syncedBlockTree.Head?.Number ?? 0,
                 PivotHash = syncedBlockTree.HeadHash?.ToString() ?? "",
-                PivotTotalDifficulty = syncedBlockTree.GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
+                PivotTotalDifficulty = syncedBlockTree.CreateBlockInfoSkipList(tmpChain.SpecProvider).GetTotalDifficulty(syncedBlockTree.Head!.Header)?.ToString() ?? ""
             };
         }
 
@@ -1230,7 +1230,7 @@ public partial class EngineModuleTests
         ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
         syncPeer.HeadHash.Returns(peerHeader.Hash);
         syncPeer.HeadNumber.Returns(peerHeader.Number);
-        syncPeer.TotalDifficulty.Returns(chain.BlockTree.GetTotalDifficulty(peerHeader) ?? 0);
+        syncPeer.TotalDifficulty.Returns(chain.BlockInfoSkipList.GetTotalDifficulty(peerHeader) ?? 0);
         syncPeer.IsInitialized.Returns(true);
         ISyncPeerPool? syncPeerPool = Substitute.For<ISyncPeerPool>();
         List<PeerInfo> peerInfos = [new(syncPeer)];
@@ -1238,6 +1238,7 @@ public partial class EngineModuleTests
 
         SyncProgressResolver syncProgressResolver = new(
             chain.BlockTree,
+            chain.BlockInfoSkipList,
             new FullStateFinder(chain.BlockTree, chain.StateReader),
             new SyncConfig(),
             Substitute.For<ISyncFeed<HeadersSyncBatch?>>(),

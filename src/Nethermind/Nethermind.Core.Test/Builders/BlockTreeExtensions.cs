@@ -5,7 +5,11 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Events;
 using Nethermind.Crypto;
 
@@ -13,6 +17,10 @@ namespace Nethermind.Core.Test.Builders
 {
     public static class BlockTreeExtensions
     {
+        /// <summary>Creates a skip list over <paramref name="blockTree"/>, for a tree whose builder is not at hand.</summary>
+        public static IBlockInfoSkipList CreateBlockInfoSkipList(this IBlockTree blockTree, ISpecProvider specProvider) =>
+            new BlockInfoSkipList(new TestMemDb(), blockTree, new CumulativeTotalDifficultyStrategy(new SyncConfig()), specProvider);
+
         public static void AddBranch(this IBlockTree blockTree, int branchLength, int splitBlockNumber)
         {
             int splitVariant = 0;

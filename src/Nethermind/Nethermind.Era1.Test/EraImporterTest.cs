@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Blocks;
@@ -316,7 +317,8 @@ public class EraImporterTest
             Assert.That(inTree.LastFinalizedBlockLevel, Is.EqualTo(expectedStopBlock));
         }
         shouldAdvanceMainChain = true;
-        inTree.TryUpdateMainChain(inTree.FindBlock(expectedStopBlock, BlockTreeLookupOptions.None)!.Header, true, preloadedBlocks: new[] { inTree.FindBlock(expectedStopBlock, BlockTreeLookupOptions.None)! });
+        Block stopBlock = inTree.FindBlock(expectedFinalizedBlock.Hash!, BlockTreeLookupOptions.None)!;
+        inTree.TryUpdateMainChain(stopBlock.Header, true, preloadedBlocks: new[] { stopBlock });
 
         await importTask;
     }
@@ -416,7 +418,7 @@ public class EraImporterTest
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            Assert.That(targetTree.GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
+            Assert.That(targetCtx.Resolve<IBlockInfoSkipList>().GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)

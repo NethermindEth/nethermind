@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -52,7 +53,8 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
 
     /// <summary>The state and processor used to execute a simulated chain.</summary>
     public readonly record struct ExecutionEnvironment(IWorldState WorldState, ISpecProvider SpecProvider,
-        IOverridableCodeInfoRepository CodeInfoRepository, SimulateRequestState Request, IBlockProcessor BlockProcessor);
+        IOverridableCodeInfoRepository CodeInfoRepository, SimulateRequestState Request, IBlockProcessor BlockProcessor,
+        IBlockInfoSkipList BlockInfoSkipList);
 
     /// <summary>Processes blocks over the base state, returning any simulation error with the completed results.</summary>
     /// <param name="parent">The simulation base header.</param>
@@ -126,7 +128,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             : SimulateProcessingOptions | ProcessingOptions.NoValidation;
         foreach (BlockStateCall<TransactionWithSourceDetails> blockCall in payload.BlockStateCalls ?? [])
         {
-            (BlockHeader callHeader, IReleaseSpec spec) = GetCallHeader(env.SpecProvider, blockCall, parent, blockTree?.GetTotalDifficulty(parent), payload.Validation);
+            (BlockHeader callHeader, IReleaseSpec spec) = GetCallHeader(env.SpecProvider, blockCall, parent, blockTree is null ? null : env.BlockInfoSkipList.GetTotalDifficulty(parent), payload.Validation);
             request.BlockGasLeft = callHeader.GasLimit;
             request.BlockStateGasLeft = callHeader.GasLimit;
             callHeader.Hash = callHeader.CalculateHash();
@@ -153,7 +155,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
 
             // Same rule as BlockForRpcFactory: only chains with no merge configured report totalDifficulty.
             UInt256? totalDifficulty = specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null
-                ? blockTree?.GetTotalDifficulty(processedBlock.Header)
+                ? (blockTree is null ? null : env.BlockInfoSkipList.GetTotalDifficulty(processedBlock.Header))
                 : null;
             output.Add(new SimulateBlockResult<TTrace>(processedBlock, totalDifficulty, payload.ReturnFullTransactionObjects, specProvider)
             {

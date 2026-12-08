@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
@@ -39,6 +40,7 @@ public class PosForwardHeaderProviderCacheTests
     private IPoSSwitcher _poSSwitcher = null!;
     private IBeaconPivot _beaconPivot = null!;
     private IBlockTree _blockTree = null!;
+    private IBlockInfoSkipList _blockInfoSkipList = null!;
     // The pre-merge seal validator the merge decorator wraps, such as Ethash (AuRa merge chains wrap AuRa's).
     private ISealValidator _sealValidator = null!;
     private SealCallRecorder _mergeSealValidator = null!;
@@ -65,6 +67,7 @@ public class PosForwardHeaderProviderCacheTests
 
         _blockTree = Substitute.For<IBlockTree>();
         _blockTree.BestKnownNumber.Returns(0UL);
+        _blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
 
         _provider = CreateProvider(_poSSwitcher);
     }
@@ -79,6 +82,7 @@ public class PosForwardHeaderProviderCacheTests
             _beaconPivot,
             _mergeSealValidator,
             _blockTree,
+            _blockInfoSkipList,
             Substitute.For<ISyncPeerPool>(),
             new NullSyncReport(),
             LimboLogs.Instance);
@@ -97,6 +101,7 @@ public class PosForwardHeaderProviderCacheTests
             .AddSingleton(_beaconPivot)
             .AddSingleton(_sealValidator)
             .AddSingleton(_blockTree)
+            .AddSingleton(_blockInfoSkipList)
             .AddSingleton(Substitute.For<ISyncPeerPool>())
             .AddSingleton<ISyncReport>(new NullSyncReport())
             .AddSingleton<ILogManager>(LimboLogs.Instance)
@@ -185,7 +190,7 @@ public class PosForwardHeaderProviderCacheTests
     {
         // TTD 9_500 is crossed at block 9: blocks 0-8 are below it, block 9 is the terminal PoW block and the
         // zero-difficulty blocks after it are post-merge. No terminal block is recorded or finalized yet.
-        PoSSwitcher poSSwitcher = new(new MergeConfig { TerminalTotalDifficulty = "9500" }, new SyncConfig(), new MemDb(), _blockTree, new TestSpecProvider(London.Instance), new ChainSpec(), LimboLogs.Instance);
+        PoSSwitcher poSSwitcher = new(new MergeConfig { TerminalTotalDifficulty = "9500" }, new SyncConfig(), new MemDb(), _blockTree, _blockInfoSkipList, new TestSpecProvider(London.Instance), new ChainSpec(), LimboLogs.Instance);
         _provider.Dispose();
         _provider = CreateProvider(poSSwitcher);
         BlockHeader[] batch = BuildSequentialHeaders(start: 0, count: CachedBatchSize);
@@ -194,7 +199,7 @@ public class PosForwardHeaderProviderCacheTests
         {
             header.Difficulty = header.Number <= 9 ? 1_000UL : 0UL;
             totalDifficulty += header.Difficulty;
-            _blockTree.GetTotalDifficulty(header).Returns(totalDifficulty);
+            _blockInfoSkipList.GetTotalDifficulty(header).Returns(totalDifficulty);
         }
 
         await AssertFreshBatchHint(batch, "0-9");

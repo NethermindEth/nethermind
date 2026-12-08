@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using NUnit.Framework;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Core;
 using Nethermind.Consensus.Producers;
 using Nethermind.Merge.Plugin.Handlers;
@@ -40,6 +41,7 @@ public class TaikoEngineApiTests
 
         TaikoForkchoiceUpdatedHandler forkchoiceUpdatedHandler = new(
             blockTree,
+            Substitute.For<IBlockInfoSkipList>(),
             Substitute.For<IPoSSwitcher>(),
             Substitute.For<IPayloadPreparationService>(),
             Substitute.For<IBlockProcessingQueue>(),
@@ -98,6 +100,7 @@ public class TaikoEngineApiTests
 
         TaikoForkchoiceUpdatedHandler handler = new(
             blockTree,
+            Substitute.For<IBlockInfoSkipList>(),
             Substitute.For<IPoSSwitcher>(),
             Substitute.For<IPayloadPreparationService>(),
             Substitute.For<IBlockProcessingQueue>(),

@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Config;
@@ -31,6 +32,7 @@ public class AdminRpcModule : IAdminRpcModule
 {
     private readonly ChainParameters _parameters;
     private readonly IBlockTree _blockTree;
+    private readonly IBlockInfoSkipList _blockInfoSkipList;
     private readonly INetworkConfig _networkConfig;
     private readonly IPeerPool _peerPool;
     private readonly IStaticNodesManager _staticNodesManager;
@@ -47,6 +49,7 @@ public class AdminRpcModule : IAdminRpcModule
 
     public AdminRpcModule(
         IBlockTree blockTree,
+        IBlockInfoSkipList blockInfoSkipList,
         INetworkConfig networkConfig,
         IPeerPool peerPool,
         IStaticNodesManager staticNodesManager,
@@ -63,6 +66,7 @@ public class AdminRpcModule : IAdminRpcModule
         _enode = enode ?? throw new ArgumentNullException(nameof(enode));
         _dataDir = dataDir ?? throw new ArgumentNullException(nameof(dataDir));
         _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
+        _blockInfoSkipList = blockInfoSkipList;
         _peerPool = peerPool ?? throw new ArgumentNullException(nameof(peerPool));
         _networkConfig = networkConfig ?? throw new ArgumentNullException(nameof(networkConfig));
         _staticNodesManager = staticNodesManager ?? throw new ArgumentNullException(nameof(staticNodesManager));
@@ -294,7 +298,7 @@ public class AdminRpcModule : IAdminRpcModule
         // One read of the head, so its hash and total difficulty belong to the same block.
         Block? head = _blockTree.Head;
         EthProtocolInfo eth = nodeInfo.Protocols[Protocol.Eth];
-        eth.Difficulty = head is null ? 0 : _blockTree.GetTotalDifficulty(head.Header) ?? 0;
+        eth.Difficulty = head is null ? 0 : _blockInfoSkipList.GetTotalDifficulty(head.Header) ?? 0;
         eth.NetworkId = _blockTree.NetworkId;
         eth.ChainId = _blockTree.ChainId;
         eth.HeadHash = head?.Hash;

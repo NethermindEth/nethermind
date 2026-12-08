@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -33,15 +34,17 @@ public class SyncPeerPoolTests
     {
         public INodeStatsManager Stats { get; }
         public IBlockTree BlockTree { get; }
+        public IBlockInfoSkipList BlockInfoSkipList { get; }
         public IBetterPeerStrategy PeerStrategy { get; }
         public SyncPeerPool Pool { get; set; }
 
         public Context()
         {
             BlockTree = Substitute.For<IBlockTree>();
+            BlockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
             Stats = Substitute.For<INodeStatsManager>();
             PeerStrategy = new TotalDifficultyBetterPeerStrategy(LimboLogs.Instance);
-            Pool = new SyncPeerPool(BlockTree, Stats, PeerStrategy, LimboLogs.Instance, 25, 50);
+            Pool = new SyncPeerPool(BlockTree, BlockInfoSkipList, Stats, PeerStrategy, LimboLogs.Instance, 25, 50);
         }
 
         public async ValueTask DisposeAsync() =>
@@ -225,7 +228,7 @@ public class SyncPeerPoolTests
         ctx.BlockTree.Genesis.Returns(genesis);
         ctx.BlockTree.FindHeader(genesis.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(genesis);
         ctx.BlockTree.FindHeader(child.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(child);
-        ctx.BlockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == genesis.Hash)).Returns((UInt256?)1000);
+        ctx.BlockInfoSkipList.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == genesis.Hash)).Returns((UInt256?)1000);
 
         SimpleSyncPeerMock peer = new(TestItem.PublicKeyA) { HeadHash = head.Hash!, TotalDifficulty = UInt256.MaxValue };
         ctx.Pool.AddPeer(peer);
@@ -286,7 +289,7 @@ public class SyncPeerPoolTests
         const int peersMaxCount = 25;
         const int priorityPeersMaxCount = 25;
         await using Context ctx = new();
-        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
+        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.BlockInfoSkipList, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
         SimpleSyncPeerMock[] peers = await SetupPeers(ctx, peersMaxCount);
 
         // setting priority to all peers except one - peers[number]
@@ -308,7 +311,7 @@ public class SyncPeerPoolTests
         const int peersMaxCount = 25;
         const int priorityPeersMaxCount = 25;
         await using Context ctx = new();
-        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
+        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.BlockInfoSkipList, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
         SimpleSyncPeerMock[] peers = await SetupPeers(ctx, peersMaxCount);
 
         foreach (SimpleSyncPeerMock peer in peers)
@@ -326,7 +329,7 @@ public class SyncPeerPoolTests
     {
         const int peersMaxCount = 25;
         await using Context ctx = new();
-        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, 0, 50);
+        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.BlockInfoSkipList, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, 0, 50);
         SimpleSyncPeerMock[] peers = await SetupPeers(ctx, peersMaxCount);
 
         // Every peer is static or trusted except peers[number], the only droppable (plain) one.
@@ -353,7 +356,7 @@ public class SyncPeerPoolTests
         const int peersMaxCount = 1;
         const int priorityPeersMaxCount = 1;
         await using Context ctx = new();
-        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
+        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.BlockInfoSkipList, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
 
         SimpleSyncPeerMock peer = new(TestItem.PublicKeyA) { IsPriority = true };
         ctx.Pool.Start();
@@ -371,7 +374,7 @@ public class SyncPeerPoolTests
         const int peersMaxCount = 1;
         const int priorityPeersMaxCount = 1;
         await using Context ctx = new();
-        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
+        ctx.Pool = new SyncPeerPool(ctx.BlockTree, ctx.BlockInfoSkipList, ctx.Stats, ctx.PeerStrategy, LimboLogs.Instance, peersMaxCount, priorityPeersMaxCount, 50);
 
         SimpleSyncPeerMock peer = new(TestItem.PublicKeyA) { IsPriority = false };
         ctx.Pool.Start();
@@ -1211,7 +1214,7 @@ public class SyncPeerPoolTests
     {
         Block best = Build.A.Block.WithNumber(1).TestObject;
         ctx.BlockTree.BestSuggestedHeader.Returns(best.Header);
-        ctx.BlockTree.GetTotalDifficulty(best.Header).Returns((UInt256?)1); // SimpleSyncPeerMock.TotalDifficulty is 1
+        ctx.BlockInfoSkipList.GetTotalDifficulty(best.Header).Returns((UInt256?)1); // SimpleSyncPeerMock.TotalDifficulty is 1
         ctx.BlockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None).Returns(best);
         TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ctx.Pool.NotifyPeerBlock += (_, _) => finished.TrySetResult();

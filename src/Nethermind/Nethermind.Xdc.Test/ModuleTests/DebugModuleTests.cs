@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
@@ -62,7 +63,7 @@ public class DebugModuleTests
         _blockchainBridge,
         new BlocksConfig(),
         _blockFinder,
-        new BlockForRpcFactory(_blockFinder),
+        new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>()),
         Substitute.For<ICodeInfoRepository>(),
         new ReceiptConfig(),
         Substitute.For<ISyncPointers>(),

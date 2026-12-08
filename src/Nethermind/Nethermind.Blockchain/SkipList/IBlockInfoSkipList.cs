@@ -14,6 +14,16 @@ public interface IBlockInfoSkipList
     /// <summary>Returns the total difficulty of the block <paramref name="number"/> with <paramref name="hash"/>, or <see langword="null"/> when an ancestor it needs is not stored.</summary>
     UInt256? GetTotalDifficulty(ulong number, in ValueHash256 hash);
 
+    /// <summary>Returns the total difficulty of <paramref name="header"/>, stored or not, or <see langword="null"/> when it is not known.</summary>
+    /// <remarks>
+    /// Zero on chains whose total difficulty is always zero. Otherwise the header's own anchor from
+    /// <see cref="TotalDifficulty.ITotalDifficultyStrategy"/>, else its parent's total difficulty plus its difficulty, so a
+    /// header that is not stored yet, as one being produced, suggested or validated, needs no read of its own. Last, the
+    /// block itself, whose total difficulty an earlier version may have stored without its parent. Totals are cached by
+    /// hash, so each header of a batch that is not stored yet, as a downloaded one, sums from the one before it.
+    /// </remarks>
+    UInt256? GetTotalDifficulty(BlockHeader header);
+
     /// <summary>Builds and stores the entries of <paramref name="headers"/>, consecutive blocks in ascending order.</summary>
     void BuildEntries(IReadOnlyList<BlockHeader> headers);
 }

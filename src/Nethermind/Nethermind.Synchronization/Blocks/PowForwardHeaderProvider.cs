@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -25,6 +26,7 @@ namespace Nethermind.Synchronization.Blocks;
 public class PowForwardHeaderProvider(
     ISealValidator sealValidator,
     IBlockTree blockTree,
+    IBlockInfoSkipList blockInfoSkipList,
     ISyncPeerPool syncPeerPool,
     ISyncReport syncReport,
     ILogManager logManager
@@ -45,7 +47,7 @@ public class PowForwardHeaderProvider(
     // allocated and then rejected with no weakness report, and selection is sticky, so the
     // feed could spin on that peer indefinitely.
     private IPeerAllocationStrategy _bestPeerAllocationStrategy =
-        new TotalDiffStrategy(new ByTotalDifficultyPeerAllocationStrategy(null), TotalDiffStrategy.TotalDiffSelectionType.Better);
+        new TotalDiffStrategy(new ByTotalDifficultyPeerAllocationStrategy(null, blockInfoSkipList), blockInfoSkipList, TotalDiffStrategy.TotalDiffSelectionType.Better);
 
     private PeerInfo? _currentBestPeer;
     private IOwnedReadOnlyList<BlockHeader>? _lastResponseBatch = null;
@@ -492,7 +494,7 @@ public class PowForwardHeaderProvider(
     /// <summary>Whether the seal validator needs a range hint to validate <paramref name="header"/>.</summary>
     protected virtual bool NeedsSealHint(BlockHeader header) => true;
 
-    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > ((blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero);
+    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > ((blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockInfoSkipList.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero);
 
     /// <summary>Returns the maximum number of headers to request from the selected peer. Values of one or less disable forward requests.</summary>
     /// <param name="peer">The peer selected for the forward-header request.</param>

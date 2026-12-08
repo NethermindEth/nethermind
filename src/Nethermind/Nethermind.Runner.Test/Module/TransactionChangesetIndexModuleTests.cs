@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing;
@@ -166,6 +167,7 @@ public class TransactionChangesetIndexModuleTests
         HistoryRowFormat format = HistoryRowFormat.Resolve(new HistoryAvailability(history.GetColumnDb(FlatHistoryColumns.AvailableBlocks)), config);
         Block genesis = Build.A.Block.WithNumber(0).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
         IBlockTree tree = container.Resolve<IBlockTree>();
+        IBlockInfoSkipList blockInfoSkipList = container.Resolve<IBlockInfoSkipList>();
         tree.SuggestBlock(genesis);
         using BulkFillSession session = new(new MemDbFactory(), code, TestItem.KeccakA, genesis.Header, false);
         foreach (FlatHistoryColumns column in new[] { FlatHistoryColumns.AccountHistory, FlatHistoryColumns.StorageHistory, FlatHistoryColumns.StorageClears })
@@ -205,7 +207,7 @@ public class TransactionChangesetIndexModuleTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(tree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader), Is.EqualTo(AddBlockResult.Added));
-                Assert.That(tree.GetTotalDifficulty(block.Header), Is.Not.Null);
+                Assert.That(blockInfoSkipList.GetTotalDifficulty(block.Header), Is.Not.Null);
             }
             session.BeginBlock(block.Header);
             using TransactionChangesetIndex.BlockCapture capture = index.StartBlock(block.Number);

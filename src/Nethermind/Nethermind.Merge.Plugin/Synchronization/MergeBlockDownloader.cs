@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
@@ -25,6 +26,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
     public class MergeBlockDownloader(
         IBeaconPivot beaconPivot,
         IBlockTree blockTree,
+        IBlockInfoSkipList blockInfoSkipList,
         IForkChoice forkChoice,
         IBlockValidator blockValidator,
         ISyncReport syncReport,
@@ -44,6 +46,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
             blockTree,
+            blockInfoSkipList,
             forkChoice,
             blockValidator,
             syncReport,

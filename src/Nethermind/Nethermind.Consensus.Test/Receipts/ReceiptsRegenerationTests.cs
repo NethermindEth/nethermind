@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -119,7 +120,7 @@ public class ReceiptsRegenerationTests
     // switcher's TD-null derivation end to end, not only the honour-the-switcher contract AlwaysPoS covers.
     [Test]
     public void Regenerates_a_post_merge_block_through_the_real_switcher() =>
-        AssertRegeneratesPostMergeBlock(_chain, _envSource, Regenerator(RealSwitcher(Substitute.For<IBlockTree>())));
+        AssertRegeneratesPostMergeBlock(_chain, _envSource, Regenerator(RealSwitcher(Substitute.For<IBlockTree>(), Substitute.For<IBlockInfoSkipList>())));
 
     // The direct-injection cases above would keep passing if a composition change left the container-resolved
     // regenerator on the NoPoS default; this resolves it from a graph whose switcher registration is overridden
@@ -128,7 +129,7 @@ public class ReceiptsRegenerationTests
     public async Task Container_resolved_regenerator_uses_the_registered_switcher()
     {
         using RecoverReceiptsBlockchain chain = await RecoverReceiptsBlockchain.Create(builder =>
-            builder.AddSingleton<IPoSSwitcher>(ctx => RealSwitcher(ctx.Resolve<IBlockTree>())));
+            builder.AddSingleton<IPoSSwitcher>(ctx => RealSwitcher(ctx.Resolve<IBlockTree>(), ctx.Resolve<IBlockInfoSkipList>())));
 
         AssertRegeneratesPostMergeBlock(chain,
             chain.Container.Resolve<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
@@ -138,11 +139,12 @@ public class ReceiptsRegenerationTests
     private ReceiptsRegenerator Regenerator(IPoSSwitcher poSSwitcher) => new(
         _envSource, _chain.SpecProvider, _chain.EthereumEcdsa, poSSwitcher, LimboLogs.Instance);
 
-    private static PoSSwitcher RealSwitcher(IBlockTree blockTree) => new(
+    private static PoSSwitcher RealSwitcher(IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList) => new(
         new MergeConfig(),
         new SyncConfig(),
         new MemDb(),
         blockTree,
+        blockInfoSkipList,
         new TestSpecProvider(Berlin.Instance) { TerminalTotalDifficulty = 1 },
         new ChainSpec(),
         LimboLogs.Instance);

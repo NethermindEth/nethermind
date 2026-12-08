@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus;
@@ -57,7 +58,7 @@ public class EthStatsPluginTests
             IEnode enode = Substitute.For<IEnode>();
             enode.Info.Returns("test-node");
             EthStatsStep step = new(
-                Substitute.For<ISpecProvider>(), Substitute.For<ITxPool>(), Substitute.For<IBlockTree>(),
+                Substitute.For<ISpecProvider>(), Substitute.For<ITxPool>(), Substitute.For<IBlockTree>(), Substitute.For<IBlockInfoSkipList>(),
                 Substitute.For<IPeerManager>(), Substitute.For<IGasPriceOracle>(), Substitute.For<IEthSyncingInfo>(),
                 enode, new EthStatsConfig { Server = "ftp://user:password@example.org/secret?token=private" },
                 Substitute.For<INetworkConfig>(), Substitute.For<IMiningConfig>(), new OneLoggerLogManager(new(logger)));

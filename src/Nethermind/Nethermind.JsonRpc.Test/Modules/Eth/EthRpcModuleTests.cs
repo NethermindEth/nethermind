@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
@@ -330,7 +331,7 @@ public partial class EthRpcModuleTests
                 12,
                 @this.HeadBlockSignal,
                 Substitute.For<IEthCapabilitiesProvider>(),
-                new BlockForRpcFactory(@this.BlockTree)))
+                new BlockForRpcFactory(@this.BlockInfoSkipList)))
             .Build(specProvider);
         ulong includedGas = TransactionForRpc.FromTransaction(frameTx, new TransactionForRpcContext(
             specProvider.ChainId, TestItem.KeccakB, 1, 0, 12, 1, Eip8141Prototype.Instance)).Gas!.Value;
@@ -459,8 +460,13 @@ public partial class EthRpcModuleTests
         Block block = Build.A.Block.WithUncles(Build.A.BlockHeader.TestObject, Build.A.BlockHeader.TestObject).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindBlock((BlockParameter?)null).ReturnsForAnyArgs(block);
-        blockTree.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
-        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
+        IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
+        blockInfoSkipList.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
+        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(builder =>
+        {
+            if (specProvider is not null) builder.AddSingleton(specProvider);
+            builder.AddSingleton<IBlockForRpcFactory>(new BlockForRpcFactory(blockInfoSkipList));
+        });
         string serialized = await ctx.Test!.TestEthRpc("eth_getUncleByBlockNumberAndIndex", ctx.Test.BlockTree.FindHeadBlock()!.Number.ToHexString(true), "1");
         Assert.That(serialized, Is.EqualTo(expectedJson), serialized?.Replace("\"", "\\\""));
     }
@@ -481,8 +487,13 @@ public partial class EthRpcModuleTests
         Block block = Build.A.Block.WithUncles(Build.A.BlockHeader.WithNumber(2).TestObject, Build.A.BlockHeader.TestObject).WithNumber(3).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindBlock((BlockParameter?)null).ReturnsForAnyArgs(block);
-        blockTree.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
-        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
+        IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
+        blockInfoSkipList.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
+        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(builder =>
+        {
+            if (specProvider is not null) builder.AddSingleton(specProvider);
+            builder.AddSingleton<IBlockForRpcFactory>(new BlockForRpcFactory(blockInfoSkipList));
+        });
         string serialized = await ctx.Test.TestEthRpc("eth_getUncleByBlockHashAndIndex", ctx.Test.BlockTree.FindHeadBlock()!.Hash!.ToString(), "1");
         Assert.That(serialized, Is.EqualTo(expectedJson), serialized.Replace("\"", "\\\""));
     }

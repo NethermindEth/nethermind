@@ -5,7 +5,6 @@ using System;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Find
 {
@@ -31,9 +30,6 @@ namespace Nethermind.Blockchain.Find
 
         /// <summary>Gets the stored block metadata and chain level, if available.</summary>
         (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash);
-
-        /// <summary>Returns the total difficulty of <paramref name="header"/>, or <see langword="null"/> when it is not known.</summary>
-        UInt256? GetTotalDifficulty(BlockHeader header);
 
         /// Find a header. blockNumber is optional, but specifying it can improve performance.
         BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null);

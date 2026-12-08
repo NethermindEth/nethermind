@@ -5,6 +5,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus;
@@ -30,6 +31,7 @@ public class EthStatsStep(
     ISpecProvider specProvider,
     ITxPool txPool,
     IBlockTree blockTree,
+    IBlockInfoSkipList blockInfoSkipList,
     IPeerManager peerManager,
     IGasPriceOracle gasPriceOracle,
     IEthSyncingInfo ethSyncingInfo,
@@ -81,6 +83,7 @@ public class EthStatsStep(
             sender,
             txPool!,
             blockTree!,
+            blockInfoSkipList,
             peerManager!,
             gasPriceOracle!,
             ethSyncingInfo!,

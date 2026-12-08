@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using Autofac;
 using Microsoft.Win32.SafeHandles;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
@@ -198,7 +199,7 @@ public class Era1ModuleTests
             using EraWriter builder = new(tmpFile.Path, Substitute.For<ISpecProvider>());
             foreach ((Block, TxReceipt[]) blockAndReceipt in toAddBlocks)
             {
-                await builder.Add(blockAndReceipt.Item1, testBlockchain.BlockTree.GetTotalDifficulty(blockAndReceipt.Item1.Header)!.Value, blockAndReceipt.Item2);
+                await builder.Add(blockAndReceipt.Item1, testBlockchain.BlockInfoSkipList.GetTotalDifficulty(blockAndReceipt.Item1.Header)!.Value, blockAndReceipt.Item2);
             }
             await builder.Finalize();
         }
@@ -319,7 +320,7 @@ public class Era1ModuleTests
         BlockTreeBuilder inTreeBuilder = Build.A.BlockTree();
         // The head is stored without its ancestors, as a sync pivot is, so its total difficulty is an anchor.
         inTreeBuilder.TotalDifficultyStrategy = new FixedTotalDifficultyStrategy(
-            new CumulativeTotalDifficultyStrategy(inTreeBuilder.SyncConfig), headBlockNumber, outTree.GetTotalDifficulty(headBlock.Header)!.Value);
+            new CumulativeTotalDifficultyStrategy(inTreeBuilder.SyncConfig), headBlockNumber, outCtx.Resolve<IBlockInfoSkipList>().GetTotalDifficulty(headBlock.Header)!.Value);
         BlockTree inTree = inTreeBuilder
             .WithBlocks(outTree.FindBlock(0, BlockTreeLookupOptions.None)!)
             .TestObject;

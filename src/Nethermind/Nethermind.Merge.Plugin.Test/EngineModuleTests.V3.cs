@@ -1181,7 +1181,7 @@ public partial class EngineModuleTests
         ExecutionPayloadV3 payloadResultB2 = await AddNewBlockV3(rpcModuleB, chainB, 2);
         ExecutionPayloadV3 payloadResultB3 = await AddNewBlockV3(rpcModuleB, chainB, 1);
 
-        SyncPeerMock chainAPeer = new(chainA.BlockTree);
+        SyncPeerMock chainAPeer = new(chainA.BlockTree, chainA.BlockInfoSkipList);
         PeerInfo chainAPeerInfo = new(chainAPeer);
         chainC.SyncPeerPool!.Allocate(
             Arg.Any<IPeerAllocationStrategy>(),

@@ -869,7 +869,7 @@ public partial class EngineModuleTests
 #pragma warning disable NUnit2045 // Keep this state-changing operation separate from its prerequisites, dependent observations, or subsequent mutations.
         Assert.That(poSSwitcher.TryUpdateTerminalBlock(terminalBlock.Header), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(replacementTerminalBlock.Header.IsTerminalBlock(chain.BlockTree.GetTotalDifficulty(replacementTerminalBlock.Header), chain.SpecProvider), Is.True);
+        Assert.That(replacementTerminalBlock.Header.IsTerminalBlock(chain.BlockInfoSkipList.GetTotalDifficulty(replacementTerminalBlock.Header), chain.SpecProvider), Is.True);
 
         ExecutionPayload postMergeBlock = await SendNewBlockV1(rpc, chain);
         ResultWrapper<ForkchoiceUpdatedV1Result> firstHeadUpdate = await rpc.engine_forkchoiceUpdatedV1(

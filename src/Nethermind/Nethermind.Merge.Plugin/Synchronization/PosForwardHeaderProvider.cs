@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -27,6 +28,7 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
     private readonly IBeaconPivot _beaconPivot;
     private readonly ILogger _logger;
     private readonly IBlockTree _blockTree;
+    private readonly IBlockInfoSkipList _blockInfoSkipList;
     private readonly ISyncReport _syncReport;
 
     private readonly Lock _cacheLock = new();
@@ -41,15 +43,17 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
         IBeaconPivot beaconPivot,
         ISealValidator sealValidator,
         IBlockTree blockTree,
+        IBlockInfoSkipList blockInfoSkipList,
         ISyncPeerPool syncPeerPool,
         ISyncReport syncReport,
         ILogManager logManager)
-        : base(sealValidator, blockTree, syncPeerPool, syncReport, logManager)
+        : base(sealValidator, blockTree, blockInfoSkipList, syncPeerPool, syncReport, logManager)
     {
         _chainLevelHelper = chainLevelHelper;
         _poSSwitcher = poSSwitcher;
         _beaconPivot = beaconPivot;
         _blockTree = blockTree;
+        _blockInfoSkipList = blockInfoSkipList;
         _syncReport = syncReport;
         _logger = logManager.GetClassLogger<PosForwardHeaderProvider>();
 
@@ -195,7 +199,7 @@ public class PosForwardHeaderProvider : PowForwardHeaderProvider, IDisposable
         _poSSwitcher.TryUpdateTerminalBlock(currentHeader);
 
     // Used only in get block header in pre merge forward header provider, this hook stops pre merge forward header provider.
-    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || bestPeer.TotalDifficulty > ((_blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero)) &&
+    protected override bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty is null || bestPeer.TotalDifficulty > ((_blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockInfoSkipList.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero)) &&
             !_poSSwitcher.HasEverReachedTerminalBlock();
 
     /// <inheritdoc/>

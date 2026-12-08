@@ -10,6 +10,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
@@ -1494,6 +1495,7 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
             payloadPreparationService,
             blockValidator,
             blockTree,
+            Substitute.For<IBlockInfoSkipList>(),
             poSSwitcher,
             beaconSyncStrategy,
             beaconPivot,

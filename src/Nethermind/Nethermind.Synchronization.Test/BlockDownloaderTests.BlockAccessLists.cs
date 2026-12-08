@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
@@ -472,6 +473,7 @@ public partial class BlockDownloaderTests
     /// <summary>Requests block access lists while processing, as the merge downloader does for reconstructable blocks.</summary>
     private sealed class AccessListOnProcessingBlockDownloader(
         IBlockTree blockTree,
+        IBlockInfoSkipList blockInfoSkipList,
         IForkChoice forkChoice,
         IBlockValidator blockValidator,
         ISyncReport syncReport,
@@ -486,7 +488,7 @@ public partial class BlockDownloaderTests
         ISyncConfig syncConfig,
         BlockAccessListServingWindow balServingWindow,
         ILogManager logManager)
-        : BlockDownloader(blockTree, forkChoice, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
+        : BlockDownloader(blockTree, blockInfoSkipList, forkChoice, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
             forwardHeaderProvider, syncPeerPool, receiptsRecovery, processingQueue, syncConfig, balServingWindow, logManager)
     {
         protected override bool ShouldDownloadAccessList(BlockHeader header, bool shouldProcess) => true;

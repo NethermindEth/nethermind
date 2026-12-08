@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -28,12 +29,13 @@ public class ByTotalDifficultyPeerAllocationStrategyTests
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
         PeerInfo[] peers = [CreatePeer(stats, 0, leaderTotalDifficulty, 0, leaderSpeed), CreatePeer(stats, 1, 1005, 0, secondSpeed), CreatePeer(stats, 2, 1005, 0, thirdSpeed)];
         IBlockTree blockTree = Substitute.For<IBlockTree>();
+        IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
         BlockHeader bestSuggested = Build.A.BlockHeader.WithNumber(1).TestObject;
         blockTree.BestSuggestedHeader.Returns(bestSuggested);
-        blockTree.GetTotalDifficulty(bestSuggested).Returns((UInt256?)1000);
+        blockInfoSkipList.GetTotalDifficulty(bestSuggested).Returns((UInt256?)1000);
         blockTree.Head.Returns(Build.A.Block.WithDifficulty(1).TestObject);
 
-        Assert.That(Allocate(peers, stats, blockTree), Is.EqualTo(expected));
+        Assert.That(Allocate(peers, stats, blockTree, blockInfoSkipList), Is.EqualTo(expected));
     }
 
     // Without total difficulties the lead in blocks decides; the slow highest peer wins only with at least 16 blocks.
@@ -46,11 +48,11 @@ public class ByTotalDifficultyPeerAllocationStrategyTests
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.Head.Returns(Build.A.Block.WithNumber(1000).TestObject);
 
-        Assert.That(Allocate(peers, stats, blockTree), Is.EqualTo(expected));
+        Assert.That(Allocate(peers, stats, blockTree, Substitute.For<IBlockInfoSkipList>()), Is.EqualTo(expected));
     }
 
-    private static int Allocate(PeerInfo[] peers, INodeStatsManager stats, IBlockTree blockTree) =>
-        Array.IndexOf(peers, new ByTotalDifficultyPeerAllocationStrategy(null).Allocate(null, peers, stats, blockTree));
+    private static int Allocate(PeerInfo[] peers, INodeStatsManager stats, IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList) =>
+        Array.IndexOf(peers, new ByTotalDifficultyPeerAllocationStrategy(null, blockInfoSkipList).Allocate(null, peers, stats, blockTree));
 
     private static PeerInfo CreatePeer(INodeStatsManager stats, int index, ulong? totalDifficulty, ulong headNumber, long headersSpeed)
     {

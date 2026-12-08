@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Reactive.Linq;
 using System.Reactive.Subjects;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.EthStats.Integrations;
@@ -122,6 +123,7 @@ public class EthStatsIntegrationTests
             sender,
             Substitute.For<ITxPool>(),
             blockTree,
+            Substitute.For<IBlockInfoSkipList>(),
             Substitute.For<IPeerManager>(),
             Substitute.For<IGasPriceOracle>(),
             Substitute.For<IEthSyncingInfo>(),

@@ -1864,7 +1864,7 @@ public class EthSimulateTestsBlocksAndTransactions
 
         Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.ToString());
         SimulateBlockResult<SimulateCallResult> simulated = result.Data.Single();
-        Assert.That(simulated.TotalDifficulty, Is.EqualTo(chain.BlockFinder.GetTotalDifficulty(head) + simulated.Difficulty));
+        Assert.That(simulated.TotalDifficulty, Is.EqualTo(chain.BlockInfoSkipList.GetTotalDifficulty(head) + simulated.Difficulty));
     }
 
     /// <summary>
@@ -1879,7 +1879,7 @@ public class EthSimulateTestsBlocksAndTransactions
         TestSpecProvider specProvider = new(Cancun.Instance);
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain()).Build(specProvider);
         BlockHeader head = chain.BlockFinder.Head!.Header;
-        specProvider.TerminalTotalDifficulty = chain.BlockFinder.GetTotalDifficulty(head);
+        specProvider.TerminalTotalDifficulty = chain.BlockInfoSkipList.GetTotalDifficulty(head);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(specProvider.MergeBlockNumber, Is.Null);
