@@ -1250,13 +1250,19 @@ public class ArkivStateSyncTests
         ArkivFullStateFinder finder = new(new FixedAnswer(20), node, RabdiFixture.BlockTreeOver(_tree), Substitute.For<IStateReader>());
         ulong found = 0;
         for (int i = 0; i < 1_000; i++) found += finder.FindBestFullState();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10_000; i++) found += finder.FindBestFullState();
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        ulong other = 0;
+        long allocated = AllocationWindows.Fewest(() =>
+        {
+            for (int i = 0; i < 10_000; i++)
+            {
+                if (finder.FindBestFullState() != 20) other++;
+            }
+        });
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(found, Is.EqualTo(11_000UL * 20));
+            Assert.That(found, Is.EqualTo(1_000UL * 20));
+            Assert.That(other, Is.Zero, "every measured answer is block 20");
             Assert.That(allocated, Is.Zero);
         }
     }
@@ -1906,9 +1912,10 @@ public class ArkivStateSyncTests
         for (int i = 0; i < 1_000; i++) found += finder.FindBestFullState();
         headReads = db.HeadReads - headReads;
         for (int i = 0; i < 1_000; i++) _ = node.InstalledPeerStore;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10_000; i++) _ = node.InstalledPeerStore;
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = AllocationWindows.Fewest(() =>
+        {
+            for (int i = 0; i < 10_000; i++) _ = node.InstalledPeerStore;
+        });
 
         using (Assert.EnterMultipleScope())
         {

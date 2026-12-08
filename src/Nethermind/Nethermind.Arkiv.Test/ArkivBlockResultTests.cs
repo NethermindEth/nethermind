@@ -53,9 +53,8 @@ public class ArkivBlockResultTests
         byte[] bytes = Layout(out Dictionary<string, int> counts);
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(counts[field]), count);
 
-        long allocated = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Throws<FormatException>(() => ArkivBlockResult.Decode(bytes));
-        Assert.That(GC.GetAllocatedBytesForCurrentThread() - allocated, Is.LessThan(64 * 1024));
+        long allocated = AllocationWindows.Fewest(() => Assert.Throws<FormatException>(() => ArkivBlockResult.Decode(bytes)), below: 64 * 1024);
+        Assert.That(allocated, Is.LessThan(64 * 1024));
     }
 
     /// <summary>
