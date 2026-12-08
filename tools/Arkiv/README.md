@@ -111,10 +111,11 @@ It dials the watchers in `p2p.yaml` (devp2p for Nethermind, libp2p for Lighthous
 peers (each is posted again until Lighthouse's API takes it, every `REGISTER_DELAY` seconds, 5, up to
 `REGISTER_ATTEMPTS` times, 120; `cl.log` says whether all were registered or which were given up on), and syncs from
 genesis: every block is executed, nothing is restored from a snapshot. It writes the start time to
-`DATA_DIR/started.txt` at the first start; `tools/Arkiv/tools/sync_monitor.sh DATA_DIR` samples the node into
-`DATA_DIR/monitor.csv` (every 30 s, until stopped), and `tools/Arkiv/tools/sync_report.py DATA_DIR` summarises the
-sync from both, with the head reached at the first sample in which Lighthouse reports distance 0, not syncing and not
-optimistic.
+`DATA_DIR/started.txt` at the first start; `tools/Arkiv/tools/sync_monitor.sh DATA_DIR` appends a timestamped sample
+of the node to `DATA_DIR/monitor.csv` every 30 s until stopped (it stops with an error if a sample cannot be written),
+and `python3 tools/Arkiv/tools/sync_report.py DATA_DIR` summarises the sync from both files, with the head reached at
+the first sample in which Lighthouse reports distance 0, not syncing and not optimistic (the execution height at that
+point is null if Nethermind did not answer in that sample).
 
 ## Configuration (`Arkiv.*`)
 
@@ -279,9 +280,10 @@ The rebuild checks the database in three separate steps. Its deletion scan finds
 first one it removed (with none, no deletion is shown). Its later snapshot scan, for which it requests key order, has
 each key compared with the one before (fewer than two keys show no order). It writes the unknown height alone and
 reads it back, and only then writes the stamp, in a batch of its own. A failed check logs one warning, writes no stamp,
-and leaves past entity reads unavailable until the database is reopened over storage that keeps its writes, and the
-next eligible read or change then rebuilds; reads at the committed head are unaffected, and rows written before the
-check can still be visible. The read-only overlay
+and leaves past entity reads unavailable while that instance runs. A reopen of the still unstamped database arms
+another attempt, which the next eligible read or change runs; past reads resume, to the extent certified, only if that
+attempt passes the rebuild's checks. Reads at the committed head are unaffected by this refusal, and rows written
+before the check can still be visible. The read-only overlay
 `Init.DiagnosticMode=ReadOnlyDb` gives, which keeps every write in memory over the rows on disk, is refused that way
 before any work. Its cost: a scan that deletes the old history rows; the header walk, decoding each cached result
 there; one write per recorded snapshot; and a second scan,
@@ -460,7 +462,9 @@ tools/Arkiv/scripts/run-devnet.sh /tmp/arkiv-devnet          # Nethermind + arki
 JWT=/tmp/arkiv-devnet/jwt.hex tools/Arkiv/tools/devnet_build.py 5      # build from the pool, import into both; exits 1 unless both answer VALID
 ```
 
-Against the live network: `tools/Arkiv/tools/differential.py --node URL --vectors samples.jsonl` (see the sync report).
-It exits 1 when anything mismatched, when a call failed on either side, or when its live section found no block at
-which the node retains the reference's head block (a node holding its head block pairs once the reference's head is
-the block it holds over); `--no-live` skips that section.
+Against the live network: `python3 tools/Arkiv/tools/differential.py --node URL --vectors samples.jsonl` (see the sync
+report). It exits 1 when anything mismatched or failed (a call that failed on either side, a failed fetch of the blocks
+it takes addresses from, a node error against a recorded result), or when a section it ran compared nothing;
+`--no-live` drops the live section. Recorded errors are compared as data; a query vector the node answers -32006 below
+its head is skipped, as neither client keeps past query state. A node holding its head block pairs at the committed
+parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped.
