@@ -182,20 +182,35 @@ public class FrameTxSszTests
         }
     }
 
-    /// <summary>EIPs#12845 has one empty key set; the RLP wire has two forms of it, which are one transaction.</summary>
+    /// <summary>EIPs#12845 has one empty key set, so the RLP wire has one form of it: absent.</summary>
     [Test]
-    public void Empty_nonce_key_set_has_one_hash_in_either_wire_form()
+    public void Empty_nonce_key_set_round_trips_through_its_one_wire_form()
     {
         Transaction absent = Build(Mixed);
         Transaction empty = Build(Mixed with { NonceKeys = [] });
-        byte[] absentEncoding = Encode(absent);
-        byte[] emptyEncoding = Encode(empty);
+        byte[] encoding = Encode(absent);
+        Transaction decoded = Decode(Encode(empty));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(emptyEncoding, Is.Not.EqualTo(absentEncoding));
-            Assert.That(Decode(emptyEncoding).Hash, Is.EqualTo(Decode(absentEncoding).Hash));
+            Assert.That(Encode(empty), Is.EqualTo(encoding));
+            Assert.That(decoded.NonceKeys, Is.Null);
+            Assert.That(Encode(decoded), Is.EqualTo(encoding));
+            Assert.That(decoded.Hash, Is.EqualTo(new Hash256(FrameTxHash.ComputeValue(absent))));
         }
+    }
+
+    [Test]
+    public void Decode_rejects_an_empty_nonce_key_list()
+    {
+        // Splice c0, an empty nonce_keys, after the one-byte chain_id of the absent form.
+        byte[] absent = Encode(Build(Mixed));
+        Assert.That(absent[1], Is.EqualTo(0xf9), "a payload with a two-byte length");
+        byte[] empty = [.. absent[..5], 0xc0, .. absent[5..]];
+        int length = (empty[2] << 8 | empty[3]) + 1;
+        (empty[2], empty[3]) = ((byte)(length >> 8), (byte)length);
+
+        Assert.That(() => Decode(empty), Throws.InstanceOf<RlpReaderException>().With.Message.Contains("empty nonce key set"));
     }
 
     [Test]

@@ -4359,6 +4359,24 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    /// <summary>EIPs#12845: an empty key set, absent or [], is the account nonce on every fork, as the validator holds.</summary>
+    [Test]
+    public void Execute_EmptyNonceKeySet_RunsAsTheAccountNonceOnEveryFork([Values] bool eip8250, [Values] bool emptyArray)
+    {
+        _spec.IsEip8250Enabled = eip8250;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        if (emptyArray) tx.NonceKeys = [];
+
+        TransactionResult result = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(1UL));
+        }
+    }
+
     private static void AssertRecentRootVerification(TransactionResult result, bool expectedExecuted)
     {
         if (expectedExecuted)
