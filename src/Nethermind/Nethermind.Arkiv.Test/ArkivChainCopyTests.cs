@@ -928,6 +928,86 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [Test]
+    [Platform(Include = "Linux")] // Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_label_a_start_cannot_remove_goes_before_the_next_copy_and_keeps_no_copy_from_being_made_at_its_block()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        InitConfig init = new() { BaseDbPath = _directory };
+        MemDb db = new();
+        string served = ServedThreeAfterAStop(config, init, db, tree);
+        // The label of a copy at 8 whose directory is gone, which a start may not remove while the copies' directory is
+        // read-only, root included once the test thread gives up the capabilities that override file modes.
+        string atEight = Path.Combine(served, $"{8:D12}-{B(8).Hash}");
+        File.WriteAllText(atEight + ".label", $"{B(8).Hash}\n9\n");
+        LevelLogger logger = new();
+        List<bool> labelAtSpaceCheck = [];
+        long? Probe(string root)
+        {
+            labelAtSpaceCheck.Add(File.Exists(atEight + ".label"));
+            return long.MaxValue;
+        }
+        using ArkivChain node = RabdiFixture.OpenChain(config, init, db, tree, logger.Manager, Probe).FollowedBy(tree, _tree);
+        UnixFileMode mode = File.GetUnixFileMode(served);
+        ArkivStoreCopy? offered;
+        try
+        {
+            File.SetUnixFileMode(served, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            using (new WithoutFileOverride()) offered = node.ServedCopy(6);
+        }
+        finally
+        {
+            File.SetUnixFileMode(served, mode);
+        }
+        bool labelLeft = File.Exists(atEight + ".label");
+
+        // Writable again, as once the operator has fixed it: the next copy is at 8.
+        node.Execute(B(8), commit: true);
+        Assert.That(node.ServedCopy(8), Is.Null);
+        AwaitWorker(node);
+        ArkivStoreCopy? made = node.ServedCopy(8);
+        AwaitWorker(node);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(offered?.Number, Is.EqualTo(7UL), "the copies kept are offered");
+            Assert.That(labelLeft, Is.True);
+            Assert.That(logger.LevelsOf($"could not remove {atEight}.label"), Is.EqualTo(new[] { "Warn" }));
+            Assert.That(labelAtSpaceCheck, Is.EqualTo(new[] { false }), "removed before the next copy's space check");
+            Assert.That(made?.Directory, Is.EqualTo(atEight), "the copy at 8 is made");
+            Assert.That(Directory.Exists(atEight) ? File.ReadAllText(atEight + ".label") : null, Is.EqualTo($"{B(8).Hash}\n4\n"));
+            Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(B(7), B(8))));
+        }
+    }
+
+    [Test]
+    public void A_kept_served_copy_whose_directory_is_gone_is_made_again_when_it_is_published_again()
+    {
+        Hash256 tip = B(9).Hash!;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree).WithCanonicalTip(_tree, () => tip);
+        tree.Head.Returns(_ => _tree.GetValueOrDefault(tip));
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        string served = Path.Combine(_directory, "store.served");
+        string nine = Path.Combine(served, $"{9:D12}-{B(9).Hash}");
+        using ArkivChain server = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, new MemDb(), tree);
+        PublishNineThenTen(server, hash => tip = hash);
+
+        // The directory of the copy kept before the newest goes, say by hand; its label stays.
+        Directory.Delete(nine, recursive: true);
+        PublishNineAgain(server, hash => tip = hash);
+        ArkivStoreCopy? copy = server.ServedCopy(9);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(copy?.Directory, Is.EqualTo(nine));
+            Assert.That(Directory.Exists(nine) ? copy!.Files.Count : 0, Is.GreaterThan(0), "made again, with its files");
+            Assert.That(File.ReadAllText(nine + ".label"), Is.EqualTo($"{B(9).Hash}\n3\n"));
+            Assert.That(ServedNames(served), Is.EquivalentTo(CopyNames(B(9), B(10))));
+        }
+    }
+
     /// <summary>
     /// Served copies at 5, 6 and 7, as a node over <paramref name="db"/> leaves them when it stops after the copy at 7
     /// was labelled and before the rotation removed the one at 5; returns the copies' directory.

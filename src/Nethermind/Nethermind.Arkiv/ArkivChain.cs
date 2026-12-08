@@ -2903,8 +2903,8 @@ public sealed class ArkivChain : IDisposable
         lock (_servedLock) (newest, before) = (_served?.Directory, _servedBefore?.Directory);
         try
         {
-            // Copies a start or the last rotation could not remove are tried again first, outside the execution lock: a
-            // copy is checked against the free space.
+            // Copies a start or the last rotation could not remove, and labels left without their copies, are tried
+            // again first, outside the execution lock: a copy is checked against the free space.
             RemoveServedCopiesBut(newest, before);
             string target;
             lock (_lock)
@@ -2951,10 +2951,12 @@ public sealed class ArkivChain : IDisposable
                 }
                 attempted = held!.Number;
                 target = Path.Combine(ServedRoot, $"{held.Number:D12}-{committed}");
-                if (!File.Exists(target + ServedLabelSuffix))
+                if (!File.Exists(target + ServedLabelSuffix) || !Directory.Exists(target))
                 {
                     // A directory without the label file was not shown to hold its block (an earlier build made it, or
-                    // the process stopped before labelling it): it is made again.
+                    // the process stopped before labelling it): it is made again. So is a copy whose label stayed when
+                    // its directory went (one of the two kept, whose labels the removals above leave): the label alone
+                    // does not make a copy, and the new one replaces it below.
                     if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
                     CopyStore(ServedRoot, target, inspect: staged => InspectCopy(staged, committed, root));
                 }
@@ -3057,7 +3059,7 @@ public sealed class ArkivChain : IDisposable
             if (!staging && File.Exists(directory + ServedLabelSuffix)) copies.Add((ServedPublication(directory), directory));
             else TryRemoveServedCopy(directory, staging);
         }
-        RemoveLeftoverServedLabels();
+        RemoveLeftoverServedLabels(newest: null, before: null);
         copies.Sort((a, b) => a.Publication != b.Publication
             ? Nullable.Compare(a.Publication, b.Publication)
             : StringComparer.Ordinal.Compare(a.Directory, b.Directory));
@@ -3110,7 +3112,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Removes the served copies but <paramref name="newest"/> and <paramref name="before"/>, finished or not
-    /// (<see cref="TryRemoveServedCopy"/>).
+    /// (<see cref="TryRemoveServedCopy"/>), then the labels left without their copies or not yet in place
+    /// (<see cref="RemoveLeftoverServedLabels"/>).
     /// </summary>
     private void RemoveServedCopiesBut(string? newest, string? before)
     {
@@ -3120,6 +3123,7 @@ public sealed class ArkivChain : IDisposable
             if (directory == newest || directory == before || !IsCopyGeneration(directory, out bool staging)) continue;
             TryRemoveServedCopy(directory, staging);
         }
+        RemoveLeftoverServedLabels(newest, before);
     }
 
     /// <summary>
@@ -3143,14 +3147,19 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Removes the labels a stop or a failed removal left beside the served copies: the label of a copy whose directory
-    /// is gone, and a new label a stop left before it took the place of the one it replaces, which the copy keeps
-    /// (<see cref="WriteServedLabel"/>). A failure is reported, not thrown (<see cref="TryRemoveServedFile"/>).
+    /// is gone, but those of <paramref name="newest"/> and <paramref name="before"/>, the two kept, which a copy made
+    /// under the same name again replaces (<see cref="CopyForServing"/>), and a new label a stop or a failure left
+    /// before it took the place of the one it replaces, which the copy keeps (<see cref="WriteServedLabel"/>). Only the
+    /// copy attempt running writes labels, and this runs before any attempt, as one starts, or once it has published
+    /// its copy. A failure is reported, not thrown, and the next copy attempt tries again as it starts
+    /// (<see cref="TryRemoveServedFile"/>).
     /// </summary>
-    private void RemoveLeftoverServedLabels()
+    private void RemoveLeftoverServedLabels(string? newest, string? before)
     {
         foreach (string file in Directory.GetFiles(ServedRoot))
         {
-            if (LabelledCopy(file, out bool pending) is { } copy && (pending || !Directory.Exists(copy))) TryRemoveServedFile(file);
+            if (LabelledCopy(file, out bool pending) is not { } copy) continue;
+            if (pending || (copy != newest && copy != before && !Directory.Exists(copy))) TryRemoveServedFile(file);
         }
     }
 
@@ -3176,7 +3185,7 @@ public sealed class ArkivChain : IDisposable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove {file} beside the served store copies: {e.Message}");
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove {file} beside the served store copies, tried again before the next copy: {e.Message}");
         }
     }
 
