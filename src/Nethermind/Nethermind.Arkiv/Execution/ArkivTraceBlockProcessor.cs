@@ -34,9 +34,13 @@ namespace Nethermind.Arkiv.Execution;
 /// replays and the single traced calls answer <c>-32000</c> with that message: after "tracing failed: " from the
 /// <c>debug_*</c> methods, bare from the <c>trace_*</c> ones and from <c>debug_standardTraceBlockToFile</c> and
 /// <c>debug_standardTraceBadBlockToFile</c>. A streamed answer already begun carries it inside: a block trace, an array,
-/// as its only entry; a transaction trace as its error, failed, with no steps. <c>debug_traceCallMany</c> catches it
-/// for each call instead and answers that call with a failed trace that has the call's gas limit and no steps, and
-/// neither the refusal's code nor its message.
+/// as its only entry; a transaction trace as its error, failed, with no steps. <c>debug_traceCallMany</c> answers in one
+/// of three ways. Without overrides of a bundle's own, each call comes here, is refused, and is answered inside the
+/// result by a failed trace with the call's gas limit and no steps: streamed (struct logs in stream mode), that trace
+/// carries the message after "tracing failed: " and <c>-32000</c>; buffered, it carries neither. A bundle with its own
+/// <c>blockOverride</c> or <c>stateOverrides</c>, even an empty one, makes the method run every bundle as one
+/// simulation, as <c>eth_simulateV1</c> does, which does not come here: the answer, streamed or not, is the top-level
+/// error <c>eth_simulateV1</c> gives, <c>-32603</c> "Internal error".
 /// </remarks>
 public sealed class ArkivTraceBlockProcessor(
     ISpecProvider specProvider,
