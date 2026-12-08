@@ -39,6 +39,14 @@ on:
         options:
           - '1'
           - '32'
+      pk64_transaction_scale:
+        description: Packed-history synthetic transaction density (1=light, 4=denser; keep profiles separate).
+        required: false
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '4'
 
 permissions:
   contents: read
@@ -165,6 +173,7 @@ jobs:
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
           NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
           NETHERMIND_PK64_FINALITY_STEP: ${{ inputs.pk64_finality_step || '1' }}
+          NETHERMIND_PK64_TRANSACTION_SCALE: ${{ inputs.pk64_transaction_scale || '1' }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-base"
@@ -187,6 +196,7 @@ jobs:
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
           NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
           NETHERMIND_PK64_FINALITY_STEP: ${{ inputs.pk64_finality_step || '1' }}
+          NETHERMIND_PK64_TRANSACTION_SCALE: ${{ inputs.pk64_transaction_scale || '1' }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-head"

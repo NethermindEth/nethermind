@@ -272,3 +272,26 @@ frequency compared with epoch updates. Keep these profiles separate, including
 matching no-index controls. Proof records `finalityStep` and the explicit policy;
 older artifacts lacking the field use step1. Peak-unfinalized sampling uses the
 actual previously signalled height and can reach96 before an epoch update.
+
+## Synthetic transaction density
+
+`NETHERMIND_PK64_TRANSACTION_SCALE` / workflow `pk64_transaction_scale` defaults
+to`1` (light) and accepts`4` (denser). It multiplies every transfer/writer/router
+transaction count by four; the independent expected storage increments scale
+with it. The100Mblock gas limit, initial state, call fanout, validation, durability
+and all membership/receipt/counter gates remain unchanged. There is no new
+production index configuration or algorithm.
+
+Actual light-block gas is2.016M(Transfers),2.569472/3.657472M(MixedOsaka/Amsterdam)
+and7.03968/12.87648M(FanoutOsaka/Amsterdam). Denser Fanout therefore exercises
+about28.16/51.51Mgas, rather than comparing fixed sync costs only against tiny
+blocks. Proof records`transactionScale`; per-block manifests include gas,
+transaction counts and the unchanged identity/membership evidence. Keep light
+and denser profiles separate. Neither models a mature mainnet state, arbitrary
+calldata, diverse contracts or cold caches; do not extrapolate overhead ratios
+to mainnet. No further workload-profile dimensions are implied.
+
+Dense transactions allow a16Gweimax fee (light retains2Gwei), since sustained
+AmsterdamFanout is slightly above the50Mtarget and its calculated base fee grows
+over256blocks. This is only a sufficient execution budget; both index/no-index
+arms use exactly the same signed transactions and parent-calculated fees.

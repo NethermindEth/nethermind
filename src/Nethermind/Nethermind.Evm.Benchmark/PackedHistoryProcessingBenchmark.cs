@@ -85,6 +85,7 @@ public class PackedHistoryProcessingBenchmark
     private int _invocation;
     private int _blockCount;
     private int _finalityStep;
+    private int _transactionScale;
     private bool _background;
     private bool _previousWriterSwitch;
     private bool _succeeded;
@@ -133,8 +134,8 @@ public class PackedHistoryProcessingBenchmark
     private IContainer Container => _container ?? throw new InvalidOperationException("No fixture container is open.");
     private IReleaseSpec Spec => BalEnabled ? Amsterdam.Instance : Osaka.Instance;
     private string Case => $"{Shape}-bal{BalEnabled}-index{IndexEnabled}-hold{HoldFinality}";
-    private int WriterCallsPerBlock => Shape == "Mixed" ? 16 : 0;
-    private int RouterCallsPerBlock => Shape == "Fanout" ? 48 : Shape == "Mixed" ? 8 : 0;
+    private int WriterCallsPerBlock => Shape == "Mixed" ? 16 * _transactionScale : 0;
+    private int RouterCallsPerBlock => (Shape == "Fanout" ? 48 : Shape == "Mixed" ? 8 : 0) * _transactionScale;
 
     [GlobalSetup]
     public void GlobalSetup()
@@ -144,6 +145,9 @@ public class PackedHistoryProcessingBenchmark
         string? finalityStep = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALITY_STEP");
         _finalityStep = string.IsNullOrEmpty(finalityStep) ? 1 : int.Parse(finalityStep);
         Require(_finalityStep is 1 or 32, "NETHERMIND_PK64_FINALITY_STEP must be 1 or 32.");
+        string? transactionScale = Environment.GetEnvironmentVariable("NETHERMIND_PK64_TRANSACTION_SCALE");
+        _transactionScale = string.IsNullOrEmpty(transactionScale) ? 1 : int.Parse(transactionScale);
+        Require(_transactionScale is 1 or 4, "NETHERMIND_PK64_TRANSACTION_SCALE must be 1 or 4.");
         string mode = Environment.GetEnvironmentVariable("NETHERMIND_PK64_SCHEDULING") ?? "serial";
         if (mode is not ("serial" or "background")) throw new InvalidOperationException("Scheduling must be serial or background.");
         _background = mode == "background";
@@ -514,7 +518,7 @@ public class PackedHistoryProcessingBenchmark
             _fixture.Add(new FixtureBlock(Rlp.Encode(produced), produced.Hash ?? throw new InvalidOperationException("No block hash."),
                 produced.StateRoot ?? throw new InvalidOperationException("No state root."),
                 produced.ReceiptsRoot ?? throw new InvalidOperationException("No receipts root."),
-                bal, receipts.TxReceipts.ToArray().Select(EncodeReceipt).ToArray(), ExpectedMembership(txs)));
+                bal, receipts.TxReceipts.ToArray().Select(EncodeReceipt).ToArray(), ExpectedMembership(txs), produced.GasUsed));
             parent = produced.Header;
             produced.DisposeAccountChanges();
         }
@@ -541,7 +545,7 @@ public class PackedHistoryProcessingBenchmark
     private Transaction[] BuildTransactions()
     {
         List<Transaction> txs = [];
-        int transfers = Shape == "Transfers" ? 96 : Shape == "Mixed" ? 48 : 8;
+        int transfers = (Shape == "Transfers" ? 96 : Shape == "Mixed" ? 48 : 8) * _transactionScale;
         for (int i = 0; i < transfers; i++)
             txs.Add(Sign(Build.A.Transaction.WithTo(Recipient(_recipient++ % RecipientCount)).WithValue(1.Wei).WithGasLimit(21_000)));
         for (int i = 0; i < WriterCallsPerBlock; i++) txs.Add(Sign(Build.A.Transaction.WithTo(Writer).WithGasLimit(100_000)));
@@ -550,7 +554,7 @@ public class PackedHistoryProcessingBenchmark
     }
 
     private Transaction Sign(TransactionBuilder<Transaction> builder) => builder.WithType(TxType.EIP1559).WithNonce(_nonce++)
-        .WithMaxFeePerGas(2.GWei).WithMaxPriorityFeePerGas(1.GWei).SignedAndResolved(_sender).TestObject;
+        .WithMaxFeePerGas((_transactionScale == 4 ? 16 : 2).GWei).WithMaxPriorityFeePerGas(1.GWei).SignedAndResolved(_sender).TestObject;
 
     private Dictionary<Address, int[]> ExpectedMembership(Transaction[] txs)
     {
@@ -635,6 +639,9 @@ public class PackedHistoryProcessingBenchmark
                 hash = entry.Hash.ToString(),
                 state = entry.StateRoot.ToString(),
                 receipts = entry.ReceiptsRoot.ToString(),
+                gasUsed = entry.GasUsed,
+                gasLimit = GasLimit,
+                transactions = entry.Receipts.Length,
                 blockSha256 = Convert.ToHexString(SHA256.HashData(entry.EncodedBlock)),
                 balSha256 = entry.Bal is null ? null : Convert.ToHexString(SHA256.HashData(entry.Bal)),
                 receiptSha256 = entry.Receipts.Select(static r => Convert.ToHexString(SHA256.HashData(r))),
@@ -672,6 +679,7 @@ public class PackedHistoryProcessingBenchmark
             runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
             os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
             blocks = _blockCount,
+            transactionScale = _transactionScale,
             scheduling = _background ? "background" : "serial-inclusive-work",
             evidence = _evidence,
             scratch = _scratch,
@@ -742,7 +750,7 @@ public class PackedHistoryProcessingBenchmark
     }
 
     private sealed record FixtureBlock(byte[] EncodedBlock, Hash256 Hash, Hash256 StateRoot, Hash256 ReceiptsRoot,
-        byte[]? Bal, byte[][] Receipts, Dictionary<Address, int[]> Membership);
+        byte[]? Bal, byte[][] Receipts, Dictionary<Address, int[]> Membership, ulong GasUsed);
     private sealed record Sample(int Invocation, double TotalMs, double ProcessAndStageMs, double DrainAndFinalityMs,
         double FinalAdvanceAndDrainMs, double StateFlushMs, double CpuMs, long AllocatedBytes, int Gen0, int Gen1, int Gen2,
         long? LinuxPhysicalWriteBytes, long WorkingSetBytes, long ProcessLifetimePeakWorkingSetBytes, long LogicalDbFileBytes,
