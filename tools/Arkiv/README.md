@@ -5,8 +5,8 @@ Runs Nethermind as an execution node of an [Arkiv](https://docs.arkiv.network) d
 [db-chain-networks](https://github.com/Arkiv-Network/db-chain-networks) — following the chain from genesis with
 Lighthouse, archive mode, and the `arkiv_*` RPC namespace.
 
-The plugin hooks into Nethermind through existing services (it decorates the Engine API's forkchoice-update handler
-from its own project). Outside its own projects it adds its registration, the Rabdi chain spec and presets, and these
+The plugin hooks into Nethermind through existing services (it decorates the Engine API's forkchoice-update handler,
+its advertised capabilities and its witness methods, and the full-state finder, from its own project). Outside its own projects it adds its registration, the Rabdi chain spec and presets, and these
 changes:
 
 - `BlockValidator` gains an overridable per-transaction step; the stock validator passes it the same arguments as
