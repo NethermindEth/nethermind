@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Int256;
@@ -62,9 +63,18 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo1Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
-    // Devnet fork on top of Amsterdam. The genesis generator emits this as bogotaTime; the fork
-    // class is Bogota.
-    public ulong? BogotaTime { get => GetTime(); set => SetTime(value); }
+    /// <summary>Activation time for the Bogota devnet fork, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
+    /// <remarks>
+    /// The bogota-devnet-3 genesis labels its fork Bogota, meaning <see cref="BogotaDevnet3"/>, so the label
+    /// routes there rather than to the <see cref="Bogota"/> fork class. A fork label schedules only the EIPs
+    /// its own class adds, so the label also schedules <see cref="Eip8141Prototype"/>, the parent of
+    /// <see cref="BogotaDevnet3"/> above Amsterdam. A genesis wanting EIP-7805 inclusion lists
+    /// schedules them through the chainspec's <c>eip7805TransitionTimestamp</c>.
+    /// A genesis that also sets <c>eip8141PrototypeTime</c> must give it the same value.
+    /// The label is resolved after all labels are read, and an explicit <c>null</c> counts as unset,
+    /// so the result does not depend on the order of the JSON properties.
+    /// </remarks>
+    public ulong? BogotaTime { get; set; }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo4Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo5Time { get => GetTime(); set => SetTime(value); }
@@ -104,7 +114,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     public Dictionary<string, GethBlobScheduleEntry>? BlobSchedule { get; set; }
 
     IReadOnlyDictionary<string, ulong>? IHasNamedForks.NamedForkBlocks => _blocks;
-    IReadOnlyDictionary<string, ulong>? IHasNamedForks.NamedForkTimestamps => _timestamps;
+    IReadOnlyDictionary<string, ulong>? IHasNamedForks.NamedForkTimestamps => ResolveBogotaTime();
 
     private ulong? GetBlock([CallerMemberName] string propertyOrForkName = "")
         => _blocks.TryGetValue(StripSuffix(propertyOrForkName, "Block"), out ulong v) ? v : null;
@@ -124,6 +134,32 @@ public class GethGenesisConfigJson : IHasNamedForks
         string forkName = StripSuffix(propertyOrForkName, "Time");
         if (value is null) _timestamps.Remove(forkName);
         else _timestamps[forkName] = value.Value;
+    }
+
+    /// <summary>The forks <see cref="BogotaTime"/> schedules, with the label that sets each one alone, if any.</summary>
+    private static readonly (string ForkName, string? Label)[] BogotaTimeTargets =
+    [
+        (nameof(Eip8141Prototype), "eip8141PrototypeTime"),
+        (nameof(BogotaDevnet3), null),
+    ];
+
+    /// <summary>The fork timestamps with <see cref="BogotaTime"/> expanded into the forks it schedules.</summary>
+    private IReadOnlyDictionary<string, ulong> ResolveBogotaTime()
+    {
+        if (BogotaTime is not { } bogotaTime) return _timestamps;
+
+        Dictionary<string, ulong> timestamps = new(_timestamps, StringComparer.OrdinalIgnoreCase);
+        foreach ((string forkName, string? label) in BogotaTimeTargets)
+        {
+            if (label is not null && timestamps.TryGetValue(forkName, out ulong time) && time != bogotaTime)
+            {
+                throw new InvalidDataException($"Conflicting fork timestamps: bogotaTime is {bogotaTime}, but {label} is {time}");
+            }
+
+            timestamps[forkName] = bogotaTime;
+        }
+
+        return timestamps;
     }
 
     private static string StripSuffix(string s, string suffix) =>
