@@ -80,12 +80,22 @@ public class BlobPoolWarmUpTests
         MempoolTransaction[] txs = InsertWithDescendingTips(pool, count: 4);
 
         // Load the best transaction, then touch the worst cached transaction so the selected hit becomes LRU.
-        Assert.That(pool.WarmBestBlobs(maxBlobs: 1), Is.EqualTo(1));
-        Assert.That(pool.TryGetMempoolTransaction(txs[^1].Hash!.ValueHash256, out _), Is.True);
+        int initiallyLoaded = pool.WarmBestBlobs(maxBlobs: 1);
+        bool touchedRecentCachedTransaction = pool.TryGetMempoolTransaction(txs[^1].Hash!.ValueHash256, out _);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initiallyLoaded, Is.EqualTo(1));
+            Assert.That(touchedRecentCachedTransaction, Is.True);
+        }
 
         storage.ResetCounts();
-        Assert.That(pool.WarmBestBlobs(maxBlobs: CacheSize), Is.EqualTo(1));
-        Assert.That(storage.FullRowReads, Is.EqualTo(1));
+        int loadedMisses = pool.WarmBestBlobs(maxBlobs: CacheSize);
+        int fullRowReads = storage.FullRowReads;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(loadedMisses, Is.EqualTo(1));
+            Assert.That(fullRowReads, Is.EqualTo(1));
+        }
 
         storage.ResetCounts();
         byte[][] hashes = [txs[0].Transaction.BlobVersionedHashes![0]!];
