@@ -314,15 +314,12 @@ namespace Nethermind.TxPool
             => IsOverflowWhenAddingTxCostToCumulative(tx, UInt256.Zero, out txCost);
 
         /// <summary>Whether <paramref name="tx"/>'s blob availability may be established by EIP-8070 cell sampling: a blob
-        /// transaction, or a blob-carrying frame transaction, whose blob data EIP-8437 elides from proof wrappers and from pooled
-        /// exchange on <c>eth/75</c>.</summary>
-        /// <remarks>A copy that arrives with its blobs whole is admitted directly.</remarks>
+        /// transaction, or a blob-carrying frame transaction, whose blob data EIP-8437 elides.</summary>
         public static bool SamplesBlobCells(this Transaction tx) => tx.SupportsBlobs || (tx.SupportsFrames && tx.CarriesBlobs);
 
         /// <summary>The length of <paramref name="tx"/>'s complete pooled encoding with blob data elided, the <c>size</c> EIP-8437
         /// announces, derived from either its complete or its aggregate form.</summary>
-        /// <remarks>A stripped proof frame keeps its proof's length, so restoring that length restores the enclosing RLP
-        /// lengths; the restored bytes are never served.</remarks>
+        /// <remarks>A stripped proof frame keeps its proof's length, so the enclosing RLP lengths can be restored.</remarks>
         public static int GetCompletePooledLength(this MempoolTransaction tx)
         {
             Transaction complete = tx.Transaction;

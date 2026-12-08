@@ -30,17 +30,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V75;
 
 /// <summary>EIP-8437 mempool aggregation: holds validated proof wrappers, fetches announced ones, serves them over
 /// <c>eth/75</c>, and aggregates pending transactions no wrapper covers into new ones.</summary>
-/// <remarks>
-/// <para>A fetched wrapper is checked against its sender's announcement and any manifest before its proof is verified, and
-/// its transactions are then submitted to the pool with their stripped proof frames marked proven. Its proof is remembered by
-/// <see cref="DependencyProofCache"/>, from which the block builder covers those transactions. It is relayed when its eligible
-/// transactions, already pending, newly admitted or awaiting cells, are at least one and no fewer than those it rejected, as
-/// EIP-8437 asks.</para>
-/// <para>A block's dependency proof is remembered too, so a transaction a reorg returns to the pool with stripped proofs
-/// stays buildable and is re-aggregated into a wrapper by the next aggregation round.</para>
-/// <para>Wrappers are exchanged only while EIP-8288 is active at the current time; received messages are ignored otherwise.
-/// A wrapper's blob-carrying transactions, their blob data elided, go to EIP-8070 cell sampling.</para>
-/// </remarks>
+/// <remarks>Per EIP-8437, a wrapper is relayed only when its eligible transactions are at least one and no fewer than those it
+/// rejected. Wrappers are exchanged only while EIP-8288 is active; blob data goes to EIP-8070 cell sampling.</remarks>
 public sealed class ProofWrapperRelay : IDisposable
 {
     /// <summary>How often pending transactions no held wrapper covers are aggregated into a new wrapper.</summary>
@@ -90,10 +81,8 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Wanted wrappers one peer may open, so that no peer fills <see cref="MaxFetches"/> alone.</summary>
     private const int MaxFetchesOpenedPerPeer = 512;
 
-    /// <summary>Wanted wrappers that nodes without a proven record open together, one node's worth of
-    /// <see cref="MaxFetchesOpenedPerPeer"/>; proven nodes split the rest of <see cref="MaxFetches"/>.</summary>
-    /// <remarks>A fresh node costs nothing to connect, so however many identities an attacker uses, its fetches stay within
-    /// this pool and cannot shrink proven nodes' shares. Honest nodes bootstrap from it until they serve a valid proof.</remarks>
+    /// <summary>Wanted wrappers that unproven nodes open together; proven nodes split the rest of <see cref="MaxFetches"/>.</summary>
+    /// <remarks>Fresh identities are free, so confining them to this pool keeps them from shrinking proven nodes' shares.</remarks>
     private const int MaxPooledFetches = MaxFetchesOpenedPerPeer;
 
     /// <summary>Pooled fetches one unproven node may open: twice the wrappers a peer is offered on connecting, so that one
@@ -371,11 +360,8 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Takes the bytes <paramref name="state"/>'s peer may be served in one response from its serving allowance.</summary>
-    /// <remarks>The allowance is the node's, kept across reconnections. It refills at an equal split of
-    /// <see cref="MaxServedBytesPerSecond"/> between the connected peers that requested within the last second and one
-    /// newcomer, up to one second's worth, so none can spend another's share, idle peers leave theirs to the rest and a
-    /// newcomer finds room; a new node starts with one response's worth at most. A response may overdraw it by its last item,
-    /// which later responses repay. The cap itself is kept by <see cref="TryTakeServing"/>.</remarks>
+    /// <remarks>The node's allowance refills at an equal split of <see cref="MaxServedBytesPerSecond"/> among recent requesters
+    /// plus one newcomer, so none can spend another's share; the hard cap is kept by <see cref="TryTakeServing"/>.</remarks>
     /// <returns>The response's byte limit, at most <see cref="Eth75Protocol.SoftResponseLimit"/>; zero once it is spent.</returns>
     private long ReserveServing(PeerState state)
     {
@@ -443,10 +429,8 @@ public sealed class ProofWrapperRelay : IDisposable
         if (_logger.IsDebug) _logger.Debug($"Built proof wrapper {wrapper.Hash}: {wrapper.Transactions.Length} transactions, {wrapper.Length} bytes{(held ? ", announced" : ", not held")}");
     }
 
-    /// <summary>Assigns every waiting fetch to its first announcer with a free request, up to 32 hashes per request, and
-    /// starts the requests.</summary>
-    /// <remarks>A busy announcer is skipped for the next one; a fetch whose announcers are all busy waits for a request to
-    /// finish, which schedules again.</remarks>
+    /// <summary>Assigns every waiting fetch to its first announcer with a free request and starts the requests.</summary>
+    /// <remarks>A fetch whose announcers are all busy waits for a request to finish, which schedules again.</remarks>
     /// <returns>The requests started.</returns>
     private Task Schedule()
     {
@@ -535,11 +519,9 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Ends a request: each of its hashes still waiting on <paramref name="peer"/> goes to its next announcer, or
-    /// is forgotten when none is left, so a later announcement fetches it again.</summary>
-    /// <param name="failed">Whether the request went unanswered, which counts against the peer as an invalid proof does.</param>
-    /// <param name="deferred">Hashes refused only because the global verification budget is spent, or whose retained-proof
-    /// check yielded to block work: they keep their announcers and wait for the window to roll, or about a second.</param>
+    /// <summary>Ends a request, passing each hash still waiting on <paramref name="peer"/> to its next announcer or forgetting it.</summary>
+    /// <param name="failed">Whether the request went unanswered, which counts as an invalid proof.</param>
+    /// <param name="deferred">Hashes refused for the global verification budget or yielded to block work; they keep their announcers.</param>
     private void Finish(IProofWrapperPeer peer, NodeBudget budget, List<ValueHash256> hashes, bool failed, HashSet<ValueHash256> deferred)
     {
         lock (_lock)
@@ -572,8 +554,7 @@ public sealed class ProofWrapperRelay : IDisposable
         Schedule();
     }
 
-    /// <summary>Adds <paramref name="peer"/> as an announcer; when they are full, in place of one that failed before or is
-    /// busy, so that peers announcing first cannot shut out the rest.</summary>
+    /// <summary>Adds <paramref name="peer"/> as an announcer, replacing a failed or busy one when full.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     /// <returns>Whether <paramref name="peer"/> was added.</returns>
     private bool AddAnnouncer(Fetch fetch, IProofWrapperPeer peer)
@@ -600,8 +581,7 @@ public sealed class ProofWrapperRelay : IDisposable
         return false;
     }
 
-    /// <summary>Whether <paramref name="budget"/>'s node may open one more fetch: an unproven node from the shared pool, a
-    /// proven one from the rest, displacing a fetch of a node over its share once its part is full.</summary>
+    /// <summary>Whether <paramref name="budget"/>'s node may open one more fetch, evicting an over-share node's fetch if needed.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private bool CanOpenFetch(NodeBudget budget, bool proven, ref bool evictable)
     {
@@ -612,12 +592,9 @@ public sealed class ProofWrapperRelay : IDisposable
             && evictable && (evictable = TryEvictOverShare(budget, pooled: !proven)));
     }
 
-    /// <summary>Forgets a fetch of the pool, or outside it, opened by a node over its equal share of that part, which no proven
-    /// node within its share announced, to make room for one of <paramref name="budget"/>'s node within its share, so that
-    /// peers announcing without delivering cannot hold them all.</summary>
-    /// <remarks>Called under <see cref="_lock"/>. Proven nodes split the fetches outside the pool and unproven ones the pool.
-    /// Outside the pool only a waiting fetch is forgotten; a pooled one may be in flight, as fresh nodes cost nothing to connect
-    /// and could otherwise hold the pool until their requests time out. A request still in flight is handled when it ends.</remarks>
+    /// <summary>Forgets a fetch opened by a node over its share of the same part, to make room for <paramref name="budget"/>'s node.</summary>
+    /// <remarks>Called under <see cref="_lock"/>. Pooled fetches may be evicted in flight, as free identities could otherwise hold
+    /// the pool until their requests time out.</remarks>
     private bool TryEvictOverShare(NodeBudget budget, bool pooled)
     {
         int proven = ProvenNodes();
@@ -635,9 +612,8 @@ public sealed class ProofWrapperRelay : IDisposable
         return false;
     }
 
-    /// <summary>Whether a node within its share that has served a valid proof in the current window, and none invalid, announced
-    /// <paramref name="fetch"/>.</summary>
-    /// <remarks>Called under <see cref="_lock"/>. Fresh nodes do not count, as they cost nothing to connect.</remarks>
+    /// <summary>Whether a proven node within its share announced <paramref name="fetch"/>.</summary>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private bool HasProvenAnnouncerWithinShare(Fetch fetch, int share)
     {
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -687,9 +663,7 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Counts a retained proof refuted under the current verification context, across wrapper hashes, and
-    /// disconnects a node that repeats it.</summary>
-    /// <remarks>A local refusal is not a refutation and never reaches here.</remarks>
+    /// <summary>Counts a retained proof refuted under the current verification context and disconnects a repeat offender.</summary>
     private void CountRetainedProofFailure(IProofWrapperPeer peer, NodeBudget budget)
     {
         (IReleaseSpec, Hash256?) context = (
@@ -723,8 +697,7 @@ public sealed class ProofWrapperRelay : IDisposable
         state.Announced.TryGet(hash, out WrapperAnnouncement announcement) && _proofCache.IsProvenByWireDigest(announcement.DepsHash);
 
     /// <summary>Whether <paramref name="budget"/>'s window has a verification left.</summary>
-    /// <remarks>Called under <see cref="_lock"/>. The global cap applies only where a verification happens, as a proof turns
-    /// out cached only once fetched.</remarks>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private bool CanVerify(NodeBudget budget)
     {
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -754,8 +727,7 @@ public sealed class ProofWrapperRelay : IDisposable
         return true;
     }
 
-    /// <summary>Removes <paramref name="peer"/> from every waiting fetch's announcers, forgetting fetches left without one;
-    /// the fetches it is serving end when their request does.</summary>
+    /// <summary>Removes <paramref name="peer"/> from every fetch's announcers, forgetting fetches left without one.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private void DropAnnouncer(IProofWrapperPeer peer)
     {
@@ -938,9 +910,8 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Measures a wrapper's retained proof work against <see cref="MaxRetainedProofGas"/> per transaction and
-    /// <see cref="MaxRetainedProofGasPerWrapper"/> in all, refusing it, as a policy decision, once either is exceeded.</summary>
-    /// <param name="hasRetainedProofs">Whether some proof frame keeps its proof, so verification work remains.</param>
+    /// <summary>Checks a wrapper's retained proof work against <see cref="MaxRetainedProofGas"/> and <see cref="MaxRetainedProofGasPerWrapper"/>.</summary>
+    /// <param name="hasRetainedProofs">Whether some proof frame keeps its proof.</param>
     /// <returns>Whether the wrapper is within both bounds.</returns>
     private static bool TryMeasureRetainedProofs(ProofWrapper wrapper, out bool hasRetainedProofs)
     {
@@ -971,9 +942,7 @@ public sealed class ProofWrapperRelay : IDisposable
     private enum RetainedProofs { Valid, Deferred, Failed, Refused }
 
     /// <summary>Checks a wrapper's retained precompile proofs before its aggregate, as EIP-8437 asks of cheap ones.</summary>
-    /// <returns><see cref="RetainedProofs.Valid"/> when the aggregate may be verified next. A failed proof discards the wrapper,
-    /// counted towards scoring; verification that yielded to this node's block work is deferred, and a verifier this node
-    /// cannot run leaves the wrapper to another announcer.</returns>
+    /// <returns><see cref="RetainedProofs.Valid"/> when the aggregate may be verified next.</returns>
     private RetainedProofs CheckRetainedProofs(ProofWrapper wrapper, in ValueHash256 hash)
     {
         // The stripped frames are marked proven only so that their siblings' proofs are checked here; the transactions are
@@ -1000,9 +969,8 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Admits a verified wrapper's transactions, and holds and relays it unless a retained proof fails.</summary>
-    /// <returns>Whether the wrapper was held and admitted at least one transaction, which credits its sender; a wrapper whose
-    /// transactions only await cells may still be relayed.</returns>
-    /// <param name="proofReused">Whether the proof was verified before, so the wrapper took no verification budget.</param>
+    /// <returns>Whether the wrapper was held and admitted at least one transaction, which credits its sender.</returns>
+    /// <param name="proofReused">Whether the proof was verified before.</param>
     private bool Accept(ProofWrapper wrapper, IProofWrapperPeer peer, PeerState source, bool proofReused)
     {
         // The proof stands for its dependencies whatever the transactions' other proofs, so the transactions it admits
@@ -1087,11 +1055,9 @@ public sealed class ProofWrapperRelay : IDisposable
         Rejected,
     }
 
-    /// <summary>Submits a covered transaction: to the pool, or, carrying blobs whose data the wrapper elides, to EIP-8070 cell
-    /// sampling, which submits it once its blobs are available.</summary>
-    /// <remarks>The wrapper's sender is not recorded as a cell provider: only cell announcements are. A copy whose blob
-    /// metadata differs from the one awaiting cells is kept as the alternate while that one is sampled, so no peer can restart
-    /// sampling; it is recorded once the recorded copy failed validation or expired.</remarks>
+    /// <summary>Submits a covered transaction to the pool or, if it carries elided blobs, to EIP-8070 cell sampling.</summary>
+    /// <remarks>A copy with other blob metadata is kept as the alternate while the recorded one is sampled, so no peer can
+    /// restart sampling.</remarks>
     private (Admission Admission, AcceptTxResult Result) Admit(MempoolTransaction transaction, in ValueHash256 encodingHash, PeerState source)
     {
         if (!transaction.CarriesBlobs)
@@ -1367,9 +1333,8 @@ public sealed class ProofWrapperRelay : IDisposable
         });
     }
 
-    /// <summary>Releases held wrappers none of whose transactions are pending any more, keeps the proofs of the rest
-    /// remembered for block building, and records the alternate of each blob-carrying transaction whose recorded copy the
-    /// sparse blobpool no longer holds, because its validation failed or it expired.</summary>
+    /// <summary>Releases held wrappers that cover no pending transaction, keeps the rest's proofs for block building, and records
+    /// blob alternates whose recorded copy the sparse blobpool dropped.</summary>
     internal void Prune()
     {
         RecordAlternates();
@@ -1390,9 +1355,8 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Aggregates pending frame transactions no held wrapper covers, blob-carrying ones included, into one wrapper.</summary>
-    /// <remarks>A complete transaction contributes its leanSPHINCS proofs; one known only from a wrapper or a reorged block,
-    /// which a held wrapper no longer covers, is re-aggregated from the proofs that cover it, and is left out when none does. A
-    /// blob-carrying transaction enters in EIP-8070's elided form, as <see cref="ProofWrapperCodec.Normalize"/> requires.</remarks>
+    /// <remarks>A stripped transaction is re-aggregated from the proofs that cover it, and left out when none does; blob data
+    /// enters in EIP-8070's elided form (<see cref="ProofWrapperCodec.Normalize"/>).</remarks>
     /// <returns>The wrapper, or <see langword="null"/> when there is nothing to aggregate.</returns>
     internal ProofWrapper? Aggregate()
     {
@@ -1441,13 +1405,9 @@ public sealed class ProofWrapperRelay : IDisposable
         return ProofWrapperCodec.Create(encodings, transactions, canonical, proof);
     }
 
-    /// <summary>The uncovered pending frame transactions, the blob pool's included, highest effective tip at the head's base
-    /// fee first, as block production picks them; a blob pool light record is read in full, without blob data, only once it is
-    /// reached.</summary>
-    /// <remarks>Only transactions executable soon are candidates, as proving the rest would be wasted (ethereum/EIPs#12628):
-    /// a transaction whose fee cap stays under the base fee after two blocks of the steepest EIP-1559 decrease, or whose fees
-    /// cannot cover its blob gas at the blob base fee after two blocks without blobs, cannot be included soon, nor can an
-    /// account-nonce transaction after a nonce gap or after such a transaction. An EIP-8250 keyed transaction is judged alone.</remarks>
+    /// <summary>The uncovered pending frame transactions, blob pool included, in block production's order of effective tip.</summary>
+    /// <remarks>Only transactions includable within two blocks are candidates (ethereum/EIPs#12628), under the steepest EIP-1559
+    /// base fee decrease and no nonce gap; an EIP-8250 keyed transaction is judged alone.</remarks>
     private IEnumerable<MempoolTransaction> AggregationCandidates()
     {
         BlockHeader? head = _blockTree.Head?.Header;
@@ -1612,9 +1572,7 @@ public sealed class ProofWrapperRelay : IDisposable
         public int RetainedProofFailures;
         public (IReleaseSpec, Hash256?)? RetainedProofContext;
 
-        /// <summary>Valid proofs the node served that this node verified and kept as new coverage, halved with each window that
-        /// passes, which admit it to the reserved part of the global caps.</summary>
-        /// <remarks>A node with a record of several outlasts an idle window; one success lapses with its window.</remarks>
+        /// <summary>Valid new-coverage proofs the node served, halved each window, which admit it to the global caps' reserved part.</summary>
         public int Successes;
         private long _windowStart;
 

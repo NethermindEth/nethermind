@@ -584,9 +584,8 @@ public class Eth72ProtocolHandler(
             return false;
         }
 
-        // Before eth/75 a type-6 is announced at its full network size and never joins the type-3 cell protocol, so
-        // the requester can neither size-match nor refill the elided record: its sidecar must travel with it. On
-        // eth/75, which samples its cells, EIP-8437 serves it elided instead.
+        // Before eth/75 a type-6 never joins cell sampling, so its sidecar must travel with it; on eth/75 EIP-8437
+        // serves it elided instead.
         if (!IsBlobCarryingFrameTransaction(tx.Transaction) || SamplesFrameTxCells)
         {
             return true;
@@ -1730,9 +1729,8 @@ public class Eth72ProtocolHandler(
         return Rlp.LengthOfSequence(contentLength);
     }
 
-    /// <summary>Whether an announced transaction's cells are sampled: a blob transaction's, and a blob-carrying frame
-    /// transaction's while an EIP-8437 wrapper's elided copy of it awaits them, or, on a connection that samples frame
-    /// transactions' cells, whenever its announcement promises cells.</summary>
+    /// <summary>Whether an announced transaction's cells are sampled: a blob transaction's, or a frame transaction's whose
+    /// EIP-8437 elided copy awaits them or whose announcement promises cells on a sampling connection.</summary>
     /// <remarks>A frame transaction's type does not tell whether it carries blobs, so only a nonempty mask counts.</remarks>
     private bool SamplesCells(TxType txType, in ValueHash256 hash, BlobCellMask announcementMask) =>
         txType.SupportsBlobs()

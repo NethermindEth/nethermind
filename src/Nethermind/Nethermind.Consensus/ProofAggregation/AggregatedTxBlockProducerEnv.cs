@@ -15,10 +15,8 @@ namespace Nethermind.Consensus.ProofAggregation;
 
 /// <summary>A block producer environment that builds a block again without EIP-8437 aggregated transactions when their
 /// proof was not ready for it.</summary>
-/// <remarks>leanVM proves each union of claims in a proving step of its own, so a build whose aggregated transactions need a
-/// statement not yet proven has no dependency proof; <see cref="AggregatingBlockProcessor"/> marks it, and the rebuild
-/// leaves them out while the statement is proven. Wrapping the environment rather than the producer leaves the producer's
-/// own type, such as the merge producer, intact.</remarks>
+/// <remarks><see cref="AggregatingBlockProcessor"/> marks a build needing an unproven statement. Wrapping the environment
+/// rather than the producer keeps the producer's own type, such as the merge producer, intact.</remarks>
 public sealed class AggregatedTxBlockProducerEnv(IBlockProducerEnv inner, AggregatedTxProduction production, ILogManager logManager) : IBlockProducerEnv
 {
     public IBlockTree BlockTree => inner.BlockTree;

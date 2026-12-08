@@ -14,12 +14,8 @@ namespace Nethermind.Consensus.ProofAggregation;
 
 /// <summary>An EIP-8437 proof wrapper <c>[transactions, deps, recursive-stark]</c>: frame transactions whose leanSPHINCS
 /// proofs one EIP-8288 recursive proof replaces.</summary>
-/// <remarks>
-/// Each transaction is in its aggregate form: EIP-8141's network encoding with every aggregatable proof frame stripped, as
-/// a block strips it (<see cref="Eip8288Dependencies.Strip(Transaction)"/>); the other proofs stay inline. A wrapper is
-/// identified by the Keccak-256 of its complete canonical encoding, which <see cref="ProofWrapperCodec.MaxWrapperBytes"/>
-/// bounds.
-/// </remarks>
+/// <remarks>Transactions are in EIP-8141 network encoding with aggregatable proof frames stripped
+/// (<see cref="Eip8288Dependencies.Strip(Transaction)"/>); the wrapper is identified by Keccak-256 of its canonical encoding.</remarks>
 public sealed class ProofWrapper
 {
     /// <summary>The aggregate transaction encodings, <c>FRAME_TX_TYPE || rlp(tx)</c>, or for a blob-carrying one
@@ -30,8 +26,7 @@ public sealed class ProofWrapper
     public required ValueHash256[] EncodingHashes { get; init; }
 
     /// <summary>The decoded transactions, index for index with <see cref="EncodedTransactions"/>.</summary>
-    /// <remarks>Their hashes are their <c>tx-id</c>s (<see cref="FrameTxId"/>). Once <see cref="ProofWrapperCodec.MarkAggregated"/>
-    /// runs, their stripped frames are proven by the wrapper's aggregate.</remarks>
+    /// <remarks>Their hashes are their <c>tx-id</c>s (<see cref="FrameTxId"/>).</remarks>
     public required MempoolTransaction[] Transactions { get; init; }
 
     /// <summary>The canonical union of the transactions' aggregated dependencies.</summary>
@@ -113,16 +108,14 @@ public static class ProofWrapperCodec
 
     }
 
-    /// <summary>The aggregate encoding of a validated frame transaction, complete or already aggregate: its network encoding
-    /// with every aggregatable proof frame stripped and its blob data elided, or <see langword="null"/> when it has no
-    /// aggregatable proof frame or lacks its blob sidecar.</summary>
+    /// <summary>The aggregate encoding of a validated frame transaction (proof frames stripped, blob data elided), or
+    /// <see langword="null"/> when it has no aggregatable proof frame or lacks its blob sidecar.</summary>
     /// <remarks>The other proofs are kept, so the same transaction normalized from any complete copy encodes identically.</remarks>
     public static byte[]? Normalize(MempoolTransaction tx)
     {
         if (tx.Type != TxType.FrameTx || !HasAggregatableFrame(tx.Transaction)) return null;
 
-        // Strip copies a transaction it strips; one already stripped is copied here, so encoding leaves the pooled instance as
-        // it was.
+        // Strip returns an already-stripped transaction as is; copy it so encoding leaves the pooled instance unchanged.
         Transaction copy = Eip8288Dependencies.Strip(tx.Transaction);
         if (ReferenceEquals(copy, tx.Transaction))
         {
@@ -261,11 +254,9 @@ public static class ProofWrapperCodec
 
     /// <summary>Decodes one wrapper item and checks it against its transactions' proof frames, short of verifying its proof.</summary>
     /// <param name="item">The wrapper's RLP item as received.</param>
-    /// <param name="resolve">Resolves a compact <c>[encoding-hash]</c> reference to a cached aggregate transaction encoding,
-    /// or <see langword="null"/> when references are not allowed, as in a <c>compact = 0</c> response.</param>
+    /// <param name="resolve">Resolves a compact <c>[encoding-hash]</c> reference; <see langword="null"/> when references are not allowed.</param>
     /// <param name="maxLength">The announced length the reconstructed wrapper may not exceed.</param>
-    /// <param name="canonicalHash">The hash of the reconstructed canonical wrapper, set whenever it was reconstructed, so that
-    /// a wrapper found invalid is attributed to the hash it really has.</param>
+    /// <param name="canonicalHash">The reconstructed wrapper's hash, so an invalid wrapper is attributed to its real hash.</param>
     public static Verdict TryDecode(ReadOnlySpan<byte> item, Func<ValueHash256, byte[]?>? resolve, int maxLength,
         out ProofWrapper? wrapper, out string? error, out ValueHash256 canonicalHash)
     {
