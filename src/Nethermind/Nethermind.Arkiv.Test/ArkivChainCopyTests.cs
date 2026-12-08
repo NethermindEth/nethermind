@@ -259,6 +259,81 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    private const string WhileAnAcceptanceWrites = "while an acceptance of its block writes its mapping",
+        WhileTheInstallSyncs = "while the install makes its publication durable";
+
+    /// <summary>
+    /// An install and an acceptance of its block's mapping that overlap leave the mapping read live the one written,
+    /// which a chain opened again reads too. An install that publishes while the acceptance is between writing its
+    /// mapping and caching it writes after it; an acceptance that comes while the install makes its publication durable
+    /// writes after the install, and the install is then no longer recorded as published.
+    /// </summary>
+    [TestCase(WhileAnAcceptanceWrites)]
+    [TestCase(WhileTheInstallSyncs)]
+    public async Task An_install_and_an_acceptance_of_its_block_that_overlap_leave_the_mapping_read_as_written(string when)
+    {
+        ArkivStoreCopy copy = ServedCopyAt(20);
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        string node = Path.Combine(_directory, "node");
+        Hash256 hash = B(20).Hash!;
+        Hash256 acceptedRoot = Keccak.Compute("the acceptance's root"), installedRoot = Keccak.Compute("the install's root");
+        // The managed database's key of the block's root mapping.
+        byte[] rootKey = [0x02, .. hash.Bytes];
+        object owner = new();
+        bool accepted;
+        Hash256? live, written;
+        (ulong, Hash256, Hash256)? published;
+        using (ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree)))
+        {
+            ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
+            chain.StageRoot(hash, acceptedRoot, owner);
+            using ManualResetEventSlim paused = new(), resume = new(), publishing = new();
+            void Pause()
+            {
+                paused.Set();
+                resume.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            Task<bool> acceptance;
+            Task install;
+            if (when == WhileAnAcceptanceWrites)
+            {
+                db.InsideNextRootWrite(Pause);
+                acceptance = Task.Run(() => chain.AcceptRoot(hash, owner));
+                Assert.That(paused.Wait(TimeSpan.FromSeconds(30)), Is.True, "the acceptance wrote its mapping");
+                install = Task.Run(() => chain.InstallStore(B(20).Header, _ => installedRoot, ensureWanted: publishing.Set));
+                Assert.That(publishing.Wait(TimeSpan.FromSeconds(60)), Is.True, "the install passed its last check");
+            }
+            else
+            {
+                // Armed as the install passes its last check, so the sync it stops in is its publication's.
+                install = Task.Run(() => chain.InstallStore(B(20).Header, _ => installedRoot, ensureWanted: () => db.InsideNextWalSync(Pause)));
+                Assert.That(paused.Wait(TimeSpan.FromSeconds(60)), Is.True, "the install wrote its publication");
+                acceptance = Task.Run(() => chain.AcceptRoot(hash, owner));
+            }
+
+            // Time for the call that came second to finish, unless it waits for the first.
+            await Task.WhenAny(when == WhileAnAcceptanceWrites ? install : acceptance, Task.Delay(TimeSpan.FromSeconds(1)));
+            resume.Set();
+            accepted = await acceptance;
+            await install;
+            live = chain.TrieRootOf(hash);
+            written = db.Get(rootKey) is { } stored ? new Hash256(stored) : null;
+            published = chain.PublishedInstall;
+        }
+
+        using ArkivChain reopened = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.True, "the acceptance");
+            Assert.That(written, Is.EqualTo(when == WhileAnAcceptanceWrites ? installedRoot : acceptedRoot), "the call that came second wrote last");
+            Assert.That(live, Is.EqualTo(written), "read live as written");
+            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(written));
+            Assert.That(published, when == WhileAnAcceptanceWrites ? Is.EqualTo((20UL, hash, installedRoot)) : Is.Null,
+                "recorded as published while its mapping is the one written");
+        }
+    }
+
     [Test]
     public void A_leftover_restore_backup_refuses_a_restore_before_any_copy_is_staged()
     {

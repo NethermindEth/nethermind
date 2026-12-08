@@ -3631,26 +3631,34 @@ public sealed class ArkivChain : IDisposable
         // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
         if (followed is not null) EnsureCanonical(followed);
         ensureWanted?.Invoke();
-        using (IWriteBatch batch = _db.StartWriteBatch())
+        // The block's mapping is written, made durable and cached as one step, under the lock that every other writer of
+        // the map and every lookup filling the cache from the database take (WriteRoot, TrieRootOf): the cache then ends
+        // with the value the database ends with. That value is not always the install's: an acceptance of the block
+        // after this step writes its own mapping over it, and PublishedInstall then reads no install. The lock is taken
+        // after the checks above and inside the execution lock; no holder of it takes the execution lock.
+        lock (_stagedLock)
         {
-            try
+            using (IWriteBatch batch = _db.StartWriteBatch())
             {
-                writes.WriteTo(batch);
-                if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-                // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces any
-                // earlier install that waits to be finished.
-                batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
-                if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
-                batch.Set(RestoreKey, [RestoreJournalPublished]);
+                try
+                {
+                    writes.WriteTo(batch);
+                    if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+                    // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces
+                    // any earlier install that waits to be finished.
+                    batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
+                    if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
+                    batch.Set(RestoreKey, [RestoreJournalPublished]);
+                }
+                catch
+                {
+                    batch.Clear();
+                    throw;
+                }
             }
-            catch
-            {
-                batch.Clear();
-                throw;
-            }
+            _db.SyncWal();
+            if (trieRoot is not null) _roots.Set(hash, trieRoot);
         }
-        _db.SyncWal();
-        if (trieRoot is not null) _roots.Set(hash, trieRoot);
         _publishedRestorePending = true;
         ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
     }
