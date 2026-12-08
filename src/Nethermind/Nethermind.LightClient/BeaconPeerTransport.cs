@@ -64,7 +64,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
     }
 
     internal BeaconPeerTransport(BeaconChainSpec spec, ILogManager logManager, IColumnsDb<BeaconChainDbColumns> db,
-        INetworkStorage? peerStorage = null, int p2pPort = 9050, int discoveryPort = 9050,
+        INetworkStorage peerStorage, int p2pPort = 9050, int discoveryPort = 9050,
         TimeProvider? time = null, int quicPort = 9051)
     {
         _logger = logManager.GetClassLogger<BeaconPeerTransport>();
@@ -87,6 +87,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             TargetPeerCount = 16,
             MaxPeerCount = MaxPeerCount,
             CustodyGroupCount = 0,
+            ValidateStoreSchema = false,
         };
         BeaconChainStore store = new(db, spec);
         ITimestamper clock = Timestamper.Default;
@@ -97,12 +98,12 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             CurrentStatus = new StatusMessageV2 { FinalizedRoot = Hash256.Zero, HeadRoot = Hash256.Zero },
         };
         _ipResolver = new IPResolver(new NetworkConfig(), logManager);
-        _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store, validateStoreSchema: false),
+        _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store),
             new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(config), config),
             new MemoryExecutionPayloadEnvelopePool(config), logManager,
             peerPool: new Lazy<IBeaconSyncPeerPool>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
-        _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock);
+        _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock, store, spec);
         _gossip.ValidatedUpdate = (source, slot) =>
         {
             _providers.RecordGossip(source, slot);

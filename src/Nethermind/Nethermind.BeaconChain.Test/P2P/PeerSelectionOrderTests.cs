@@ -57,7 +57,7 @@ public class PeerSelectionOrderTests
         TestLogRecorder logs = new();
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, logs);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, logs);
         manager.AddPeerForTest(Substitute.For<ISession>(), "/ip4/10.0.0.1/tcp/9000/p2p/16Uiu2HAmPeer");
 
         manager.GetBestPeers(minHeadSlot);

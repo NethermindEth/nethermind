@@ -55,11 +55,11 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         Store = new BeaconChainStore(Db, forkAwareStore ? spec : BeaconTestServices.FuluSpec);
         Clock = new SlotClock(spec, Timestamper);
         BeaconChainConfig chainConfig = new();
-        LocalMetadataSource metadataSource = new();
+        LocalMetadataSource metadataSource = BeaconTestServices.CreateLocalMetadataSource();
         if (withPeerManager)
         {
             BeaconP2P p2p = new(chainConfig, spec, Store, StatusHolder, metadataSource, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance);
-            PeerManager = new PeerManager(p2p, chainConfig, StatusHolder, LimboLogs.Instance);
+            PeerManager = BeaconTestServices.CreatePeerManager(p2p, chainConfig, StatusHolder, LimboLogs.Instance);
         }
 
         apiConfig ??= new BeaconApiConfig();

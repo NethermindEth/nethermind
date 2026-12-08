@@ -41,7 +41,7 @@ public class SampledColumnCustodianTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerHostScope hosts = new(client, candidate);
         await StartAsync(token, candidate, client);
-        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         string[] held = [.. Enumerable.Range(0, reservations).Select(static i => $"/ip4/1.2.3.4/tcp/9000/p2p/reserved-{i}")];
         foreach (string address in held) manager.ReserveDialingForTest(address);
 
@@ -77,7 +77,7 @@ public class SampledColumnCustodianTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerHostScope hosts = new(client, connected, candidate);
         await StartAsync(token, connected, candidate, client);
-        PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         Assert.That(await manager.TryAddPeerAsync(LoopbackAddress(connected.P2P), token), Is.True);
         string address = LoopbackAddress(candidate.P2P);
         string alias = address.Replace("/ip4/127.0.0.1/", "/ip4/127.0.0.2/", StringComparison.Ordinal);
@@ -123,7 +123,7 @@ public class SampledColumnCustodianTests
 
         await using PeerHostScope hosts = new(client, partial, bystander, supernode);
         await StartAsync(token, partial, bystander, supernode, client);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(partial.P2P), token, Enr(partialKey, partial, Eip7594DasConstants.CustodyRequirement)), Is.True);
 
         PeerColumnCustody partialCustody = PeerColumnCustody.ForNode(partialKey.PublicKey.Hash, Eip7594DasConstants.CustodyRequirement);
@@ -164,7 +164,7 @@ public class SampledColumnCustodianTests
 
         await using PeerHostScope hosts = new(client);
         await client.P2P.StartAsync(token);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
 
         bool admitted = await peerManager.TryAddPeerAsync(address, token, Enr(supernodeKey, PortOf(address), Eip7594DasConstants.NumberOfCustodyGroups));
 
@@ -193,7 +193,7 @@ public class SampledColumnCustodianTests
         try
         {
             await StartAsync(token, [.. supernodes, partial, client]);
-            PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+            PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
             foreach (Node node in (Node[])[.. supernodes, partial])
             {
                 Assert.That(await AdmitAsync(peerManager, node, token), Is.True);
@@ -232,7 +232,7 @@ public class SampledColumnCustodianTests
 
         await using PeerHostScope hosts = new(client, server);
         await StartAsync(token, server, client);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, new OneLoggerLogManager(new ILogger(logger)));
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, new OneLoggerLogManager(new ILogger(logger)));
         Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(server.P2P), token), Is.True);
         ReportFailures(peerManager.GetBestPeers(0).Single(), count: 7);
 
@@ -263,7 +263,7 @@ public class SampledColumnCustodianTests
 
         await using PeerHostScope hosts = new(client, partial, supernode);
         await StartAsync(token, supernode, partial, client);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(supernode.P2P), token), Is.True);
@@ -312,7 +312,7 @@ public class SampledColumnCustodianTests
 
         await using PeerHostScope hosts = new(client, failing, partial, replacement);
         await StartAsync(token, failing, partial, replacement, client);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(failing.P2P), token), Is.True);
@@ -357,7 +357,7 @@ public class SampledColumnCustodianTests
 
         await using PeerHostScope hosts = new(client, failing, bystander, replacement);
         await StartAsync(token, failing, bystander, replacement, client);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(failing.P2P), token), Is.True);
@@ -417,7 +417,7 @@ public class SampledColumnCustodianTests
             candidateAddress = Regex.Replace(candidateAddress, "/tcp/[0-9]+/", "/tcp/1/");
         }
 
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance, discovery);
         Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(connected.P2P), token), Is.True);
 
         Task admission = peerManager.WaitForAdmissionCapacityAsync(token);
@@ -451,7 +451,7 @@ public class SampledColumnCustodianTests
 
         await using PeerHostScope hosts = new(client, connected, late);
         await StartAsync(token, connected, late, client);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         Assert.That(await peerManager.TryAddPeerAsync(LoopbackAddress(connected.P2P), token), Is.True);
 
         lateStatus.OnNextRead = () => client.Config.MaxPeerCount = 1;
@@ -536,7 +536,7 @@ public class SampledColumnCustodianTests
             store.PutMetadata(BeaconDiscovery.IdentityMetadataKey, identity.KeyBytes);
         }
 
-        BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store,
+        BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store,
             Substitute.For<IIPResolver>(), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         return discovery;

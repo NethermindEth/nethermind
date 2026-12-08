@@ -73,5 +73,5 @@ public class DiscoveryNodeCustodySourceTests
         Assert.That(new DiscoveryNodeCustodySource(null).Current, Is.Null);
 
     private static BeaconDiscovery NewDiscovery(BeaconChainStore store) =>
-        new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
 }

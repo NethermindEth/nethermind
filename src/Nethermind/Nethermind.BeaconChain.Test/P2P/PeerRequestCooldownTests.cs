@@ -101,7 +101,7 @@ public class PeerRequestCooldownTests
             await fixture._client.P2P.StartAsync(token);
             await fixture.AheadNode.P2P.StartAsync(token);
             await fixture.BehindNode.P2P.StartAsync(token);
-            fixture.Manager = new PeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
+            fixture.Manager = BeaconTestServices.CreatePeerManager(fixture._client.P2P, fixture._client.Config, fixture._client.StatusHolder, LimboLogs.Instance, timestamper: fixture.Time);
             Assert.That(await fixture.Manager.TryAddPeerAsync(LoopbackAddress(fixture.AheadNode.P2P), token), Is.True);
             fixture.Ahead = fixture.Manager.GetBestPeers(0).Single();
             if (connectBehind)

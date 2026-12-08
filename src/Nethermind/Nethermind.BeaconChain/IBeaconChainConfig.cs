@@ -81,4 +81,7 @@ public interface IBeaconChainConfig : IConfig
 
     [ConfigItem(Description = "The most epoch committee shufflings kept in the committee cache.", DefaultValue = "4", HiddenFromDocs = true)]
     int CommitteeCacheCapacity { get; set; }
+
+    [ConfigItem(Description = "Whether the beacon store must hold the full beacon-state schema. Disabled only for a metadata-only networking store.", DefaultValue = "true", HiddenFromDocs = true)]
+    bool ValidateStoreSchema { get; set; }
 }

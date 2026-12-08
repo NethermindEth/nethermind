@@ -49,7 +49,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         ServiceCollection services = new();
         CommitteeCacheLru committees = BeaconTestServices.CreateCommitteeCacheLru();
         BeaconApiEndpoints.AddServices(services, Spec, status, _host.Clock, _host.Store,
-            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), committees, headSnapshots: heads);
+            BeaconTestServices.CreateLocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), committees, headSnapshots: heads);
         using ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         using IServiceScope firstScope = provider.CreateScope();
         BeaconApiHead firstView = firstScope.ServiceProvider.GetRequiredService<BeaconApiHead>();

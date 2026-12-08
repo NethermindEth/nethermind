@@ -105,7 +105,7 @@ public partial class ColumnBackfillTests
             p.Time = time;
             p.Clock = new SlotClock(p.Spec, time);
             p.Status = new BeaconChainStatusHolder(p.Spec, time) { CurrentStatus = new StatusMessageV2 { ForkDigest = new byte[4], FinalizedRoot = anchorRoot, HeadRoot = headRoot, HeadSlot = p.HeadSlot } };
-            p.Discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, p.Spec, p.Store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+            p.Discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, p.Spec, p.Store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
             p.Discovery.CreateDiscv5Services(IPAddress.Loopback);
             p.Sampled = [.. new DiscoveryNodeCustodySource(p.Discovery).Current!.SampledColumns];
             p.Pool = BeaconTestServices.CreateDataColumnSidecarPool(store: p.Store, clock: p.Clock);

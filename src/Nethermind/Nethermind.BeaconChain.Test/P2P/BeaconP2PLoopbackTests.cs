@@ -470,7 +470,7 @@ public class BeaconP2PLoopbackTests
         }
 
         client.Config.StaticPeers = PeerSessionNodes.LoopbackAddress(server.P2P).ToString();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         await peerManager.RunMaintenanceRoundAsync(token);
         IBeaconSyncPeer syncPeer = peerManager.GetBestPeers(AnchorSlot + 4).Single();
         Assert.That(syncPeer.HeadSlot, Is.EqualTo(AnchorSlot + 4), "peer manager records the peer head");
@@ -511,7 +511,7 @@ public class BeaconP2PLoopbackTests
         await hosts.StartAsync(token, server.P2P, client.P2P);
 
         client.Config.StaticPeers = PeerSessionNodes.LoopbackAddress(server.P2P).ToString();
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         await peerManager.RunMaintenanceRoundAsync(token);
         IBeaconSyncPeer peer = peerManager.GetBestPeers(gloasSlot).Single();
         long messagesSent = PeerManager.MessagesSentForTest(peer);
@@ -652,7 +652,7 @@ public class BeaconP2PLoopbackTests
         BeaconChainConfig config = new() { P2PPort = 0 };
         BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         BeaconChainStatusHolder statusHolder = new(spec, Timestamper.Default);
-        LocalMetadataSource metadataSource = new();
+        LocalMetadataSource metadataSource = BeaconTestServices.CreateLocalMetadataSource();
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         BeaconP2P p2p = new(config, spec, store, statusHolder, metadataSource, pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
             lightClientRequests: lightClient);

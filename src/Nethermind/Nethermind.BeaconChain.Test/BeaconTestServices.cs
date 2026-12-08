@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.BeaconChain.P2P;
+using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
@@ -10,6 +11,10 @@ using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Logging;
+using NSubstitute;
+using IIPResolver = Nethermind.Network.IIPResolver;
+using INetworkStorage = Nethermind.Network.INetworkStorage;
+using NetworkStorage = Nethermind.Network.NetworkStorage;
 
 namespace Nethermind.BeaconChain.Test;
 
@@ -22,6 +27,9 @@ internal static class BeaconTestServices
     /// <summary>A clock stopped at genesis: every stored block is within the block serve window.</summary>
     public static SlotClock GenesisClock(BeaconChainSpec spec) =>
         new(spec, new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime));
+
+    /// <summary>A clock far past every stored slot: column ranges are neither cut short nor inside the column serve window.</summary>
+    public static SlotClock FarFutureClock(BeaconChainSpec spec) => new(spec, new ManualTimestamper(DateTime.MaxValue));
 
     /// <summary>A pool held in memory only, or, given a <paramref name="store"/>, one persisting there whose writes run on the caller by default.</summary>
     public static DataColumnSidecarPool CreateDataColumnSidecarPool(int? capacity = null, BeaconChainStore? store = null, SlotClock? clock = null,
@@ -46,8 +54,28 @@ internal static class BeaconTestServices
     public static ExecutionPayloadEnvelopePool CreateExecutionPayloadEnvelopePool(BeaconChainStore? store = null, IBeaconChainStatusSource? status = null, ILogManager? logManager = null) =>
         new(store ?? CreateBeaconChainStore(), status ?? new BeaconChainStatusHolder(FuluSpec, Timestamper.Default), logManager ?? LimboLogs.Instance);
 
+    public static LocalMetadataSource CreateLocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainStore? store = null) =>
+        new(config ?? new BeaconChainConfig(), store ?? CreateBeaconChainStore());
+
     public static CommitteeCacheLru CreateCommitteeCacheLru(int capacity = CommitteeCacheLru.DefaultCapacity) => new(capacity);
 
     public static BeaconChainStore CreateBeaconChainStore(IColumnsDb<BeaconChainDbColumns>? db = null, BeaconChainSpec? spec = null) =>
         new(db ?? new MemColumnsDb<BeaconChainDbColumns>(), spec ?? FuluSpec);
+
+    public static PeerManager CreatePeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager,
+        BeaconDiscovery? discovery = null, ITimestamper? timestamper = null, BeaconChainStore? store = null, BeaconChainSpec? spec = null)
+    {
+        timestamper ??= Timestamper.Default;
+        spec ??= FuluSpec;
+        store ??= CreateBeaconChainStore(spec: spec);
+        return new(p2p, config, statusSource, logManager, discovery ?? CreateBeaconDiscovery(config, spec, store, timestamper, logManager), timestamper, store, spec);
+    }
+
+    public static BeaconDiscovery CreateBeaconDiscovery(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store, IIPResolver ipResolver,
+        ITimestamper timestamper, ILogManager logManager, INetworkStorage? peerStorage = null) =>
+        new(config, spec, store, ipResolver, timestamper, logManager, peerStorage ?? new NetworkStorage(new MemDb(), logManager));
+
+    private static BeaconDiscovery CreateBeaconDiscovery(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store, ITimestamper timestamper,
+        ILogManager logManager) =>
+        CreateBeaconDiscovery(config, spec, store, Substitute.For<IIPResolver>(), timestamper, logManager);
 }

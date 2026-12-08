@@ -24,7 +24,7 @@ public class BeaconDiscoveryBootnodesTests
         ipResolver.Resolve(Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IIPResolver.NethermindIp>(new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.Loopback)));
 
-        return new BeaconDiscovery(
+        return BeaconTestServices.CreateBeaconDiscovery(
             new BeaconChainConfig { Bootnodes = configBootnodes! },
             spec,
             BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),

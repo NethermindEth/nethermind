@@ -29,7 +29,7 @@ public class PeerFailureLimitFallbackTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         // Four violations reach the limit with the fewest consecutive failures, and none once a health check passes.
         IBeaconSyncPeer violator = AddPeer(manager, "Violator", PeerFailureReason.ProtocolViolation, Limit / 2);
         IBeaconSyncPeer least = AddPeer(manager, "Least", PeerFailureReason.RequestFailed, Limit);
@@ -63,7 +63,7 @@ public class PeerFailureLimitFallbackTests
         Node node = Create();
         await using PeerHostScope hosts = new(node.P2P);
         ManualTimestamper clock = new();
-        PeerManager manager = new(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
+        PeerManager manager = BeaconTestServices.CreatePeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance, timestamper: clock);
         ISession answering = Substitute.For<ISession>();
         answering.DialAsync<BeaconBlocksByRootProtocolV2, Hash256[], IReadOnlyList<ForkedSignedBeaconBlock>>(default!, default)
             .ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ForkedSignedBeaconBlock>>([]));

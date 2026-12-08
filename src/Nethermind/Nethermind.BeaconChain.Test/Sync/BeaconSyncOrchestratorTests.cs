@@ -45,7 +45,7 @@ public partial class BeaconSyncOrchestratorTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: BeaconTestServices.CreatePeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
         Assert.That(Metrics.BeaconChainHeadSlotDelay, Is.EqualTo((long)(WallSlot - AnchorSlot)));
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         TaskCompletionSource<PayloadStatusV1> reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -605,7 +605,7 @@ public partial class BeaconSyncOrchestratorTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(discovery: discovery, p2p: p2p, peerManager: BeaconTestServices.CreatePeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
         (SignedBeaconBlock anchorBlock, Hash256 anchorRoot, SignedBeaconBlock[] _) = TestChain.BuildLinkedChain(AnchorSlot);
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         int cacheBuilds = 0;
@@ -1337,10 +1337,10 @@ public partial class BeaconSyncOrchestratorTests
         int discoveryPort;
         using (UdpClient reservation = new(new IPEndPoint(IPAddress.Loopback, 0)))
             discoveryPort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = discoveryPort }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = discoveryPort }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         await using PeerBandTests.Node node = PeerBandTests.CreateNode();
         BeaconP2P p2p = node.P2P;
-        Harness harness = CreateHarness(store: store, discovery: discovery, p2p: p2p, peerManager: new PeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
+        Harness harness = CreateHarness(store: store, discovery: discovery, p2p: p2p, peerManager: BeaconTestServices.CreatePeerManager(p2p, node.Config, node.StatusHolder, LimboLogs.Instance));
         harness.Importer.Known.Add(anchorRoot);
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         (bool Listening, bool Discovering)? duringReplay = null;

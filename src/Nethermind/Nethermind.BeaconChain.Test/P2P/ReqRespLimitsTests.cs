@@ -155,7 +155,7 @@ public class ReqRespLimitsTests
     [CancelAfter(10000)]
     public async Task Control_requests_from_many_peers_do_not_starve_another_peer(CancellationToken token)
     {
-        Eth2PingProtocol protocol = new(new LocalMetadataSource()) { QuotaTime = new FixedTime() };
+        Eth2PingProtocol protocol = new(BeaconTestServices.CreateLocalMetadataSource()) { QuotaTime = new FixedTime() };
         for (int peer = 0; peer < 52; peer++)
         {
             ISessionContext context = NewPeerContext();
@@ -186,7 +186,7 @@ public class ReqRespLimitsTests
         }
         else
         {
-            Eth2PingProtocol protocol = new(new LocalMetadataSource()) { QuotaTime = time };
+            Eth2PingProtocol protocol = new(BeaconTestServices.CreateLocalMetadataSource()) { QuotaTime = time };
             ISessionContext context = NewPeerContext();
             (id, servedBeforeTheLimit) = (protocol.Id, 32);
             send = () => PingAsync(protocol, context, token);
@@ -328,7 +328,7 @@ public class ReqRespLimitsTests
     public async Task Metrics_single_response_failures_are_counted_once(
         [Range(0, 2)] int protocolKind, [Range(0, 6)] int failure)
     {
-        LocalMetadataSource source = new();
+        LocalMetadataSource source = BeaconTestServices.CreateLocalMetadataSource();
         Eth2PingProtocol ping = new(source);
         MetaDataProtocolV3 meta = new(source);
         InvalidDecoderProtocol invalidDecoder = new();
@@ -701,8 +701,8 @@ public class ReqRespLimitsTests
     [CancelAfter(60_000)]
     public async Task A_single_chunk_request_never_answered_times_out_naming_the_response([Values] bool metadata)
     {
-        Eth2PingProtocol protocol = new(new LocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
-        MetaDataProtocolV3 metadataProtocol = new(new LocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
+        Eth2PingProtocol protocol = new(BeaconTestServices.CreateLocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
+        MetaDataProtocolV3 metadataProtocol = new(BeaconTestServices.CreateLocalMetadataSource()) { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
         Channel channel = new();
         Task drain = Task.Run(async () =>
         {
@@ -730,7 +730,7 @@ public class ReqRespLimitsTests
     [CancelAfter(5_000)]
     public async Task Metadata_dial_sends_only_eof_before_reading_the_response(CancellationToken token)
     {
-        LocalMetadataSource source = new();
+        LocalMetadataSource source = BeaconTestServices.CreateLocalMetadataSource();
         ISessionProtocol<Uint64Request, MetaDataV3> protocol = new MetaDataProtocolV3(source);
         RequestTiming timing = new();
         Channel channel = new();

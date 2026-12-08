@@ -90,6 +90,7 @@ public class BeaconChainModule : Module
             .Bind<IExecutionPayloadEnvelopePool, ExecutionPayloadEnvelopePool>()
             .AddSingleton<BeaconP2P>()
             .Bind<IGossipPublisher, BeaconP2P>()
+            .AddNetworkStorage(BeaconDiscovery.PeerStorageName, BeaconDiscovery.PeerStorageName)
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipRouter>()
             .AddSingleton<GossipMessageValidator>()

@@ -37,7 +37,7 @@ public class BeaconPeerTransportTests
         ILogManager logs = Substitute.For<ILogManager>();
         logs.GetClassLogger<BeaconPeerTransport>().Returns(logger);
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, logs, db, quicPort: 0);
+        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, logs, db, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), quicPort: 0);
         TaskCompletionSource loop = new(TaskCreationOptions.RunContinuationsAsynchronously);
         MethodInfo observe = typeof(BeaconPeerTransport).GetMethod("ObservePeerLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         Task observed = (Task)observe.Invoke(transport, ["test", loop.Task])!;
@@ -54,7 +54,8 @@ public class BeaconPeerTransportTests
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
         await using BeaconP2P host = new(new BeaconChainConfig(), ConsensusTests.Spec, new BeaconChainStore(db, ConsensusTests.Spec), status,
-            new LocalMetadataSource(), new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+            new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
             new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
             lightClientRequests: lightClient);
         IServiceProvider services = (IServiceProvider)typeof(BeaconP2P).GetField("_serviceProvider", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
@@ -78,7 +79,8 @@ public class BeaconPeerTransportTests
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
         BeaconP2P Create() => new(new BeaconChainConfig { QuicPort = quicPort }, ConsensusTests.Spec, new BeaconChainStore(db, ConsensusTests.Spec), status,
-            new LocalMetadataSource(), new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
+            new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
+            new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
             new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance);
         if (valid)
         {
@@ -601,7 +603,7 @@ public class BeaconPeerTransportTests
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         ManualDeadlineClock clock = new();
         clock.SetSlot(120);
-        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, time: clock, quicPort: 0);
+        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), time: clock, quicPort: 0);
         IBeaconChainStatusSource source = StatusSource(transport);
 
         StatusMessageV2 status = source.CurrentStatus;
@@ -641,7 +643,7 @@ public class BeaconPeerTransportTests
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         ManualDeadlineClock clock = new();
         clock.SetSlot(120);
-        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, time: clock, quicPort: 0);
+        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), time: clock, quicPort: 0);
         LightClientHeader finalized = ConsensusTests.Bootstrap(finalizedSlot, 1).Header!;
         LightClientHeader optimistic = ConsensusTests.Bootstrap(finalizedSlot + 32, 1).Header!;
 
@@ -667,7 +669,7 @@ public class BeaconPeerTransportTests
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         ManualDeadlineClock clock = new();
         clock.SetSlot(120);
-        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, time: clock, quicPort: 0);
+        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), time: clock, quicPort: 0);
         LightClientHeader finalized = ConsensusTests.Bootstrap(31, 1).Header!;
         LightClientHeader optimistic = ConsensusTests.Bootstrap(63, 1).Header!;
         Hash256 finalizedRoot = SszRoots.HashTreeRoot(finalized.Beacon!);
@@ -727,7 +729,7 @@ public class BeaconPeerTransportTests
     public async Task Native_beacon_requests_use_the_transport_peer_admission()
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, quicPort: 0);
+        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), quicPort: 0);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         BeaconP2P host = (BeaconP2P)typeof(BeaconPeerTransport).GetField("_p2p", flags)!.GetValue(transport)!;
         PeerManager manager = (PeerManager)typeof(BeaconPeerTransport).GetField("_peers", flags)!.GetValue(transport)!;
@@ -1855,7 +1857,7 @@ public class BeaconPeerTransportTests
     public async Task Recycling_an_old_session_cannot_drop_its_replacement_or_record_a_fault([Values] bool replaceSession)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, quicPort: 0);
+        await using BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, db, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), quicPort: 0);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         PeerManager manager = (PeerManager)typeof(BeaconPeerTransport).GetField("_peers", flags)!.GetValue(transport)!;
         string id = new Identity().PeerId.ToString();
@@ -2216,7 +2218,7 @@ public class BeaconPeerTransportTests
             (BeaconChainDbColumns)call[0] == BeaconChainDbColumns.Metadata ? db : backing.GetColumnDb((BeaconChainDbColumns)call[0]));
         ManualDeadlineClock clock = new();
         clock.SetSlot(14);
-        BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, columns, time: clock, quicPort: 0);
+        BeaconPeerTransport transport = new(ConsensusTests.Spec, LimboLogs.Instance, columns, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), time: clock, quicPort: 0);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         BeaconPeerTransport.PeerProviders providers = (BeaconPeerTransport.PeerProviders)typeof(BeaconPeerTransport).GetField("_providers", flags)!.GetValue(transport)!;
         BootstrapPeer first = HintPeer();
@@ -2635,7 +2637,7 @@ public class BeaconPeerTransportTests
         internal BootstrapAbsenceFixture()
         {
             Clock.SetSlot(14);
-            _transport = new(ConsensusTests.Spec, LimboLogs.Instance, _db, time: Clock, quicPort: 0);
+            _transport = new(ConsensusTests.Spec, LimboLogs.Instance, _db, new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance), time: Clock, quicPort: 0);
             Manager = (PeerManager)typeof(BeaconPeerTransport).GetField("_peers", Flags)!.GetValue(_transport)!;
             Providers = (BeaconPeerTransport.PeerProviders)typeof(BeaconPeerTransport).GetField("_providers", Flags)!.GetValue(_transport)!;
         }

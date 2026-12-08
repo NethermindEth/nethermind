@@ -36,7 +36,7 @@ public class LocalBlobTests
         BeaconChainConfig config = new() { Discv5Port = 0 };
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStore store = new(db, chain.Spec);
-        await using BeaconDiscovery discovery = new(config, chain.Spec, store, new RangeSyncTests.FixedIPResolver(System.Net.IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(config, chain.Spec, store, new RangeSyncTests.FixedIPResolver(System.Net.IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(System.Net.IPAddress.Loopback);
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         NodeColumnCustody custody = new(discovery.LocalCustody.NodeId, config.CustodyGroupCount);

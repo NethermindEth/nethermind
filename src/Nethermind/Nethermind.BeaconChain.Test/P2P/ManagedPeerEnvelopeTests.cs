@@ -34,7 +34,7 @@ public class ManagedPeerEnvelopeTests
         await using PeerHostScope hosts = new(client, server);
         await hosts.StartAsync(token, server, client);
 
-        PeerManager peerManager = new(client, clientConfig, clientStatus, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client, clientConfig, clientStatus, LimboLogs.Instance);
         Assert.That(await peerManager.TryAddPeerAsync(PeerSessionNodes.LoopbackAddressText(server), token), Is.True);
         IBeaconSyncPeer peer = peerManager.GetBestPeers(0).Single();
 
@@ -63,7 +63,7 @@ public class ManagedPeerEnvelopeTests
                 EarliestAvailableSlot = AnchorSlot,
             },
         };
-        BeaconP2P p2p = new(config, Spec, store, statusHolder, new LocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), envelopePool, LimboLogs.Instance);
+        BeaconP2P p2p = new(config, Spec, store, statusHolder, BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), envelopePool, LimboLogs.Instance);
         return (p2p, statusHolder, config);
     }
 }

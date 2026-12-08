@@ -79,7 +79,7 @@ public class PeerColumnCustodyTests
         await hosts.StartAsync(token, server.P2P, client.P2P);
         Hash256 serverNodeId = serverKey.PublicKey.Hash;
 
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        PeerManager peerManager = BeaconTestServices.CreatePeerManager(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         Assert.That(await peerManager.TryAddPeerAsync(PeerBandTests.LoopbackAddress(server.P2P), token), Is.True);
         PeerColumnCustody admitted = peerManager.GetBestPeers(0).Single().Custody;
 

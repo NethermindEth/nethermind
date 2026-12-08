@@ -101,12 +101,12 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     private long _closedSequence;
     internal static readonly TimeSpan ClosedPeerWindow = TimeSpan.FromMinutes(1);
     internal static readonly TimeSpan RejectedGossipWindow = TimeSpan.FromMinutes(1);
-    private readonly BeaconDiscovery? _discovery;
+    private readonly BeaconDiscovery _discovery;
     private readonly INodeColumnCustodySource _localCustody;
     private readonly ITimestamper _timestamper;
     private readonly PeerDialHistory _dialHistory;
-    private readonly BeaconChainStore? _store;
-    private readonly BeaconChainSpec? _spec;
+    private readonly BeaconChainStore _store;
+    private readonly BeaconChainSpec _spec;
 
     // Stopwatch timestamp of the latest request of ours, to any peer, that was answered.
     private long _lastAnswerAt;
@@ -161,22 +161,22 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <summary>Admission identity for directory entries and peer-id deduplication; ENR is known only for discovery dials.</summary>
     private readonly record struct Reservation(string PeerId, PeerDirection Direction, string? Enr);
 
-    /// <param name="discovery">Supplies this node's sampled columns and dials their custodians; without it no custody is sought or kept.</param>
-    /// <param name="timestamper">The clock the request-failure decay reads; the system clock when omitted.</param>
-    /// <param name="store">The canonical index a peer's older finalized checkpoint is checked against; without it only our own finalized epoch is checked.</param>
+    /// <param name="discovery">Supplies this node's sampled columns and dials their custodians.</param>
+    /// <param name="timestamper">The clock the request-failure decay reads.</param>
+    /// <param name="store">The canonical index a peer's older finalized checkpoint is checked against.</param>
     /// <param name="spec">The epoch length for that check.</param>
-    public PeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager, BeaconDiscovery? discovery = null, ITimestamper? timestamper = null,
-        BeaconChainStore? store = null, BeaconChainSpec? spec = null)
+    public PeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager, BeaconDiscovery discovery, ITimestamper timestamper,
+        BeaconChainStore store, BeaconChainSpec spec)
     {
         _store = store;
         _spec = spec;
-        _timestamper = timestamper ?? Timestamper.Default;
+        _timestamper = timestamper;
         _p2p = p2p;
         _config = config;
         _statusSource = statusSource;
         _logger = logManager.GetClassLogger<PeerManager>();
         _discovery = discovery;
-        _dialHistory = discovery?.DialHistory ?? new PeerDialHistory(_timestamper);
+        _dialHistory = discovery.DialHistory;
         _localCustody = new DiscoveryNodeCustodySource(discovery);
         _outboundDialGate = new SemaphoreSlim(Math.Max(1, config.MaxConcurrentOutboundDials));
         ValidateStaticPeers(_config.StaticPeers, config.QuicPort > 0);
@@ -388,7 +388,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     private void PublishCustodyShortfall()
     {
         IReadOnlyList<ulong> uncustodied = UncustodiedSampledColumns();
-        _discovery?.RequestColumnCustodians(uncustodied);
+        _discovery.RequestColumnCustodians(uncustodied);
         if (uncustodied.Count > 0)
         {
             WakeAdmissionWaiters();
@@ -1959,17 +1959,14 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             return "fork digest mismatch";
         }
 
-        if (_spec is not null)
+        ulong now = (ulong)Math.Max(0, _timestamper.UtcNowOffset.ToUnixTimeSeconds());
+        ulong currentSlot = now > _spec.GenesisTime ? (now - _spec.GenesisTime) / _spec.SecondsPerSlot : 0;
+        if (status.HeadSlot > currentSlot + 1 || status.FinalizedEpoch > _spec.GetEpoch(currentSlot))
         {
-            ulong now = (ulong)Math.Max(0, _timestamper.UtcNowOffset.ToUnixTimeSeconds());
-            ulong currentSlot = now > _spec.GenesisTime ? (now - _spec.GenesisTime) / _spec.SecondsPerSlot : 0;
-            if (status.HeadSlot > currentSlot + 1 || status.FinalizedEpoch > _spec.GetEpoch(currentSlot))
-            {
-                return "head or finalized checkpoint is ahead of the wall clock";
-            }
+            return "head or finalized checkpoint is ahead of the wall clock";
         }
 
-        return ConflictsWithFinalized(status, local, _store, _spec?.SlotsPerEpoch ?? 0)
+        return ConflictsWithFinalized(status, local, _store, _spec.SlotsPerEpoch)
             ? $"finalized checkpoint {status.FinalizedRoot} at epoch {status.FinalizedEpoch} is not in our chain"
             : null;
     }
@@ -1977,8 +1974,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <summary>Whether the peer's finalized checkpoint is proven absent from this node's chain at its epoch.</summary>
     /// <remarks>consensus-specs v1.7.0-beta.2 networking Status: disconnect only for a proven finalized conflict;
     /// future, genesis, and locally unknown checkpoints cannot prove one.</remarks>
-    /// <param name="slotsPerEpoch">0 when no spec is known, which limits the check to our own finalized epoch.</param>
-    internal static bool ConflictsWithFinalized(StatusMessageV2 remote, StatusMessageV2 local, BeaconChainStore? store, ulong slotsPerEpoch)
+    internal static bool ConflictsWithFinalized(StatusMessageV2 remote, StatusMessageV2 local, BeaconChainStore store, ulong slotsPerEpoch)
     {
         // Only the genesis checkpoint carries the zero root; a zero root at a later epoch is compared like any other.
         if (remote.FinalizedEpoch == 0 || remote.FinalizedRoot is not { } remoteRoot
@@ -1990,11 +1986,6 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         if (remote.FinalizedEpoch == local.FinalizedEpoch)
         {
             return remoteRoot != localRoot;
-        }
-
-        if (store is null || slotsPerEpoch == 0)
-        {
-            return false;
         }
 
         // consensus-specs v1.7.0-beta.2 get_block_root: use the latest block at or before the epoch's start slot.

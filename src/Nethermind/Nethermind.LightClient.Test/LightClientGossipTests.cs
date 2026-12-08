@@ -8,6 +8,7 @@ using Multiformats.Address.Net;
 using Multiformats.Address.Protocols;
 using Nethermind.BeaconChain;
 using Nethermind.BeaconChain.P2P;
+using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
@@ -19,6 +20,7 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 using Nethermind.Logging;
+using NSubstitute;
 using Snappier;
 
 namespace Nethermind.LightClient.Test;
@@ -85,8 +87,12 @@ public class LightClientGossipTests
         ITopic finalityPublisher = sender.GetTopic(finalityTopic);
         ITopic optimisticPublisher = sender.GetTopic(optimisticTopic);
         int senderQuicPort = quic ? ListenPort(sender, quic) : 0;
-        PeerManager manager = new(sender, new BeaconChainConfig { P2PPort = 0, QuicPort = senderQuicPort },
-            new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), LimboLogs.Instance);
+        BeaconChainConfig managerConfig = new() { P2PPort = 0, QuicPort = senderQuicPort };
+        BeaconChainStore managerStore = new(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec);
+        BeaconDiscovery discovery = new(managerConfig, ConsensusTests.Spec, managerStore, Substitute.For<Nethermind.Network.IIPResolver>(), Timestamper.Default, LimboLogs.Instance,
+            new Nethermind.Network.NetworkStorage(new MemDb(), LimboLogs.Instance));
+        PeerManager manager = new(sender, managerConfig, new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), LimboLogs.Instance,
+            discovery, Timestamper.Default, managerStore, ConsensusTests.Spec);
         int port = ListenPort(receiver, quic);
         string transport = quic ? $"udp/{port}/quic-v1" : $"tcp/{port}";
         bool connected = await manager.TryAddPeerAsync($"/ip4/127.0.0.1/{transport}/p2p/{receiver.LocalPeerId}", token);
@@ -141,7 +147,7 @@ public class LightClientGossipTests
     private static BeaconP2P CreateHost(LightClientGossip? gossip = null, int? quicListenPort = null,
         Action<PubsubRouter, PubsubSettings>? configure = null) => new(new BeaconChainConfig { P2PPort = 0 },
         ConsensusTests.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec),
-        new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), new LocalMetadataSource(),
+        new BeaconChainStatusHolder(ConsensusTests.Spec, Timestamper.Default), new LocalMetadataSource(new BeaconChainConfig(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>(), ConsensusTests.Spec)),
         new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
         new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
         quicListenPort,

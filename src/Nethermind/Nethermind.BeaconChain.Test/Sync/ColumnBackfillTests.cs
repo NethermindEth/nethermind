@@ -155,7 +155,7 @@ public partial class ColumnBackfillTests
                 new SignedBeaconBlock { Message = fulu.Signed.Message, Signature = default })), Is.False);
         }
 
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, spec, store,
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, spec, store,
             new FixedIPResolver(IPAddress.Loopback), time, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         StubPeer peer = new("honest", 32,
@@ -503,7 +503,7 @@ public partial class ColumnBackfillTests
         store.PutForkedBlock(childRoot, chain[3]);
         store.ApplyCanonicalIndexChanges([(child.Message.Slot, childRoot)], child.Message.Slot);
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+        await using BeaconDiscovery discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         ulong[] sampled = [.. new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns];
         int gloasRequests = 0;
@@ -594,7 +594,7 @@ public partial class ColumnBackfillTests
             _givenLogManager = logManager;
             Clock = new SlotClock(chain.Spec, time);
             Status = new BeaconChainStatusHolder(chain.Spec, time);
-            _discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+            _discovery = BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
             _discovery.CreateDiscv5Services(IPAddress.Loopback);
             Sampled = [.. new DiscoveryNodeCustodySource(_discovery).Current!.SampledColumns];
             LogManager = logManager ?? LimboLogs.Instance;

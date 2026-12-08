@@ -28,7 +28,7 @@ internal static class PeerSessionNodes
 
     public sealed record Node(BeaconP2P P2P, BeaconChainStatusHolder StatusHolder, BeaconChainConfig Config)
     {
-        public PeerManager CreatePeerManager() => new(P2P, Config, StatusHolder, LimboLogs.Instance);
+        public PeerManager CreatePeerManager() => BeaconTestServices.CreatePeerManager(P2P, Config, StatusHolder, LimboLogs.Instance);
     }
 
     public static StatusMessageV2 Status => new()
@@ -52,7 +52,7 @@ internal static class PeerSessionNodes
             store.PutMetadata("p2pIdentityKey", privateKey);
         }
 
-        BeaconP2P p2p = new(config, Spec, store, served ?? statusHolder, new LocalMetadataSource(),
+        BeaconP2P p2p = new(config, Spec, store, served ?? statusHolder, BeaconTestServices.CreateLocalMetadataSource(),
             BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance, quicPort, peerPool: peerPool)
         {
             IdentifyTime = identifyTime ?? TimeProvider.System,
