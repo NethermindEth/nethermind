@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Nethermind.PQ.Hashing;
@@ -14,7 +15,7 @@ namespace Nethermind.PQ.Hashing;
 /// A state is 25 lanes of 64 bits; lane x + 5y holds the bits of column x and row y, least significant bit first.
 /// Eight states are kept lane by lane: element 8 * lane + k is that lane of state k, so one lane of all eight
 /// states is one 512-bit register. With AVX-512 the eight states cost little more than one; with AVX2 they are
-/// done as two groups of four; without either, one after another.
+/// done as two groups of four; on Arm64 as four groups of two; without vectors, one after another.
 /// </remarks>
 public static class KeccakF1600
 {
@@ -24,8 +25,8 @@ public static class KeccakF1600
     /// <summary>The number of states that <see cref="PermuteX8"/> permutes.</summary>
     public const int Width = 8;
 
-    /// <summary>The number of states that one vector instruction handles on this machine: 8, 4 or 1.</summary>
-    public static int VectorWidth => Avx512F.IsSupported ? 8 : Avx2.IsSupported ? 4 : 1;
+    /// <summary>The number of states that one vector instruction handles on this machine: 8, 4, 2 or 1.</summary>
+    public static int VectorWidth => Avx512F.IsSupported ? 8 : Avx2.IsSupported ? 4 : AdvSimd.Arm64.IsSupported ? 2 : 1;
 
     private static ReadOnlySpan<ulong> RoundConstants =>
     [
@@ -50,6 +51,7 @@ public static class KeccakF1600
     {
         if (Avx512F.IsSupported) PermuteX8Avx512(ref state);
         else if (Avx2.IsSupported) PermuteX8Avx2(ref state);
+        else if (AdvSimd.Arm64.IsSupported) PermuteX8Neon(ref state);
         else PermuteX8Scalar(ref state);
     }
 
@@ -63,6 +65,7 @@ public static class KeccakF1600
     {
         if (Avx512F.IsSupported) PermuteX8First4Avx512(ref state);
         else if (Avx2.IsSupported) PermuteX8First4Avx2(ref state);
+        else if (AdvSimd.Arm64.IsSupported) PermuteX8First4Neon(ref state);
         else PermuteX8First4Scalar(ref state);
     }
 
@@ -82,6 +85,45 @@ public static class KeccakF1600
     {
         PermuteX4First4Avx2(ref state);
         PermuteX4First4Avx2(ref Unsafe.Add(ref state, 4));
+    }
+
+    internal static void PermuteX8First4Neon(ref ulong state)
+    {
+#if NET11_0_OR_GREATER
+        if (Sha3.IsSupported)
+        {
+            for (nint k = 0; k < Width; k += 2) PermuteX2First4NeonSha3(ref Unsafe.Add(ref state, k));
+            return;
+        }
+#endif
+        PermuteX8First4NeonBase(ref state);
+    }
+
+    internal static void PermuteX8First4NeonBase(ref ulong state)
+    {
+        for (nint k = 0; k < Width; k += 2) PermuteX2First4Neon(ref Unsafe.Add(ref state, k));
+    }
+
+    /// <summary>
+    /// <see cref="PermuteX8"/> with Arm64 Neon instructions, two states at a time, with the SHA3 extension when the
+    /// processor has it. The caller checks <see cref="AdvSimd.Arm64.IsSupported"/> first.
+    /// </summary>
+    public static void PermuteX8Neon(ref ulong state)
+    {
+#if NET11_0_OR_GREATER
+        if (Sha3.IsSupported)
+        {
+            for (nint k = 0; k < Width; k += 2) PermuteX2NeonSha3(ref Unsafe.Add(ref state, k));
+            return;
+        }
+#endif
+        PermuteX8NeonBase(ref state);
+    }
+
+    /// <summary><see cref="PermuteX8Neon"/> without the SHA3 extension, on every Arm64 processor.</summary>
+    internal static void PermuteX8NeonBase(ref ulong state)
+    {
+        for (nint k = 0; k < Width; k += 2) PermuteX2Neon(ref Unsafe.Add(ref state, k));
     }
 
     /// <summary>
@@ -1604,4 +1646,546 @@ public static class KeccakF1600
         a2.StoreUnsafe(ref state, 16);
         a3.StoreUnsafe(ref state, 24);
     }
+
+    /// <summary>Permutes two states: lane i of state k is element 8 * i + k, for k below two.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void PermuteX2Neon(ref ulong state)
+    {
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstants);
+        Vector128<ulong> a0 = Vector128.LoadUnsafe(ref state, 0);
+        Vector128<ulong> a1 = Vector128.LoadUnsafe(ref state, 8);
+        Vector128<ulong> a2 = Vector128.LoadUnsafe(ref state, 16);
+        Vector128<ulong> a3 = Vector128.LoadUnsafe(ref state, 24);
+        Vector128<ulong> a4 = Vector128.LoadUnsafe(ref state, 32);
+        Vector128<ulong> a5 = Vector128.LoadUnsafe(ref state, 40);
+        Vector128<ulong> a6 = Vector128.LoadUnsafe(ref state, 48);
+        Vector128<ulong> a7 = Vector128.LoadUnsafe(ref state, 56);
+        Vector128<ulong> a8 = Vector128.LoadUnsafe(ref state, 64);
+        Vector128<ulong> a9 = Vector128.LoadUnsafe(ref state, 72);
+        Vector128<ulong> a10 = Vector128.LoadUnsafe(ref state, 80);
+        Vector128<ulong> a11 = Vector128.LoadUnsafe(ref state, 88);
+        Vector128<ulong> a12 = Vector128.LoadUnsafe(ref state, 96);
+        Vector128<ulong> a13 = Vector128.LoadUnsafe(ref state, 104);
+        Vector128<ulong> a14 = Vector128.LoadUnsafe(ref state, 112);
+        Vector128<ulong> a15 = Vector128.LoadUnsafe(ref state, 120);
+        Vector128<ulong> a16 = Vector128.LoadUnsafe(ref state, 128);
+        Vector128<ulong> a17 = Vector128.LoadUnsafe(ref state, 136);
+        Vector128<ulong> a18 = Vector128.LoadUnsafe(ref state, 144);
+        Vector128<ulong> a19 = Vector128.LoadUnsafe(ref state, 152);
+        Vector128<ulong> a20 = Vector128.LoadUnsafe(ref state, 160);
+        Vector128<ulong> a21 = Vector128.LoadUnsafe(ref state, 168);
+        Vector128<ulong> a22 = Vector128.LoadUnsafe(ref state, 176);
+        Vector128<ulong> a23 = Vector128.LoadUnsafe(ref state, 184);
+        Vector128<ulong> a24 = Vector128.LoadUnsafe(ref state, 192);
+        for (nint round = 0; round < 24; round++)
+        {
+            Vector128<ulong> c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20;
+            Vector128<ulong> c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21;
+            Vector128<ulong> c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22;
+            Vector128<ulong> c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23;
+            Vector128<ulong> c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24;
+            Vector128<ulong> d0 = c4 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c1, 1), c1, 63);
+            Vector128<ulong> d1 = c0 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c2, 1), c2, 63);
+            Vector128<ulong> d2 = c1 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c3, 1), c3, 63);
+            Vector128<ulong> d3 = c2 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c4, 1), c4, 63);
+            Vector128<ulong> d4 = c3 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c0, 1), c0, 63);
+            Vector128<ulong> b0 = a0 ^ d0;
+            Vector128<ulong> t1 = a6 ^ d1;
+            Vector128<ulong> b1 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t1, 44), t1, 20);
+            Vector128<ulong> t2 = a12 ^ d2;
+            Vector128<ulong> b2 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t2, 43), t2, 21);
+            Vector128<ulong> t3 = a18 ^ d3;
+            Vector128<ulong> b3 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t3, 21), t3, 43);
+            Vector128<ulong> t4 = a24 ^ d4;
+            Vector128<ulong> b4 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t4, 14), t4, 50);
+            Vector128<ulong> t5 = a3 ^ d3;
+            Vector128<ulong> b5 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t5, 28), t5, 36);
+            Vector128<ulong> t6 = a9 ^ d4;
+            Vector128<ulong> b6 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t6, 20), t6, 44);
+            Vector128<ulong> t7 = a10 ^ d0;
+            Vector128<ulong> b7 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t7, 3), t7, 61);
+            Vector128<ulong> t8 = a16 ^ d1;
+            Vector128<ulong> b8 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t8, 45), t8, 19);
+            Vector128<ulong> t9 = a22 ^ d2;
+            Vector128<ulong> b9 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t9, 61), t9, 3);
+            Vector128<ulong> t10 = a1 ^ d1;
+            Vector128<ulong> b10 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t10, 1), t10, 63);
+            Vector128<ulong> t11 = a7 ^ d2;
+            Vector128<ulong> b11 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t11, 6), t11, 58);
+            Vector128<ulong> t12 = a13 ^ d3;
+            Vector128<ulong> b12 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t12, 25), t12, 39);
+            Vector128<ulong> t13 = a19 ^ d4;
+            Vector128<ulong> b13 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t13, 8), t13, 56);
+            Vector128<ulong> t14 = a20 ^ d0;
+            Vector128<ulong> b14 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t14, 18), t14, 46);
+            Vector128<ulong> t15 = a4 ^ d4;
+            Vector128<ulong> b15 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t15, 27), t15, 37);
+            Vector128<ulong> t16 = a5 ^ d0;
+            Vector128<ulong> b16 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t16, 36), t16, 28);
+            Vector128<ulong> t17 = a11 ^ d1;
+            Vector128<ulong> b17 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t17, 10), t17, 54);
+            Vector128<ulong> t18 = a17 ^ d2;
+            Vector128<ulong> b18 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t18, 15), t18, 49);
+            Vector128<ulong> t19 = a23 ^ d3;
+            Vector128<ulong> b19 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t19, 56), t19, 8);
+            Vector128<ulong> t20 = a2 ^ d2;
+            Vector128<ulong> b20 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t20, 62), t20, 2);
+            Vector128<ulong> t21 = a8 ^ d3;
+            Vector128<ulong> b21 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t21, 55), t21, 9);
+            Vector128<ulong> t22 = a14 ^ d4;
+            Vector128<ulong> b22 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t22, 39), t22, 25);
+            Vector128<ulong> t23 = a15 ^ d0;
+            Vector128<ulong> b23 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t23, 41), t23, 23);
+            Vector128<ulong> t24 = a21 ^ d1;
+            Vector128<ulong> b24 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t24, 2), t24, 62);
+            a0 = b0 ^ Vector128.AndNot(b2, b1);
+            a1 = b1 ^ Vector128.AndNot(b3, b2);
+            a2 = b2 ^ Vector128.AndNot(b4, b3);
+            a3 = b3 ^ Vector128.AndNot(b0, b4);
+            a4 = b4 ^ Vector128.AndNot(b1, b0);
+            a5 = b5 ^ Vector128.AndNot(b7, b6);
+            a6 = b6 ^ Vector128.AndNot(b8, b7);
+            a7 = b7 ^ Vector128.AndNot(b9, b8);
+            a8 = b8 ^ Vector128.AndNot(b5, b9);
+            a9 = b9 ^ Vector128.AndNot(b6, b5);
+            a10 = b10 ^ Vector128.AndNot(b12, b11);
+            a11 = b11 ^ Vector128.AndNot(b13, b12);
+            a12 = b12 ^ Vector128.AndNot(b14, b13);
+            a13 = b13 ^ Vector128.AndNot(b10, b14);
+            a14 = b14 ^ Vector128.AndNot(b11, b10);
+            a15 = b15 ^ Vector128.AndNot(b17, b16);
+            a16 = b16 ^ Vector128.AndNot(b18, b17);
+            a17 = b17 ^ Vector128.AndNot(b19, b18);
+            a18 = b18 ^ Vector128.AndNot(b15, b19);
+            a19 = b19 ^ Vector128.AndNot(b16, b15);
+            a20 = b20 ^ Vector128.AndNot(b22, b21);
+            a21 = b21 ^ Vector128.AndNot(b23, b22);
+            a22 = b22 ^ Vector128.AndNot(b24, b23);
+            a23 = b23 ^ Vector128.AndNot(b20, b24);
+            a24 = b24 ^ Vector128.AndNot(b21, b20);
+            a0 ^= Vector128.Create(Unsafe.Add(ref constants, round));
+        }
+        a0.StoreUnsafe(ref state, 0);
+        a1.StoreUnsafe(ref state, 8);
+        a2.StoreUnsafe(ref state, 16);
+        a3.StoreUnsafe(ref state, 24);
+        a4.StoreUnsafe(ref state, 32);
+        a5.StoreUnsafe(ref state, 40);
+        a6.StoreUnsafe(ref state, 48);
+        a7.StoreUnsafe(ref state, 56);
+        a8.StoreUnsafe(ref state, 64);
+        a9.StoreUnsafe(ref state, 72);
+        a10.StoreUnsafe(ref state, 80);
+        a11.StoreUnsafe(ref state, 88);
+        a12.StoreUnsafe(ref state, 96);
+        a13.StoreUnsafe(ref state, 104);
+        a14.StoreUnsafe(ref state, 112);
+        a15.StoreUnsafe(ref state, 120);
+        a16.StoreUnsafe(ref state, 128);
+        a17.StoreUnsafe(ref state, 136);
+        a18.StoreUnsafe(ref state, 144);
+        a19.StoreUnsafe(ref state, 152);
+        a20.StoreUnsafe(ref state, 160);
+        a21.StoreUnsafe(ref state, 168);
+        a22.StoreUnsafe(ref state, 176);
+        a23.StoreUnsafe(ref state, 184);
+        a24.StoreUnsafe(ref state, 192);
+    }
+
+    /// <summary><see cref="PermuteX2Neon"/> producing only lanes 0 to 3.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void PermuteX2First4Neon(ref ulong state)
+    {
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstants);
+        Vector128<ulong> a0 = Vector128.LoadUnsafe(ref state, 0);
+        Vector128<ulong> a1 = Vector128.LoadUnsafe(ref state, 8);
+        Vector128<ulong> a2 = Vector128.LoadUnsafe(ref state, 16);
+        Vector128<ulong> a3 = Vector128.LoadUnsafe(ref state, 24);
+        Vector128<ulong> a4 = Vector128.LoadUnsafe(ref state, 32);
+        Vector128<ulong> a5 = Vector128.LoadUnsafe(ref state, 40);
+        Vector128<ulong> a6 = Vector128.LoadUnsafe(ref state, 48);
+        Vector128<ulong> a7 = Vector128.LoadUnsafe(ref state, 56);
+        Vector128<ulong> a8 = Vector128.LoadUnsafe(ref state, 64);
+        Vector128<ulong> a9 = Vector128.LoadUnsafe(ref state, 72);
+        Vector128<ulong> a10 = Vector128.LoadUnsafe(ref state, 80);
+        Vector128<ulong> a11 = Vector128.LoadUnsafe(ref state, 88);
+        Vector128<ulong> a12 = Vector128.LoadUnsafe(ref state, 96);
+        Vector128<ulong> a13 = Vector128.LoadUnsafe(ref state, 104);
+        Vector128<ulong> a14 = Vector128.LoadUnsafe(ref state, 112);
+        Vector128<ulong> a15 = Vector128.LoadUnsafe(ref state, 120);
+        Vector128<ulong> a16 = Vector128.LoadUnsafe(ref state, 128);
+        Vector128<ulong> a17 = Vector128.LoadUnsafe(ref state, 136);
+        Vector128<ulong> a18 = Vector128.LoadUnsafe(ref state, 144);
+        Vector128<ulong> a19 = Vector128.LoadUnsafe(ref state, 152);
+        Vector128<ulong> a20 = Vector128.LoadUnsafe(ref state, 160);
+        Vector128<ulong> a21 = Vector128.LoadUnsafe(ref state, 168);
+        Vector128<ulong> a22 = Vector128.LoadUnsafe(ref state, 176);
+        Vector128<ulong> a23 = Vector128.LoadUnsafe(ref state, 184);
+        Vector128<ulong> a24 = Vector128.LoadUnsafe(ref state, 192);
+        for (nint round = 0; round < 23; round++)
+        {
+            Vector128<ulong> c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20;
+            Vector128<ulong> c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21;
+            Vector128<ulong> c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22;
+            Vector128<ulong> c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23;
+            Vector128<ulong> c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24;
+            Vector128<ulong> d0 = c4 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c1, 1), c1, 63);
+            Vector128<ulong> d1 = c0 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c2, 1), c2, 63);
+            Vector128<ulong> d2 = c1 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c3, 1), c3, 63);
+            Vector128<ulong> d3 = c2 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c4, 1), c4, 63);
+            Vector128<ulong> d4 = c3 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c0, 1), c0, 63);
+            Vector128<ulong> b0 = a0 ^ d0;
+            Vector128<ulong> t1 = a6 ^ d1;
+            Vector128<ulong> b1 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t1, 44), t1, 20);
+            Vector128<ulong> t2 = a12 ^ d2;
+            Vector128<ulong> b2 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t2, 43), t2, 21);
+            Vector128<ulong> t3 = a18 ^ d3;
+            Vector128<ulong> b3 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t3, 21), t3, 43);
+            Vector128<ulong> t4 = a24 ^ d4;
+            Vector128<ulong> b4 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t4, 14), t4, 50);
+            Vector128<ulong> t5 = a3 ^ d3;
+            Vector128<ulong> b5 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t5, 28), t5, 36);
+            Vector128<ulong> t6 = a9 ^ d4;
+            Vector128<ulong> b6 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t6, 20), t6, 44);
+            Vector128<ulong> t7 = a10 ^ d0;
+            Vector128<ulong> b7 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t7, 3), t7, 61);
+            Vector128<ulong> t8 = a16 ^ d1;
+            Vector128<ulong> b8 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t8, 45), t8, 19);
+            Vector128<ulong> t9 = a22 ^ d2;
+            Vector128<ulong> b9 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t9, 61), t9, 3);
+            Vector128<ulong> t10 = a1 ^ d1;
+            Vector128<ulong> b10 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t10, 1), t10, 63);
+            Vector128<ulong> t11 = a7 ^ d2;
+            Vector128<ulong> b11 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t11, 6), t11, 58);
+            Vector128<ulong> t12 = a13 ^ d3;
+            Vector128<ulong> b12 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t12, 25), t12, 39);
+            Vector128<ulong> t13 = a19 ^ d4;
+            Vector128<ulong> b13 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t13, 8), t13, 56);
+            Vector128<ulong> t14 = a20 ^ d0;
+            Vector128<ulong> b14 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t14, 18), t14, 46);
+            Vector128<ulong> t15 = a4 ^ d4;
+            Vector128<ulong> b15 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t15, 27), t15, 37);
+            Vector128<ulong> t16 = a5 ^ d0;
+            Vector128<ulong> b16 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t16, 36), t16, 28);
+            Vector128<ulong> t17 = a11 ^ d1;
+            Vector128<ulong> b17 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t17, 10), t17, 54);
+            Vector128<ulong> t18 = a17 ^ d2;
+            Vector128<ulong> b18 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t18, 15), t18, 49);
+            Vector128<ulong> t19 = a23 ^ d3;
+            Vector128<ulong> b19 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t19, 56), t19, 8);
+            Vector128<ulong> t20 = a2 ^ d2;
+            Vector128<ulong> b20 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t20, 62), t20, 2);
+            Vector128<ulong> t21 = a8 ^ d3;
+            Vector128<ulong> b21 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t21, 55), t21, 9);
+            Vector128<ulong> t22 = a14 ^ d4;
+            Vector128<ulong> b22 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t22, 39), t22, 25);
+            Vector128<ulong> t23 = a15 ^ d0;
+            Vector128<ulong> b23 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t23, 41), t23, 23);
+            Vector128<ulong> t24 = a21 ^ d1;
+            Vector128<ulong> b24 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t24, 2), t24, 62);
+            a0 = b0 ^ Vector128.AndNot(b2, b1);
+            a1 = b1 ^ Vector128.AndNot(b3, b2);
+            a2 = b2 ^ Vector128.AndNot(b4, b3);
+            a3 = b3 ^ Vector128.AndNot(b0, b4);
+            a4 = b4 ^ Vector128.AndNot(b1, b0);
+            a5 = b5 ^ Vector128.AndNot(b7, b6);
+            a6 = b6 ^ Vector128.AndNot(b8, b7);
+            a7 = b7 ^ Vector128.AndNot(b9, b8);
+            a8 = b8 ^ Vector128.AndNot(b5, b9);
+            a9 = b9 ^ Vector128.AndNot(b6, b5);
+            a10 = b10 ^ Vector128.AndNot(b12, b11);
+            a11 = b11 ^ Vector128.AndNot(b13, b12);
+            a12 = b12 ^ Vector128.AndNot(b14, b13);
+            a13 = b13 ^ Vector128.AndNot(b10, b14);
+            a14 = b14 ^ Vector128.AndNot(b11, b10);
+            a15 = b15 ^ Vector128.AndNot(b17, b16);
+            a16 = b16 ^ Vector128.AndNot(b18, b17);
+            a17 = b17 ^ Vector128.AndNot(b19, b18);
+            a18 = b18 ^ Vector128.AndNot(b15, b19);
+            a19 = b19 ^ Vector128.AndNot(b16, b15);
+            a20 = b20 ^ Vector128.AndNot(b22, b21);
+            a21 = b21 ^ Vector128.AndNot(b23, b22);
+            a22 = b22 ^ Vector128.AndNot(b24, b23);
+            a23 = b23 ^ Vector128.AndNot(b20, b24);
+            a24 = b24 ^ Vector128.AndNot(b21, b20);
+            a0 ^= Vector128.Create(Unsafe.Add(ref constants, round));
+        }
+        {
+            Vector128<ulong> c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20;
+            Vector128<ulong> c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21;
+            Vector128<ulong> c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22;
+            Vector128<ulong> c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23;
+            Vector128<ulong> c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24;
+            Vector128<ulong> d0 = c4 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c1, 1), c1, 63);
+            Vector128<ulong> d1 = c0 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c2, 1), c2, 63);
+            Vector128<ulong> d2 = c1 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c3, 1), c3, 63);
+            Vector128<ulong> d3 = c2 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c4, 1), c4, 63);
+            Vector128<ulong> d4 = c3 ^ AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(c0, 1), c0, 63);
+            Vector128<ulong> b0 = a0 ^ d0;
+            Vector128<ulong> t1 = a6 ^ d1;
+            Vector128<ulong> b1 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t1, 44), t1, 20);
+            Vector128<ulong> t2 = a12 ^ d2;
+            Vector128<ulong> b2 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t2, 43), t2, 21);
+            Vector128<ulong> t3 = a18 ^ d3;
+            Vector128<ulong> b3 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t3, 21), t3, 43);
+            Vector128<ulong> t4 = a24 ^ d4;
+            Vector128<ulong> b4 = AdvSimd.ShiftRightAndInsert(AdvSimd.ShiftLeftLogical(t4, 14), t4, 50);
+            a0 = b0 ^ Vector128.AndNot(b2, b1);
+            a1 = b1 ^ Vector128.AndNot(b3, b2);
+            a2 = b2 ^ Vector128.AndNot(b4, b3);
+            a3 = b3 ^ Vector128.AndNot(b0, b4);
+            a0 ^= Vector128.Create(Unsafe.Add(ref constants, 23));
+        }
+        a0.StoreUnsafe(ref state, 0);
+        a1.StoreUnsafe(ref state, 8);
+        a2.StoreUnsafe(ref state, 16);
+        a3.StoreUnsafe(ref state, 24);
+    }
+
+#if NET11_0_OR_GREATER
+    /// <summary>Permutes two states: lane i of state k is element 8 * i + k, for k below two.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void PermuteX2NeonSha3(ref ulong state)
+    {
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstants);
+        Vector128<ulong> a0 = Vector128.LoadUnsafe(ref state, 0);
+        Vector128<ulong> a1 = Vector128.LoadUnsafe(ref state, 8);
+        Vector128<ulong> a2 = Vector128.LoadUnsafe(ref state, 16);
+        Vector128<ulong> a3 = Vector128.LoadUnsafe(ref state, 24);
+        Vector128<ulong> a4 = Vector128.LoadUnsafe(ref state, 32);
+        Vector128<ulong> a5 = Vector128.LoadUnsafe(ref state, 40);
+        Vector128<ulong> a6 = Vector128.LoadUnsafe(ref state, 48);
+        Vector128<ulong> a7 = Vector128.LoadUnsafe(ref state, 56);
+        Vector128<ulong> a8 = Vector128.LoadUnsafe(ref state, 64);
+        Vector128<ulong> a9 = Vector128.LoadUnsafe(ref state, 72);
+        Vector128<ulong> a10 = Vector128.LoadUnsafe(ref state, 80);
+        Vector128<ulong> a11 = Vector128.LoadUnsafe(ref state, 88);
+        Vector128<ulong> a12 = Vector128.LoadUnsafe(ref state, 96);
+        Vector128<ulong> a13 = Vector128.LoadUnsafe(ref state, 104);
+        Vector128<ulong> a14 = Vector128.LoadUnsafe(ref state, 112);
+        Vector128<ulong> a15 = Vector128.LoadUnsafe(ref state, 120);
+        Vector128<ulong> a16 = Vector128.LoadUnsafe(ref state, 128);
+        Vector128<ulong> a17 = Vector128.LoadUnsafe(ref state, 136);
+        Vector128<ulong> a18 = Vector128.LoadUnsafe(ref state, 144);
+        Vector128<ulong> a19 = Vector128.LoadUnsafe(ref state, 152);
+        Vector128<ulong> a20 = Vector128.LoadUnsafe(ref state, 160);
+        Vector128<ulong> a21 = Vector128.LoadUnsafe(ref state, 168);
+        Vector128<ulong> a22 = Vector128.LoadUnsafe(ref state, 176);
+        Vector128<ulong> a23 = Vector128.LoadUnsafe(ref state, 184);
+        Vector128<ulong> a24 = Vector128.LoadUnsafe(ref state, 192);
+        for (nint round = 0; round < 24; round++)
+        {
+            Vector128<ulong> c0 = Sha3.Xor(Sha3.Xor(a0, a5, a10), a15, a20);
+            Vector128<ulong> c1 = Sha3.Xor(Sha3.Xor(a1, a6, a11), a16, a21);
+            Vector128<ulong> c2 = Sha3.Xor(Sha3.Xor(a2, a7, a12), a17, a22);
+            Vector128<ulong> c3 = Sha3.Xor(Sha3.Xor(a3, a8, a13), a18, a23);
+            Vector128<ulong> c4 = Sha3.Xor(Sha3.Xor(a4, a9, a14), a19, a24);
+            Vector128<ulong> d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+            Vector128<ulong> d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+            Vector128<ulong> d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+            Vector128<ulong> d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+            Vector128<ulong> d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+            Vector128<ulong> b0 = a0 ^ d0;
+            Vector128<ulong> b1 = Sha3.XorRotateRight(a6, d1, 20);
+            Vector128<ulong> b2 = Sha3.XorRotateRight(a12, d2, 21);
+            Vector128<ulong> b3 = Sha3.XorRotateRight(a18, d3, 43);
+            Vector128<ulong> b4 = Sha3.XorRotateRight(a24, d4, 50);
+            Vector128<ulong> b5 = Sha3.XorRotateRight(a3, d3, 36);
+            Vector128<ulong> b6 = Sha3.XorRotateRight(a9, d4, 44);
+            Vector128<ulong> b7 = Sha3.XorRotateRight(a10, d0, 61);
+            Vector128<ulong> b8 = Sha3.XorRotateRight(a16, d1, 19);
+            Vector128<ulong> b9 = Sha3.XorRotateRight(a22, d2, 3);
+            Vector128<ulong> b10 = Sha3.XorRotateRight(a1, d1, 63);
+            Vector128<ulong> b11 = Sha3.XorRotateRight(a7, d2, 58);
+            Vector128<ulong> b12 = Sha3.XorRotateRight(a13, d3, 39);
+            Vector128<ulong> b13 = Sha3.XorRotateRight(a19, d4, 56);
+            Vector128<ulong> b14 = Sha3.XorRotateRight(a20, d0, 46);
+            Vector128<ulong> b15 = Sha3.XorRotateRight(a4, d4, 37);
+            Vector128<ulong> b16 = Sha3.XorRotateRight(a5, d0, 28);
+            Vector128<ulong> b17 = Sha3.XorRotateRight(a11, d1, 54);
+            Vector128<ulong> b18 = Sha3.XorRotateRight(a17, d2, 49);
+            Vector128<ulong> b19 = Sha3.XorRotateRight(a23, d3, 8);
+            Vector128<ulong> b20 = Sha3.XorRotateRight(a2, d2, 2);
+            Vector128<ulong> b21 = Sha3.XorRotateRight(a8, d3, 9);
+            Vector128<ulong> b22 = Sha3.XorRotateRight(a14, d4, 25);
+            Vector128<ulong> b23 = Sha3.XorRotateRight(a15, d0, 23);
+            Vector128<ulong> b24 = Sha3.XorRotateRight(a21, d1, 62);
+            a0 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a1 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a2 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a3 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a4 = Sha3.BitwiseClearXor(b4, b1, b0);
+            a5 = Sha3.BitwiseClearXor(b5, b7, b6);
+            a6 = Sha3.BitwiseClearXor(b6, b8, b7);
+            a7 = Sha3.BitwiseClearXor(b7, b9, b8);
+            a8 = Sha3.BitwiseClearXor(b8, b5, b9);
+            a9 = Sha3.BitwiseClearXor(b9, b6, b5);
+            a10 = Sha3.BitwiseClearXor(b10, b12, b11);
+            a11 = Sha3.BitwiseClearXor(b11, b13, b12);
+            a12 = Sha3.BitwiseClearXor(b12, b14, b13);
+            a13 = Sha3.BitwiseClearXor(b13, b10, b14);
+            a14 = Sha3.BitwiseClearXor(b14, b11, b10);
+            a15 = Sha3.BitwiseClearXor(b15, b17, b16);
+            a16 = Sha3.BitwiseClearXor(b16, b18, b17);
+            a17 = Sha3.BitwiseClearXor(b17, b19, b18);
+            a18 = Sha3.BitwiseClearXor(b18, b15, b19);
+            a19 = Sha3.BitwiseClearXor(b19, b16, b15);
+            a20 = Sha3.BitwiseClearXor(b20, b22, b21);
+            a21 = Sha3.BitwiseClearXor(b21, b23, b22);
+            a22 = Sha3.BitwiseClearXor(b22, b24, b23);
+            a23 = Sha3.BitwiseClearXor(b23, b20, b24);
+            a24 = Sha3.BitwiseClearXor(b24, b21, b20);
+            a0 ^= Vector128.Create(Unsafe.Add(ref constants, round));
+        }
+        a0.StoreUnsafe(ref state, 0);
+        a1.StoreUnsafe(ref state, 8);
+        a2.StoreUnsafe(ref state, 16);
+        a3.StoreUnsafe(ref state, 24);
+        a4.StoreUnsafe(ref state, 32);
+        a5.StoreUnsafe(ref state, 40);
+        a6.StoreUnsafe(ref state, 48);
+        a7.StoreUnsafe(ref state, 56);
+        a8.StoreUnsafe(ref state, 64);
+        a9.StoreUnsafe(ref state, 72);
+        a10.StoreUnsafe(ref state, 80);
+        a11.StoreUnsafe(ref state, 88);
+        a12.StoreUnsafe(ref state, 96);
+        a13.StoreUnsafe(ref state, 104);
+        a14.StoreUnsafe(ref state, 112);
+        a15.StoreUnsafe(ref state, 120);
+        a16.StoreUnsafe(ref state, 128);
+        a17.StoreUnsafe(ref state, 136);
+        a18.StoreUnsafe(ref state, 144);
+        a19.StoreUnsafe(ref state, 152);
+        a20.StoreUnsafe(ref state, 160);
+        a21.StoreUnsafe(ref state, 168);
+        a22.StoreUnsafe(ref state, 176);
+        a23.StoreUnsafe(ref state, 184);
+        a24.StoreUnsafe(ref state, 192);
+    }
+#endif
+
+#if NET11_0_OR_GREATER
+    /// <summary><see cref="PermuteX2NeonSha3"/> producing only lanes 0 to 3.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void PermuteX2First4NeonSha3(ref ulong state)
+    {
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstants);
+        Vector128<ulong> a0 = Vector128.LoadUnsafe(ref state, 0);
+        Vector128<ulong> a1 = Vector128.LoadUnsafe(ref state, 8);
+        Vector128<ulong> a2 = Vector128.LoadUnsafe(ref state, 16);
+        Vector128<ulong> a3 = Vector128.LoadUnsafe(ref state, 24);
+        Vector128<ulong> a4 = Vector128.LoadUnsafe(ref state, 32);
+        Vector128<ulong> a5 = Vector128.LoadUnsafe(ref state, 40);
+        Vector128<ulong> a6 = Vector128.LoadUnsafe(ref state, 48);
+        Vector128<ulong> a7 = Vector128.LoadUnsafe(ref state, 56);
+        Vector128<ulong> a8 = Vector128.LoadUnsafe(ref state, 64);
+        Vector128<ulong> a9 = Vector128.LoadUnsafe(ref state, 72);
+        Vector128<ulong> a10 = Vector128.LoadUnsafe(ref state, 80);
+        Vector128<ulong> a11 = Vector128.LoadUnsafe(ref state, 88);
+        Vector128<ulong> a12 = Vector128.LoadUnsafe(ref state, 96);
+        Vector128<ulong> a13 = Vector128.LoadUnsafe(ref state, 104);
+        Vector128<ulong> a14 = Vector128.LoadUnsafe(ref state, 112);
+        Vector128<ulong> a15 = Vector128.LoadUnsafe(ref state, 120);
+        Vector128<ulong> a16 = Vector128.LoadUnsafe(ref state, 128);
+        Vector128<ulong> a17 = Vector128.LoadUnsafe(ref state, 136);
+        Vector128<ulong> a18 = Vector128.LoadUnsafe(ref state, 144);
+        Vector128<ulong> a19 = Vector128.LoadUnsafe(ref state, 152);
+        Vector128<ulong> a20 = Vector128.LoadUnsafe(ref state, 160);
+        Vector128<ulong> a21 = Vector128.LoadUnsafe(ref state, 168);
+        Vector128<ulong> a22 = Vector128.LoadUnsafe(ref state, 176);
+        Vector128<ulong> a23 = Vector128.LoadUnsafe(ref state, 184);
+        Vector128<ulong> a24 = Vector128.LoadUnsafe(ref state, 192);
+        for (nint round = 0; round < 23; round++)
+        {
+            Vector128<ulong> c0 = Sha3.Xor(Sha3.Xor(a0, a5, a10), a15, a20);
+            Vector128<ulong> c1 = Sha3.Xor(Sha3.Xor(a1, a6, a11), a16, a21);
+            Vector128<ulong> c2 = Sha3.Xor(Sha3.Xor(a2, a7, a12), a17, a22);
+            Vector128<ulong> c3 = Sha3.Xor(Sha3.Xor(a3, a8, a13), a18, a23);
+            Vector128<ulong> c4 = Sha3.Xor(Sha3.Xor(a4, a9, a14), a19, a24);
+            Vector128<ulong> d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+            Vector128<ulong> d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+            Vector128<ulong> d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+            Vector128<ulong> d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+            Vector128<ulong> d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+            Vector128<ulong> b0 = a0 ^ d0;
+            Vector128<ulong> b1 = Sha3.XorRotateRight(a6, d1, 20);
+            Vector128<ulong> b2 = Sha3.XorRotateRight(a12, d2, 21);
+            Vector128<ulong> b3 = Sha3.XorRotateRight(a18, d3, 43);
+            Vector128<ulong> b4 = Sha3.XorRotateRight(a24, d4, 50);
+            Vector128<ulong> b5 = Sha3.XorRotateRight(a3, d3, 36);
+            Vector128<ulong> b6 = Sha3.XorRotateRight(a9, d4, 44);
+            Vector128<ulong> b7 = Sha3.XorRotateRight(a10, d0, 61);
+            Vector128<ulong> b8 = Sha3.XorRotateRight(a16, d1, 19);
+            Vector128<ulong> b9 = Sha3.XorRotateRight(a22, d2, 3);
+            Vector128<ulong> b10 = Sha3.XorRotateRight(a1, d1, 63);
+            Vector128<ulong> b11 = Sha3.XorRotateRight(a7, d2, 58);
+            Vector128<ulong> b12 = Sha3.XorRotateRight(a13, d3, 39);
+            Vector128<ulong> b13 = Sha3.XorRotateRight(a19, d4, 56);
+            Vector128<ulong> b14 = Sha3.XorRotateRight(a20, d0, 46);
+            Vector128<ulong> b15 = Sha3.XorRotateRight(a4, d4, 37);
+            Vector128<ulong> b16 = Sha3.XorRotateRight(a5, d0, 28);
+            Vector128<ulong> b17 = Sha3.XorRotateRight(a11, d1, 54);
+            Vector128<ulong> b18 = Sha3.XorRotateRight(a17, d2, 49);
+            Vector128<ulong> b19 = Sha3.XorRotateRight(a23, d3, 8);
+            Vector128<ulong> b20 = Sha3.XorRotateRight(a2, d2, 2);
+            Vector128<ulong> b21 = Sha3.XorRotateRight(a8, d3, 9);
+            Vector128<ulong> b22 = Sha3.XorRotateRight(a14, d4, 25);
+            Vector128<ulong> b23 = Sha3.XorRotateRight(a15, d0, 23);
+            Vector128<ulong> b24 = Sha3.XorRotateRight(a21, d1, 62);
+            a0 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a1 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a2 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a3 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a4 = Sha3.BitwiseClearXor(b4, b1, b0);
+            a5 = Sha3.BitwiseClearXor(b5, b7, b6);
+            a6 = Sha3.BitwiseClearXor(b6, b8, b7);
+            a7 = Sha3.BitwiseClearXor(b7, b9, b8);
+            a8 = Sha3.BitwiseClearXor(b8, b5, b9);
+            a9 = Sha3.BitwiseClearXor(b9, b6, b5);
+            a10 = Sha3.BitwiseClearXor(b10, b12, b11);
+            a11 = Sha3.BitwiseClearXor(b11, b13, b12);
+            a12 = Sha3.BitwiseClearXor(b12, b14, b13);
+            a13 = Sha3.BitwiseClearXor(b13, b10, b14);
+            a14 = Sha3.BitwiseClearXor(b14, b11, b10);
+            a15 = Sha3.BitwiseClearXor(b15, b17, b16);
+            a16 = Sha3.BitwiseClearXor(b16, b18, b17);
+            a17 = Sha3.BitwiseClearXor(b17, b19, b18);
+            a18 = Sha3.BitwiseClearXor(b18, b15, b19);
+            a19 = Sha3.BitwiseClearXor(b19, b16, b15);
+            a20 = Sha3.BitwiseClearXor(b20, b22, b21);
+            a21 = Sha3.BitwiseClearXor(b21, b23, b22);
+            a22 = Sha3.BitwiseClearXor(b22, b24, b23);
+            a23 = Sha3.BitwiseClearXor(b23, b20, b24);
+            a24 = Sha3.BitwiseClearXor(b24, b21, b20);
+            a0 ^= Vector128.Create(Unsafe.Add(ref constants, round));
+        }
+        {
+            Vector128<ulong> c0 = Sha3.Xor(Sha3.Xor(a0, a5, a10), a15, a20);
+            Vector128<ulong> c1 = Sha3.Xor(Sha3.Xor(a1, a6, a11), a16, a21);
+            Vector128<ulong> c2 = Sha3.Xor(Sha3.Xor(a2, a7, a12), a17, a22);
+            Vector128<ulong> c3 = Sha3.Xor(Sha3.Xor(a3, a8, a13), a18, a23);
+            Vector128<ulong> c4 = Sha3.Xor(Sha3.Xor(a4, a9, a14), a19, a24);
+            Vector128<ulong> d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+            Vector128<ulong> d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+            Vector128<ulong> d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+            Vector128<ulong> d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+            Vector128<ulong> d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+            Vector128<ulong> b0 = a0 ^ d0;
+            Vector128<ulong> b1 = Sha3.XorRotateRight(a6, d1, 20);
+            Vector128<ulong> b2 = Sha3.XorRotateRight(a12, d2, 21);
+            Vector128<ulong> b3 = Sha3.XorRotateRight(a18, d3, 43);
+            Vector128<ulong> b4 = Sha3.XorRotateRight(a24, d4, 50);
+            a0 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a1 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a2 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a3 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a0 ^= Vector128.Create(Unsafe.Add(ref constants, 23));
+        }
+        a0.StoreUnsafe(ref state, 0);
+        a1.StoreUnsafe(ref state, 8);
+        a2.StoreUnsafe(ref state, 16);
+        a3.StoreUnsafe(ref state, 24);
+    }
+#endif
 }

@@ -1,10 +1,11 @@
+using System.Runtime.Intrinsics.Arm;
 using System.Security.Cryptography;
 using Nethermind.PQ.Hashing;
 using Org.BouncyCastle.Crypto.Digests;
 
 /// <summary>
 /// The Keccak engine against two other implementations: the one of the operating system that .NET calls, and the
-/// managed one of BouncyCastle. All three widths of the permutation are run, whatever the machine prefers.
+/// managed one of BouncyCastle. Every path of the permutation that the machine can run is checked against the plain one.
 /// </summary>
 internal static class KeccakTests
 {
@@ -90,18 +91,30 @@ internal static class KeccakTests
                 KeccakF1600.PermuteX8Avx512(ref other[0]);
                 Check.True(scalar.AsSpan().SequenceEqual(other), "AVX-512 permutation");
             }
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                start.CopyTo(other, 0);
+                KeccakF1600.PermuteX8Neon(ref other[0]);
+                Check.True(scalar.AsSpan().SequenceEqual(other), "Neon permutation");
+                start.CopyTo(other, 0);
+                KeccakF1600.PermuteX8NeonBase(ref other[0]);
+                Check.True(scalar.AsSpan().SequenceEqual(other), "Neon permutation without SHA3");
+            }
             // The variants that produce only the first four lanes: those lanes agree, the others are untouched.
-            foreach (int path in new[] { 0, 1, 2, 3 })
+            foreach (int path in new[] { 0, 1, 2, 3, 4, 5 })
             {
                 if (path == 2 && !System.Runtime.Intrinsics.X86.Avx2.IsSupported) continue;
                 if (path == 3 && !System.Runtime.Intrinsics.X86.Avx512F.IsSupported) continue;
+                if (path >= 4 && !AdvSimd.Arm64.IsSupported) continue;
                 start.CopyTo(other, 0);
                 switch (path)
                 {
                     case 0: KeccakF1600.PermuteX8First4(ref other[0]); break;
                     case 1: KeccakF1600.PermuteX8First4Scalar(ref other[0]); break;
                     case 2: KeccakF1600.PermuteX8First4Avx2(ref other[0]); break;
-                    default: KeccakF1600.PermuteX8First4Avx512(ref other[0]); break;
+                    case 3: KeccakF1600.PermuteX8First4Avx512(ref other[0]); break;
+                    case 4: KeccakF1600.PermuteX8First4Neon(ref other[0]); break;
+                    default: KeccakF1600.PermuteX8First4NeonBase(ref other[0]); break;
                 }
                 Check.True(scalar.AsSpan(0, 32).SequenceEqual(other.AsSpan(0, 32)), $"first four lanes, path {path}");
                 Check.True(start.AsSpan(32).SequenceEqual(other.AsSpan(32)), $"other lanes untouched, path {path}");

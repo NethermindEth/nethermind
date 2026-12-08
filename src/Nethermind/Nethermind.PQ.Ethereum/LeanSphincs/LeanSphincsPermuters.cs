@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.PQ.Hashing;
 
@@ -41,6 +42,14 @@ internal readonly struct Avx2Permuter : ILeanSphincsPermuter
     public static void Permute(ref ulong state, int used) => KeccakF1600.PermuteX8Avx2(ref state);
     public static void CountUseful(long permutations) { }
     internal static bool IsSupported => Avx2.IsSupported;
+}
+
+/// <summary>The engine's Arm64 Neon path (tests only; needs Arm64).</summary>
+internal readonly struct NeonPermuter : ILeanSphincsPermuter
+{
+    public static void Permute(ref ulong state, int used) => KeccakF1600.PermuteX8Neon(ref state);
+    public static void CountUseful(long permutations) { }
+    internal static bool IsSupported => AdvSimd.Arm64.IsSupported;
 }
 
 /// <summary>The engine's AVX-512 path (tests only; needs AVX-512F).</summary>

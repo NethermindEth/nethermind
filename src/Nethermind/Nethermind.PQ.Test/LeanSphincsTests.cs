@@ -271,7 +271,7 @@ internal static class LeanSphincsTests
         Check.True(Math.Abs(mean - 1 / p) < 5 * sigma, "average attempts within five standard errors of 1/p");
     }
 
-    /// <summary>The scalar, AVX2 and AVX-512 paths of the engine give the same keys and signatures.</summary>
+    /// <summary>The scalar, AVX2, AVX-512 and Neon paths of the engine give the same keys and signatures.</summary>
     private static void EnginePaths()
     {
         byte[] seed = Seed(400), message = Message(400);
@@ -306,6 +306,16 @@ internal static class LeanSphincsTests
             Check.True(LeanSphincsEngine<Avx512Permuter>.Verify(key.PublicKey, message, expected), "AVX-512 verification");
         }
         else Console.WriteLine("  AVX-512 not supported: its path is not tested");
+        if (NeonPermuter.IsSupported)
+        {
+            using LeanSphincsPrivateKey neon = LeanSphincsPrivateKey.FromSeed<NeonPermuter>(seed, 1);
+            Check.Equal(key.PublicKey, neon.PublicKey, "Neon path, public key");
+            byte[] signature = new byte[LeanSphincs.SignatureSize];
+            neon.Sign<NeonPermuter>(message, signature, 1);
+            Check.Equal(expected, signature, "Neon path, signature");
+            Check.True(LeanSphincsEngine<NeonPermuter>.Verify(key.PublicKey, message, expected), "Neon verification");
+        }
+        else Console.WriteLine("  Arm64 not supported: the Neon path is not tested");
     }
 
     /// <summary>Keys and signatures do not depend on the number of threads.</summary>
@@ -423,6 +433,11 @@ internal static class LeanSphincsTests
                 {
                     LeanSphincs.VerifyBatch<Avx512Permuter>(allKeys, allMessages, allSignatures, results, 1);
                     Check.True(results.SequenceEqual(expected), "batch, AVX-512 path");
+                }
+                if (NeonPermuter.IsSupported)
+                {
+                    LeanSphincs.VerifyBatch<NeonPermuter>(allKeys, allMessages, allSignatures, results, 1);
+                    Check.True(results.SequenceEqual(expected), "batch, Neon path");
                 }
             }
 
