@@ -717,7 +717,8 @@ public class ArkivStateSyncTests
         for (int n = 1; n <= 10; n++) second.Execute(B(n), commit: true);
         ArkivStoreCopy replacement = WaitForCopy(second, 10);
         IArkivSyncPeer peer = Serving(second, replacement);
-        SettableSelector selector = new(SyncMode.StateNodes);
+        TaskCompletionSource waitingForMode = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        SettableSelector selector = new(SyncMode.StateNodes, () => waitingForMode.TrySetResult());
         int manifests = 0;
         // The first poll finds no copy, and the node leaves state sync mode meanwhile.
         peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
@@ -731,23 +732,31 @@ public class ArkivStateSyncTests
 
         using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
         Task run = runner.Run(timeout.Token);
-        await Task.Delay(TimeSpan.FromSeconds(6));
-        using (Assert.EnterMultipleScope())
+        try
         {
-            Assert.That(run.IsCompleted, Is.False, "waits for state sync mode");
-            Assert.That(manifests, Is.EqualTo(1), "no peer asked outside it");
-            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
-            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)), "the store stays");
-            Assert.That(store.ReceivedCalls(), Is.Empty);
-        }
+            await waitingForMode.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(run.IsCompleted, Is.False, "waits for state sync mode");
+                Assert.That(manifests, Is.EqualTo(1), "no peer asked outside it");
+                Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
+                Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)), "the store stays");
+                Assert.That(store.ReceivedCalls(), Is.Empty);
+            }
 
-        selector.Set(SyncMode.StateNodes);
-        await run;
-        using (Assert.EnterMultipleScope())
+            selector.Set(SyncMode.StateNodes);
+            await run;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+                Assert.That(restarted.Head, Is.EqualTo((10UL, B(10).Hash)), "the copy replaced the store back in state sync mode");
+            }
+        }
+        finally
         {
-            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
-            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
-            Assert.That(restarted.Head, Is.EqualTo((10UL, B(10).Hash)), "the copy replaced the store back in state sync mode");
+            await timeout.CancelAsync();
+            await run;
         }
     }
 
@@ -777,7 +786,8 @@ public class ArkivStateSyncTests
         for (int n = 1; n <= 10; n++) server.Execute(B(n), commit: true);
         ArkivStoreCopy copy = WaitForCopy(server, 10);
         IArkivSyncPeer peer = Serving(server, copy);
-        SettableSelector selector = new(SyncMode.StateNodes);
+        TaskCompletionSource waitingForMode = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        SettableSelector selector = new(SyncMode.StateNodes, () => waitingForMode.TrySetResult());
         int chunks = 0;
         peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c =>
         {
@@ -789,22 +799,30 @@ public class ArkivStateSyncTests
 
         using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
         Task run = runner.Run(timeout.Token);
-        await Task.Delay(TimeSpan.FromSeconds(4));
-        using (Assert.EnterMultipleScope())
+        try
         {
-            Assert.That(run.IsCompleted, Is.False, "waits for state sync mode");
-            Assert.That(Volatile.Read(ref chunks), Is.LessThan(Chunks(copy)), "the copy abandoned part-way");
-            Assert.That(node.Head, Is.EqualTo(before), "nothing installed");
-            Assert.That(store.ReceivedCalls(), Is.Empty);
-        }
+            await waitingForMode.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(run.IsCompleted, Is.False, "waits for state sync mode");
+                Assert.That(Volatile.Read(ref chunks), Is.LessThan(Chunks(copy)), "the copy abandoned part-way");
+                Assert.That(node.Head, Is.EqualTo(before), "nothing installed");
+                Assert.That(store.ReceivedCalls(), Is.Empty);
+            }
 
-        selector.Set(SyncMode.StateNodes);
-        await run;
-        using (Assert.EnterMultipleScope())
+            selector.Set(SyncMode.StateNodes);
+            await run;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+                Assert.That(node.Head, Is.EqualTo((10UL, B(10).Hash)), "installed back in state sync mode");
+            }
+        }
+        finally
         {
-            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
-            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
-            Assert.That(node.Head, Is.EqualTo((10UL, B(10).Hash)), "installed back in state sync mode");
+            await timeout.CancelAsync();
+            await run;
         }
     }
 
@@ -1009,61 +1027,70 @@ public class ArkivStateSyncTests
         IArkivSyncPeer peer = Serving(second, WaitForCopy(second, 10));
         ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
         ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector);
-        using ManualResetEventSlim scanning = new();
+        TaskCompletionSource scanning = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using ManualResetEventSlim resume = new();
         db.AtScan = () =>
         {
             if (!Directory.Exists(node.StoreDirectory + ".restore-backup")) return;
             db.AtScan = null;
-            scanning.Set();
+            scanning.TrySetResult();
             if (!resume.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("the test did not resume the archive scan");
         };
 
         using CancellationTokenSource stop = new(TimeSpan.FromMinutes(1));
         Task run = Task.Run(() => runner.Run(stop.Token));
-        Assert.That(scanning.Wait(TimeSpan.FromSeconds(30)), Is.True, "the archive scanned after the swap");
-        Hash256 open = NativeTag(node);
-        if (change == "returns") Volatile.Write(ref followed, B(20).Hash!);
-        if (change == "left") Volatile.Write(ref followed, offChain.Hash!);
-        if (change == "leaves") selector.Set(SyncMode.Full);
-        ulong found = finder.FindBestFullState();
-        resume.Set();
-        if (change is "leaves" or "left")
+        try
         {
-            // The runner waits for state sync mode, or for a copy of a block on the chain: stopped once the swap is
-            // rolled back or published.
-            Assert.That(() => !Directory.Exists(node.StoreDirectory + ".restore-backup") || run.IsCompleted, Is.True.After(60_000, 50));
-            await stop.CancelAsync();
-        }
-        await run;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(open, Is.EqualTo(B(10).Hash), "the replacement was the open store during the scan");
-            Assert.That(found, Is.Zero, "the stock answer while the stores are swapped");
-            if (change == "unchanged")
-            {
-                Assert.That(stop.IsCancellationRequested, Is.False, "the runner finished");
-                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
-                Assert.That(node.Head, Is.EqualTo((10UL, B(10).Hash)), "the replacement published");
-            }
-            else
-            {
-                Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the swap rolled back");
-                Assert.That(NativeTag(node), Is.EqualTo(B(20).Hash));
-                store.DidNotReceive().FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
-            }
-            if (change == "returns")
-            {
-                Assert.That(stop.IsCancellationRequested, Is.False, "the runner finished");
-                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
-                Assert.That(node.PublishedInstall, Is.Null, "the install finished");
-            }
+            await scanning.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Hash256 open = NativeTag(node);
+            if (change == "returns") Volatile.Write(ref followed, B(20).Hash!);
+            if (change == "left") Volatile.Write(ref followed, offChain.Hash!);
+            if (change == "leaves") selector.Set(SyncMode.Full);
+            ulong found = finder.FindBestFullState();
+            resume.Set();
             if (change is "leaves" or "left")
             {
-                Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished");
-                Assert.That(node.PublishedInstall?.Number, Is.EqualTo(20UL), "the install kept");
+                // The runner waits for state sync mode, or for a copy of a block on the chain: stopped once the swap is
+                // rolled back or published.
+                Assert.That(() => !Directory.Exists(node.StoreDirectory + ".restore-backup") || run.IsCompleted, Is.True.After(60_000, 50));
+                await stop.CancelAsync();
             }
+            await run;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(open, Is.EqualTo(B(10).Hash), "the replacement was the open store during the scan");
+                Assert.That(found, Is.Zero, "the stock answer while the stores are swapped");
+                if (change == "unchanged")
+                {
+                    Assert.That(stop.IsCancellationRequested, Is.False, "the runner finished");
+                    store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+                    Assert.That(node.Head, Is.EqualTo((10UL, B(10).Hash)), "the replacement published");
+                }
+                else
+                {
+                    Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the swap rolled back");
+                    Assert.That(NativeTag(node), Is.EqualTo(B(20).Hash));
+                    store.DidNotReceive().FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+                }
+                if (change == "returns")
+                {
+                    Assert.That(stop.IsCancellationRequested, Is.False, "the runner finished");
+                    store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+                    Assert.That(node.PublishedInstall, Is.Null, "the install finished");
+                }
+                if (change is "leaves" or "left")
+                {
+                    Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished");
+                    Assert.That(node.PublishedInstall?.Number, Is.EqualTo(20UL), "the install kept");
+                }
+            }
+        }
+        finally
+        {
+            resume.Set();
+            await stop.CancelAsync();
+            await run;
         }
     }
 
@@ -1815,17 +1842,30 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>A sync mode selector whose mode a test sets; each change is announced as the node's selector announces it.</summary>
-    private sealed class SettableSelector(SyncMode mode) : ISyncModeSelector
+    private sealed class SettableSelector(SyncMode mode, Action? onWaitForMode = null) : ISyncModeSelector
     {
         public SyncMode Current { get; private set; } = mode;
 
-        public event EventHandler<SyncModeChangedEventArgs>? Changed;
+        private event EventHandler<SyncModeChangedEventArgs>? ModeChanged;
+
+        event EventHandler<SyncModeChangedEventArgs> ISyncModeSelector.Changed
+        {
+            add
+            {
+                ModeChanged += value;
+                onWaitForMode?.Invoke();
+            }
+            remove
+            {
+                ModeChanged -= value;
+            }
+        }
 
         public void Set(SyncMode value)
         {
             SyncMode previous = Current;
             Current = value;
-            Changed?.Invoke(this, new SyncModeChangedEventArgs(previous, value));
+            ModeChanged?.Invoke(this, new SyncModeChangedEventArgs(previous, value));
         }
 
         public Task StartAsync() => Task.CompletedTask;

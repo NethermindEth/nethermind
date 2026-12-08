@@ -1403,10 +1403,14 @@ public sealed class ArkivChain : IDisposable
         lock (_stagedLock)
         {
             if (_stagedRoots.TryGetValue(blockHash, out List<StagedRoot>? staged)) return staged[^1].Root;
-            // Read and cached under the lock a mapping is written under, so no write lands between the two.
-            Hash256? root = WrittenRoot(RootPrefix, blockHash) ?? WrittenRoot(UnsettledRootPrefix, blockHash);
-            if (root is not null) _roots.Set(blockHash, root);
-            return root;
+            // Read and cache finalized mappings under the lock used by writes, so no write lands between the two.
+            Hash256? root = WrittenRoot(RootPrefix, blockHash);
+            if (root is not null)
+            {
+                _roots.Set(blockHash, root);
+                return root;
+            }
+            return WrittenRoot(UnsettledRootPrefix, blockHash);
         }
     }
 

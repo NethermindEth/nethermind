@@ -256,6 +256,39 @@ public sealed class ArkivRootMapTests
     }
 
     /// <summary>
+    /// An owed mapping read after a restart is not cached as persisted: a renewed owner can replace and then discard it,
+    /// leaving neither the owed mapping nor a stale cached answer.
+    /// </summary>
+    [Test]
+    public void A_restarted_owed_mapping_is_removed_after_a_renewed_owner_discards_it()
+    {
+        Hash256 hash = B(1).Hash!;
+        Hash256 root = Keccak.Compute("the first owed root");
+        using (ArkivChain chain = Open())
+        {
+            chain.StageRootUntilSettled(hash, root, new object());
+        }
+
+        using ArkivChain reopened = Open();
+        Hash256? readAfterRestart = reopened.TrieRootOf(hash);
+        Hash256 renewedRoot = Keccak.Compute("the renewed owed root");
+        object renewedOwner = new();
+        reopened.StageRootUntilSettled(hash, renewedRoot, renewedOwner);
+        Hash256? readWhileRenewed = reopened.TrieRootOf(hash);
+        bool discarded = reopened.DiscardRoot(hash, renewedOwner);
+        Hash256? readAfterDiscard = reopened.TrieRootOf(hash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readAfterRestart, Is.EqualTo(root), "the owed mapping is readable after restart");
+            Assert.That(readWhileRenewed, Is.EqualTo(renewedRoot), "the renewed staged mapping takes precedence");
+            Assert.That(discarded, Is.True);
+            Assert.That(Stored(OwedRootPrefix, hash), Is.Null, "the renewed owner removed the owed mapping");
+            Assert.That(readAfterDiscard, Is.Null, "the discarded mapping is not returned from a stale cache");
+        }
+    }
+
+    /// <summary>
     /// Two writes of one block's mapping that overlap leave the value read live the one written, which a chain reopened
     /// afterwards reads too: a second owner's acceptance that comes while a first owner's acceptance is writing its
     /// mapping, or while a lookup is filling the cache from the database, lands after it.
