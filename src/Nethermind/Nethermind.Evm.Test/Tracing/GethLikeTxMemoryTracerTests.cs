@@ -287,6 +287,8 @@ public class GethLikeTxMemoryTracerTests : GethLikeTracerTestsBase
         // The exponent is longer than the base, so the reported cost must come from the exponent's slot.
         new TestCaseData(Prepare.EvmCode.PushData(256).PushData(2).Op(Instruction.EXP).Done, 11UL, GasCostOf.Exp + 2 * GasCostOf.ExpByteEip160).SetArgDisplayNames("EXP base, two-byte exponent"),
         new TestCaseData(Prepare.EvmCode.PushData(256).PushData(2).Op(Instruction.EXP).Done, 30UL, GasCostOf.Exp + 2 * GasCostOf.ExpByteEip160).SetArgDisplayNames("EXP, two-byte exponent"),
+        // Nine bytes reach the exponent's second limb; PUSH9 and PUSH1 leave 5 gas, so the fixed charge fails.
+        new TestCaseData(Prepare.EvmCode.PushData(UInt256.One << 64).PushData(2).Op(Instruction.EXP).Done, 11UL, GasCostOf.Exp + 9 * GasCostOf.ExpByteEip160).SetArgDisplayNames("EXP base, nine-byte exponent"),
         new TestCaseData(Prepare.EvmCode.PushData(32).PushData(0).Op(Instruction.KECCAK256).Done, 20UL, GasCostOf.Sha3).SetArgDisplayNames("KECCAK256 base"),
         new TestCaseData(Prepare.EvmCode.PushData(32).PushData(0).Op(Instruction.KECCAK256).Done, 40UL, GasCostOf.Sha3 + GasCostOf.Sha3Word + GasCostOf.Memory).SetArgDisplayNames("KECCAK256"),
         new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(0).Op(Instruction.LOG3).Done, 100UL, GasCostOf.Log + 3 * GasCostOf.LogTopic).SetArgDisplayNames("LOG3"),
