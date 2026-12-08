@@ -194,9 +194,10 @@ public class ArkivTransactionProcessorTests
     [Test]
     public void A_block_replayed_outside_a_block_is_refused_at_the_head()
     {
-        // debug_trace* and trace_* replay a past block on the stock trace processor: each transaction with Commit alone,
-        // and the block's system calls with it, with no Arkiv block around them. At the head a call would run them
-        // natively and answer with outcomes the block never gave them.
+        // A replay on a block processor other than Arkiv's runs each transaction with Commit alone, and the block's system
+        // calls with it, with no Arkiv block around them (the debug_* and trace_* modules refuse theirs before it starts,
+        // ArkivTraceBlockProcessor). At the head a call would run them natively and answer with outcomes the block never
+        // gave them.
         Block head = RabdiFixture.Blocks[0];
         UseChainAt(head, hold: false);
         _chain.Execute(head, commit: true);
@@ -218,8 +219,8 @@ public class ArkivTransactionProcessorTests
     [Test]
     public void A_traced_call_from_the_system_sender_outside_a_block_never_reaches_the_evm()
     {
-        // debug_traceCall runs Commit | SkipValidation, not a call's Restore or BuildUp: a SystemUser sender written by
-        // the caller is no protocol system call there, and the EVM would answer from a state Arkiv does not keep.
+        // A traced call runs Commit | SkipValidation, not a call's Restore or BuildUp: a SystemUser sender written by the
+        // caller is no protocol system call there, and the EVM would answer from a state Arkiv does not keep.
         _chain.Execute(RabdiFixture.Blocks[0], commit: true);
         ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
         ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);

@@ -81,8 +81,8 @@ public class ArkivBlockProcessor(
 
         // ProcessingOptions.ReadOnlyChain, and only that flag, makes this a read-only run: it must not move the store,
         // which cannot be moved back (a block with no cached result runs dry over the store's head, which must be its
-        // parent; a cached result is answered as it is), and it maps no root (see FinalizeBlock). Tracing does not come
-        // here: debug_* and trace_* replay blocks on the stock trace processor (TransactionTraceModule).
+        // parent; a cached result is answered as it is), and it maps no root (see FinalizeBlock). The debug_* and trace_*
+        // replays do not come here: their block processor refuses them (ArkivTraceBlockProcessor).
         bool commit = !options.ContainsFlag(ProcessingOptions.ReadOnlyChain);
         // Executed now, adopted only once the block has passed the rest of its import (the checks of base.ProcessOne):
         // a block refused after its execution adopts nothing of its own and leaves no root mapping, though bringing the

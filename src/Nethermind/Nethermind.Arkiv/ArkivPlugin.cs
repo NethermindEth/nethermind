@@ -15,6 +15,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Container;
@@ -212,6 +213,9 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddSingleton<IBlockValidator, ArkivBlockValidator>()
             .AddScoped<IBlockProcessor, ArkivBlockProcessor>()
             .AddDecorator<ITransactionProcessor, ArkivTransactionProcessor>()
+            // Tracing: the debug_* and trace_* modules replay blocks on the block processor under this key, which refuses
+            // each replay before any of it runs (an Arkiv transaction is no EVM execution to replay).
+            .AddKeyedScoped<BlockProcessor, ArkivTraceBlockProcessor>(TransactionTraceModule.BlockProcessorKey)
             // Building: the protocol purge first, candidates taken or refused by Arkiv's executor, not by the trie.
             .AddScoped<BlockProcessor.IBlockProductionTransactionPicker, ArkivTransactionPicker>()
             // An Arkiv chain has no consensus-layer withdrawals: forkchoice updates asking to build with any are refused (-38003).

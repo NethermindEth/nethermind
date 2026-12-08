@@ -18,8 +18,10 @@ namespace Nethermind.Arkiv.Execution;
 /// one — <c>eth_call</c>, <c>eth_estimateGas</c> — it is run by the same executor at the store's committed head when
 /// the requested header identifies that head, or at the exact canonical child held over it without committing. System
 /// calls in consensus processing (EIP-4788, EIP-2935, EIP-7002/7251) still go to the EVM, as they do on <c>arkiv-reth</c>.
-/// Anything else outside a block, a tracer's replay of a past block or transaction with its system calls or a traced
-/// call, is refused with <see cref="NotTraceable"/>.
+/// Anything else outside a block, a replay or a traced execution on a block processor other than Arkiv's, is refused
+/// here with <see cref="NotTraceable"/>, transaction by transaction. The <c>debug_*</c> and <c>trace_*</c> modules do not
+/// get this far: their block processor refuses a replay or a traced call before any of it runs
+/// (<see cref="ArkivTraceBlockProcessor"/>).
 /// </summary>
 public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBlockContext context, ArkivChain chain) : ITransactionProcessor
 {
@@ -44,17 +46,17 @@ public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBl
             && context.Current is null
             && !opts.HasFlag(ExecutionOptions.Warmup);
         if (isRpcCall) return Call(transaction, txTracer);
-        // Protocol system calls run inside a block being processed or built. Outside one, a system call is what an RPC
-        // caller wrote (a traced call) or a tracer replays: it takes the path any other transaction takes there.
+        // Protocol system calls run inside a block being processed or built. Outside one, a system call is no protocol's
+        // (a traced call's, a replay's): it takes the path any other transaction takes there.
         if (transaction.IsSystem() && (context.Current is not null || context.Build is not null)) return evm.Process(transaction, txTracer, opts);
         if (context.Build is { } build) return Build(build, transaction, txTracer);
         if (context.Current is not null) return Replay(transaction, txTracer, opts);
         // The prewarmer runs a block's transactions ahead to load trie nodes; Arkiv's state is native, nothing to warm.
         if (opts.HasFlag(ExecutionOptions.Warmup)) return TransactionResult.Ok;
-        // What is left runs outside Arkiv's block processing and is no call: a tracer's replay of a past block or
-        // transaction on the stock trace processor (Commit; debug_trace* and trace_*, the block's system calls
-        // included) or a traced call (Commit | SkipValidation). An Arkiv transaction is no EVM execution, so either
-        // would answer with outcomes it never had; arkiv-reth has no tracing.
+        // What is left runs outside Arkiv's block processing and is no call: a replay (Commit) or a traced execution
+        // (Commit | SkipValidation) on a block processor other than Arkiv's; the debug_* and trace_* modules refuse theirs
+        // before it starts (ArkivTraceBlockProcessor). An Arkiv transaction is no EVM execution, so it would answer with
+        // outcomes it never had; arkiv-reth has no tracing.
         return TransactionResult.WithDetail(TransactionResult.ErrorType.MalformedTransaction, NotTraceable);
     }
 
