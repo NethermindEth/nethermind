@@ -35,6 +35,11 @@ namespace Nethermind.Arkiv.Sync;
 /// block or past it, is returned without any further lookup. The identity and the lookup header are kept, so the
 /// installed block's answer reads no head and makes no header per call; the trie lookup itself can allocate.
 /// </para>
+/// <para>
+/// The chain sets the identity under its staging lock; this finder takes no lock. It reads the identity, looks the
+/// trie up and reads the identity again, so its answer follows the writes that completed before it: a lookup that
+/// overlaps an acceptance of the block, or an install, can be answered as of before that write.
+/// </para>
 /// </remarks>
 public sealed class ArkivFullStateFinder(IFullStateFinder inner, ArkivChain chain, IBlockTree blockTree, IStateReader stateReader) : IFullStateFinder
 {
