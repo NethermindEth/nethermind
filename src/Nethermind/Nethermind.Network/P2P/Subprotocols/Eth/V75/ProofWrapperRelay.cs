@@ -941,7 +941,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
     private enum RetainedProofs { Valid, Deferred, Failed, Refused }
 
-    /// <summary>Checks a wrapper's retained precompile proofs before its aggregate, as EIP-8437 asks of cheap ones.</summary>
+    /// <summary>Checks a wrapper's retained protocol-verifier proofs before its aggregate, as EIP-8437 asks of cheap ones.</summary>
     /// <returns><see cref="RetainedProofs.Valid"/> when the aggregate may be verified next.</returns>
     private RetainedProofs CheckRetainedProofs(ProofWrapper wrapper, in ValueHash256 hash)
     {

@@ -1266,7 +1266,7 @@ public class ProofWrapperRelayTests
         Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
     }
 
-    /// <summary>EIP-8437 checks cheap retained precompile proofs before the aggregate: the placeholder secp256k1 proof fails,
+    /// <summary>EIP-8437 checks cheap retained protocol-verifier proofs before the aggregate: the placeholder secp256k1 proof fails,
     /// so the wrapper is discarded without its proof being verified or a transaction submitted, and its sender stays.</summary>
     [Test]
     public async Task Fetch_RetainedProofFails_DiscardsTheWrapperBeforeTheAggregate()
