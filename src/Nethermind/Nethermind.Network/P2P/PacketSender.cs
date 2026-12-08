@@ -27,13 +27,11 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
     private Task _sendOrder = Task.CompletedTask;
     private IChannelHandlerContext _context;
     private Action<Task, object?> _observeWriteCompletion;
-    private Func<Task, object?, Task> _delayThenSubmit;
 
     // Thread-safe: Netty guarantees single-threaded channel event delivery,
-    // so ??= is never racing on these fields. Enqueue can race across threads,
+    // so ??= is never racing on this field. Enqueue can race across threads,
     // so the latency chain is locked separately.
     private Action<Task, object?> ObserveWriteCompletionAction => _observeWriteCompletion ??= ObserveWriteCompletion;
-    private Func<Task, object?, Task> DelayThenSubmitFunc => _delayThenSubmit ??= DelayThenSubmit;
 
     public int Enqueue<T>(T message) where T : P2PMessage
     {
@@ -139,7 +137,7 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
                 {
                     Task previous = _sendOrder;
                     Task delayTask = Task.Delay(_sendLatency, _cts.Token);
-                    _sendOrder = DelayThenSubmitFunc(previous, (delayTask, buffer));
+                    _sendOrder = DelayThenSubmit(previous, delayTask, buffer);
                 }
                 return;
             }
@@ -154,9 +152,8 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
         StartWrite(buffer);
     }
 
-    private Task DelayThenSubmit(Task previous, object? state)
+    private Task DelayThenSubmit(Task previous, Task delayTask, IByteBuffer buffer)
     {
-        (Task delayTask, IByteBuffer buffer) = ((Task, IByteBuffer))state!;
         try
         {
             if (delayTask.IsCompletedSuccessfully)
