@@ -34,7 +34,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
     public class Eth66ProtocolHandler : Eth65ProtocolHandler, IStaticProtocolInfo
     {
         private const int MaxPooledTransactionRequests = 2048;
-        private readonly PooledTransactionRequests _pooledTransactionRequests = new(MaxPooledTransactionRequests);
+        private const int MaxPooledTransactionRequestSnapshots = 64;
+        private ClockCache<long, byte>? _pooledTransactionRequests;
+        private readonly PooledTransactionRequests _pooledTransactionSnapshots = new(MaxPooledTransactionRequestSnapshots);
 
         private readonly MessageDictionary<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>> _headersRequests66;
         private readonly MessageDictionary<GetBlockBodiesMessage, (OwnedBlockBodies, long)> _bodiesRequests66;
@@ -101,17 +103,25 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                     {
                         if (!Eth66RequestId.TryPeek(message.Content.Span, out long requestId))
                             throw new SubprotocolException($"Could not read request ID from {nameof(PooledTransactionsMessage)}.");
-                        if (!_pooledTransactionRequests.TryClaim(requestId, out PooledTransactionRequests.Request requestedHashes))
+                        if (Volatile.Read(ref _pooledTransactionRequests)?.Delete(requestId) != true)
                         {
                             ReportIn($"Uncorrelated {nameof(PooledTransactionsMessage)} response ignored", size);
                             return true;
                         }
-                        using PooledTransactionRequests.Request snapshot = requestedHashes;
-                        if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
-                            return true;
-                        ReportIn(pooledTxMsg, size);
-                        ReportUndeliveredTransactions(snapshot.Hashes, pooledTxMsg.EthMessage.Transactions.AsSpan());
-                        HandlePooledTransactions(pooledTxMsg.EthMessage);
+                        bool hasSnapshot = _pooledTransactionSnapshots.TryClaim(requestId, out PooledTransactionRequests.Request snapshot);
+                        try
+                        {
+                            if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
+                                return true;
+                            ReportIn(pooledTxMsg, size);
+                            if (hasSnapshot && snapshot.ShouldReportUndelivered)
+                                ReportUndeliveredTransactions(snapshot.Hashes, pooledTxMsg.EthMessage.Transactions.AsSpan(), this);
+                            HandlePooledTransactions(pooledTxMsg.EthMessage);
+                        }
+                        finally
+                        {
+                            if (hasSnapshot) snapshot.Dispose();
+                        }
                     }
                     else
                     {
@@ -173,15 +183,20 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
             return new NodeDataMessage(message.RequestId, nodeDataMessage);
         }
 
-        private protected override void TrackPooledTransactionRequest(P2PMessage message)
+        private protected override void TrackPooledTransactionRequest(P2PMessage message, bool reportUndelivered)
         {
             if (message is GetPooledTransactionsMessage request)
-                _pooledTransactionRequests.Add(request.RequestId, request.EthMessage.Hashes.AsSpan());
+            {
+                LazyInitializer.EnsureInitialized(ref _pooledTransactionRequests, static () => new(MaxPooledTransactionRequests, lockPartition: 1))
+                    .Set(request.RequestId, 0);
+                if (reportUndelivered)
+                    _pooledTransactionSnapshots.Add(request.RequestId, request.EthMessage.Hashes.AsSpan());
+            }
         }
 
         protected override void OnDisposed()
         {
-            _pooledTransactionRequests.Dispose();
+            _pooledTransactionSnapshots.Dispose();
             base.OnDisposed();
         }
 

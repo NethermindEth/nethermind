@@ -59,6 +59,26 @@ public class PooledTransactionRequestsTests
     }
 
     [Test]
+    public void Sparse_request_keeps_response_validation_without_retry_reporting()
+    {
+        TrackingPool pool = new();
+        using PooledTransactionRequests requests = new(1, pool);
+        requests.Add(1, [TestItem.KeccakA.ValueHash256], reportUndelivered: false);
+
+        Assert.That(requests.TryClaim(1, out PooledTransactionRequests.Request request), Is.True);
+        using (request)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(request.ShouldReportUndelivered, Is.False);
+                Assert.That(request.Hashes.Length, Is.EqualTo(1));
+            }
+        }
+
+        Assert.That(pool.Count, Is.Zero);
+    }
+
+    [Test]
     public void Replacing_and_evicting_returns_snapshots_and_preserves_fifo()
     {
         TrackingPool pool = new();

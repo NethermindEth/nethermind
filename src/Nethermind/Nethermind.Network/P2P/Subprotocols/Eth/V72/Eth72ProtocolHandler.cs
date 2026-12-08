@@ -210,7 +210,8 @@ public class Eth72ProtocolHandler(
                         throw new SubprotocolException($"Mismatched {nameof(PooledTransactionsMessage66)} response ID {pooledTransactions.RequestId}.");
                     }
 
-                    ReportUndeliveredTransactions(snapshot.Hashes, pooledTransactions.EthMessage.Transactions.AsSpan());
+                    if (snapshot.ShouldReportUndelivered)
+                        ReportUndeliveredTransactions(snapshot.Hashes, pooledTransactions.EthMessage.Transactions.AsSpan(), this);
                     HandlePooledTransactions(pooledTransactions.EthMessage);
                 }
                 else
@@ -523,13 +524,13 @@ public class Eth72ProtocolHandler(
         return new PooledTransactionsMessage66(message.RequestId, pooledTransactions);
     }
 
-    private void SendPooledTransactionsRequest(IOwnedReadOnlyList<ValueHash256> hashes) =>
-        SendPooledTransactionRequest<GetPooledTransactionsMessage66>(hashes);
+    private void SendPooledTransactionsRequest(IOwnedReadOnlyList<ValueHash256> hashes, bool reportUndelivered = true) =>
+        SendPooledTransactionRequest<GetPooledTransactionsMessage66>(hashes, reportUndelivered);
 
-    private protected override void TrackPooledTransactionRequest(P2PMessage message)
+    private protected override void TrackPooledTransactionRequest(P2PMessage message, bool reportUndelivered)
     {
         if (message is GetPooledTransactionsMessage66 request)
-            _sentPooledTransactionRequests.Add(request.RequestId, request.EthMessage.Hashes.AsSpan());
+            _sentPooledTransactionRequests.Add(request.RequestId, request.EthMessage.Hashes.AsSpan(), reportUndelivered);
     }
 
     private static bool MatchesPooledTransactionRequest(ReadOnlySpan<MempoolTransaction> transactions, ReadOnlySpan<ValueHash256> requestedHashes)
@@ -1177,7 +1178,7 @@ public class Eth72ProtocolHandler(
         }
 
         ArrayPoolList<ValueHash256> hashes = new(1) { hash };
-        SendPooledTransactionsRequest(hashes);
+        SendPooledTransactionsRequest(hashes, reportUndelivered: false);
         return true;
     }
 

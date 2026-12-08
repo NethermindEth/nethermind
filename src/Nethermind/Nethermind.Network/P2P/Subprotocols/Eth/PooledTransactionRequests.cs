@@ -30,7 +30,7 @@ internal sealed class PooledTransactionRequests : IDisposable
         _capacity = capacity;
     }
 
-    internal void Add(long id, ReadOnlySpan<ValueHash256> hashes)
+    internal void Add(long id, ReadOnlySpan<ValueHash256> hashes, bool reportUndelivered = true)
     {
         lock (_lock)
         {
@@ -53,7 +53,7 @@ internal sealed class PooledTransactionRequests : IDisposable
             }
             else index = _allocated++;
 
-            _entries[index] = new Entry(id, new Request(_pool, array, hashes.Length), _last);
+            _entries[index] = new Entry(id, new Request(_pool, array, hashes.Length, reportUndelivered), _last);
             if (_last >= 0) _entries[_last].Next = index;
             else _first = index;
             _last = index;
@@ -109,8 +109,9 @@ internal sealed class PooledTransactionRequests : IDisposable
 
     /// <summary>A claimed snapshot, owned exclusively by the response handler.</summary>
     /// <remarks>Dispose exactly once after a successful claim; copies share the same rental.</remarks>
-    internal readonly struct Request(ArrayPool<ValueHash256> pool, ValueHash256[] hashes, int count) : IDisposable
+    internal readonly struct Request(ArrayPool<ValueHash256> pool, ValueHash256[] hashes, int count, bool shouldReportUndelivered) : IDisposable
     {
+        internal readonly bool ShouldReportUndelivered = shouldReportUndelivered;
         internal ReadOnlySpan<ValueHash256> Hashes => hashes.AsSpan(0, count);
         public void Dispose() => pool.Return(hashes);
     }

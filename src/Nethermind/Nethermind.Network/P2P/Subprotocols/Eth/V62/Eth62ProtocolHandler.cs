@@ -14,6 +14,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
+using Nethermind.Network.Contract.Messages;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
@@ -359,7 +360,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         /// request them from another peer that announced them instead of waiting for the retry timeout.</summary>
         /// <remarks>A response lists what it delivers in request order, so one pass pairs the two up. A response out of
         /// that order reports nothing rather than reporting transactions it did deliver.</remarks>
-        private protected void ReportUndeliveredTransactions(ReadOnlySpan<ValueHash256> requested, ReadOnlySpan<MempoolTransaction> delivered)
+        private protected void ReportUndeliveredTransactions(
+            ReadOnlySpan<ValueHash256> requested,
+            ReadOnlySpan<MempoolTransaction> delivered,
+            IMessageHandler<PooledTransactionRequestMessage> requester)
         {
             if (delivered.Length >= requested.Length) return;
 
@@ -381,7 +385,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
             foreach (ValueHash256 hash in undelivered.AsSpan())
             {
-                _txPool.NotifyUndelivered(in hash);
+                _txPool.NotifyUndelivered(in hash, requester);
             }
         }
 

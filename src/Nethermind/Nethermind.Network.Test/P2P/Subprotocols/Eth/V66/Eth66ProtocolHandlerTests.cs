@@ -295,8 +295,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 
             HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
 
-            _transactionPool.Received(1).NotifyUndelivered(missing.Hash!.ValueHash256);
-            _transactionPool.DidNotReceive().NotifyUndelivered(delivered.Hash!.ValueHash256);
+            _transactionPool.Received(1).NotifyUndelivered(missing.Hash!.ValueHash256, _handler);
+            _transactionPool.DidNotReceive().NotifyUndelivered(delivered.Hash!.ValueHash256, _handler);
         }
 
         [Test]
@@ -310,7 +310,26 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 
             HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
 
-            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>());
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>(), _handler);
+        }
+
+        [Test]
+        public void Legacy_response_id_survives_optional_snapshot_eviction()
+        {
+            Transaction first = Build.A.Transaction.WithNonce(0UL).SignedAndResolved().TestObject;
+            HandleIncomingStatusMessage();
+            long requestId = RequestTransaction(first);
+            for (ulong nonce = 1; nonce <= 64; nonce++)
+            {
+                RequestTransaction(Build.A.Transaction.WithNonce(nonce).SignedAndResolved().TestObject);
+            }
+
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { first });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
         private long RequestTransaction(Transaction tx)

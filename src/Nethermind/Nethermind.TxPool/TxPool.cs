@@ -2029,7 +2029,8 @@ namespace Nethermind.TxPool
             }
         }
 
-        public void NotifyUndelivered(in ValueHash256 hash) => _retryCache.Undelivered(in hash);
+        public void NotifyUndelivered(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
+            _retryCache.Undelivered(in hash, requestHandler);
 
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
         {

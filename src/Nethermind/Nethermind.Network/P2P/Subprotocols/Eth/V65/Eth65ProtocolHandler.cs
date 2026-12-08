@@ -299,16 +299,16 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
             }
         }
 
-        private protected void SendPooledTransactionRequest<TMessage>(IOwnedReadOnlyList<ValueHash256> hashes)
+        private protected void SendPooledTransactionRequest<TMessage>(IOwnedReadOnlyList<ValueHash256> hashes, bool reportUndelivered = true)
             where TMessage : P2PMessage, INew<IOwnedReadOnlyList<ValueHash256>, TMessage>
         {
             ReportPooledTransactionRequest(hashes.AsSpan());
             TMessage message = TMessage.New(hashes);
-            TrackPooledTransactionRequest(message);
+            TrackPooledTransactionRequest(message, reportUndelivered);
             Send(message);
         }
 
-        private protected virtual void TrackPooledTransactionRequest(P2PMessage message) { }
+        private protected virtual void TrackPooledTransactionRequest(P2PMessage message, bool _) { }
 
         protected void RequestPooledTransactions<TMessage>(IOwnedReadOnlyList<Hash256> hashes, bool registerForRetry = true)
             where TMessage : P2PMessage, INew<IOwnedReadOnlyList<ValueHash256>, TMessage>

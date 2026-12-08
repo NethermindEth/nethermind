@@ -710,7 +710,7 @@ public class RetryCacheTests
         _cache.Announced(1, request2);
         _cache.Announced(1, request3);
 
-        _cache.Undelivered(1);
+        _cache.Undelivered(1, source);
 
         using (Assert.EnterMultipleScope())
         {
@@ -722,16 +722,17 @@ public class RetryCacheTests
     [Test]
     public void Undelivered_RestartsTheTimeoutInsteadOfAddingOne()
     {
+        TestHandler source = new();
         TestHandler request2 = new();
         TestHandler request3 = new();
         TestHandler request4 = new();
 
-        _cache.Announced(1, new TestHandler());
+        _cache.Announced(1, source);
         _cache.Announced(1, request2);
         _cache.Announced(1, request3);
         _cache.Announced(1, request4);
 
-        _cache.Undelivered(1);
+        _cache.Undelivered(1, source);
         _timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
 
         Assert.That(
@@ -749,7 +750,7 @@ public class RetryCacheTests
         TestHandler source = new();
         _cache.Announced(1, source);
 
-        _cache.Undelivered(1);
+        _cache.Undelivered(1, source);
         // The retired timeout leaves the queue on the next tick.
         _timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
 
@@ -769,10 +770,68 @@ public class RetryCacheTests
         _cache.Announced(1, request2);
         _cache.Received(1);
 
-        _cache.Undelivered(1);
-        _cache.Undelivered(2);
+        _cache.Undelivered(1, source);
+        _cache.Undelivered(2, source);
 
         Assert.That(request2.WasCalled, Is.False);
+    }
+
+    [Test]
+    public void Undelivered_FromAForeignHandler_DoesNotAdvanceTheRetry()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        TestHandler foreign = new();
+        _cache.Announced(1, source);
+        _cache.Announced(1, request2);
+
+        _cache.Undelivered(1, foreign);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request2.WasCalled, Is.False);
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Undelivered_FromTheCurrentHandler_AdvancesToTheNextRetry()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        _cache.Announced(1, source);
+        _cache.Announced(1, request2);
+
+        _cache.Undelivered(1, source);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request2.WasCalled, Is.True);
+            Assert.That(source.WasCalled, Is.False);
+        }
+    }
+
+    [Test]
+    public void Undelivered_AfterTimeout_UsesThePeerThatReceivedTheRequest()
+    {
+        TestHandler source = new();
+        TestHandler request2 = new();
+        TestHandler request3 = new();
+        _cache.Announced(1, source);
+        _cache.Announced(1, request2);
+        _cache.Announced(1, request3);
+
+        _timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+        Assert.That(() => request2.WasCalled || request3.WasCalled, Is.True.After(AssertTimeoutMs, 10));
+
+        TestHandler current = request2.WasCalled ? request2 : request3;
+        TestHandler next = ReferenceEquals(current, request2) ? request3 : request2;
+        _cache.Undelivered(1, source);
+        Assert.That(next.WasCalled, Is.False);
+
+        _cache.Undelivered(1, current);
+
+        Assert.That(next.HandleMessageCallCount, Is.EqualTo(1));
     }
 
     [Test]
