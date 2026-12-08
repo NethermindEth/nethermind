@@ -340,15 +340,18 @@ dotnet test --project src/Nethermind/Nethermind.Arkiv.Test -c Release -p:BuildAr
 (cd src/native/arkiv-ffi && cargo test --release)
 ```
 
-The C# suite executes Rabdi blocks 1–700 over a GolemDB store on disk and checks every state root, receipts
-root, gas figure and mirrored account against the headers and the store, plus restart, store-behind, reorg,
-entity-history, store-copy, transaction-processor and RPC-argument behaviour, and rebuilds all 700 purge transactions to their
-hashes, and serves a store copy that a fresh node installs only at its own block (state sync). It also runs a node
-composed as the Runner composes it over the Engine API, for block production, import and the cases in
+The C# suite executes Rabdi blocks 1–700 over a GolemDB store on disk and checks each block's state root, receipts
+root and gas used against its header, and the sender and recipient of block 409's transfer against the store (the
+block reports both with the store's values); on a development genesis, it checks that the account trie holds every
+account one produced block reports. It also covers restart, store-behind, reorg, entity-history, store-copy,
+transaction-processor and RPC-argument behaviour, rebuilds all 700 purge transactions to their hashes from the keys
+each one named, and serves a store copy that a fresh node installs only at its own block (state sync). It also runs a
+node composed as the Runner composes it over the Engine API, for block production, import and the cases in
 [Block admission](docs/compatibility.md#block-admission), and checks that a native library of another ABI version is
-refused. The native suite checks the live genesis, that a block reports every account it wrote, and that
-building Rabdi's blocks chooses the same purge keys and reaches the same state roots, that a store lists all its
-accounts, and which status each kind of failure returns.
+refused. The native suite checks the live genesis; that each block with user transactions reports their senders with
+the store's balances and nonces; that building each of Rabdi's blocks whose purge named keys chooses those keys and
+reaches the header's state root and gas used; that a store lists all its accounts; and which status each kind of
+failure returns, except a state-root mismatch, which the C# suite checks.
 
 The Runner's Rabdi smoke cases start a node on each preset. Each case expects the node to start when the plugin would
 find its library, and the missing-library error otherwise. It decides that by checking that a file exists where

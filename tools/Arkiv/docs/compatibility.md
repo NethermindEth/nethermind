@@ -77,7 +77,7 @@ failure ends the build). The root is that of the sealed but uncommitted GolemDB 
 
 | Check | Result |
 | --- | --- |
-| Purge contents on Rabdi blocks 1–700 (native test) | the keys chosen at each block equal the keys the real purge carried |
+| Purge contents on Rabdi blocks 1–700 (native test) | at each block whose real purge named keys, the keys chosen equal those keys; the blocks whose purge named none are not compared |
 | Purge transaction (C# test) | all 700 purge transactions rebuilt byte for byte: same hash |
 | Rebuilding Rabdi blocks with a non-empty purge (native test) | same state root and gas used as the header |
 | Devnet (`scripts/run-devnet.sh`, `tools/devnet_build.py`): Nethermind builds from its pool through `testing_buildBlockV1` and through `engine_forkchoiceUpdatedV3` + `engine_getPayloadV4`; each block goes to the official `arkiv-reth` v1.0.0 by `engine_newPayloadV4` | 20 blocks over two devnets, every one `VALID` on `arkiv-reth`: entity creates purged on expiry (blocks 4 and 7 for lifetimes 3 and 5), transfers, a refused contract creation skipped while the rest of the pool went in; entity count and balances equal on both nodes |
