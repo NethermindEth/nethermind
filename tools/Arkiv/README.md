@@ -289,9 +289,9 @@ follows. The node checks that chain before the download, as the install starts, 
 writes just before it publishes them, and before it finishes syncing; the chain can move in between, and a store
 published at a block that has left it stays until a copy of a block on the followed chain replaces it. An empty chunk
 is asked for up to 3 times, 2 s apart (the peer replaced its copy, or each request expired in its queue) before the
-copy is given up. A copy that failed or was given up is not fetched from the same peer again for up to 5 minutes, unless the
-peer names another copy, and the node tries its other trusted peers meanwhile; it remembers the last 64 such failures,
-so many others can end that wait early. However a file's transfer ends, its outstanding requests are cancelled and
+copy is given up. A copy that failed or was given up is not fetched from the same peer again for up to 5 minutes,
+unless the peer names another copy, and the node tries its other trusted peers meanwhile; it remembers the last 64 such
+failures, so many others can end that wait early. However a file's transfer ends, its outstanding requests are cancelled and
 awaited before the node moves on. A copy dropped because its block left the chain the node follows does not count as
 failed. A copy is fetched and installed only while the node is in state-sync mode: one in flight when the node leaves
 that mode is abandoned, its requests are cancelled and awaited, the store stays as it was, nothing is recorded as
