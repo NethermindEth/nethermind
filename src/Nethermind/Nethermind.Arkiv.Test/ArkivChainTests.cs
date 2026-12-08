@@ -905,7 +905,7 @@ public class ArkivChainTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(File.Exists(Path.Combine(config.StoreDirectory, "mdbx.dat")) && File.Exists(Path.Combine(actual, "mdbx.dat")), Is.True, "the path reaches the store");
-            Assert.That(refused?.Message, Does.Contain("is a mount point"), "a volume mounted where the store is");
+            Assert.That(refused?.Message ?? "no refusal", Does.Contain("is a mount point"), "a volume mounted where the store is");
             Assert.That(refusedElsewhere, Is.Null, "a volume mounted at the directory the target names with its parent taken first");
             Assert.That(head, Is.EqualTo((1UL, B(1).Hash!)), "the store opens");
         }
