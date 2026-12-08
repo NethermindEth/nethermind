@@ -79,6 +79,9 @@ public sealed class ArkivChain : IDisposable
     private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
     // The block a peer's store copy was installed at, with the local trie root prepared for it: number, hash, root.
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
+    // The block the last peer's store copy was installed at: number, hash. Kept once the node has finished syncing from
+    // it, until a later install replaces it (InstalledPeerStore).
+    private static readonly byte[] InstalledStoreKey = [0x05, (byte)'C'];
     private static readonly byte[] Tombstone = [0x00];
 
     private readonly IArkivConfig _config;
@@ -115,6 +118,8 @@ public sealed class ArkivChain : IDisposable
     // (aborted natively), so a session never runs over a head or a store other than its own. Under the execution lock.
     private readonly HashSet<ArkivBuildSession> _builds = [];
     private ulong _handle;
+    // The installed peer store the open native store was checked to be (InstalledPeerStore), with that store's handle.
+    private volatile InstalledStoreState? _installedStore;
     private bool _publishedRestorePending;
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
     // under the execution lock, and past entity reads are refused until then.
@@ -128,6 +133,8 @@ public sealed class ArkivChain : IDisposable
         ulong PreserveThrough,
         List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
         ulong? UnknownFrom);
+
+    private sealed record InstalledStoreState(ulong Number, Hash256 Hash, ulong Handle);
 
     private sealed class CheckpointCandidateException(string path, Exception innerException)
         : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
@@ -428,6 +435,8 @@ public sealed class ArkivChain : IDisposable
             if (recoverStartup) RecoverPending(tag);
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
             if (recoverStartup) EnsureHistoryTracking(tag);
+            // A swap's own reopen is checked once the swap publishes; until then the handle is not the checked one.
+            if (recoverStartup) _installedStore = CheckInstalledStore();
         }
         catch
         {
@@ -3295,17 +3304,19 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Replaces the store with the peer copy downloaded to <see cref="IncomingStoreDirectory"/>, as the store at
     /// <paramref name="header"/>'s block, and publishes it with the local trie root <paramref name="prepare"/> builds and
-    /// the install record (<see cref="PublishedInstall"/>). The block must be on the chain this node follows
-    /// (<see cref="IsCanonical"/>) as the install starts and again once every write of the publication is prepared, just
-    /// before its batch opens; otherwise it throws <see cref="InvalidOperationException"/>. Those are the two points
-    /// checked: a forkchoice change after the second is left to the caller (the state-sync runner checks again before
-    /// it finishes the install). A copy of another genesis, block or root throws
-    /// <see cref="InvalidDataException"/>. A failure before publication rolls back to the previous store and head, at
-    /// the latest when the node next starts.
+    /// the install records (<see cref="PublishedInstall"/>, <see cref="InstalledPeerStore"/>). The block must be on the
+    /// chain this node follows (<see cref="IsCanonical"/>) as the install starts and again once every write of the
+    /// publication is prepared, just before its batch opens; otherwise it throws <see cref="InvalidOperationException"/>.
+    /// At that second point <paramref name="ensureWanted"/>, when given, is called under the execution lock and refuses
+    /// the install by throwing. Those are the points checked: a change after the second is left to the caller (the
+    /// state-sync runner checks the chain again before it finishes the install). A copy of another genesis, block or root
+    /// throws <see cref="InvalidDataException"/>. A failure or refusal before publication, including one after the stores
+    /// were swapped, rolls back to the previous store and head, at the latest when the node next starts, and is thrown on.
     /// </summary>
     internal IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(
         BlockHeader header,
-        Func<IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)>, Hash256> prepare)
+        Func<IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)>, Hash256> prepare,
+        Action? ensureWanted = null)
     {
         ArgumentNullException.ThrowIfNull(prepare);
         if (header.Hash is not { } expectedTag || header.StateRoot is not { } expectedRoot)
@@ -3354,12 +3365,14 @@ public sealed class ArkivChain : IDisposable
                 Directory.Move(staging, live);
                 OpenNative(recoverStartup: false);
                 Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
-                // The publication checks the followed chain again once its writes are prepared, after the archive
-                // scan; refused there, the swap is rolled back below like any failure before publication.
+                // The publication checks the followed chain and the caller's decision again once its writes are
+                // prepared, after the archive scan; refused there, the swap is rolled back below like any failure before
+                // publication.
                 PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage,
                     $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips",
-                    followed: header);
+                    followed: header, ensureWanted: ensureWanted);
                 CompletePublishedRestore(reopenedTag);
+                _installedStore = CheckInstalledStore();
             }
             catch
             {
@@ -3406,6 +3419,36 @@ public sealed class ArkivChain : IDisposable
                 return Head == (number, hash) && WrittenRoot(RootPrefix, hash) == trieRoot ? (number, hash, trieRoot) : null;
             }
         }
+    }
+
+    /// <summary>
+    /// The block of the last peer's store copy installed (<see cref="InstallStore"/>), while the native store open is one
+    /// whose head was found to name that block. That is checked as the store opens at a start, or again after a failed
+    /// swap, and as an install publishes, not on each read: the answer belongs to the native handle it was checked on,
+    /// and is null from the moment another handle, or none, is open (a swap in progress, a closed chain) until a store is
+    /// checked again. A start on another store than the copy finds another head, and gets null. Once the node executes
+    /// blocks on the copy, its recorded head moves past the block, which this does not follow
+    /// (<see cref="ArkivFullStateFinder"/> compares the two). Unlike <see cref="PublishedInstall"/> it stays after
+    /// <see cref="FinishInstall"/>. Read without the execution lock and without allocating.
+    /// </summary>
+    internal (ulong Number, Hash256 Hash)? InstalledPeerStore =>
+        _installedStore is { } store && store.Handle == System.Threading.Volatile.Read(ref _handle) ? (store.Number, store.Hash) : null;
+
+    /// <summary>The last installed peer store, if the open native store is it (<see cref="InstalledPeerStore"/>).</summary>
+    private InstalledStoreState? CheckInstalledStore()
+    {
+        if (_db.Get(InstalledStoreKey) is not { Length: sizeof(ulong) + Hash256.Size } record) return null;
+        ulong number = BinaryPrimitives.ReadUInt64BigEndian(record);
+        Hash256 hash = new(record.AsSpan(sizeof(ulong), Hash256.Size));
+        return NativeHeadHash(ArkivNative.Head(_handle)) == hash ? new InstalledStoreState(number, hash, _handle) : null;
+    }
+
+    private static byte[] InstalledStoreValue(ulong number, Hash256 hash)
+    {
+        byte[] value = new byte[sizeof(ulong) + Hash256.Size];
+        BinaryPrimitives.WriteUInt64BigEndian(value, number);
+        hash.Bytes.CopyTo(value.AsSpan(sizeof(ulong)));
+        return value;
     }
 
     /// <summary>
@@ -3509,7 +3552,12 @@ public sealed class ArkivChain : IDisposable
     /// opens (<see cref="InstallStore"/>'s last check); otherwise nothing is written and this throws
     /// <see cref="InvalidOperationException"/>.
     /// </param>
-    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason, BlockHeader? followed = null)
+    /// <param name="ensureWanted">
+    /// Called after <paramref name="followed"/>'s check, before the batch opens: by throwing, it refuses the publication,
+    /// and nothing is written.
+    /// </param>
+    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason,
+        BlockHeader? followed = null, Action? ensureWanted = null)
     {
         ulong? unknownBefore = UnknownEntityHistoryFrom();
         // Every read the publication needs (the scan of the entity archive) runs before its batch opens: a batch some
@@ -3521,14 +3569,17 @@ public sealed class ArkivChain : IDisposable
         WriteHead(writes, number, hash, truncateEntityHistory: false);
         // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
         if (followed is not null) EnsureCanonical(followed);
+        ensureWanted?.Invoke();
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             try
             {
                 writes.WriteTo(batch);
                 if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-                // A peer install records its block (PublishedInstall); a restored copy replaces any earlier install.
+                // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces any
+                // earlier install that waits to be finished.
                 batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
+                if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
                 batch.Set(RestoreKey, [RestoreJournalPublished]);
             }
             catch

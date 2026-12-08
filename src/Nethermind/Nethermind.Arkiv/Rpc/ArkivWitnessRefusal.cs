@@ -17,12 +17,19 @@ namespace Nethermind.Arkiv.Rpc;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every way to a witness is refused with <see cref="Message"/> and <see cref="ErrorCodes.MethodNotFound"/>: the Engine
-/// API's <c>engine_newPayloadWithWitness</c> methods before the payload is processed, and the witness builder that
-/// <c>debug_executionWitness</c>, <c>proof_call</c> and the Engine API's SSZ witness endpoints use
-/// (<see cref="IWitnessGeneratingBlockProcessingEnvFactory"/>), as an <see cref="RpcErrorException"/>, which the JSON-RPC
-/// service answers with that code and message. <see cref="ArkivEngineCapabilities"/> stops advertising the witness
-/// methods, which also keeps the block processor from capturing witnesses.
+/// Every way to a witness is refused with <see cref="Message"/>. The Engine API's <c>engine_newPayloadWithWitness</c>
+/// methods answer <see cref="ErrorCodes.MethodNotFound"/> before the payload is processed. The witness builder
+/// (<see cref="IWitnessGeneratingBlockProcessingEnvFactory"/>) that <c>debug_executionWitness</c> and <c>proof_call</c>
+/// use throws an <see cref="RpcErrorException"/> with that code, which the JSON-RPC service answers with that code and
+/// message. The SSZ-REST witness endpoints answer HTTP 404 with the problem type
+/// <c>/engine-api/errors/method-not-found</c>: <c>POST payloads/witness</c> through the Engine method, and
+/// <c>GET payloads/{payload_id}/witness</c> before the payload is looked up (<see cref="ArkivSszEndpoints"/>). An SSZ-REST
+/// request naming a fork that predates the endpoint gets the stock unsupported-fork answer first.
+/// </para>
+/// <para>
+/// <see cref="ArkivEngineCapabilities"/> leaves the witness methods and endpoints out of
+/// <c>engine_exchangeCapabilities</c>, which also keeps the main block processor from capturing witnesses, and
+/// <see cref="ArkivSszEndpoints"/> leaves the witness resources out of <c>GET /engine/v1/capabilities</c>.
 /// </para>
 /// <para>
 /// Plain <c>engine_newPayload</c> is not affected: a block is processed and its state root checked as before.

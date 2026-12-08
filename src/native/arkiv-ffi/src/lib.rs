@@ -642,11 +642,12 @@ pub unsafe extern "C" fn arkiv_open(
     })
 }
 
-/// Close a chain. An unknown or already closed handle is ignored. The close does not wait: a call still running on the
-/// chain, and a build begun on it until it is finished or aborted, keep the store open, which closes once the last of
-/// them ends. The caller ensures that no call runs as the chain closes: Nethermind's `ArkivChain` makes every call on
-/// the chain, every call on the builds it opens for block production, and the close under one lock, and aborts those
-/// builds before it closes.
+/// Close a chain: its handle leaves the registry; an unknown or already closed handle is ignored. The close waits for
+/// nothing. A call still running on the chain holds a reference of its own until it returns, and a build begun on it
+/// one until the build is finished or aborted; the store closes once the last of them ends. Nethermind's `ArkivChain`
+/// runs the calls of the builds it opens for block production under the lock it replaces and disposes the store under:
+/// disposal aborts the builds it tracks before it closes the chain, and a replacement closes the old handle under that
+/// lock and ends that handle's builds as the new store opens.
 #[unsafe(no_mangle)]
 pub extern "C" fn arkiv_close(handle: u64) {
     drop(remove(&NODES, handle));
