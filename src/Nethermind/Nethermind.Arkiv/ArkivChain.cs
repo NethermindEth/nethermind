@@ -3696,16 +3696,43 @@ public sealed class ArkivChain : IDisposable
             catch when (trieRoot is not null)
             {
                 // The batch can be written though the step failed (the sync after it threw, or a database whose batch
-                // writes each change at once failed part way), and a journal written as published keeps the new store
-                // when the swap's failure is recovered. The block's older mapping is dropped from the cache, so the
-                // next lookup reads what the database holds, whichever store was kept.
-                _roots.Delete(hash);
+                // writes each change at once failed part way), and a journal written as published keeps the new store,
+                // and with it this mapping, when the swap's failure is recovered. The cache is set to what the database
+                // holds before the lock is let go (CacheRootAfterFailedPublication). Dropping the entry would not do: a
+                // lookup that misses the cache reads a mapping staged for the block (an import of it not accepted yet)
+                // before the written one.
+                CacheRootAfterFailedPublication(hash, trieRoot);
                 throw;
             }
             if (trieRoot is not null) _roots.Set(hash, trieRoot);
         }
         _publishedRestorePending = true;
         ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
+    }
+
+    /// <summary>
+    /// After a store swap's publication step failed, under the staging lock it was written under: caches the mapping of
+    /// block <paramref name="hash"/> the step wrote, <paramref name="trieRoot"/>, when the database holds it. That is the
+    /// mapping a recovery that keeps the new store (from a journal written as published) keeps too, and it is read in
+    /// place of any older one and of any staged for the block until a later writer of the block's mapping, an import
+    /// accepting it say, writes over it, as after a publication that succeeded. Where the step wrote no mapping, the cache
+    /// is left as it was, as is the database. Where the database cannot be read, the block's cached mapping is dropped,
+    /// so that the next lookup reads the database again.
+    /// </summary>
+    private void CacheRootAfterFailedPublication(Hash256 hash, Hash256 trieRoot)
+    {
+        Hash256? written;
+        try
+        {
+            written = WrittenRoot(RootPrefix, hash);
+        }
+        catch
+        {
+            // The failure the step threw is the one reported.
+            _roots.Delete(hash);
+            return;
+        }
+        if (written == trieRoot) _roots.Set(hash, trieRoot);
     }
 
     /// <summary>
