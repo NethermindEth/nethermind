@@ -434,7 +434,8 @@ public sealed class ArkivChainCopyTests
     /// An install and an acceptance of its block's mapping that overlap leave the mapping read live the one written,
     /// which a chain opened again reads too. An install that publishes while the acceptance is between writing its
     /// mapping and caching it writes after it; an acceptance that comes while the install makes its publication durable
-    /// writes after the install, and the install is then no longer recorded as published.
+    /// writes after the install, and the install, its root differing from the acceptance's, is then no longer recorded
+    /// as published.
     /// </summary>
     [TestCase(WhileAnAcceptanceWrites)]
     [TestCase(WhileTheInstallSyncs)]

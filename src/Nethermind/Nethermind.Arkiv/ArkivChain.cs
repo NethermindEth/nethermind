@@ -362,7 +362,9 @@ public sealed class ArkivChain : IDisposable
     /// <paramref name="path"/>, absolute, with each symbolic link along it replaced by its target, as a mount table names
     /// directories. The names are taken in the order the filesystem takes them, those of each link's target included: a
     /// link is followed before a <c>..</c> after it, which then goes up from the directory the link reached. After
-    /// <see cref="MaxLinksResolved"/> links (a loop), the rest is taken as it is.
+    /// <see cref="MaxLinksResolved"/> links the names left are taken as they are, links or not: a loop of links ends there,
+    /// and so does an acyclic chain longer than that, either of which the filesystem may refuse to follow when the store
+    /// is opened.
     /// </summary>
     private static string WithLinksResolved(string path)
     {
@@ -472,12 +474,14 @@ public sealed class ArkivChain : IDisposable
             $"Arkiv: the store at {_storeDirectory} is past genesis (its head is block {tag}), but the arkiv database holds nothing: it was created " +
             "anew or emptied while the store was kept, and no import could bring the store to the chain from there. Restore the arkiv database " +
             $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. The store was " +
-            $"opened only to read its head and closed again, and nothing was written; {RecoveredBeforeRefusal}");
+            $"opened only to read its head and closed again, and no block data was written; {RecoveredBeforeRefusal}");
     }
 
-    // Each refusal of the store directory's contents comes after the start recovered any earlier restore.
+    // Each refusal of the store directory's contents comes after the start recovered any earlier restore, which can move
+    // or remove its directories and clear its journal in the arkiv database.
     private const string RecoveredBeforeRefusal =
-        "a restore's directories beside the store may already have been cleaned up by the start's recovery before this check";
+        "a restore's directories beside the store may already have been cleaned up by the start's recovery before this check, " +
+        "and its journal cleared from the arkiv database";
 
     /// <summary>
     /// Lets a store be opened, or a new one be created, only where that loses nothing: a directory holding the store's
@@ -3666,7 +3670,8 @@ public sealed class ArkivChain : IDisposable
         // no holder of it takes the execution lock.
         // That value is the one written last, not always the install's. An acceptance of the block, by an import that
         // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
-        // and PublishedInstall then reads no install; one that came before is written over here. The two roots hold the
+        // and PublishedInstall then reads no install, unless the two roots are equal; one that came before is written
+        // over here. The two roots hold the
         // same balances and nonces, read from the same GolemDB state at the block; the imported one also holds the
         // storage the block's system calls wrote, which the install's trie, built from the accounts alone, does not.
         lock (_stagedLock)
