@@ -38,6 +38,5 @@ public class BeaconChainConfig : IBeaconChainConfig
     public bool DisableOnExternalCl { get; set; } = true;
     public int DataColumnSidecarPoolCapacity { get; set; } = 1 << 14;
     public int ExecutionPayloadEnvelopePoolCapacity { get; set; } = 1 << 12;
-    public int CommitteeCacheCapacity { get; set; } = StateTransition.Shuffling.CommitteeCacheLru.DefaultCapacity;
     public bool ValidateStoreSchema { get; set; } = true;
 }

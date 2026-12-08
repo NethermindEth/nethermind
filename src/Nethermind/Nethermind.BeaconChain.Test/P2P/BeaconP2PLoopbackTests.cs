@@ -22,7 +22,6 @@ using Nethermind.BeaconChain.Test.P2P.ReqResp;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Logging;
@@ -650,7 +649,7 @@ public class BeaconP2PLoopbackTests
     {
         spec ??= Spec;
         BeaconChainConfig config = new() { P2PPort = 0 };
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         BeaconChainStatusHolder statusHolder = new(spec, Timestamper.Default);
         LocalMetadataSource metadataSource = BeaconTestServices.CreateLocalMetadataSource();
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
