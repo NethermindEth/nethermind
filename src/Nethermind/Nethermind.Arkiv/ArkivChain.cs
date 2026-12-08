@@ -418,6 +418,7 @@ public sealed class ArkivChain : IDisposable
             byte[] head = ArkivNative.Head(_handle);
             Hash256 tag = NativeHeadHash(head);
             if (_logger.IsInfo) _logger.Info($"Arkiv store at {_storeDirectory}: genesis {GenesisHash} (root {GenesisRoot}), head commit {BinaryPrimitives.ReadUInt64LittleEndian(head)} block {tag}");
+            if (recoverStartup && tag != GenesisHash) RefuseStoreBesideEmptyDatabase(tag);
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
@@ -429,6 +430,22 @@ public sealed class ArkivChain : IDisposable
             _handle = 0;
             throw;
         }
+    }
+
+    /// <summary>
+    /// Refuses a store past genesis (at block <paramref name="tag"/>) beside an arkiv database that holds nothing at all: a
+    /// new or emptied one, as when the node's databases were removed to sync again and a store kept elsewhere was not.
+    /// Nothing there says which blocks the store holds, so no import could bring it to the chain's block 1, and every
+    /// one would fail. A database that holds anything else (an earlier version's, or one without its head) is left to
+    /// <see cref="EnsureHistoryTracking"/> and the first import, which reads the head from the store.
+    /// </summary>
+    private void RefuseStoreBesideEmptyDatabase(Hash256 tag)
+    {
+        if (_db.Get(HeadKey) is not null || _db.GetAllKeys().Any()) return;
+        throw new InvalidDataException(
+            $"Arkiv: the store at {_storeDirectory} is past genesis (its head is block {tag}), but the arkiv database holds nothing: it was created " +
+            "anew or emptied while the store was kept, and no import could bring the store to the chain from there. Restore the arkiv database " +
+            $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. Nothing was changed");
     }
 
     /// <summary>

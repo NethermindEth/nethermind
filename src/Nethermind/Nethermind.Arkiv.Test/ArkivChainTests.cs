@@ -787,6 +787,26 @@ public class ArkivChainTests
     }
 
     [Test]
+    public void A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start()
+    {
+        using (ArkivChain chain = Open())
+        {
+            for (int n = 1; n <= 3; n++) chain.Execute(B(n), commit: true);
+        }
+
+        // The node's databases removed to sync again, and the store, configured elsewhere, kept.
+        MemDb emptied = new();
+        InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => RabdiFixture.OpenChain(_directory, emptied, RabdiFixture.BlockTreeOver(_tree)));
+        using ArkivChain kept = Open();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused!.Message, Does.Contain("is past genesis").And.Contain("the arkiv database holds nothing"));
+            Assert.That(emptied.GetAllKeys(), Is.Empty, "nothing was written to it");
+            Assert.That(kept.Head, Is.EqualTo((3UL, B(3).Hash!)), "the store opens again beside its own database");
+        }
+    }
+
+    [Test]
     public void A_store_directory_that_is_a_symbolic_link_is_refused_before_anything_is_opened()
     {
         // The store meant for another disk, the configured directory a link to it.
