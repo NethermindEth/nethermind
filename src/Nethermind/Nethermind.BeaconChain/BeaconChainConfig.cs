@@ -36,5 +36,7 @@ public class BeaconChainConfig : IBeaconChainConfig
     public int PeerBanMinutes { get; set; } = 30;
     public string? GloasForkVersion { get; set; }
     public bool DisableOnExternalCl { get; set; } = true;
+    public int DataColumnSidecarPoolCapacity { get; set; } = 1 << 14;
+    public int ExecutionPayloadEnvelopePoolCapacity { get; set; } = 1 << 12;
     public int CommitteeCacheCapacity { get; set; } = StateTransition.Shuffling.CommitteeCacheLru.DefaultCapacity;
 }

@@ -78,7 +78,7 @@ public class RangeSyncGloasColumnsTests
                 return [.. columns.Select(c => chain.GloasSidecar(c))];
             },
             fuluWindows);
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
 
         List<ForkedSignedBeaconBlock> yielded = await RunAsync(peer, pool, discovery, clock: null, chain, token);
 
@@ -146,7 +146,7 @@ public class RangeSyncGloasColumnsTests
             ColumnReply.BadSidecar => Forge(bad, chain.GloasSidecar(victim)),
             _ => null,
         };
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         Dictionary<ulong, DataColumnSidecarGloas> served = [];
         List<ulong[]> secondPeerRequests = [];
         string firstId = byRoot && reply is ColumnReply.RepeatedBad or ColumnReply.BadThenHonest ? "lying"
@@ -242,7 +242,7 @@ public class RangeSyncGloasColumnsTests
             return [.. columns.Select(c => chain.GloasSidecar(c))];
         });
 
-        await RunAsync(peer, new DataColumnSidecarPool(), discovery, CreateClock(setting), chain, token);
+        await RunAsync(peer, BeaconTestServices.CreateDataColumnSidecarPool(), discovery, CreateClock(setting), chain, token);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(gloasRequests, Is.EqualTo(expectedRequests));
@@ -257,7 +257,7 @@ public class RangeSyncGloasColumnsTests
         StraddlingChain chain = StraddlingChain.Create();
         ulong[] sampled = [.. SampledColumns(discovery)];
         ulong[] held = sampled[..(sampled.Length / 2)];
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         foreach (ulong column in held)
         {
             pool.AddGloas(chain.GloasSidecar(column));
@@ -301,7 +301,7 @@ public class RangeSyncGloasColumnsTests
         if (firstSlotComplete)
         {
             ulong lacking = sampled[0];
-            pool = new();
+            pool = BeaconTestServices.CreateDataColumnSidecarPool();
             foreach (ulong column in sampled)
             {
                 pool.AddGloas(chain.GloasSidecar(column));
@@ -313,7 +313,7 @@ public class RangeSyncGloasColumnsTests
         }
         else
         {
-            pool = new();
+            pool = BeaconTestServices.CreateDataColumnSidecarPool();
             foreach (ulong column in sampled.Skip(1))
             {
                 pool.AddGloas(chain.GloasSidecar(column));
@@ -352,7 +352,7 @@ public class RangeSyncGloasColumnsTests
             return [.. columns.Select(chain.SecondGloasSidecar)];
         }, headSlot: SecondGloasSlot, custody: RangeSyncTests.StubPeer.AllColumns);
 
-        await RunAsync(new DataColumnSidecarPool(), discovery, clock: null, chain, SecondGloasSlot, token, peer);
+        await RunAsync(BeaconTestServices.CreateDataColumnSidecarPool(), discovery, clock: null, chain, SecondGloasSlot, token, peer);
 
         using IDisposable assertions = Assert.EnterMultipleScope();
         Assert.That(requests, Is.EqualTo(new[] { (SecondGloasSlot, 1UL) }));
@@ -375,7 +375,7 @@ public class RangeSyncGloasColumnsTests
         await using BeaconDiscovery? gloasDiscovery = gloas ? CreateDiscovery() : null;
         StraddlingChain? chain = gloas ? StraddlingChain.Create() : null;
         ulong[] sampled = gloas ? [.. SampledColumns(gloasDiscovery!)] : fulu!.Sampled;
-        DataColumnSidecarPool pool = gloas ? new() : fulu!.SidecarPool;
+        DataColumnSidecarPool pool = gloas ? BeaconTestServices.CreateDataColumnSidecarPool() : fulu!.SidecarPool;
         RangeSyncTests.StubPeer first = reply switch
         {
             CustodianReply.Supernode => gloas ? chain!.HonestPeer("supernode", RangeSyncTests.StubPeer.AllColumns) : fulu!.Peer("supernode", custody: RangeSyncTests.StubPeer.AllColumns),
@@ -453,7 +453,7 @@ public class RangeSyncGloasColumnsTests
             windows.Add((startSlot, count, columns));
             return [.. columns.Select(c => chain.SecondGloasSidecar(c))];
         }, id: "late", earliestAvailableSlot: SecondGloasSlot, headSlot: SecondGloasSlot);
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
 
         RangeSyncTests.StubPeer[] peers = fromInside ? [blocksOnly, late] : [late, blocksOnly];
         List<ForkedSignedBeaconBlock> yielded = await RunAsync(pool, discovery, clock: null, chain, SecondGloasSlot, token, peers);
@@ -487,7 +487,7 @@ public class RangeSyncGloasColumnsTests
         await using BeaconDiscovery discovery = CreateDiscovery();
         StraddlingChain chain = StraddlingChain.Create();
         ulong[] sampled = [.. SampledColumns(discovery)];
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         IEnumerable<ulong> held = coverage switch
         {
             RootColumnCoverage.HalfHeld => sampled.Take(sampled.Length / 2),
@@ -542,7 +542,7 @@ public class RangeSyncGloasColumnsTests
         DeferredBlockColumnFetchTests.UnansweringPeer[] peers = [.. Enumerable.Range(0, PeersPerFetch).Select(i => new DeferredBlockColumnFetchTests.UnansweringPeer($"unanswering-{i}", sampled, allAsked, requestTimeout))];
 
         Stopwatch elapsed = Stopwatch.StartNew();
-        bool available = await CreateSync(new DataColumnSidecarPool(), discovery, clock: null, peers).FetchGloasColumnsByRootAsync(chain.GloasRoot, chain.Bid, token);
+        bool available = await CreateSync(BeaconTestServices.CreateDataColumnSidecarPool(), discovery, clock: null, peers).FetchGloasColumnsByRootAsync(chain.GloasRoot, chain.Bid, token);
         elapsed.Stop();
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -564,7 +564,7 @@ public class RangeSyncGloasColumnsTests
             requests[i]++;
             return i == requests.Length - 1 ? [.. ids[0].Columns!.Select(c => chain.GloasSidecar(c))] : [];
         }))];
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         RangeSync sync = CreateSync(pool, discovery, clock: null, peers);
         RangeSync.ColumnFetchRotation rotation = new(RangeSyncTests.ClockAtGenesis(Spec));
 
@@ -592,7 +592,7 @@ public class RangeSyncGloasColumnsTests
         SlotClock? clock = shortcut == ByRootShortcut.BeforeWindow ? CreateClock(WindowClock.PastWindow) : null;
         ExecutionPayloadBid bid = shortcut == ByRootShortcut.NoBlobs ? new ExecutionPayloadBid { Slot = GloasSlot, BlobKzgCommitments = [] } : chain.Bid;
 
-        bool available = await CreateSync(new DataColumnSidecarPool(), discovery: null, clock, peer).FetchGloasColumnsByRootAsync(chain.GloasRoot, bid, CancellationToken.None);
+        bool available = await CreateSync(BeaconTestServices.CreateDataColumnSidecarPool(), discovery: null, clock, peer).FetchGloasColumnsByRootAsync(chain.GloasRoot, bid, CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(available, Is.EqualTo(expected));

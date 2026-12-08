@@ -11,10 +11,10 @@ namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 
 /// <summary>The Gloas <c>execution_payload_envelopes_by_root</c> v1 protocol.</summary>
 /// <remarks>
-/// The listen side serves whichever requested roots the local <see cref="ExecutionPayloadEnvelopePool"/>
+/// The listen side serves whichever requested roots the local <see cref="IExecutionPayloadEnvelopePool"/>
 /// has, which holds verified envelopes only. The dial side rejects an envelope whose beacon block root was not requested.
 /// </remarks>
-public sealed class ExecutionPayloadEnvelopesByRootProtocol(BeaconChainSpec spec, ExecutionPayloadEnvelopePool pool) : ExecutionPayloadEnvelopesProtocolBase(spec),
+public sealed class ExecutionPayloadEnvelopesByRootProtocol(BeaconChainSpec spec, IExecutionPayloadEnvelopePool pool) : ExecutionPayloadEnvelopesProtocolBase(spec),
     ISessionProtocol<Hash256[], IReadOnlyList<SignedExecutionPayloadEnvelope>>
 {
     private const int MaxRequestLength = (int)MaxRequestPayloads * Hash256.Size;

@@ -1,64 +1,35 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
-using System.IO;
 using Nethermind.BeaconChain.DataAvailability;
-using Nethermind.BeaconChain.P2P.Discovery;
-using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.Storage;
-using Nethermind.BeaconChain.Sync;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
-using Nethermind.Crypto;
-using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>Holds verified Fulu and Gloas sidecars for by-range and by-root serving.</summary>
 /// <remarks>
-/// With a store, additions persist and cache misses read through; pruning runs once per wall-clock epoch. Without one,
-/// retention is memory-only. Each fork's served map evicts lowest slots first, retaining a complete suffix plus capacity
-/// recent arrivals so range-synced columns remain available to import. Keys are (block root, column), not slot,
-/// so by-range serving resolves the canonical root first. Pending Gloas candidates are never served before AddGloas verifies them.
-/// Store retention must satisfy Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests.
+/// Each fork's served map evicts lowest slots first, retaining a complete suffix, plus recent arrivals when <paramref name="persistence"/>
+/// keeps nothing else, so range-synced columns remain available to import. Additions go to <paramref name="persistence"/> first and memory
+/// misses read through it. Keys are (block root, column), not slot, so by-range serving resolves the canonical root first. Pending Gloas
+/// candidates are never served before AddGloas verifies them.
 /// </remarks>
-/// <param name="capacity">Maximum sidecars per served map.</param>
-/// <param name="store">Persistence and read-through storage; null is memory-only.</param>
-/// <param name="clock">Retention clock; null disables store pruning.</param>
-/// <param name="status">Finalized epoch for pruning noncanonical sidecars; null disables that pruning.</param>
-/// <param name="logManager">Reports store faults.</param>
-/// <param name="storeWriter">Runs writes and prunes in order after memory insertion; null runs on the caller.</param>
-/// <param name="config">The custody group count used to identify persisted sampled columns.</param>
-public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainStore? store = null, SlotClock? clock = null, IBeaconChainStatusSource? status = null, ILogManager? logManager = null,
-    ColumnStoreWriter? storeWriter = null, IBeaconChainConfig? config = null)
+/// <param name="persistence">Keeps what memory does not, and sets the servable floors that follow from it.</param>
+/// <param name="config">The bound on unverified Gloas sidecars.</param>
+public sealed class DataColumnSidecarPool(IDataColumnSidecarPersistence persistence, IBeaconChainConfig config)
 {
-    private readonly ILogger _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<DataColumnSidecarPool>();
-
     private readonly Lock _servedLock = new();
     // Membership is an upper bound after eviction or pruning; collection checks actual readability.
     private readonly LruCache<Hash256, UInt128> _reconstructionColumns = new(128, "reconstruction columns");
-    private readonly SlotOrderedSidecars<DataColumnSidecar> _byRootAndColumn = new(store is null ? capacity : Math.Min(capacity, 512), store is null);
-    private readonly SlotOrderedSidecars<DataColumnSidecarGloas> _gloasByRootAndColumn = new(store is null ? capacity : Math.Min(capacity, 512), store is null);
+    private readonly SlotOrderedSidecars<DataColumnSidecar> _byRootAndColumn = new(persistence.MemoryCapacity, persistence.KeepsRecentInMemory);
+    private readonly SlotOrderedSidecars<DataColumnSidecarGloas> _gloasByRootAndColumn = new(persistence.MemoryCapacity, persistence.KeepsRecentInMemory);
     private ulong? _firstGivenSlot;
-    private ulong _seededFloor;
-    private ulong _writeFailedBelow;
-    private long _writeFailureVersion;
-    private ulong _writeFailedPersisted;
-    private ulong _storedRangeUncheckedBelow;
     private ulong? _backfilledFrom;
-    private ulong _prunedFloor;
-    private int _storeReadFaultReported;
-    private ulong? _storedFloor = store is not null && store.TryGetDataColumnFloor(out ulong storedFloor) ? storedFloor : null;
-    private long _lastPrunedEpoch = -1;
+    private ulong _memoryPrunedBelow;
 
-    // A corrupt record would otherwise be read and decoded again for every request that names it.
-    private readonly LruKeyCache<(Hash256 BlockRoot, ulong Column)> _unreadable = new(256, "unreadable data column sidecars");
-    // A sidecar whose store write is queued stays readable here until the store holds it, as memory may evict it first.
-    private readonly ConcurrentDictionary<(Hash256 BlockRoot, ulong Column), object> _unwritten = new();
     // Pending sidecars are unverified and peer-supplied, so they get a smaller bound than the served maps.
-    private readonly int _maxPendingGloas = Math.Min(capacity, MaxPendingGloasSidecars);
+    private readonly int _maxPendingGloas = Math.Min(config.DataColumnSidecarPoolCapacity, MaxPendingGloasSidecars);
     private readonly Lock _pendingLock = new();
     private readonly Dictionary<(Hash256 BlockRoot, ulong Column), List<DataColumnSidecarGloas>> _pendingByKey = [];
     private int _pendingCount;
@@ -90,9 +61,7 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
     /// <remarks>
     /// A lower slot either lost or was refused a sidecar, or is below the slot of the first sidecar this process received,
     /// so its columns cannot be assumed complete. The start-up floor is released after the stored range is checked; verified backfill can lower it (fulu/p2p-interface.md).
-    /// A block that carried no blobs has no sidecars, so its
-    /// slot never counts against this. With a store, memory eviction loses nothing, so the floor is the one the store recorded
-    /// when the first sidecar was given, raised by pruning and by a failed write, and it survives a restart.
+    /// A block that carried no blobs has no sidecars, so its slot never counts against this.
     /// </remarks>
     internal ulong EarliestCompletelyServableSlot
     {
@@ -100,22 +69,15 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
         {
             lock (_servedLock)
             {
-                ulong held = store is null
-                    ? Math.Max(_firstGivenSlot ?? ulong.MaxValue, Math.Max(_byRootAndColumn.IncompleteBelow, _gloasByRootAndColumn.IncompleteBelow))
-                    : _storedFloor ?? ulong.MaxValue;
-                ulong floor = Math.Max(held, Math.Max(_seededFloor, _writeFailedBelow));
-                ulong completed = _backfilledFrom is { } backfilled ? Math.Min(backfilled, floor) : floor;
-                ulong retained = store is null ? Math.Max(_byRootAndColumn.IncompleteBelow, _gloasByRootAndColumn.IncompleteBelow)
-                    : _prunedFloor;
-                return Math.Max(completed, Math.Max(retained, Math.Max(_writeFailedBelow, _storedRangeUncheckedBelow)));
+                ulong memoryIncompleteBelow = Math.Max(_byRootAndColumn.IncompleteBelow, _gloasByRootAndColumn.IncompleteBelow);
+                (ulong held, ulong retained) = persistence.GetServableFloors(Math.Max(_firstGivenSlot ?? ulong.MaxValue, memoryIncompleteBelow), memoryIncompleteBelow);
+                ulong completed = _backfilledFrom is { } backfilled ? Math.Min(backfilled, held) : held;
+                return Math.Max(completed, retained);
             }
         }
     }
 
-    internal long WriteFailureVersion
-    {
-        get { lock (_servedLock) return _writeFailureVersion; }
-    }
+    internal long WriteFailureVersion => persistence.WriteFailureVersion;
 
     // Only a verified range can clear old write failures; a concurrent failure retains its floor (fulu/p2p-interface.md).
     internal void LowerCompletelyServableFloor(ulong slot, ulong? verifiedThrough = null, long? failureVersion = null)
@@ -123,10 +85,9 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
         lock (_servedLock)
         {
             _backfilledFrom = _backfilledFrom is { } known ? Math.Min(known, slot) : slot;
-            if (failureVersion == _writeFailureVersion && verifiedThrough is { } through
-                && _writeFailedBelow > slot && _writeFailedBelow - 1 <= through)
+            if (verifiedThrough is { } through && failureVersion is { } version)
             {
-                _writeFailedBelow = 0;
+                persistence.ClearWriteFailure(slot, through, version);
             }
         }
     }
@@ -138,92 +99,12 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
     /// <param name="canonicalIndexTopSlot">The highest slot the canonical index may hold, or <c>null</c> for a database that has none.</param>
     /// <remarks>
     /// The first sidecar this process is given can sit below the head it resumes from, and would otherwise make every slot up to the head look
-    /// complete. A recorded store floor already says which slots the store holds, so it is not overridden, only checked: a write the store
-    /// refused together with the floor it would have raised leaves a slot incomplete that the recorded floor still covers.
+    /// complete.
     /// </remarks>
     /// <param name="cancellationToken">Stops the stored range check, which then leaves the floor at its conservative value.</param>
     /// <returns>The stored range check, which runs off the caller's thread; already complete when there is none. It never faults.</returns>
-    internal Task SeedCompletelyServableFloor(ulong? canonicalIndexTopSlot, CancellationToken cancellationToken = default)
-    {
-        if (canonicalIndexTopSlot is not { } top)
-        {
-            return Task.CompletedTask;
-        }
-
-        ulong storedFloor;
-        lock (_servedLock)
-        {
-            if (_storedFloor is null)
-            {
-                _seededFloor = Math.Max(_seededFloor, top == ulong.MaxValue ? top : top + 1);
-                return Task.CompletedTask;
-            }
-
-            storedFloor = _storedFloor.Value;
-            _storedRangeUncheckedBelow = top == ulong.MaxValue ? top : top + 1;
-        }
-
-        return Task.Run(() => RaiseFloorAboveIncompleteStoredSlot(storedFloor, top, cancellationToken), CancellationToken.None);
-    }
-
-    /// <summary>Checks the stored range and lifts the floor held back for it; a check that cannot finish leaves that floor in place, so nothing below the top is claimed complete unchecked.</summary>
-    private void RaiseFloorAboveIncompleteStoredSlot(ulong storedFloor, ulong top, CancellationToken cancellationToken)
-    {
-        ulong? incomplete;
-        BeaconChainStore.DataColumnShortfall shortfall;
-        try
-        {
-            incomplete = store!.FindIncompleteDataColumnSlot(storedFloor, top, clock?.CurrentEpoch, StoredSampledColumns(), out shortfall, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            if (_logger.IsError) _logger.Error($"Could not check the stored data column sidecars ({e.GetType().Name.Replace(nameof(Exception), string.Empty, StringComparison.Ordinal)}); DataColumnSidecarsByRange is served as complete only above slot {top}");
-            return;
-        }
-
-        ulong servedFrom = incomplete is { } slot ? (slot == ulong.MaxValue ? slot : slot + 1) : 0;
-        lock (_servedLock)
-        {
-            _writeFailedBelow = Math.Max(_writeFailedBelow, servedFrom);
-            _storedRangeUncheckedBelow = 0;
-        }
-
-        if (incomplete is { } incompleteSlot)
-        {
-            if (_logger.IsInfo) _logger.Info($"Stored data column sidecars at slot {incompleteSlot} are incomplete ({shortfall}); DataColumnSidecarsByRange is served as complete from slot {servedFrom}");
-            PersistWriteFailedFloor();
-        }
-    }
-
-    // Import needed every sampled column, including the configured custody columns (fulu/das-core.md).
-    private UInt128? StoredSampledColumns()
-    {
-        try
-        {
-            if (store!.GetMetadata(BeaconDiscovery.IdentityMetadataKey) is not { } key)
-            {
-                return null;
-            }
-
-            using PrivateKey nodeKey = new(key);
-            UInt128 columns = UInt128.Zero;
-            foreach (ulong column in new NodeColumnCustody(nodeKey.PublicKey.Hash, config?.CustodyGroupCount ?? Eip7594DasConstants.CustodyRequirement).SampledColumns)
-            {
-                columns |= UInt128.One << (int)column;
-            }
-
-            return columns;
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            return null;
-        }
-    }
+    internal Task SeedCompletelyServableFloor(ulong? canonicalIndexTopSlot, CancellationToken cancellationToken = default) =>
+        canonicalIndexTopSlot is { } top ? persistence.SeedServableFloor(top, cancellationToken) : Task.CompletedTask;
 
     /// <summary>Collects the Fulu sidecars held for <paramref name="blockRoot"/> at <paramref name="slot"/>, memory and store together, one per column, once there are at least <paramref name="atLeast"/>.</summary>
     /// <remarks>A bounded membership cache is seeded from memory and storage. Collection checks readability once the cached count reaches the threshold.</remarks>
@@ -237,16 +118,15 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
             {
                 for (ulong column = 0; column < Eip7594DasConstants.NumberOfColumns; column++)
                 {
-                    if (_byRootAndColumn.TryGet((blockRoot, column), out _)
-                        || (_unwritten.TryGetValue((blockRoot, column), out object? unwritten) && unwritten is DataColumnSidecar))
+                    if (_byRootAndColumn.TryGet((blockRoot, column), out _))
                         columns |= UInt128.One << (int)column;
                 }
 
-                UInt128 stored = UInt128.Zero;
                 // Serialize seeding with arrivals so a write followed by memory eviction cannot fall between the two snapshots.
-                if (store is null || TryReadStoredColumns(slot, blockRoot, out stored))
+                bool complete = persistence.TryGetColumns(slot, blockRoot, out UInt128 kept);
+                columns |= kept;
+                if (complete)
                 {
-                    if (store is not null) columns |= stored;
                     _reconstructionColumns.Set(blockRoot, columns);
                 }
             }
@@ -280,68 +160,31 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
         return true;
     }
 
-    private bool TryReadStoredColumns(ulong slot, Hash256 blockRoot, out UInt128 columns)
-    {
-        try
-        {
-            columns = store!.GetStoredDataColumns(slot, blockRoot);
-            return true;
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            ReportStoreReadFault(e);
-            columns = UInt128.Zero;
-            return false;
-        }
-    }
-
-    private bool StoreHolds(Hash256 blockRoot, ulong column)
-    {
-        if (_unwritten.ContainsKey((blockRoot, column)))
-        {
-            return true;
-        }
-
-        if (_unreadable.Get((blockRoot, column)))
-        {
-            return false;
-        }
-
-        try
-        {
-            return store!.HasDataColumnRecord(blockRoot, column);
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            ReportStoreReadFault(e);
-            return false;
-        }
-    }
-
-    // A failing database would otherwise log once per request that names a stored column.
-    private void ReportStoreReadFault(Exception e)
-    {
-        if (Interlocked.Exchange(ref _storeReadFaultReported, 1) == 0 && _logger.IsError)
-        {
-            _logger.Error($"Reading stored data column sidecars failed; the affected ones are not served until the store recovers: {PeerManager.DescribeFailure(e)}");
-        }
-    }
-
     public void Add(Hash256 blockRoot, ulong slot, DataColumnSidecar sidecar)
     {
         Action? wake;
-        TrackUnwritten(blockRoot, sidecar.Index, sidecar);
+        persistence.Add(blockRoot, slot, sidecar);
         lock (_servedLock)
         {
             MarkGiven(slot);
             _byRootAndColumn.Set((blockRoot, sidecar.Index), slot, sidecar);
+            PruneMemory();
             if (_reconstructionColumns.TryGet(blockRoot, out UInt128 columns))
                 _reconstructionColumns.Set(blockRoot, columns | (UInt128.One << (int)sidecar.Index));
             wake = TakeWakeOnArrival(blockRoot, sidecar.Index);
         }
 
-        QueuePersist(slot, blockRoot, sidecar.Index, sidecar, null);
         wake?.Invoke();
+    }
+
+    private void PruneMemory()
+    {
+        ulong memoryFloor = persistence.MemoryFloor;
+        if (memoryFloor <= _memoryPrunedBelow) return;
+
+        _memoryPrunedBelow = memoryFloor;
+        _byRootAndColumn.PruneBefore(memoryFloor);
+        _gloasByRootAndColumn.PruneBefore(memoryFloor);
     }
 
     /// <summary>
@@ -357,7 +200,7 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
     internal bool TryWatch(Hash256 blockRoot, IReadOnlyList<ulong> columns, bool gloas, Action wake)
     {
         // The store is probed before the lock and memory inside it: a column added in between is in memory first, so it is seen either way.
-        IReadOnlyList<ulong> notStored = store is null ? columns : ColumnsNotStored(blockRoot, columns);
+        List<ulong> notStored = [.. columns.Where(column => !persistence.Holds(blockRoot, column))];
         HashSet<ulong> missing = [];
         lock (_servedLock)
         {
@@ -380,20 +223,6 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
             Volatile.Write(ref _watchCount, _watches.Count);
             return true;
         }
-    }
-
-    private List<ulong> ColumnsNotStored(Hash256 blockRoot, IReadOnlyList<ulong> columns)
-    {
-        List<ulong> notStored = [with(columns.Count)];
-        foreach (ulong column in columns)
-        {
-            if (!StoreHolds(blockRoot, column))
-            {
-                notStored.Add(column);
-            }
-        }
-
-        return notStored;
     }
 
     internal void Unwatch(Hash256 blockRoot)
@@ -442,7 +271,6 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
         public Action Wake { get; } = wake;
     }
 
-    /// <remarks>A sidecar the memory no longer holds is read from the store without being cached, so a range request never displaces the recent set.</remarks>
     public bool TryGet(Hash256 blockRoot, ulong column, out DataColumnSidecar? sidecar)
     {
         lock (_servedLock)
@@ -453,34 +281,7 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
             }
         }
 
-        if (_unwritten.TryGetValue((blockRoot, column), out object? unwritten) && unwritten is DataColumnSidecar queued)
-        {
-            sidecar = queued;
-            return true;
-        }
-
-        sidecar = null;
-        if (store is null || _unreadable.Get((blockRoot, column)))
-        {
-            return false;
-        }
-
-        try
-        {
-            bool found = store.TryGetDataColumnSidecar(blockRoot, column, out sidecar);
-            Volatile.Write(ref _storeReadFaultReported, 0);
-            return found;
-        }
-        catch (InvalidDataException e)
-        {
-            MarkUnreadable(blockRoot, column, gloas: false, e);
-            return false;
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            ReportStoreReadFault(e);
-            return false;
-        }
+        return persistence.TryGet(blockRoot, column, out sidecar);
     }
 
     /// <summary>Stores a verified Gloas sidecar under its own <c>beacon_block_root</c> and <c>index</c>, and drops every pending candidate for them.</summary>
@@ -489,15 +290,14 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
     {
         Hash256 blockRoot = BlockRootOf(sidecar);
         Action? wake;
-        TrackUnwritten(blockRoot, sidecar.Index, sidecar);
+        persistence.AddGloas(blockRoot, sidecar);
         lock (_servedLock)
         {
             MarkGiven(sidecar.Slot);
             _gloasByRootAndColumn.Set((blockRoot, sidecar.Index), sidecar.Slot, sidecar);
+            PruneMemory();
             wake = TakeWakeOnArrival(blockRoot, sidecar.Index);
         }
-
-        QueuePersist(sidecar.Slot, blockRoot, sidecar.Index, null, sidecar);
 
         lock (_pendingLock)
         {
@@ -520,227 +320,15 @@ public sealed class DataColumnSidecarPool(int capacity = 1 << 14, BeaconChainSto
             }
         }
 
-        if (_unwritten.TryGetValue((blockRoot, column), out object? unwritten) && unwritten is DataColumnSidecarGloas queued)
-        {
-            sidecar = queued;
-            return true;
-        }
-
-        sidecar = null;
-        if (store is null || _unreadable.Get((blockRoot, column)))
-        {
-            return false;
-        }
-
-        try
-        {
-            bool found = store.TryGetDataColumnSidecarGloas(blockRoot, column, out sidecar);
-            Volatile.Write(ref _storeReadFaultReported, 0);
-            return found;
-        }
-        catch (InvalidDataException e)
-        {
-            MarkUnreadable(blockRoot, column, gloas: true, e);
-            return false;
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            ReportStoreReadFault(e);
-            return false;
-        }
+        return persistence.TryGetGloas(blockRoot, column, out sidecar);
     }
 
     /// <summary>Reads accepted columns awaiting persistence without taking the store writer's locks.</summary>
-    internal SszBlobCell[]? GetUnwrittenCells(Hash256 blockRoot, ulong column, bool gloas) =>
-        _unwritten.TryGetValue((blockRoot, column), out object? sidecar) ? sidecar switch
-        {
-            DataColumnSidecar fulu when !gloas => fulu.Column ?? [],
-            DataColumnSidecarGloas value when gloas => value.Column ?? [],
-            _ => null,
-        } : null;
-
-    private void MarkUnreadable(Hash256 blockRoot, ulong column, bool gloas, InvalidDataException e)
-    {
-        _unreadable.Set((blockRoot, column));
-        // A write that replaced the record during the failed read clears the marker either after this set or before this re-read.
-        try
-        {
-            if (gloas ? store!.TryGetDataColumnSidecarGloas(blockRoot, column, out _) : store!.TryGetDataColumnSidecar(blockRoot, column, out _))
-            {
-                _unreadable.Delete((blockRoot, column));
-                return;
-            }
-        }
-        catch (Exception reread) when (reread is not OutOfMemoryException)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Re-read of stored data column sidecar {blockRoot} index {column} failed: {reread.GetType().Name}: {reread.Message}");
-        }
-
-        if (_logger.IsWarn) _logger.Warn($"Stored data column sidecar {blockRoot} index {column} is unreadable and is not served: {e.Message}");
-    }
-
-    private void QueuePersist(ulong slot, Hash256 blockRoot, ulong column, DataColumnSidecar? fulu, DataColumnSidecarGloas? gloas)
-    {
-        if (store is null)
-        {
-            return;
-        }
-
-        if (storeWriter is null)
-        {
-            Persist(slot, blockRoot, column, fulu, gloas);
-        }
-        else
-        {
-            storeWriter.Post(() =>
-            {
-                try
-                {
-                    Persist(slot, blockRoot, column, fulu, gloas);
-                }
-                finally
-                {
-                    // Only this write's entry: a later copy queued for the same key stays until its own write.
-                    _unwritten.TryRemove(new KeyValuePair<(Hash256, ulong), object>((blockRoot, column), (object?)fulu ?? gloas!));
-                }
-            });
-        }
-    }
+    internal SszBlobCell[]? GetUnwrittenCells(Hash256 blockRoot, ulong column, bool gloas) => persistence.GetUnwrittenCells(blockRoot, column, gloas);
 
     /// <summary>Completes once every sidecar added before this call is in the store, or its write failed.</summary>
     /// <remarks>A reader of the store itself, such as a check of the columns it holds, must wait for this first.</remarks>
-    internal Task WhenStored() => storeWriter?.WhenWritten() ?? Task.CompletedTask;
-
-    // Tracked before memory holds the sidecar and released only after the store does, so a reader that misses memory finds one or the other.
-    private void TrackUnwritten(Hash256 blockRoot, ulong column, object sidecar)
-    {
-        if (storeWriter is not null && store is not null)
-        {
-            _unwritten[(blockRoot, column)] = sidecar;
-        }
-    }
-
-    /// <remarks>Failed writes raise the persisted floor where possible, so eviction or restart cannot claim the slot servable.</remarks>
-    private void Persist(ulong slot, Hash256 blockRoot, ulong column, DataColumnSidecar? fulu, DataColumnSidecarGloas? gloas)
-    {
-        if (store is null)
-        {
-            return;
-        }
-
-        try
-        {
-            if (fulu is not null)
-            {
-                store.PutDataColumnSidecar(blockRoot, slot, fulu);
-            }
-            else
-            {
-                store.PutDataColumnSidecar(gloas!);
-            }
-
-            _unreadable.Delete((blockRoot, column));
-            FixStoredFloor(slot);
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            if (_logger.IsError) _logger.Error($"Could not store data column sidecar {blockRoot} index {column}; slots up to {slot} are no longer served as complete: {PeerManager.DescribeFailure(e)}");
-            lock (_servedLock)
-            {
-                _writeFailedBelow = Math.Max(_writeFailedBelow, slot == ulong.MaxValue ? slot : slot + 1);
-                _writeFailureVersion++;
-            }
-        }
-
-        PersistWriteFailedFloor();
-        PruneOncePerEpoch();
-    }
-
-    private void PersistWriteFailedFloor()
-    {
-        ulong failedBelow;
-        ulong floor;
-        lock (_servedLock)
-        {
-            failedBelow = _writeFailedBelow;
-            if (failedBelow <= _writeFailedPersisted)
-            {
-                return;
-            }
-
-            floor = Math.Max(failedBelow, _seededFloor);
-        }
-
-        try
-        {
-            store!.RaiseDataColumnFloor(floor);
-            lock (_servedLock)
-            {
-                _writeFailedPersisted = Math.Max(_writeFailedPersisted, failedBelow);
-                _storedFloor = _storedFloor is { } known ? Math.Max(known, floor) : floor;
-            }
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            if (_logger.IsError) _logger.Error($"Could not record that slots up to {failedBelow} lost a data column sidecar; retried after the next one: {PeerManager.DescribeFailure(e)}");
-        }
-    }
-
-    // The seed carries into the recorded floor, so a later start, which skips the seed, never takes a late column's slot for it.
-    private void FixStoredFloor(ulong slot)
-    {
-        lock (_servedLock)
-        {
-            if (_storedFloor is not null)
-            {
-                return;
-            }
-
-            ulong floor = Math.Max(slot, _seededFloor);
-            store!.RaiseDataColumnFloor(floor);
-            _storedFloor = floor;
-        }
-    }
-
-    private void PruneOncePerEpoch()
-    {
-        if (store is null || clock is null)
-        {
-            return;
-        }
-
-        long epoch = (long)clock.CurrentEpoch;
-        long previous = Volatile.Read(ref _lastPrunedEpoch);
-        if (previous == epoch || Interlocked.CompareExchange(ref _lastPrunedEpoch, epoch, previous) != previous)
-        {
-            return;
-        }
-
-        try
-        {
-            ulong retainedFrom = store.GetDataColumnRetentionFloor((ulong)epoch);
-            lock (_servedLock)
-            {
-                _prunedFloor = Math.Max(_prunedFloor, retainedFrom);
-                ulong memoryFloor = clock.CurrentSlot > 64 ? clock.CurrentSlot - 64 : 0;
-                _byRootAndColumn.PruneBefore(memoryFloor);
-                _gloasByRootAndColumn.PruneBefore(memoryFloor);
-            }
-
-            store.PruneDataColumnSidecars((ulong)epoch, status is null ? 0 : BeaconStateAccessors.ComputeStartSlotAtEpoch(status.CurrentStatus.FinalizedEpoch));
-            if (store.TryGetDataColumnFloor(out ulong floor))
-            {
-                lock (_servedLock)
-                {
-                    _storedFloor = _storedFloor is { } known ? Math.Max(known, floor) : _storedFloor;
-                }
-            }
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            if (_logger.IsError) _logger.Error($"Pruning the stored data column sidecars failed; they are pruned again next epoch: {PeerManager.DescribeFailure(e)}");
-        }
-    }
+    internal Task WhenStored() => persistence.WhenStored();
 
     /// <summary>
     /// Parks an unverified Gloas sidecar whose block is not yet known as a candidate for its own

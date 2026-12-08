@@ -30,7 +30,7 @@ public class ColumnGossipRouterReconstructionTests
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         using ColumnStoreWriter writer = new(LimboLogs.Instance);
-        DataColumnSidecarPool pool = new(store: new BeaconChainStore(db, Spec), storeWriter: writer);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: new BeaconChainStore(db, Spec), storeWriter: writer);
         (ColumnGossipRouter router, _, _) = Create(DataColumnReconstruction.TryReconstruct, pool);
         Hash256 root = Seed(pool, CurrentSlot);
         pool.Add(root, CurrentSlot, DataColumnSidecarTestFixture.BuildValidSidecar(Required - 1, CurrentSlot));
@@ -202,7 +202,7 @@ public class ColumnGossipRouterReconstructionTests
 
     private static (ColumnGossipRouter Router, DataColumnSidecarPool Pool, ConcurrentBag<DataColumnSidecar> Received) Create(ColumnGossipRouter.DataColumnReconstructor reconstruct, DataColumnSidecarPool? pool = null, BeaconChainStore? store = null)
     {
-        pool ??= new();
+        pool ??= BeaconTestServices.CreateDataColumnSidecarPool();
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6);
         ColumnGossipRouter router = new(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, pool, store) { Reconstruct = reconstruct };
         router.Start(_ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Spec, 419_072), [.. Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(static i => (ulong)i)]);

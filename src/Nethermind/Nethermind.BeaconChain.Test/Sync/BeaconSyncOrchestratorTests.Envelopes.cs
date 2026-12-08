@@ -29,16 +29,9 @@ public partial class BeaconSyncOrchestratorTests
 {
     private const ulong EnvelopeBlockSlot = 150;
 
-    public enum EnvelopeCache
-    {
-        Absent,
-        MemoryOnly,
-        Persistent,
-    }
-
     [Test]
     public async Task Envelope_import_persists_once_before_verification_and_recovers_from_storage_failure(
-        [Values] EnvelopeCache cache, [Values(ExecutionStatus.Valid, ExecutionStatus.Optimistic)] ExecutionStatus verdict)
+        [Values(ExecutionStatus.Valid, ExecutionStatus.Optimistic)] ExecutionStatus verdict)
     {
         SignedGloasChain chain = new();
         using MemColumnsDb<BeaconChainDbColumns> db = new();
@@ -60,8 +53,7 @@ public partial class BeaconSyncOrchestratorTests
             return failingBatch;
         });
         BeaconChainStore store = new(failingDb, chain.Spec);
-        ExecutionPayloadEnvelopePool? pool = cache == EnvelopeCache.Absent ? null
-            : new(store: cache == EnvelopeCache.Persistent ? store : null);
+        ExecutionPayloadEnvelopePool pool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
         (BeaconSyncOrchestrator orchestrator, _, SignedGloasChain.EnvelopeEngine engine) =
             CreateGloasOrchestrator(chain, store, envelopePool: pool);
         engine.EnvelopeVerdict = verdict;
@@ -76,7 +68,7 @@ public partial class BeaconSyncOrchestratorTests
         {
             Assert.That(failed, Is.Null, "a local storage failure is caught at the import recovery boundary");
             Assert.That(column.GetAllKeys(), Is.Empty, "a failed import must not leave an envelope or an orphan VALID marker");
-            if (pool is not null) Assert.That(pool.TryGet(block.Root, out _), Is.False, "failed persistence must not populate the cache");
+            Assert.That(pool.TryGet(block.Root, out _), Is.False, "failed persistence must not populate the cache");
         }
 
         failWrites = false;
@@ -93,7 +85,7 @@ public partial class BeaconSyncOrchestratorTests
         Assert.That(reopened.TryGetExecutionPayloadEnvelope(block.Root, out _), Is.True, "AlreadyKnown must still leave a durable envelope for API reads and restart");
         Assert.That(reopened.IsExecutionPayloadValid(block.Root), Is.EqualTo(verdict == ExecutionStatus.Valid));
         Assert.That(engine.EnvelopeCalls, Is.EqualTo(2), "the failed import retries verification once, while AlreadyKnown does not");
-        if (pool is not null) Assert.That(pool.TryGet(block.Root, out _), Is.True);
+        Assert.That(pool.TryGet(block.Root, out _), Is.True);
     }
 
     [Test]
@@ -106,7 +98,7 @@ public partial class BeaconSyncOrchestratorTests
         ExecutionPayloadBid bid = ((ForkedSignedBeaconBlock.OfGloas)parent).Block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         store.PutForkedBlock(root, parent);
-        DataColumnSidecarPool sidecars = new();
+        DataColumnSidecarPool sidecars = BeaconTestServices.CreateDataColumnSidecarPool();
         int columnRequests = 0;
         EnvelopeServingPeer peer = new("peer", wallSlot, byRoot: _ => [EnvelopeFor(root, ColumnSlot)],
             gloasColumnsByRoot: ids => delayedColumns && ++columnRequests == 1 ? []
@@ -611,8 +603,8 @@ public partial class BeaconSyncOrchestratorTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(harness.Router.IsEnvelopeSeen(TestItem.KeccakA, envelope.Message!.BuilderIndex),
             Is.EqualTo(result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic or ExecutionPayloadEnvelopeImportResult.AlreadyKnown));
-        Assert.That(harness.EnvelopePool.TryGet(TestItem.KeccakA, out SignedExecutionPayloadEnvelope? served) ? served : null,
-            Is.EqualTo(result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic ? envelope : null));
+        Assert.That(harness.EnvelopePool.TryGet(TestItem.KeccakA, out SignedExecutionPayloadEnvelope? served) ? SignedExecutionPayloadEnvelope.Encode(served!) : null,
+            Is.EqualTo(result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic ? SignedExecutionPayloadEnvelope.Encode(envelope) : null));
     }
 
     [Test]
@@ -703,7 +695,7 @@ public partial class BeaconSyncOrchestratorTests
         ForkedSignedBeaconBlock block = GloasBlobBlock(EnvelopeBlockSlot, AnchorRoot(), ColumnSlot);
         ExecutionPayloadBid bid = ((ForkedSignedBeaconBlock.OfGloas)block).Block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
         Hash256 root = block.ComputeMessageRoot();
-        DataColumnSidecarPool sidecars = new();
+        DataColumnSidecarPool sidecars = BeaconTestServices.CreateDataColumnSidecarPool();
         DiscoveryNodeCustodySource custody = new(discovery);
         if (test.FloodCandidates)
         {

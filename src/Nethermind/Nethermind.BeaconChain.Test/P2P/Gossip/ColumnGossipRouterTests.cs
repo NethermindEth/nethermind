@@ -38,7 +38,7 @@ public class ColumnGossipRouterTests
     [Test]
     public void A_correctly_formed_sidecar_on_its_own_subnet_raises_the_event_and_populates_the_pool()
     {
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter router = CreateRouter(pool);
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
         router.Start(id => topics[id] = new GossipDigestWindowTests.RecordingTopic(), ForkDigest.Compute(Spec, 419_072), [SubnetId]);
@@ -63,7 +63,7 @@ public class ColumnGossipRouterTests
     {
         const int required = 64;
         ulong[] subscribedSubnets = [.. Enumerable.Range(0, 128).Select(i => (ulong)i)];
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter router = CreateRouter(pool);
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
         byte[] digest = ForkDigest.Compute(Spec, 419_072);
@@ -98,7 +98,7 @@ public class ColumnGossipRouterTests
         // Subscribed but not held: subnets 64..70, the ones a reconstructed column could be published to.
         const int required = Eip7594DasConstants.RequiredColumnsForReconstruction;
         ulong[] subscribedSubnets = [.. Enumerable.Range(0, required + 7).Select(i => (ulong)i)];
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         if (headerVerified)
         {
@@ -164,7 +164,7 @@ public class ColumnGossipRouterTests
     public async Task Reconstructed_columns_carry_the_verified_signature_when_a_column_under_another_one_is_held_first()
     {
         const int required = Eip7594DasConstants.RequiredColumnsForReconstruction;
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DataColumnSidecarTestFixture.StoreAsImported(store, DataColumnSidecarTestFixture.BuildValidSidecar(0, CurrentSlot));
         ColumnGossipRouter router = CreateRouter(pool, store: store);
@@ -194,7 +194,7 @@ public class ColumnGossipRouterTests
     {
         const int required = Eip7594DasConstants.RequiredColumnsForReconstruction;
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
-        ColumnGossipRouter router = CreateRouter(new DataColumnSidecarPool(), store: store);
+        ColumnGossipRouter router = CreateRouter(BeaconTestServices.CreateDataColumnSidecarPool(), store: store);
         Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics = [];
         byte[] digest = ForkDigest.Compute(Spec, 419_072);
         router.Start(id => topics[id] = new GossipDigestWindowTests.RecordingTopic(), digest, [.. Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(static i => (ulong)i)]);
@@ -231,7 +231,7 @@ public class ColumnGossipRouterTests
         const int required = Eip7594DasConstants.RequiredColumnsForReconstruction;
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Spec);
         DataColumnSidecarTestFixture.StoreAsImported(store, DataColumnSidecarTestFixture.BuildValidSidecar(0, CurrentSlot));
-        ColumnGossipRouter router = CreateRouter(new DataColumnSidecarPool(), store: store);
+        ColumnGossipRouter router = CreateRouter(BeaconTestServices.CreateDataColumnSidecarPool(), store: store);
         byte[] digest = ForkDigest.Compute(Spec, 419_072);
         string otherDigest = Convert.ToHexStringLower(ForkDigest.Compute(Spec, 412_672));
         TaskCompletionSource subscribing = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -263,7 +263,7 @@ public class ColumnGossipRouterTests
     public async Task Columns_added_to_the_pool_by_sync_count_toward_reconstruction()
     {
         const int required = Eip7594DasConstants.RequiredColumnsForReconstruction;
-        DataColumnSidecarPool pool = new();
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter router = CreateRouter(pool);
         router.Start(id => new GossipDigestWindowTests.RecordingTopic(), ForkDigest.Compute(Spec, 419_072), [.. Enumerable.Range(0, required).Select(i => (ulong)i)]);
         List<DataColumnSidecar> received = [];
@@ -294,13 +294,13 @@ public class ColumnGossipRouterTests
         Nethermind.BeaconChain.Storage.BeaconChainStore store = new(db, Spec);
         DataColumnSidecar last = DataColumnSidecarTestFixture.BuildValidSidecar(required - 1, CurrentSlot);
         Hash256 blockRoot = SszRoots.HashTreeRoot(last.SignedBlockHeader!.Message!);
-        DataColumnSidecarPool earlierRun = new(store: store);
+        DataColumnSidecarPool earlierRun = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         for (ulong column = 0; column < required - 1; column++)
         {
             earlierRun.Add(blockRoot, CurrentSlot, DataColumnSidecarTestFixture.BuildValidSidecar(column, CurrentSlot));
         }
 
-        DataColumnSidecarPool pool = new(store: store);
+        DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         ColumnGossipRouter router = CreateRouter(pool);
         router.Start(id => new GossipDigestWindowTests.RecordingTopic(), ForkDigest.Compute(Spec, 419_072), [.. Enumerable.Range(0, required).Select(i => (ulong)i)]);
 

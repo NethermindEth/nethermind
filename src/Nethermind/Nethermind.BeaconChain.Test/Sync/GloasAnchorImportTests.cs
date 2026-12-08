@@ -48,7 +48,7 @@ public class GloasAnchorImportTests
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + (ForkSlot + 1) * chain.Spec.SecondsPerSlot + 6));
         SlotClock clock = new(chain.Spec, time);
         ManualTimestamper columnTime = new(time.UtcNow.AddSeconds(earlyColumn ? -(long)chain.Spec.SecondsPerSlot : 0));
-        DataColumnSidecarPool columns = new();
+        DataColumnSidecarPool columns = BeaconTestServices.CreateDataColumnSidecarPool();
         ColumnGossipRouter router = new(chain.Spec, new SlotClock(chain.Spec, columnTime), LimboLogs.Instance, columns, store);
         ITopic topic = Substitute.For<ITopic>();
         topic.IsSubscribed.Returns(true);
@@ -771,7 +771,7 @@ public class GloasAnchorImportTests
     {
         PubkeyCache pubkeys = new();
         pubkeys.Build(validators);
-        return new BlockImporterFactory(chain.Spec, store, pubkeys, engine, new BeaconChainConfig(), logManager ?? LimboLogs.Instance, new DataColumnSidecarPool(), clock, BeaconTestServices.CreateCommitteeCacheLru(),
+        return new BlockImporterFactory(chain.Spec, store, pubkeys, engine, new BeaconChainConfig(), logManager ?? LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), clock, BeaconTestServices.CreateCommitteeCacheLru(),
             forkChoiceSnapshots: forkChoiceSnapshots);
     }
 
@@ -798,7 +798,7 @@ public class GloasAnchorImportTests
             Substitute.For<IBlockImporterFactory>(),
             engine,
             pool,
-            new RangeSync(pool, LimboLogs.Instance, new DataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
+            new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, RangeSyncTests.ClockAtGenesis(chain.Spec)),
             clock,
             new GossipRouter(chain.Spec, clock, LimboLogs.Instance),
             new BeaconChainStatusHolder(chain.Spec, Timestamper.Default),

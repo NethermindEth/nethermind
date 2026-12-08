@@ -1559,13 +1559,13 @@ public partial class BeaconSyncOrchestratorTests
         ManualTimestamper timestamper = new(now);
         SlotClock slotClock = new(Spec, timestamper);
         store ??= BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
-        ScriptedImporter importer = new() { Head = CreateHead(TestItem.KeccakA, anchorSlot, finalizedEpoch: Spec.GetEpoch(anchorSlot)) };
+        ScriptedImporter importer = new() { Head = CreateHead(TestItem.KeccakA, anchorSlot, finalizedEpoch: Spec.GetEpoch(anchorSlot)), Store = store };
         ScriptedEngine engine = new();
         StubPool pool = new(peers ?? [], filterPoolByHead);
-        sidecarPool ??= new DataColumnSidecarPool();
+        sidecarPool ??= BeaconTestServices.CreateDataColumnSidecarPool();
         router ??= new GossipRouter(Spec, slotClock, LimboLogs.Instance);
         BeaconChainStatusHolder statusHolder = new(Spec, timestamper);
-        ExecutionPayloadEnvelopePool envelopePool = new();
+        ExecutionPayloadEnvelopePool envelopePool = BeaconTestServices.CreateExecutionPayloadEnvelopePool(store);
         RangeSync rangeSync = new(pool, LimboLogs.Instance, sidecarPool, Spec, RangeSyncTests.ClockAtGenesis(Spec), discovery);
         BeaconSyncOrchestrator orchestrator = new(
             new BeaconChainConfig(),
@@ -1621,6 +1621,8 @@ public partial class BeaconSyncOrchestratorTests
 
     private sealed class ScriptedImporter : IBlockImporter
     {
+        /// <summary>Where a recorded payload's envelope is persisted, as the real importer does before the orchestrator pools it.</summary>
+        public BeaconChainStore? Store { get; init; }
         public HashSet<Hash256> Known { get; } = [];
         public HashSet<Hash256> Unavailable { get; } = [];
         public HashSet<Hash256> Faulting { get; } = [];
@@ -1745,6 +1747,7 @@ public partial class BeaconSyncOrchestratorTests
             if (result is ExecutionPayloadEnvelopeImportResult.Valid or ExecutionPayloadEnvelopeImportResult.Optimistic)
             {
                 UnverifiedPayloads.Remove(blockRoot);
+                Store?.PutExecutionPayloadEnvelope(blockRoot, envelope);
             }
 
             return result;
