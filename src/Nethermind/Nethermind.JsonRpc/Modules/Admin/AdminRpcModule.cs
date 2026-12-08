@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -43,7 +45,7 @@ public class AdminRpcModule : IAdminRpcModule
     private readonly ISubscriptionManager _subscriptionManager;
     private readonly IJsonRpcConfig _jsonRpcConfig;
     private readonly IBlockProcessingPauseControl _blockProcessingPauseControl;
-    private readonly INodeRecordProvider? _nodeRecordProvider;
+    private readonly INodeRecordProvider _nodeRecordProvider;
 
     public AdminRpcModule(
         IBlockTree blockTree,
@@ -58,20 +60,20 @@ public class AdminRpcModule : IAdminRpcModule
         ISubscriptionManager subscriptionManager,
         IJsonRpcConfig jsonRpcConfig,
         IBlockProcessingPauseControl blockProcessingPauseControl,
-        INodeRecordProvider? nodeRecordProvider = null)
+        INodeRecordProvider nodeRecordProvider)
     {
-        _enode = enode ?? throw new ArgumentNullException(nameof(enode));
-        _dataDir = dataDir ?? throw new ArgumentNullException(nameof(dataDir));
-        _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
-        _peerPool = peerPool ?? throw new ArgumentNullException(nameof(peerPool));
-        _networkConfig = networkConfig ?? throw new ArgumentNullException(nameof(networkConfig));
-        _staticNodesManager = staticNodesManager ?? throw new ArgumentNullException(nameof(staticNodesManager));
-        _stateReader = stateReader ?? throw new ArgumentNullException(nameof(stateReader));
-        _parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
-        _trustedNodesManager = trustedNodesManager ?? throw new ArgumentNullException(nameof(trustedNodesManager));
-        _subscriptionManager = subscriptionManager ?? throw new ArgumentNullException(nameof(subscriptionManager));
-        _jsonRpcConfig = jsonRpcConfig ?? throw new ArgumentNullException(nameof(jsonRpcConfig));
-        _blockProcessingPauseControl = blockProcessingPauseControl ?? throw new ArgumentNullException(nameof(blockProcessingPauseControl));
+        _enode = enode;
+        _dataDir = dataDir;
+        _blockTree = blockTree;
+        _peerPool = peerPool;
+        _networkConfig = networkConfig;
+        _staticNodesManager = staticNodesManager;
+        _stateReader = stateReader;
+        _parameters = parameters;
+        _trustedNodesManager = trustedNodesManager;
+        _subscriptionManager = subscriptionManager;
+        _jsonRpcConfig = jsonRpcConfig;
+        _blockProcessingPauseControl = blockProcessingPauseControl;
         _nodeRecordProvider = nodeRecordProvider;
 
         _staticNodeInfo = BuildStaticNodeInfo();
@@ -196,7 +198,7 @@ public class AdminRpcModule : IAdminRpcModule
 
         try
         {
-            ResultWrapper<string> successfulResult = ResultWrapper<string>.Success(_subscriptionManager.AddSubscription(Context.DuplexClient, subscriptionName, args));
+            ResultWrapper<string> successfulResult = ResultWrapper<string>.Success(_subscriptionManager.AddSubscription(DuplexClient, subscriptionName, args));
             return successfulResult;
         }
         catch (KeyNotFoundException)
@@ -219,13 +221,16 @@ public class AdminRpcModule : IAdminRpcModule
 
     public ResultWrapper<bool> admin_unsubscribe(string subscriptionId)
     {
-        bool unsubscribed = _subscriptionManager.RemoveSubscription(Context.DuplexClient, subscriptionId);
+        bool unsubscribed = _subscriptionManager.RemoveSubscription(DuplexClient, subscriptionId);
         return unsubscribed
             ? ResultWrapper<bool>.Success(true)
             : ResultWrapper<bool>.Fail(ErrorMessages.SubscriptionNotFound, ErrorCodes.ResourceNotFound, isTemporary: true);
     }
 
-    public JsonRpcContext Context { get; set; }
+    public JsonRpcContext Context { get; set; } = null!;
+
+    // admin_subscribe and admin_unsubscribe are unavailable over HTTP, so every context reaching them carries a duplex client.
+    private IJsonRpcDuplexClient DuplexClient => Context.DuplexClient ?? throw new InvalidOperationException("Admin subscriptions require a duplex connection.");
 
     private CancellationTokenSource BuildTimeoutCancellationTokenSource() => _jsonRpcConfig.BuildTimeoutCancellationToken();
 
@@ -266,7 +271,7 @@ public class AdminRpcModule : IAdminRpcModule
             Name = ProductInfo.ClientId,
             Enode = _enode.Info,
             Id = (_enode.PublicKey?.Hash ?? Keccak.Zero).ToString(false),
-            Ip = _enode.HostIp?.ToString(),
+            Ip = _enode.HostIp.ToString(),
             ListenAddress = $"{Enode.FormatEnodeHost(_enode.HostIp)}:{_enode.Port}",
             Ports =
             {
@@ -305,11 +310,6 @@ public class AdminRpcModule : IAdminRpcModule
 
     private async Task<string?> GetEnr()
     {
-        if (_nodeRecordProvider is null)
-        {
-            return null;
-        }
-
         try
         {
             return (await _nodeRecordProvider.GetCurrentAsync()).ToString();
