@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Numerics;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
 
@@ -39,14 +40,14 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
             {
                 ulong gasDelta = parent.GasUsed - parentGasTarget;
                 UInt256 feeDelta = UInt256.Max(
-                    MulDiv(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator,
+                    FeeDelta(parentBaseFee, gasDelta, parentGasTarget, specFor1559.BaseFeeMaxChangeDenominator),
                     UInt256.One);
                 expectedBaseFee = parentBaseFee + feeDelta;
             }
             else
             {
                 ulong gasDelta = parentGasTarget - parent.GasUsed;
-                UInt256 feeDelta = MulDiv(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator;
+                UInt256 feeDelta = FeeDelta(parentBaseFee, gasDelta, parentGasTarget, specFor1559.BaseFeeMaxChangeDenominator);
                 expectedBaseFee = UInt256.Max(parentBaseFee - feeDelta, 0);
             }
 
@@ -64,17 +65,18 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
         return expectedBaseFee;
     }
 
-    /// <summary><paramref name="value"/> * <paramref name="multiplier"/> / <paramref name="divisor"/> without wrapping the product.</summary>
+    /// <summary><paramref name="value"/> * <paramref name="gasDelta"/> / <paramref name="gasTarget"/> / <paramref name="denominator"/>.</summary>
     /// <remarks>
-    /// Only a base fee set by an <c>eth_simulateV1</c> override can make the product exceed 256 bits. Then it uses
-    /// value * m / d = (value / d) * m + (value % d) * m / d, whose second product is below 2^128.
+    /// Only a base fee set by an <c>eth_simulateV1</c> override can make the product exceed 256 bits. Then the numerator
+    /// stays wide through both divisions, since gasDelta / gasTarget can exceed 1 when the elasticity is above 2.
     /// </remarks>
-    private static UInt256 MulDiv(in UInt256 value, ulong multiplier, ulong divisor)
+    private static UInt256 FeeDelta(in UInt256 value, ulong gasDelta, ulong gasTarget, in UInt256 denominator)
     {
-        if (!UInt256.MultiplyOverflow(value, multiplier, out UInt256 product))
-            return product / divisor;
+        if (!UInt256.MultiplyOverflow(value, gasDelta, out UInt256 product))
+            return product / gasTarget / denominator;
 
-        return value / divisor * multiplier + value % divisor * multiplier / divisor;
+        BigInteger feeDelta = (BigInteger)value * gasDelta / gasTarget / (BigInteger)denominator;
+        return feeDelta > (BigInteger)UInt256.MaxValue ? UInt256.MaxValue : (UInt256)feeDelta;
     }
 }
 
