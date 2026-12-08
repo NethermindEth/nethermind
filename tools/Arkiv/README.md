@@ -134,16 +134,20 @@ directory that cannot be swapped that way:
   `Arkiv.StoreDirectory` to a directory that is not a link, such as the link's target;
 - a directory a filesystem is mounted at, which refuses the rename, so every restore and install would fail: mount the
   volume at the parent directory instead, or set `Arkiv.StoreDirectory` to a directory inside the volume and move the
-  store's files there. The node finds mount points in `/proc/self/mountinfo`, with the links along the path resolved,
-  so on Linux; where that file cannot be read, only links are refused, and a mount point fails at its first swap.
+  store's files there. The node finds mount points in `/proc/self/mountinfo`, for the store's path with each link
+  along it followed as the filesystem follows it, links inside a link's target included, so on Linux; where that file
+  cannot be read, only links are refused, and a mount point fails at its first swap.
 
-A start also refuses a store directory that holds other entries but no store data file (`mdbx.dat`), such as a new
-volume's `lost+found`, rather than create a store among them (and, when the `arkiv` database records progress, reset
-it to genesis): restore the store's files there, set `Arkiv.StoreDirectory` to the directory that holds them, or use
-an empty one. And it refuses a store past genesis beside an `arkiv` database that holds nothing at all, as when the
-node's databases were removed to sync again and the store was kept, since no import could bring that store back to
-block 1: restore the `arkiv` database kept with the store, or remove the store directory with the databases so that
-the store is made again from genesis. None of these refusals creates a store or deletes anything.
+Then, after the start has recovered any earlier restore (which may already have removed that restore's staging
+directory beside the store), it refuses a store directory that holds other entries but no store data file
+(`mdbx.dat`), such as a new volume's `lost+found`, rather than create a store among them (and, when the `arkiv`
+database records progress, reset it to genesis), and leaves the entries as they are: restore the store's files there,
+or set `Arkiv.StoreDirectory` to the directory that holds them; an empty directory is an option only while the `arkiv`
+database records no progress, since with progress a missing store is refused too. And it refuses a store past genesis
+beside an `arkiv` database that holds nothing at all, as when the node's databases were removed to sync again and the
+store was kept, since no import could bring that store back to block 1; it opens that store only to read its head, and
+closes it again: restore the `arkiv` database kept with the store, or remove the store directory with the databases so
+that the store is made again from genesis. None of these refusals creates a store or writes anything.
 
 Before a checkpoint or served copy copies any store data, the node checks that the drive has free space for the store
 (its size without lock files), where the drive reports it, and refuses the copy otherwise; preparing the copy, which
@@ -326,10 +330,15 @@ However a file's transfer ends, its outstanding requests are cancelled and await
 dropped because its block left the chain the node follows does not count as failed. A copy is fetched and installed
 only while the node is in state-sync mode: one in flight when the node leaves that mode is abandoned, its requests are
 cancelled and awaited, the store stays as it was, nothing is recorded as failed, and the copy is fetched again once
-the node is back in that mode. The last such check comes as the install publishes, after the stores were swapped and
-just before its batch, under the execution lock: a change found there rolls the swap back and keeps the old store,
-again without counting as failed. A change after it is not seen, and a store published as the node leaves the mode is
-still finished if its block is on the chain the node follows.
+the node is back in that mode. Nor is a copy taken once the store's recorded head moves after the node decided to
+fetch it (the node processed a block), or, when it would replace an install that was the open store, once that
+install's block is followed again; the node then decides again, and finishes such an install, or leaves state sync if
+Nethermind's own search now finds synced state. It does not fetch a copy below the store's recorded head while that
+head is on the chain it follows. These checks run before the download, as each chunk arrives and around the local
+trie; the last comes as the install publishes, after the stores were swapped and the archive scanned and just before
+its batch, under the execution lock: a change found there rolls the swap back and keeps the old store, again without
+counting as failed. A change after it is not seen, and a store published as the node leaves the mode is still
+finished if its block is on the chain the node follows.
 
 State sync does not end on a failure of its own outside a copy's handling (reading the block tree or the `arkiv`
 database, say): the node logs `Arkiv state sync failed, and starts over in <n> s` at Error and starts it over, after 2 s
@@ -338,13 +347,15 @@ and then twice as long after each further failure, up to a minute. Only shutdown
 A node that stops after an install was published but before it finished syncing from it settles that install when its
 state sync runs again, which needs `Sync.FastSync` and `Arkiv.AllowUnverifiedStateSync` still on. Before it looks for
 synced state or waits for state-sync mode, it waits for the block's header, and then finishes the install, without
-downloading again, if that block is on the chain it follows. If it is not, the store stays and a copy of a block on
-that chain replaces it, as in a first sync: the copy is fetched and installed only while the node is in state-sync
-mode, and a transfer is abandoned when the node leaves that mode. The node keeps checking the installed block: if it
-returns to the chain the node follows before a replacement is published, while the node waits for state-sync mode,
-during a transfer or as the replacement publishes (its swap is then rolled back), the node finishes that install
-instead. A store installed by an earlier version has no install record: such a node starts as any other, so it
-downloads again unless Nethermind's own search for synced state finds the store's block.
+downloading again, if that block is on the chain it follows and the open store is that install's (the record of the
+installed store, the store's own head and the recorded head name the block). If the block is not on that chain, or
+another store is open at that location, the store stays and a copy of a block on that chain replaces it, as in a first
+sync: the copy is fetched and installed only while the node is in state-sync mode, and a transfer is abandoned when
+the node leaves that mode. If the installed block returns to the chain the node follows while the node waits for
+state-sync mode, during a transfer or as the replacement publishes (its swap is then rolled back), and that install's
+store is the open one, the node finishes that install instead. A store installed by an earlier version has no install
+record: such a node starts as any other, so it downloads again unless Nethermind's own search for synced state finds
+the store's block.
 
 With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
 GolemDB store copy from a trusted peer running this plugin, over the `arkiv/1` devp2p capability. It makes the checks
@@ -352,10 +363,12 @@ above and builds its local account trie from the store's accounts. Then it execu
 state sync. The installed block counts as the node's synced state however far its headers moved on during the download
 (a cold search of Nethermind's own finder checks 128 candidate headers down from each of the head and the best known
 header, and a warm one can also reach back to the height it found last), so the node leaves state sync once the store
-is installed. The node records the installed block, and the block counts only while that store is the open one and
-its block the recorded head: a restart on it fetches nothing again as long as that block is still on the chain the
-node follows and the node still holds its local account trie, while a start on another store at that location fetches
-a copy again, and a store the node executed itself is left to Nethermind's own search. The node has no entity
+is installed. The node records the installed block, and the block counts only while that store is the open one at
+that block (its own head and the recorded head name it, until a block is executed on it) and the node holds the local
+account trie written for it (a root only staged for the block does not count): a restart on it fetches nothing again
+as long as that block is still on the chain the node follows. Once the install is finished, another store at that
+location, a store an earlier version installed and a store the node executed blocks on are left to Nethermind's own
+search. The node has no entity
 history for the blocks it did not execute (from block 1 on a new node), so past entity lookups at those blocks and
 later ones return `-32006`; later imports do not fill it (see [Prototype limits](#prototype-limits)). arkiv-reth
 watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only
