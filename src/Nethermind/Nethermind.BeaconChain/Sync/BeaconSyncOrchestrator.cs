@@ -3020,9 +3020,9 @@ public sealed class BeaconSyncOrchestrator(
         {
             TryStartColumnGossip();
             ReconcileGossipDigests(epoch);
+            // After the digests are joined, so a subnet is advertised only once its topics are.
+            attestationSubnets?.Update(slot);
         }
-
-        attestationSubnets?.Update(slot);
 
         await DrainPendingRetriesAsync(token);
         RecoverGloasColumns(token);
@@ -3055,6 +3055,7 @@ public sealed class BeaconSyncOrchestrator(
             }
         };
         // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
+        // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
         gossipRouter.AttestationReceived += attestation =>
         {
             if (_subnetAttestations.TryTake(slotClock.CurrentSlot)) QueueGossipAttestation(attestation);

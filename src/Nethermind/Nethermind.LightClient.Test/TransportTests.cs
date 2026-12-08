@@ -2069,14 +2069,9 @@ public class TransportTests
         };
         using (SlotsAndProofs incomplete = Response(false))
         {
-            HostedStorageDownload.Page page = HostedStorageDownload.VerifyPage(
+            Assert.That(() => HostedStorageDownload.VerifyPage(
                 new(ValueKeccak.Compute(ExecutionPeers.SnapAddress.Bytes), peers.SnapAccount.ToStruct()), ValueKeccak.Zero,
-                incomplete, Nethermind.Logging.NullLogManager.Instance);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(page.Slots, Is.Empty);
-                Assert.That(page.More, Is.False);
-            }
+                incomplete, Nethermind.Logging.NullLogManager.Instance), Throws.InstanceOf<InvalidDataException>());
         }
         for (int i = 0; i < peers.Ordered.Length; i++)
         {
@@ -5063,7 +5058,7 @@ public class TransportTests
                         break;
                 }
             });
-            _handler.Init();
+            _handler.Init(Substitute.For<IProtocolRegistrar>());
             if (version >= 69)
             {
                 using StatusMessage69 status = new()

@@ -4,6 +4,7 @@
 using System.Collections;
 using System.Net;
 using Autofac;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
@@ -58,7 +59,7 @@ public class AggregatorApiTests
     }
 
     [Test]
-    public async Task Committee_subscriptions_join_an_aggregators_subnet_shortly_before_its_slot_until_it_passed_and_advertise_it()
+    public async Task Committee_subscriptions_join_an_aggregators_subnet_shortly_before_its_slot_until_it_passed_and_advertise_only_the_long_lived_subnets()
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         node.Store.EnsureSchemaVersion();
@@ -89,14 +90,16 @@ public class AggregatorApiTests
         ulong[] onLaterDigestAfterLastSlot = Advertised(node, topics, laterDigest).Topics;
 
         ulong[] soonSubnet = [(HeadSlot + 1) % Presets.SlotsPerEpoch];
-        ulong[] laterSubnet = [(HeadSlot + 4) % Presets.SlotsPerEpoch];
+        Attnets longLived = AttestationSubnets.ComputeSubscribedSubnets(node.Discovery.LocalCustody!.NodeId, HeadEpoch);
+        ulong[] longLivedSubnets = [.. Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Select(static subnet => (ulong)subnet).Where(longLived.Contains)];
+        ulong[] withLaterSubnet = [.. longLivedSubnets.Append((HeadSlot + 4) % Presets.SlotsPerEpoch).Distinct().Order()];
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((beyondNextEpoch, committeeOutOfRange), Is.EqualTo(((BeaconNodeApiError?)BeaconNodeApiError.InvalidRequest, (BeaconNodeApiError?)BeaconNodeApiError.InvalidRequest)));
         Assert.That(refused, Is.EqualTo((Array.Empty<ulong>(), Array.Empty<ulong>(), Array.Empty<ulong>(), sequence)), "a refused batch subscribes nothing");
-        Assert.That(subscribed, Is.EqualTo((soonSubnet, soonSubnet, soonSubnet, sequence + 1)), "only the aggregation within the lead is joined; an attester publishes by fanout");
-        Assert.That((onLaterDigest, onLaterDigestAfterLastSlot), Is.EqualTo((soonSubnet, Array.Empty<ulong>())));
-        Assert.That(afterFirstSlot, Is.EqualTo((laterSubnet, laterSubnet, laterSubnet, sequence + 2)));
-        Assert.That(afterLastSlot, Is.EqualTo((Array.Empty<ulong>(), Array.Empty<ulong>(), Array.Empty<ulong>(), sequence + 3)), "an empty bitfield leaves the ENR entry out");
+        Assert.That(subscribed, Is.EqualTo((soonSubnet, Array.Empty<ulong>(), Array.Empty<ulong>(), sequence)), "only the aggregation within the lead is joined, and not advertised; an attester publishes by fanout");
+        Assert.That((onLaterDigest, onLaterDigestAfterLastSlot), Is.EqualTo((soonSubnet, longLivedSubnets)));
+        Assert.That(afterFirstSlot, Is.EqualTo((withLaterSubnet, longLivedSubnets, longLivedSubnets, sequence + 1)), "the slot tick joins and advertises the long-lived subnets too");
+        Assert.That(afterLastSlot, Is.EqualTo((longLivedSubnets, longLivedSubnets, longLivedSubnets, sequence + 1)));
         Assert.That(node.Heads.CaptureState, Is.True, "checking a joined subnet's attestations needs the head state");
     }
 

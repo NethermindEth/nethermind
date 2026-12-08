@@ -63,7 +63,7 @@ public sealed class AggregatorApi(
                 attestationSubnets.Add(GossipTopics.ComputeSubnetForAttestation(subscription.CommitteesAtSlot, subscription.Slot, subscription.CommitteeIndex), subscription.Slot);
         }
 
-        attestationSubnets.Update(currentSlot);
+        attestationSubnets.JoinAggregations(currentSlot);
         return default;
     }
 

@@ -38,12 +38,23 @@ public sealed class EthereumVirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner
-) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner), IVirtualMachine
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner = null,
+    StorageReadCallRegistry? storageReadCallRegistry = null
+) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public EthereumVirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public EthereumVirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 }
@@ -193,17 +204,35 @@ public partial class VirtualMachine<TGasPolicy>(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<TGasPolicy>? frameCodeRunner) : IVirtualMachine<TGasPolicy>, IDisposable
+    FrameCodeRunner<TGasPolicy>? frameCodeRunner = null,
+    StorageReadCallRegistry? storageReadCallRegistry = null) : IVirtualMachine<TGasPolicy>, IDisposable
     where TGasPolicy : struct, IGasPolicy<TGasPolicy>
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public VirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<TGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public VirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 
     /// <summary>Offered every frame the machine runs without an instruction tracer, when set; see <see cref="FrameCodeRunner{TGasPolicy}"/>.</summary>
     private readonly FrameCodeRunner<TGasPolicy>? _frameCodeRunner = frameCodeRunner;
+    private readonly StorageReadCallRegistry? _storageReadCalls = storageReadCallRegistry;
+
+    /// <summary>Storage-read registrations scoped to this machine; absent for machines that do not opt into the shortcut.</summary>
+    internal StorageReadCallRegistry? StorageReadCalls => _storageReadCalls;
+
+    /// <summary>Whether this machine offers frames to a runner; the storage-read shortcut must not bypass those offers.</summary>
+    internal bool HasFrameCodeRunner => _frameCodeRunner is not null;
 
     private readonly UInt256 _chainId = (specProvider ?? throw new ArgumentNullException(nameof(specProvider))).ChainId;
 
@@ -235,22 +264,23 @@ public partial class VirtualMachine<TGasPolicy>(
     private byte[] _tracedStackWords = [];
     private bool _isInstructionTraceActive;
 
-    /// <summary>Scratch holding the output of the ID precompile on the inline call path and for nested ID frames.</summary>
-    /// <remarks>Only guaranteed until the next ID call served this way. That is safe because
+    /// <summary>Scratch for ID and storage-read call output, and for precompile inputs converted from swizzled
+    /// guest memory.</summary>
+    /// <remarks>Only guaranteed until the next call that uses the scratch. That is safe because
     /// <see cref="ReturnDataBuffer"/> is replaced by every call, and both paths refuse to run when an action or
     /// instruction tracer is attached, so nothing can retain the previous contents.</remarks>
     private byte[] _precompileScratch = [];
 
-    /// <summary>Pooled scratch for an ID output too large to hold on the VM between transactions.</summary>
+    /// <summary>Pooled scratch for a precompile buffer too large to hold on the VM between transactions.</summary>
     /// <remarks>Rented on first use and handed back when the transaction ends, so the buffer a single outsized
     /// call needs is borrowed for that transaction rather than kept for the life of this instance.</remarks>
     private byte[]? _pooledPrecompileScratch;
 
-    /// <summary>Whether a pooled ID scratch is currently borrowed. Always false between transactions.</summary>
+    /// <summary>Whether a pooled precompile scratch is currently borrowed. Always false between transactions.</summary>
     internal bool HoldsPooledPrecompileScratch => _pooledPrecompileScratch is not null;
 
-    /// <summary>The retained (per-instance) ID scratch length, which the inline ID fast path grows. Zero until
-    /// that path runs, so a test can assert it to pin that the fast path was actually taken.</summary>
+    /// <summary>The retained (per-instance) precompile scratch length: the capacity that every caller of
+    /// <see cref="RentPrecompileScratch"/> shares.</summary>
     internal int RetainedPrecompileScratchLength => _precompileScratch.Length;
 
     /// <summary>The retained nested RETURN/REVERT scratch length. Zero until that path runs.</summary>
@@ -1484,7 +1514,7 @@ public partial class VirtualMachine<TGasPolicy>(
     protected internal virtual bool CanExecutePrecompileCallDirectly(IPrecompile precompile, Address codeSource) =>
         !codeSource.Equals(Ripemd160Address) && !IsEip8151EcRecover(precompile, Spec);
 
-    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the ID precompile to copy its input into.</summary>
+    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the current precompile call.</summary>
     /// <remarks>Buffers up to <see cref="VirtualMachineStatics.MaxRetainedPrecompileScratch"/> live on this
     /// instance and are reused for the rest of its life. A larger one is borrowed from the pool and handed back
     /// when the transaction ends, so what an outsized call needs is bounded by the transaction that asked for it
@@ -1521,7 +1551,7 @@ public partial class VirtualMachine<TGasPolicy>(
         return scratch;
     }
 
-    /// <summary>Hands the pooled ID scratch back, if this instance is holding one.</summary>
+    /// <summary>Hands the pooled precompile scratch back, if this instance is holding one.</summary>
     /// <remarks>Clears <see cref="ReturnDataBuffer"/> first: it is the only field that can still point into the
     /// buffer, and the pool may hand the array to another thread the instant it is returned. The field is cleared
     /// before the return so an exception cannot leave a rental that is returned a second time.</remarks>
@@ -2365,11 +2395,22 @@ public sealed class VirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner), IVirtualMachine
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner = null,
+    StorageReadCallRegistry? storageReadCallRegistry = null) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public VirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public VirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 }

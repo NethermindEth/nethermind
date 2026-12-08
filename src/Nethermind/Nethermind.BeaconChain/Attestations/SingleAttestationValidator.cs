@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using System.Collections.Concurrent;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -64,7 +65,8 @@ public sealed class SingleAttestationValidator(
     /// The subnet a gossip attestation arrived on, or <c>null</c> for one submitted locally. A local one skips the already-seen IGNORE, so a
     /// validator's own vote is accepted however the node saw it before, and the subnet REJECT: its subnet is computed instead.
     /// </param>
-    internal AttestationCheck Check(SingleAttestation attestation, ulong? subnet)
+    /// <param name="verifySignature"><c>false</c> for a vote whose signature the caller verified before; every other rule still runs, and the vote is not pooled.</param>
+    internal AttestationCheck Check(SingleAttestation attestation, ulong? subnet, bool verifySignature)
     {
         if (attestation.Data is not { BeaconBlockRoot: { } blockRoot, Source: not null, Target: { Root: { } targetRoot } target } data)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, "The attestation has no data.");
@@ -76,7 +78,8 @@ public sealed class SingleAttestationValidator(
         if (headSnapshots.Current is not { Status.HeadRoot: { } headRoot, ForkChoice: { } forkChoice, State: ForkedBeaconState.OfFulu { State: { } state } })
             return AttestationCheck.Ignore(GossipDropReason.Unverifiable, "The head state is not captured yet.");
 
-        Dictionary<Hash256, ForkChoiceSnapshotNode> nodes = NodesOf(forkChoice);
+        SnapshotNodes snapshot = NodesOf(forkChoice);
+        Dictionary<Hash256, ForkChoiceSnapshotNode> nodes = snapshot.Nodes;
         if (!nodes.TryGetValue(blockRoot, out ForkChoiceSnapshotNode? block))
             return failedBlocks.Contains(blockRoot)
                 ? AttestationCheck.Reject(GossipDropReason.InvalidField, $"Block {blockRoot} failed validation.")
@@ -93,7 +96,7 @@ public sealed class SingleAttestationValidator(
         if (epoch > 1)
         {
             ulong dependentSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch - 1) - 1;
-            if (AncestorAtSlot(nodes, blockRoot, dependentSlot) is { } dependentRoot && dependentRoot != AncestorAtSlot(nodes, headRoot, dependentSlot))
+            if (snapshot.AncestorAtSlot(blockRoot, dependentSlot) is { } dependentRoot && dependentRoot != snapshot.AncestorAtSlot(headRoot, dependentSlot))
                 return AttestationCheck.Ignore(GossipDropReason.Unverifiable, $"Block {blockRoot} is on a chain whose shuffling of epoch {epoch} differs from the head's.");
         }
 
@@ -115,20 +118,20 @@ public sealed class SingleAttestationValidator(
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Validator {attestation.AttesterIndex} is not in committee {attestation.CommitteeIndex} at slot {data.Slot}.");
 
         Hash256 dataRoot = SszRoots.HashTreeRoot(data);
-        if (!IsSignatureValid(state, attestation.AttesterIndex, dataRoot, target.Epoch, attestation.Signature))
+        if (verifySignature && !IsSignatureValid(state, attestation.AttesterIndex, dataRoot, target.Epoch, attestation.Signature))
             return AttestationCheck.Reject(GossipDropReason.InvalidSignature, "The signature is invalid.");
-        if (CheckpointBlock(nodes, blockRoot, epoch, null) != targetRoot)
+        if (snapshot.CheckpointBlock(blockRoot, epoch, null) != targetRoot)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Target {targetRoot} is not the checkpoint block of {blockRoot}.");
         CheckpointRef finalized = forkChoice.FinalizedCheckpoint;
         CheckpointRef? trusted = finalized == forkChoice.BootstrapCheckpoint ? forkChoice.BootstrapCheckpoint : null;
-        if (CheckpointBlock(nodes, blockRoot, finalized.Epoch, trusted) != finalized.Root)
+        if (snapshot.CheckpointBlock(blockRoot, finalized.Epoch, trusted) != finalized.Root)
             return AttestationCheck.Ignore(GossipDropReason.NotFinalizedDescendant, $"Block {blockRoot} does not descend from the finalized checkpoint {finalized}.");
 
         // Set is false when a concurrent copy of the vote was accepted first.
         if (!_seenAttesters.Set(seenKey) && subnet is not null)
             return AttestationCheck.Ignore(GossipDropReason.Duplicate, $"An attestation of validator {attestation.AttesterIndex} for target epoch {target.Epoch} was already seen.");
 
-        pool.Add(data, dataRoot, attestation.CommitteeIndex, committee.Length, position, attestation.Signature);
+        if (verifySignature) pool.Add(data, dataRoot, attestation.CommitteeIndex, committee.Length, position, attestation.Signature);
         return new AttestationCheck(MessageValidity.Accepted, default, null, expectedSubnet, new Attestation
         {
             AggregationBits = new BitArray(committee.Length) { [position] = true },
@@ -145,7 +148,7 @@ public sealed class SingleAttestationValidator(
         return BlockSignatureBatch.Verify(pubkeys.SignatureVerifier, key, signature, Domains.ComputeSigningRoot(dataRoot, domain), null);
     }
 
-    private Dictionary<Hash256, ForkChoiceSnapshotNode> NodesOf(ForkChoiceSnapshot forkChoice)
+    private SnapshotNodes NodesOf(ForkChoiceSnapshot forkChoice)
     {
         SnapshotNodes? indexed = _nodes;
         if (!ReferenceEquals(indexed?.Snapshot, forkChoice))
@@ -155,7 +158,7 @@ public sealed class SingleAttestationValidator(
             _nodes = indexed = new SnapshotNodes(forkChoice, nodes);
         }
 
-        return indexed!.Nodes;
+        return indexed!;
     }
 
     /// <returns>The latest block of <paramref name="blockRoot"/>'s chain at or before <paramref name="slot"/>, or <c>null</c> when that block is below the snapshot.</returns>
@@ -185,7 +188,18 @@ public sealed class SingleAttestationValidator(
         return null;
     }
 
-    private sealed record SnapshotNodes(ForkChoiceSnapshot Snapshot, Dictionary<Hash256, ForkChoiceSnapshotNode> Nodes);
+    private sealed record SnapshotNodes(ForkChoiceSnapshot Snapshot, Dictionary<Hash256, ForkChoiceSnapshotNode> Nodes)
+    {
+        // The votes of a slot name few blocks, and without finality a walk is as long as the unfinalized chain, so each is done once for a snapshot.
+        private readonly ConcurrentDictionary<(Hash256 BlockRoot, ulong Slot), Hash256?> _ancestors = new();
+        private readonly ConcurrentDictionary<(Hash256 BlockRoot, ulong Epoch, CheckpointRef? Trusted), Hash256?> _checkpointBlocks = new();
+
+        public Hash256? AncestorAtSlot(Hash256 blockRoot, ulong slot) =>
+            _ancestors.GetOrAdd((blockRoot, slot), static (key, nodes) => SingleAttestationValidator.AncestorAtSlot(nodes, key.BlockRoot, key.Slot), Nodes);
+
+        public Hash256? CheckpointBlock(Hash256 blockRoot, ulong epoch, CheckpointRef? trusted) =>
+            _checkpointBlocks.GetOrAdd((blockRoot, epoch, trusted), static (key, nodes) => SingleAttestationValidator.CheckpointBlock(nodes, key.BlockRoot, key.Epoch, key.Trusted), Nodes);
+    }
 }
 
 /// <summary>The outcome of <see cref="SingleAttestationValidator.Check"/>.</summary>
