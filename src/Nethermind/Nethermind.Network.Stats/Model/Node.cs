@@ -640,9 +640,9 @@ namespace Nethermind.Stats.Model
         /// <remarks>
         /// Extraction reads only the record's address and port entries, never the identity key, so selection
         /// succeeds for records whose key cannot be decompressed; key validation stays in the Node-building path.
-        /// Both the persistence guard and <see cref="TryFromDiscoveryEnr(NodeRecord, AddressFamily, out Node)"/>
-        /// select through this routine, keeping the guard congruent with the listener-ordered restore;
-        /// callers that order families themselves (a preferred endpoint, the discv5 admission gate)
+        /// Both the discv4 persistence selector and <see cref="TryFromDiscoveryEnr(NodeRecord, AddressFamily, out Node)"/>
+        /// select through this routine, keeping the discv4 save path congruent with the listener-ordered restore;
+        /// callers that order or filter families themselves (a preferred endpoint, the discv5 admission gate)
         /// are outside this congruence.
         /// </remarks>
         /// <param name="enr">The Ethereum Node Record to read.</param>

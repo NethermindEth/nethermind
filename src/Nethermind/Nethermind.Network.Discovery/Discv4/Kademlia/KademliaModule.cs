@@ -21,6 +21,7 @@ namespace Nethermind.Network.Discovery.Discv4.Kademlia;
 public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNodes) : DiscoveryKademliaModuleBase(currentNode, bootNodes, DiscoveryStorageKeys.V4)
 {
     protected override void RegisterProtocolServices(ContainerBuilder builder) => builder
+            .AddSingleton<IDiscoveryEndpointSelector, Discv4DiscoveryEndpointSelector>()
             // This two class contains the actual `INodeSource` logic. As in finding nodes within the network.
             .AddSingleton<IKademliaNodeSource, NodeSource>()
 

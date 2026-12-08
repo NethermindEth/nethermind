@@ -18,6 +18,7 @@ using Nethermind.Serialization.FluentRlp;
 using Nethermind.Logging;
 using Nethermind.Kademlia;
 using Nethermind.Network.Discovery.Discv4.Kademlia;
+using Discv5Kademlia = Nethermind.Network.Discovery.Discv5.Kademlia;
 using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Enr;
 using Nethermind.Stats;
@@ -66,14 +67,21 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             _discoveryDb.Dispose();
         }
 
-        private DiscoveryPersistenceManager CreateManager(INetworkStorage storage, IPAddress? localIp = null) => new(
+        private DiscoveryPersistenceManager CreateManager(
+            INetworkStorage storage,
+            IDiscoveryEndpointSelector? selector = null,
+            IPAddress? localIp = null) => new(
             storage,
             _nodeStatsManager,
             _discv4Adapter,
             _kademlia,
             _discoveryConfig,
-            new NetworkListenerState(IPAddress.IPv6Any, localIp ?? IPAddress.IPv6Any, LimboLogs.Instance),
+            selector ?? new Discv4DiscoveryEndpointSelector(
+                new NetworkListenerState(IPAddress.IPv6Any, localIp ?? IPAddress.IPv6Any, LimboLogs.Instance)),
             _logManager);
+
+        private static Discv5Kademlia.Discv5DiscoveryEndpointSelector CreateV5Selector(IPAddress localIp, bool allowNonRoutable = false) =>
+            new(new NetworkListenerState(IPAddress.IPv6Any, localIp, LimboLogs.Instance), allowNonRoutable);
 
         private static Task PingReceived(IKademliaAdapter adapter, NetworkNode node, int times = 1) =>
             adapter.Received(times).Ping(
@@ -364,6 +372,60 @@ namespace Nethermind.Network.Discovery.Test.Discv4
 
         [Test]
         [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_V5RestoreFiltersNonRoutableIpv4_PersistsEnrForm(
+            CancellationToken cancellationToken)
+        {
+            // Dual-stack peer seated at a routable IPv6 endpoint; the newer signed ENR retains it and
+            // adds a non-routable (private) IPv4 endpoint. The discv5 selector filters the private
+            // address and chooses IPv6 — the same endpoint its restore would seat — so persistence
+            // must keep the ENR form instead of degrading to the enode form.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "2001:4860:4860::8888", 30303, 30304);
+            NodeRecord record = BuildDualStackRecord(
+                IPAddress.Parse("2001:4860:4860::8888"), 30304, IPAddress.Parse("192.168.1.1"), 30305);
+            node.SetVerifiedEnr(record);
+
+            Discv5Kademlia.Discv5DiscoveryEndpointSelector selector = CreateV5Selector(IPAddress.IPv6Any);
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, selector: selector);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNodes[0].IsEnr, Is.True);
+                Assert.That(persistedNodes[0].NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                Assert.That(persistedNodes[0].Enr!.ToString(), Is.EqualTo(record.ToString()));
+
+                // The persisted ENR form round-trips through the real discv5 restore core back to
+                // the seated endpoint.
+                Assert.That(
+                    Discv5Kademlia.KademliaAdapter.TryGetAcceptableNode(
+                        persistedNodes[0].Enr!, allowNonRoutable: false, IPAddress.IPv6Any, out Node? restored),
+                    Is.True);
+                Assert.That(restored!.DiscoveryAddress, Is.EqualTo(node.DiscoveryAddress));
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Discv4RestoreHasNoRoutabilityFilter_PersistsEnodeForm(
+            CancellationToken cancellationToken)
+        {
+            // Control for the same dual-stack record on the discv4 manager: the filterless discv4
+            // restore seats the first extractable family (IPv4), which is not the seated IPv6
+            // endpoint, so the enode form stays the congruent outcome and the v5 fix must not
+            // change the v4 side.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "2001:4860:4860::8888", 30303, 30304);
+            NodeRecord record = BuildDualStackRecord(
+                IPAddress.Parse("2001:4860:4860::8888"), 30304, IPAddress.Parse("192.168.1.1"), 30305);
+            node.SetVerifiedEnr(record);
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, IPAddress.IPv6Any);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            AssertPersistedEnodeForm(persistedNodes[0], "2001:4860:4860::8888", 30303, 30304);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task RunDiscoveryPersistenceCommit_PersistsEnrForm_WhenOnlyAdvertisedFamilyMatchesSeatedEndpoint(
             CancellationToken cancellationToken)
         {
@@ -469,15 +531,23 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             return record;
         }
 
-        private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken, IPAddress? localIp = null) =>
-            await RunPersistenceCommit([node], cancellationToken, localIp);
+        private async Task<NetworkNode[]> RunSinglePersistenceCommit(
+            Node node,
+            CancellationToken cancellationToken,
+            IPAddress? localIp = null,
+            IDiscoveryEndpointSelector? selector = null) =>
+            await RunPersistenceCommit([node], cancellationToken, localIp, selector);
 
-        private async Task<NetworkNode[]> RunPersistenceCommit(Node[] nodes, CancellationToken cancellationToken, IPAddress? localIp = null)
+        private async Task<NetworkNode[]> RunPersistenceCommit(
+            Node[] nodes,
+            CancellationToken cancellationToken,
+            IPAddress? localIp = null,
+            IDiscoveryEndpointSelector? selector = null)
         {
             TaskCompletionSource commitSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
             INetworkStorage storage = new SignallingNetworkStorage(_networkStorage, commitSource);
             using CancellationTokenSource cts = new();
-            DiscoveryPersistenceManager persistenceManager = CreateManager(storage, localIp);
+            DiscoveryPersistenceManager persistenceManager = CreateManager(storage, selector, localIp);
 
             _kademlia.IterateNodes().Returns(nodes);
 

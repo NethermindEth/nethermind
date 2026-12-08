@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
-using System.Net.Sockets;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
@@ -25,7 +24,7 @@ namespace Nethermind.Network.Discovery.Kademlia;
 /// <param name="messageSender">Protocol-specific Kademlia message sender.</param>
 /// <param name="kademlia">Kademlia table whose live nodes should be persisted.</param>
 /// <param name="discoveryConfig">Configuration for the discovery process.</param>
-/// <param name="listenerState">Shared listener state supplying the restore-time local IP.</param>
+/// <param name="endpointSelector">Protocol-specific selector mirroring that protocol's restore-time endpoint choice.</param>
 /// <param name="logManager">Log manager for logging events.</param>
 /// <exception cref="ArgumentNullException">Thrown if any required parameter is null.</exception>
 public sealed class DiscoveryPersistenceManager(
@@ -34,14 +33,14 @@ public sealed class DiscoveryPersistenceManager(
     IKademliaMessageSender<PublicKey, Node> messageSender,
     IKademlia<PublicKey, Node> kademlia,
     IDiscoveryConfig discoveryConfig,
-    NetworkListenerState listenerState,
+    IDiscoveryEndpointSelector endpointSelector,
     ILogManager logManager)
 {
     private readonly INetworkStorage _discoveryStorage = discoveryStorage;
     private readonly INodeStatsManager _nodeStatsManager = nodeStatsManager;
     private readonly IKademliaMessageSender<PublicKey, Node> _messageSender = messageSender;
     private readonly IKademlia<PublicKey, Node> _kademlia = kademlia;
-    private readonly NetworkListenerState _listenerState = listenerState;
+    private readonly IDiscoveryEndpointSelector _endpointSelector = endpointSelector;
     private readonly ILogger _logger = logManager.GetClassLogger<DiscoveryPersistenceManager>();
     private readonly int _persistenceInterval = discoveryConfig.DiscoveryPersistenceInterval;
 
@@ -155,20 +154,21 @@ public sealed class DiscoveryPersistenceManager(
     }
 
     /// <summary>
-    /// Returns whether the restore selector would choose the seated endpoint from <paramref name="enr"/>.
+    /// Returns whether the protocol's own restore would seat the seated endpoint from <paramref name="enr"/>.
     /// </summary>
     /// <remarks>
     /// Persistence must restore to the endpoint the table admitted, not to whatever a cross-version ENR merge
-    /// last wrote into the node's shared ENR state. The restore tries listener-supported families in a fixed
-    /// order and builds the node from the first extractable one, so the ENR form is persisted only when that
-    /// first choice is the seated endpoint; a record without a matching first choice, or without a usable
-    /// discovery endpoint at all, falls back to the enode form. Only the listener's family support matters here,
-    /// so resolving the local IP from the same listener state at commit time is congruent with the restore.
-    /// Selection runs through the shared endpoint routine without decompressing the identity key: every
-    /// production writer of node state validates the key before storing, so an invalid key is unreachable and
-    /// previously threw out of the whole commit batch; such a row is now skipped by the downstream gate instead.
-    /// A record with a usable endpoint but no identity key — equally unreachable, every writer stores signed
-    /// records — is skipped the same way where it previously fell back to the enode form.
+    /// last wrote into the node's shared ENR state. The ENR form is persisted only when the protocol's own
+    /// restore selector — injected per protocol, sharing the restore's code path — chooses the seated endpoint
+    /// from the record: the discv4 selector keeps the listener-ordered first extractable choice congruent with
+    /// the filterless discv4 restore, while the discv5 selector additionally applies the restore's routability
+    /// filter, so a record whose first extractable endpoint is filtered out no longer loses its signed form.
+    /// A record without a matching choice, or without a usable discovery endpoint at all, falls back to the
+    /// enode form. Selection runs without decompressing the identity key: every production writer of node state
+    /// validates the key before storing, so an invalid key is unreachable and previously threw out of the whole
+    /// commit batch; such a row is now skipped by the downstream gate instead. A record with a usable endpoint
+    /// but no identity key — equally unreachable, every writer stores signed records — is skipped the same way
+    /// where it previously fell back to the enode form.
     /// </remarks>
     private bool AdvertisesAdmittedEndpoint(Node node, NodeRecord enr)
     {
@@ -177,10 +177,7 @@ public sealed class DiscoveryPersistenceManager(
             return false;
         }
 
-        IPAddress localIp = _listenerState.DiscoveryAddress ?? _listenerState.PreferredAddress;
-        Span<AddressFamily> addressFamilies = stackalloc AddressFamily[2];
-        int count = DiscoveryAddressSupport.GetSupportedFamilies(localIp, preferredEndpoint: null, addressFamilies);
-        if (Node.TrySelectDiscoveryEndpoint(enr, addressFamilies[..count], out IPEndPoint? advertised))
+        if (_endpointSelector.TrySelectEndpoint(enr, out IPEndPoint? advertised))
         {
             return advertised.Equals(node.DiscoveryAddress);
         }
