@@ -59,9 +59,14 @@ path, host cache drop, snapshot export, network client, SSH, or real data is use
 
 ## What executes
 
-The fixture uses `TestNethermindModule` (production DI), with trie state, pruning
-`None`, synchronous receipt persistence and `RocksDbFactory` restored for processing
-DBs and the index. The test module's small trie caches/prewarm settings remain in
+The fixture uses `TestNethermindModule` (production DI) plus the existing
+`TestMergeModule`/`MergePluginModule`, with trie state, pruning `None`, synchronous
+receipt persistence and `RocksDbFactory` restored for processing DBs and the index.
+The merge module supplies production `PoSSwitcher`, merge header/seal/uncles/reward
+validation decorators and their normal dependencies; `TestMergeModule` supplies the
+existing no-engine-request tracker. Synthetic chain spec, test spec provider and
+merge config all declare TTD zero, with zero-difficulty genesis.
+No always-valid validator or hand-built processing infrastructure is registered. The test module's small trie caches/prewarm settings remain in
 place identically on both refs; this is retained/archive-compatible state, not a
 claim to reproduce production cache sizing. Test-only peer/discovery stores are
 irrelevant in-memory services, not benchmark state. Native RocksDB module paths are
@@ -83,7 +88,23 @@ recipients. Per block:
 
 Setup first executes the segment with `NoValidation` **only to produce** valid
 state/receipt/BAL roots, asserting every receipt succeeds and checking final writer/
-leaf storage counters from the produced final header. It creates the matching
+leaf storage counters from the produced final header. Genesis starts at 1 Gwei base
+fee; each child uses production `BaseFeeCalculator.Calculate(parent, spec)`, rather
+than a fixed fee. Fork fields use empty withdrawals with their computed root,
+production parent-derived excess blob gas and zero blob usage, a zero synthetic
+parent-beacon root, empty requests, and Amsterdam slot numbers incrementing from
+zero. PoS difficulty and nonce are zero. Bloom/BAL genesis fields follow the active
+spec; produced receipt/request/BAL commitments still come from execution.
+
+Every independently produced block must pass the registered production
+`IBlockValidator.ValidateSuggestedBlock(block, parent, ..., validateHashes:true)`
+before its fixture encoding is retained. Every newly decoded block must pass again
+after sender/BAL recovery and before the timed invocation. This gates real suggested
+header/body/transaction/hash checks as well as the existing measured
+`ValidateProcessedBlock`; successful processing alone is not sufficient. Suggested
+preflight cost is deliberately outside timing, equally for both arms. These are
+synthetic valid block/header checks, not a claim to exercise Engine RPC payload
+version/side-channel or consensus-layer beacon proof validation. It creates the matching
 pristine genesis in RocksDB and flushes/closes it. Each iteration copies this
 closed pristine database to a new working copy, decodes new block instances,
 installs supplied BALs and recovers senders/BAL data outside timing. No expected
@@ -93,7 +114,9 @@ Measured processing resolves `MainProcessingContext`, its registered **MAIN**
 `IBlockTracer`s, and its production branch processor. The disabled arm passes the
 actual `NullBlockTracer.Instance`, never an empty composite. Indexed execution
 passes the registered collector through a composite, retaining the actual tracer
-policy impact on BAL execution. There is no finalized BAL catch-up module.
+policy impact on BAL execution. The production merge module's finalized BAL module
+is registered but inactive: `ReconstructFinalizedStateFromBlockAccessLists=false`
+is explicit and guarded, so no finalized reconstruction processor is installed.
 `ProcessingOptions.StoreReceipts` does not disable validation; a guard forbids
 `NoValidation` in measured `ProcessOne`. The last main-module decorator times the
 inner successful execution/validation **including synchronous index staging**.

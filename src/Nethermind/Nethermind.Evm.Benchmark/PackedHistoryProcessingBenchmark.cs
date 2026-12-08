@@ -9,7 +9,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -24,6 +23,7 @@ using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Config;
@@ -45,8 +45,10 @@ using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.TraceStore;
+using Nethermind.Merge.Plugin;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
+using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
 
@@ -197,6 +199,7 @@ public class PackedHistoryProcessingBenchmark
         _blocks = new Block[_fixture.Count];
         IBlockAccessListStore lists = Container.Resolve<IBlockAccessListStore>();
         IBlockPreprocessorStep[] steps = [.. Container.Resolve<IEnumerable<IBlockPreprocessorStep>>()];
+        BlockHeader parent = _genesis;
         for (int i = 0; i < _fixture.Count; i++)
         {
             FixtureBlock entry = _fixture[i];
@@ -208,7 +211,9 @@ public class PackedHistoryProcessingBenchmark
             if (entry.Bal is { } bal) lists.Insert(block.Number, entry.Hash, bal);
             foreach (IBlockPreprocessorStep step in steps) step.RecoverDataForQueuedProcessing(block);
             Require((block.BlockAccessList is not null) == BalEnabled, "Queued BAL recovery does not match the fork.");
+            ValidateSuggested(block, parent, "decoded");
             _blocks[i] = block;
+            parent = block.Header;
         }
         _timing.Reset();
         _timing.RequireValidation = true;
@@ -369,10 +374,20 @@ public class PackedHistoryProcessingBenchmark
         TraceStoreConfig traceConfig = new() { Enabled = false, AddressIndexEnabled = indexed, AddressIndexLag = 0, BlocksToKeep = 0 };
         JsonRpcConfig rpcConfig = new();
         TraceStorePlugin plugin = new(traceConfig, rpcConfig);
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters { TerminalTotalDifficulty = UInt256.Zero },
+            Allocations = [],
+            Genesis = WithForkFields(Build.A.Block.Genesis.WithDifficulty(0).WithGasLimit(GasLimit).WithBaseFeePerGas(1.GWei), parent: null).TestObject
+        };
+        ConfigProvider config = new(new FlatDbConfig { Enabled = false }, new InitConfig { BaseDbPath = path ?? "unused-pk64-memdb" },
+            new PruningConfig { Mode = PruningMode.None }, traceConfig, rpcConfig);
         ContainerBuilder builder = new();
-        builder.AddModule(new TestNethermindModule(new FlatDbConfig { Enabled = false },
-                new InitConfig { BaseDbPath = path ?? "unused-pk64-memdb" }, new PruningConfig { Mode = PruningMode.None }, traceConfig, rpcConfig))
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(Spec))
+        builder.AddModule(new TestNethermindModule(config, chainSpec))
+            .AddModule(new TestMergeModule())
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Spec) { TerminalTotalDifficulty = UInt256.Zero })
+            .AddSingleton<IMergeConfig>(new MergeConfig { TerminalTotalDifficulty = "0" })
+            .AddSingleton<ISyncConfig>(new SyncConfig { ReconstructFinalizedStateFromBlockAccessLists = false })
             .AddSingleton<ITraceStoreConfig>(traceConfig)
             .AddSingleton<IJsonRpcConfig>(rpcConfig)
             .AddSingleton<IReceiptConfig>(new ReceiptConfig { StoreReceipts = true, DeferredPersistence = false });
@@ -384,7 +399,6 @@ public class PackedHistoryProcessingBenchmark
         _main = _container.Resolve<MainProcessingContext>();
         _tree = _container.Resolve<IBlockTree>();
         IBlockTracer[] registered = [.. _main.LifetimeScope.Resolve<IEnumerable<IBlockTracer>>()];
-        Require(_main.LifetimeScope.Resolve<IBlockValidator>() is BlockValidator, "Production processed-block validator is required.");
         Require(!indexed || registered.Length > 0, "Indexed arm has no registered MAIN collector.");
         Require(indexed || registered.Length == 0, "Baseline unexpectedly has registered tracers.");
         CompositeBlockTracer composite = new();
@@ -394,6 +408,7 @@ public class PackedHistoryProcessingBenchmark
         Require(!_container.IsRegisteredWithKey<IDb>(TraceStorePlugin.DbName), "TraceStore DB is registered.");
         Require(!_container.IsRegistered<ITraceSerializer<ParityLikeTxTrace>>(), "Full-trace serializer is registered.");
         Require(_container.Resolve<IPruningConfig>().Mode == PruningMode.None, "Archive trie state must not prune.");
+        Require(!_container.Resolve<ISyncConfig>().ReconstructFinalizedStateFromBlockAccessLists, "BAL reconstruction is forbidden.");
     }
 
     private BlockHeader CreateGenesis()
@@ -429,12 +444,34 @@ public class PackedHistoryProcessingBenchmark
             }
             state.Commit(Spec);
             state.RecalculateStateRoot();
-            Block genesis = Build.A.Block.Genesis.WithStateRoot(state.StateRoot).WithGasLimit(GasLimit).TestObject;
+            Block genesis = WithForkFields(Build.A.Block.Genesis.WithDifficulty(0).WithStateRoot(state.StateRoot)
+                .WithGasLimit(GasLimit).WithBaseFeePerGas(1.GWei), parent: null).TestObject;
+            genesis.Header.IsPostMerge = true;
             state.CommitTree(0);
             _tree.SuggestBlock(genesis, BlockTreeSuggestOptions.None);
             Require(_tree.TryUpdateMainChain(genesis.Header, true, true, genesis), "Genesis adoption failed.");
             return genesis.Header;
         }
+    }
+
+    private BlockBuilder WithForkFields(BlockBuilder builder, BlockHeader? parent)
+    {
+        builder.WithNonce(0);
+        if (Spec.WithdrawalsEnabled) builder.WithWithdrawals(Array.Empty<Withdrawal>());
+        if (Spec.IsEip4844Enabled) builder.WithBlobGasUsed(0).WithExcessBlobGas(BlobGasCalculator.CalculateExcessBlobGas(parent, Spec));
+        if (Spec.IsBeaconBlockRootAvailable) builder.WithParentBeaconBlockRoot(Keccak.Zero);
+        if (Spec.RequestsEnabled) builder.WithEmptyRequestsHash();
+        if (Spec.BlockLevelAccessListsEnabled) builder.WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp);
+        if (Spec.IsEip7843Enabled) builder.WithSlotNumber(parent is null ? 0UL : (parent.SlotNumber ?? 0) + 1);
+        if (Spec.IsEip7668Enabled) builder.WithBloom(Bloom.ZeroLength);
+        return builder;
+    }
+
+    private void ValidateSuggested(Block block, BlockHeader parent, string phase)
+    {
+        IBlockValidator validator = _main.LifetimeScope.Resolve<IBlockValidator>();
+        Require(validator.ValidateSuggestedBlock(block, parent, out string? reason, validateHashes: true),
+            $"{phase} suggested block {block.Number} is invalid: {reason}");
     }
 
     private void ProduceSegment()
@@ -445,8 +482,8 @@ public class PackedHistoryProcessingBenchmark
         for (int i = 0; i < _blockCount; i++)
         {
             Transaction[] txs = BuildTransactions();
-            Block suggested = Build.A.Block.WithParent(parent).WithDifficulty(0).WithGasLimit(GasLimit)
-                .WithBaseFeePerGas(1.GWei).WithTimestamp(parent.Timestamp + 12).WithTransactions(txs).TestObject;
+            Block suggested = WithForkFields(Build.A.Block.WithParent(parent).WithDifficulty(0).WithGasLimit(GasLimit)
+                .WithBaseFeePerGas(BaseFeeCalculator.Calculate(parent, Spec)).WithTimestamp(parent.Timestamp + 12).WithTransactions(txs), parent).TestObject;
             suggested.Header.IsPostMerge = true;
             BlockReceiptsTracer receipts = new();
             Block produced = _main.BranchProcessor.Process(parent, [suggested], ProcessingOptions.NoValidation, receipts)[0];
@@ -454,6 +491,7 @@ public class PackedHistoryProcessingBenchmark
             foreach (TxReceipt receipt in receipts.TxReceipts)
                 Require(receipt.StatusCode == StatusCode.Success, $"Production transaction failed: {receipt.Error}");
             produced.Header.Hash = produced.Header.CalculateHash();
+            ValidateSuggested(produced, parent, "produced");
             _tree.Insert(produced.Header);
             byte[]? bal = produced.EncodedBlockAccessList;
             Require((bal is not null) == BalEnabled, "Production BAL does not match fork.");
@@ -587,8 +625,10 @@ public class PackedHistoryProcessingBenchmark
         }
     }
 
-    private void WriteProof([CallerFilePath] string source = "")
+    private void WriteProof()
     {
+        string source = Path.Combine(Git("rev-parse", "--show-toplevel"),
+            "src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs");
         string revision = Git("rev-parse", "HEAD");
         string ancestor = Git("merge-base", CoreRevision, "HEAD");
         Require(ancestor == CoreRevision, "Candidate is not based on the agreed core revision.");
@@ -605,7 +645,7 @@ public class PackedHistoryProcessingBenchmark
             os = System.Runtime.InteropServices.RuntimeInformation.OSDescription, blocks = _blockCount,
             scheduling = _background ? "background" : "serial-inclusive-work", evidence = _evidence, scratch = _scratch,
             finality = HoldFinality ? "genesis-held-then-head" : "head-minus-64-then-head", traceStoreEnabled = false,
-            pageCache = "not-dropped", disposalTimed = false
+            pageCache = "not-dropped", disposalTimed = false, suggestedBlockValidation = "production-validateHashes-true-before-timing"
         });
         File.WriteAllText(Path.Combine(_evidence, "proof.json"), proof);
         Console.WriteLine("// PK64_PROOF " + proof);
