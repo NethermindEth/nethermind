@@ -311,14 +311,16 @@ that chain replaces it, as in a first sync: the copy is fetched and installed on
 mode, and a transfer is abandoned when the node leaves that mode. The node keeps checking the installed block: if it
 returns to the chain the node follows before a replacement is installed, while the node waits for state-sync mode or
 during a transfer, the node finishes that install instead. A store installed by an earlier version has no install
-record: such a node starts as any other, so it downloads again unless it already reports synced state.
+record: such a node starts as any other, so it downloads again unless it already reports synced state, which it does
+when the store's block is on the chain it follows and the node holds that block's local account trie.
 
 With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
 GolemDB store copy from a trusted peer running this plugin, over the `arkiv/1` devp2p capability. It makes the checks
 above and builds its local account trie from the store's accounts. Then it executes blocks from there on, as after any
 state sync. The installed block counts as the node's synced state however far its headers moved on during the download
 (Nethermind's own search for synced state looks only 128 blocks back from the head and the best header), so the node
-leaves state sync once the store is installed, and a restart after that fetches nothing again. The node has no entity history for the blocks it did not execute (from block 1 on a new node), so past
+leaves state sync once the store is installed, and a restart after that fetches nothing again. The node has no entity
+history for the blocks it did not execute (from block 1 on a new node), so past
 entity lookups at those blocks and later ones return `-32006`; later imports do not fill it (see
 [Prototype limits](#prototype-limits)). arkiv-reth
 watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only when `Arkiv.ServeState=true`, and the node uses whichever of its trusted peers does.

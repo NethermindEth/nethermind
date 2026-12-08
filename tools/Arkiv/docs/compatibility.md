@@ -166,9 +166,12 @@ Notes:
   longer on the chain it follows, the store stays until a copy of a block on that chain replaces it, fetched and
   installed only while the node is in state-sync mode; if the block returns to that chain first, while the node waits
   for that mode or during a transfer, the install is finished instead. A store an earlier version installed has no
-  install record, so its node starts as any other: it downloads again unless it already reports synced state. Shown by
+  install record, so its node starts as any other: it downloads again unless it already reports synced state, which it
+  does when the store's block is on the chain it follows and the node holds that block's local account trie. Shown by
   tests (`ArkivStateSyncTests.An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download`,
-  `An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished`), not by a devnet run.
+  `An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished`,
+  `An_install_whose_block_returns_while_the_node_waits_for_state_sync_mode_is_finished`,
+  `A_replacement_is_abandoned_and_the_install_finished_when_its_block_is_followed_again`), not by a devnet run.
 - A copy is checked against the chain the node follows before its download, as its install starts, just before the
   install publishes its writes, and before the node finishes syncing from it; the chain can move in between. A copy
   that failed, or that its peer stopped serving part-way (an empty chunk, three times), is not fetched from that peer
