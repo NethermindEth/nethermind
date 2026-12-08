@@ -40,6 +40,7 @@ public sealed class ArkivStateHeaderProvider(IStateHeaderProvider inner, ArkivRo
     public BlockHeader? FindParentHeader(BlockHeader target) => roots.Translate(inner.FindParentHeader(target));
     public ulong FinalizedBlockNumber => inner.FinalizedBlockNumber;
     public BlockHeader? GetFinalizedHeader(ulong blockNumber) => roots.Translate(inner.GetFinalizedHeader(blockNumber));
+    public BlockHeader? ForkchoiceHead => roots.Translate(inner.ForkchoiceHead);
 }
 
 /// <summary><see cref="IWorldStateManager"/> whose scope providers and state readers open headers by local trie roots.</summary>

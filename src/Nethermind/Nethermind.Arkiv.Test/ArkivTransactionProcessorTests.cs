@@ -511,4 +511,42 @@ public class ArkivTransactionProcessorTests
             Assert.That(roots.Translate(null), Is.Null);
         }
     }
+
+    [Test]
+    public void The_state_header_provider_passes_on_the_forkchoice_head_with_its_local_root()
+    {
+        // State retention anchors on the forkchoice head, by its state root: like every header the provider hands out,
+        // it carries the local trie's root when this node processed the block, and comes as it is otherwise.
+        ArkivRoots roots = new(_chain);
+        BlockHeader processed = Build.A.BlockHeader.WithStateRoot(TestItem.KeccakA).TestObject;
+        _chain.MapRoot(processed.Hash!, TestItem.KeccakB);
+        BlockHeader unknown = Build.A.BlockHeader.WithStateRoot(TestItem.KeccakC).WithNumber(2).TestObject;
+        ForkchoiceHeadProvider inner = new();
+
+        BlockHeader? Head(BlockHeader? head)
+        {
+            inner.Head = head;
+            // Read as its consumers read it, through the interface.
+            IStateHeaderProvider provider = new ArkivStateHeaderProvider(inner, roots);
+            return provider.ForkchoiceHead;
+        }
+
+        BlockHeader? translated = Head(processed);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(translated?.Hash, Is.EqualTo(processed.Hash));
+            Assert.That(translated?.StateRoot, Is.EqualTo(TestItem.KeccakB));
+            Assert.That(Head(unknown), Is.SameAs(unknown));
+            Assert.That(Head(null), Is.Null);
+        }
+    }
+
+    private sealed class ForkchoiceHeadProvider : IStateHeaderProvider
+    {
+        public BlockHeader? Head { get; set; }
+        public BlockHeader? FindParentHeader(BlockHeader target) => null;
+        public ulong FinalizedBlockNumber => 0;
+        public BlockHeader? GetFinalizedHeader(ulong blockNumber) => null;
+        public BlockHeader? ForkchoiceHead => Head;
+    }
 }
