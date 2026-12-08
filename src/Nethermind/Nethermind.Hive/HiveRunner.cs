@@ -7,6 +7,7 @@ using System.IO.Abstractions;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -19,6 +20,7 @@ namespace Nethermind.Hive
 {
     public class HiveRunner(
         IBlockTree blockTree,
+        IForkChoice forkChoice,
         IBlockProcessingQueue blockProcessingQueue,
         IHiveConfig hiveConfig,
         ILogManager logManager,
@@ -221,10 +223,10 @@ namespace Nethermind.Hive
                     return;
                 }
 
-                // Inside BlockTree.SuggestBlockAsync, if block's total difficulty is higher than highest known,
-                // then event NewBestSuggestedBlock is invoked and block will be processed - we are not awaiting it here.
+                // If the fork choice finds the block better than the best suggested one, then event NewBestSuggestedBlock
+                // is invoked and block will be processed - we are not awaiting it here.
                 // Here, in HiveRunner, in method OnNewBestSuggestedBlock, flag BlockSuggested is set to true.
-                AddBlockResult result = await blockTree.SuggestBlockAsync(block);
+                AddBlockResult result = await forkChoice.SuggestBlockAsync(blockTree, block, BlockTreeSuggestOptions.ShouldProcess);
                 if (result != AddBlockResult.Added && result != AddBlockResult.AlreadyKnown)
                 {
                     if (_logger.IsError) _logger.Error($"Cannot add block {block} to the blockTree, add result {result}");

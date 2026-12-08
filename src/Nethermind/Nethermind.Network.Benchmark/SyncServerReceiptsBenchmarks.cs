@@ -9,6 +9,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -162,6 +163,7 @@ public class SyncServerReceiptsBenchmarks
             Substitute.For<IWorldStateManager>(),
             new MemDb(),
             blockTree,
+                new TotalDifficultyForkChoice(blockTree, specProvider),
             blockStore,
             headerStore,
             new HeaderDecoder(),

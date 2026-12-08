@@ -13,6 +13,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -471,6 +472,7 @@ public partial class BlockDownloaderTests
     /// <summary>Requests block access lists while processing, as the merge downloader does for reconstructable blocks.</summary>
     private sealed class AccessListOnProcessingBlockDownloader(
         IBlockTree blockTree,
+        IForkChoice forkChoice,
         IBlockValidator blockValidator,
         ISyncReport syncReport,
         IReceiptStorage receiptStorage,
@@ -484,7 +486,7 @@ public partial class BlockDownloaderTests
         ISyncConfig syncConfig,
         BlockAccessListServingWindow balServingWindow,
         ILogManager logManager)
-        : BlockDownloader(blockTree, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
+        : BlockDownloader(blockTree, forkChoice, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
             forwardHeaderProvider, syncPeerPool, receiptsRecovery, processingQueue, syncConfig, balServingWindow, logManager)
     {
         protected override bool ShouldDownloadAccessList(BlockHeader header, bool shouldProcess) => true;

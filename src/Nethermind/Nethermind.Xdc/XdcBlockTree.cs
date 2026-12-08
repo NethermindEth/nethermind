@@ -12,7 +12,6 @@ using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.State.Repositories;
@@ -71,49 +70,5 @@ internal class XdcBlockTree(
             if (current is null)
                 return AddBlockResult.UnknownParent;
         }
-    }
-
-    protected override bool HeadImprovementRequirementsSatisfied(BlockHeader header)
-    {
-        if (base.HeadImprovementRequirementsSatisfied(header))
-            return true;
-
-        return header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), headBlock, FindTotalDifficulty(headBlock));
-    }
-
-    protected override bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header)
-    {
-        if (base.BestSuggestedImprovementRequirementsSatisfied(header))
-            return true;
-
-        return header is XdcBlockHeader newBlock && BestSuggestedBody?.Header is XdcBlockHeader bestBlock &&
-            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), bestBlock, FindTotalDifficulty(bestBlock));
-    }
-
-    public override bool IsBetterThanHead(BlockHeader? header)
-    {
-        // Base falls back to comparing hashes on an equal-TD tie, which is meaningless for XDPoS
-        // (every proposal at a height ties on TD) and would let an arbitrary hash ordering override
-        // the round-based tie-break below. Decide equal-TD ties between two XDC headers here first.
-        if (header is XdcBlockHeader newBlock && Head?.Header is XdcBlockHeader headBlock &&
-            FindTotalDifficulty(newBlock) is var newTotalDifficulty && FindTotalDifficulty(headBlock) is var headTotalDifficulty &&
-            newTotalDifficulty == headTotalDifficulty)
-            return IsSameTdButPreferred(newBlock, newTotalDifficulty, headBlock, headTotalDifficulty);
-
-        return base.IsBetterThanHead(header);
-    }
-
-    internal static bool IsSameTdButPreferred(XdcBlockHeader newHeader, UInt256? newTotalDifficulty, XdcBlockHeader oldHeader, UInt256? oldTotalDifficulty)
-    {
-        if (newTotalDifficulty != oldTotalDifficulty)
-            return false;
-
-        ulong? newRound = newHeader.ExtraConsensusData?.BlockRound;
-        ulong? oldRound = oldHeader.ExtraConsensusData?.BlockRound;
-        if (newRound is null || oldRound is null)
-            return false;
-
-        return newRound != oldRound ? newRound > oldRound : newHeader.IsSelfMined;
     }
 }

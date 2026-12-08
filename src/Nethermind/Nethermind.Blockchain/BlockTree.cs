@@ -516,8 +516,6 @@ namespace Nethermind.Blockchain
                 return AddBlockResult.UnknownParent;
             }
 
-            UInt256? totalDifficulty = FindTotalDifficulty(header);
-
             if (block is not null && block.Hash is null)
             {
                 throw new InvalidOperationException("An attempt to suggest block with a null hash.");
@@ -557,39 +555,36 @@ namespace Nethermind.Blockchain
                 BestSuggestedHeader = header;
             }
 
-            if (block is not null)
+            // The caller's fork choice decided that a block to process is the best one; a proof-of-stake block is
+            // ordered by the consensus client, so the highest one is the best.
+            if (block is not null && (shouldProcess || (header.IsPoS() && (BestSuggestedBody?.Number ?? 0) <= header.Number)))
             {
-                bool bestSuggestedImprovementSatisfied = BestSuggestedImprovementRequirementsSatisfied(header);
-                if (bestSuggestedImprovementSatisfied && !IsLighterPreMergeThanBestSuggestedHeader(totalDifficulty))
-                {
-                    if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, Block TD {totalDifficulty}, Head: {Head}, Block {block?.ToString(Block.Format.FullHashAndNumber)}");
-                    BestSuggestedHeader = block.Header;
-
-                    if (block.IsPostMerge)
-                    {
-                        BestSuggestedBody = block;
-                    }
-                }
-
-                if (shouldProcess && (bestSuggestedImprovementSatisfied || header.IsGenesis || fillBeaconBlock))
-                {
-                    BestSuggestedBody = block;
-                    NewBestSuggestedBlock?.Invoke(this, new BlockEventArgs(block)
-                    {
-                        NonBlockingProcessing = options.ContainsFlag(BlockTreeSuggestOptions.NonBlockingProcessing)
-                    });
-                }
+                UpdateBestSuggested(block, updateHeader: true, process: shouldProcess,
+                    nonBlockingProcessing: options.ContainsFlag(BlockTreeSuggestOptions.NonBlockingProcessing));
             }
 
             return AddBlockResult.Added;
         }
 
-        /// <summary>Tells whether a pre-merge block with <paramref name="totalDifficulty"/> is lighter than <see cref="BestSuggestedHeader"/>.</summary>
-        /// <remarks>The improvement check compares against <see cref="BestSuggestedBody"/>, which unprocessed
-        /// suggestions never advance, so any lighter pre-merge block would otherwise replace the header. Derived
-        /// trees may change header promotion while the existing body-selection policy remains responsible for bodies.</remarks>
-        protected virtual bool IsLighterPreMergeThanBestSuggestedHeader(UInt256? totalDifficulty) =>
-            !BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) && totalDifficulty < FindTotalDifficulty(BestSuggestedHeader);
+        public void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing)
+        {
+            if (updateHeader)
+            {
+                if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, Head: {Head}, Block {block.ToString(Block.Format.FullHashAndNumber)}");
+                BestSuggestedHeader = block.Header;
+
+                if (block.IsPostMerge)
+                {
+                    BestSuggestedBody = block;
+                }
+            }
+
+            if (process)
+            {
+                BestSuggestedBody = block;
+                NewBestSuggestedBlock?.Invoke(this, new BlockEventArgs(block) { NonBlockingProcessing = nonBlockingProcessing });
+            }
+        }
 
         /// <summary>Tells whether <paramref name="header"/> is one <see cref="Suggest"/> answers with
         /// <see cref="AddBlockResult.AlreadyKnown"/> rather than adding.</summary>
@@ -1312,14 +1307,11 @@ namespace Nethermind.Blockchain
                     if (header.Number == previousHeadNumber && previousHeadHash is not null && previousMainHash == previousHeadHash && header.Hash != previousHeadHash)
                         previousHeadRemovedFromMain = true;
 
-                    // we only force update head block for the last header in the branch
-                    bool forceThisHead = forceUpdateHeadBlock && i == headers.Count - 1;
-                    bool isNewHead = wereProcessed && (forceThisHead || header.IsGenesis || HeadImprovementRequirementsSatisfied(header));
+                    bool isNewHead = wereProcessed;
                     if (isNewHead)
                     {
-                        // Head improvement is evaluated progressively (HeadImprovementRequirementsSatisfied reads the
-                        // current Head), so the head must be moved here, inside the batch, before TryUpdateSyncPivot
-                        // and any event observes it. Loading one block at a time keeps peak memory bounded.
+                        // The head is moved progressively, inside the batch, before TryUpdateSyncPivot and any event
+                        // observes it. Loading one block at a time keeps peak memory bounded.
                         headBlock = GetBlock(cache, header);
                         SetHeadBlock(headBlock);
                     }
@@ -1553,21 +1545,6 @@ namespace Nethermind.Blockchain
         }
 
 
-        public virtual bool IsBetterThanHead(BlockHeader? header)
-        {
-            if (header is null) return false; // null is never better
-            if (header.IsGenesis && Genesis is null) return true; // is genesis
-
-            UInt256? totalDifficulty = FindTotalDifficulty(header);
-            UInt256? headTotalDifficulty = FindTotalDifficulty(Head?.Header);
-            return totalDifficulty >= SpecProvider.TerminalTotalDifficulty // is post-merge block, we follow engine API
-                || totalDifficulty > (headTotalDifficulty ?? 0) // pre-merge rules
-                || (totalDifficulty == headTotalDifficulty // when in doubt on difficulty
-                    && ((Head?.Number ?? 0L).CompareTo(header.Number) > 0 // pick longer chain
-                        || (Head?.Hash ?? Keccak.Zero).CompareTo(header.Hash) > 0)); // or have a deterministic order on hash
-        }
-
-
         /// <summary>
         /// Marks the block identified by <paramref name="header"/> as the main-chain block at its level.
         /// </summary>
@@ -1613,40 +1590,6 @@ namespace Nethermind.Blockchain
             if (Logger.IsTrace) Logger.Trace($"Block {header.ToString(BlockHeader.Format.Short)}, TD: {info.TotalDifficulty} added to main chain");
 
             return hashOfThePreviousMainBlock;
-        }
-
-        protected virtual bool HeadImprovementRequirementsSatisfied(BlockHeader header)
-        {
-            UInt256? totalDifficulty = FindTotalDifficulty(header);
-
-            // before merge TD requirements are satisfied only if TD > block head
-            bool preMergeImprovementRequirementSatisfied = totalDifficulty > (FindTotalDifficulty(Head?.Header) ?? 0)
-                                                           && (totalDifficulty <
-                                                               SpecProvider.TerminalTotalDifficulty
-                                                               || SpecProvider.TerminalTotalDifficulty is null);
-
-            // after the merge, we will accept only the blocks with Difficulty = 0. However, during the transition process
-            // we can have terminal PoW blocks with Difficulty > 0. That is why we accept everything greater or equal
-            // than current head and header.TD >= TTD.
-            bool postMergeImprovementRequirementSatisfied = SpecProvider.TerminalTotalDifficulty is not null &&
-                                                            totalDifficulty >=
-                                                            SpecProvider.TerminalTotalDifficulty;
-            return preMergeImprovementRequirementSatisfied || postMergeImprovementRequirementSatisfied;
-        }
-
-        protected virtual bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header)
-        {
-            if (BestSuggestedHeader is null) return true;
-
-            UInt256? totalDifficulty = FindTotalDifficulty(header);
-            bool reachedTtd = BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider);
-            bool isPostMerge = header.IsPoS();
-            bool tdImproved = totalDifficulty > (FindTotalDifficulty(BestSuggestedBody?.Header) ?? 0);
-            bool preMergeImprovementRequirementSatisfied = tdImproved && !reachedTtd;
-            bool terminalBlockRequirementSatisfied = tdImproved && reachedTtd && header.IsTerminalBlock(totalDifficulty, SpecProvider) && !Head.IsPoS();
-            bool postMergeImprovementRequirementSatisfied = reachedTtd && (BestSuggestedBody?.Number ?? 0) <= header.Number && isPostMerge;
-
-            return preMergeImprovementRequirementSatisfied || terminalBlockRequirementSatisfied || postMergeImprovementRequirementSatisfied;
         }
 
         public bool IsKnownBlock(ulong number, Hash256 blockHash)

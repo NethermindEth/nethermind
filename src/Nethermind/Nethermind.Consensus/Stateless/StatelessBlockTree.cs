@@ -194,6 +194,8 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
         add => throw new NotSupportedException();
         remove => throw new NotSupportedException();
     }
+    public void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing)
+        => throw new NotSupportedException();
     public event EventHandler<BlockReplacementEventArgs>? BlockAddedToMain
     {
         add => throw new NotSupportedException();
@@ -210,9 +212,6 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
         remove => throw new NotSupportedException();
     }
     public int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false)
-        => throw new NotSupportedException();
-
-    public bool IsBetterThanHead(BlockHeader? header)
         => throw new NotSupportedException();
 
     public void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint)

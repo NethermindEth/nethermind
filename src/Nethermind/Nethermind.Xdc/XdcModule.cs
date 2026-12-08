@@ -7,6 +7,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Consensus;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Rewards;
@@ -75,6 +76,7 @@ public class XdcModule : Module
             .AddSingleton<IXdcHeaderStore, XdcHeaderStore>()
             .AddSingleton<IBlockStore, XdcBlockStore>()
             .AddSingleton<IBlockTree, XdcBlockTree>()
+            .AddDecorator<IForkChoice, XdcForkChoice>()
             .AddDecorator<IBlockhashStore, XdcBlockhashStore>()
             .AddDecorator<IBlockhashStore, XdcMulticall3Installer>()
             .AddDecorator<IPrecompileProvider, XdcPrecompileProvider>()

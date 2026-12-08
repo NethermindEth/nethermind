@@ -13,6 +13,7 @@ using Autofac;
 using ConcurrentCollections;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -27,6 +28,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.Specs;
 using Nethermind.State;
 using Nethermind.TxPool;
 using NSubstitute;
@@ -207,7 +209,7 @@ public class BlockchainProcessorTests
             blockTree.SuggestHeader(branch.BodylessParent);
         }
 
-        blockTree.SuggestBlock(branch.Refused, BlockTreeSuggestOptions.ForceDontSetAsMain);
+        container.Resolve<IForkChoice>().SuggestBlock(blockTree, branch.Refused, BlockTreeSuggestOptions.ForceDontSetAsMain);
         Assert.That(blockTree.BestSuggestedHeader?.Hash, Is.EqualTo(branch.Refused.Hash));
         return blockTree;
     }
@@ -449,6 +451,7 @@ public class BlockchainProcessorTests
         }
 
         private readonly BlockTree _blockTree;
+        private readonly IForkChoice _forkChoice;
         private readonly AutoResetEvent _resetEvent;
         private readonly AutoResetEvent _queueEmptyResetEvent;
         private readonly IStateReader _stateReader;
@@ -471,6 +474,7 @@ public class BlockchainProcessorTests
             _blockTree = Build.A.BlockTree()
                 .WithoutSettingHead
                 .TestObject;
+            _forkChoice = new TotalDifficultyForkChoice(_blockTree, MainnetSpecProvider.Instance);
             _branchProcessor = new BranchProcessorMock(_logManager, _stateReader);
             _recoveryStep = new RecoveryStepMock(_logManager);
             _processor = new BlockchainProcessor(_blockTree, _branchProcessor, [_recoveryStep], _stateReader, LimboLogs.Instance,
@@ -622,7 +626,7 @@ public class BlockchainProcessorTests
                     {
                         try
                         {
-                            AddBlockResult result = _blockTree.SuggestBlock(block, options);
+                            AddBlockResult result = _forkChoice.SuggestBlock(_blockTree, block, options);
                             if (result != AddBlockResult.Added)
                             {
                                 _logger.Info($"Finished waiting for {block.ToString(Block.Format.Short)} as block was ignored");
@@ -660,7 +664,7 @@ public class BlockchainProcessorTests
             }
             else
             {
-                AddBlockResult result = _blockTree.SuggestBlock(block, options);
+                AddBlockResult result = _forkChoice.SuggestBlock(_blockTree, block, options);
                 if (result != AddBlockResult.Added)
                 {
                     _logger.Info($"Finished waiting for {block.ToString(Block.Format.Short)} as block was ignored");
@@ -672,7 +676,7 @@ public class BlockchainProcessorTests
         }
 
         public Task SuggestAsync(Block block, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess) =>
-            Task.Run(() => _blockTree.SuggestBlock(block, options));
+            Task.Run(() => _forkChoice.SuggestBlock(_blockTree, block, options));
 
         public Task<ProducerThreadState> SuggestAsyncWithProducerState(Block block, BlockTreeSuggestOptions options) =>
             Task.Run(() =>
@@ -680,7 +684,7 @@ public class BlockchainProcessorTests
                 Thread producer = Thread.CurrentThread;
                 ThreadPriority beforePriority = producer.Priority;
                 bool beforeIsMainProcessingThread = BlockchainProcessor.IsMainProcessingThread;
-                _blockTree.SuggestBlock(block, options);
+                _forkChoice.SuggestBlock(_blockTree, block, options);
                 return new ProducerThreadState(
                     producer.ManagedThreadId,
                     Thread.CurrentThread.ManagedThreadId,
@@ -1301,8 +1305,7 @@ public class BlockchainProcessorTests
         BlockVerdict lateVerdict = await context.EnqueueForVerdict(_block2D4).WaitAsync(TimeSpan.FromSeconds(10));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head the first copy became");
-            Assert.That(secondVerdict.Removed.IsCompleted, Is.True, "a removal verdict arrives with its removal done");
+            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.Success), "the second copy has its own execution");
             Assert.That(strandedVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
             Assert.That(lateVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
         }

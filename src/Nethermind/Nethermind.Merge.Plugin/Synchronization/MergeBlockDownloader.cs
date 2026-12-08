@@ -6,6 +6,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -24,6 +25,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
     public class MergeBlockDownloader(
         IBeaconPivot beaconPivot,
         IBlockTree blockTree,
+        IForkChoice forkChoice,
         IBlockValidator blockValidator,
         ISyncReport syncReport,
         IReceiptStorage receiptStorage,
@@ -42,6 +44,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
             blockTree,
+            forkChoice,
             blockValidator,
             syncReport,
             receiptStorage,

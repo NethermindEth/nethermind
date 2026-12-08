@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -613,7 +614,7 @@ public partial class ForwardHeaderProviderTests
             .WithParent(setup.Initial[1]!)
             .WithHash(TestItem.KeccakB)
             .TestObject;
-        Assert.That(ctx.BlockTree.SuggestBlock(new Block(differentHeight), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+        Assert.That(node.Resolve<IForkChoice>().SuggestBlock(ctx.BlockTree, new Block(differentHeight), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(differentHeight.Number));
@@ -673,7 +674,7 @@ public partial class ForwardHeaderProviderTests
                 .TestObject;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(ctx.BlockTree.SuggestBlock(new Block(conflicting), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
+                Assert.That(node.Resolve<IForkChoice>().SuggestBlock(ctx.BlockTree, new Block(conflicting), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
                 Assert.That(ctx.BlockTree.BestSuggestedHeader!.Hash, Is.EqualTo(conflicting.Hash));
             }
         }

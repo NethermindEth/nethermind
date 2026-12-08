@@ -195,6 +195,9 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         }
     }
 
+    public void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing) =>
+        _overlayTree.UpdateBestSuggested(block, updateHeader, process, nonBlockingProcessing);
+
     public event EventHandler<BlockReplacementEventArgs>? BlockAddedToMain
     {
         add
@@ -292,8 +295,6 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false) =>
         _overlayTree.DeleteChainSlice(startNumber, endNumber, force);
-
-    public bool IsBetterThanHead(BlockHeader? header) => _overlayTree.IsBetterThanHead(header) || _baseTree.IsBetterThanHead(header);
 
     public void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint) =>
         _overlayTree.UpdateBeaconMainChain(blockInfos, clearBeaconMainChainStartPoint);

@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -104,7 +105,7 @@ public partial class BlockTreeTests
             .WithParent(block7!)
             .WithNumber(block7!.Number + 1).WithDifficulty(1999950).TestObject;
         // current Head TD: 10000000, block7 TD: 8000000, TTD 9999900, newTerminalBlock 9999950
-        tree.SuggestBlock(newTerminalBlock);
+        new TotalDifficultyForkChoice(tree, specProvider).SuggestBlock(tree, newTerminalBlock, BlockTreeSuggestOptions.ShouldProcess);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(newTerminalBlock.Header.IsTerminalBlock(tree.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
@@ -157,7 +158,7 @@ public partial class BlockTreeTests
             .WithParent(block8!)
             .WithNumber(block8!.Number + 1).WithDifficulty(2000001).TestObject;
         Assert.That(newTerminalBlock.Header.IsTerminalBlock(tree.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
-        tree.SuggestBlock(newTerminalBlock);
+        new TotalDifficultyForkChoice(tree, specProvider).SuggestBlock(tree, newTerminalBlock, BlockTreeSuggestOptions.ShouldProcess);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tree.BestKnownNumber, Is.EqualTo(10));

@@ -3,6 +3,7 @@
 
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
@@ -266,7 +267,7 @@ internal class ProposedBlockTests
         BlockDecoder blockDecoder = mainChain.Container.Resolve<BlockDecoder>();
         Block externalForkBlock = blockDecoder.Decode(blockDecoder.Encode(forkBlock))
             ?? throw new InvalidOperationException("Expected a decoded fork block.");
-        AddBlockResult result = mainChain.BlockTree.SuggestBlock(externalForkBlock);
+        AddBlockResult result = mainChain.Container.Resolve<IForkChoice>().SuggestBlock(mainChain.BlockTree, externalForkBlock, BlockTreeSuggestOptions.ShouldProcess);
 
         using (Assert.EnterMultipleScope())
         {

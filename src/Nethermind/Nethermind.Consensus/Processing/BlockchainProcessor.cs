@@ -861,17 +861,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
             return null;
         }
 
-        bool shouldProcess =
-            suggestedBlock.IsGenesis
-            || _blockTree.IsBetterThanHead(suggestedBlock.Header)
-            || options.ContainsFlag(ProcessingOptions.ForceProcessing);
-
-        if (!shouldProcess)
-        {
-            if (_logger.IsDebug) _logger.Debug($"Skipped processing of {suggestedBlock.ToString(Block.Format.FullHashAndNumber)}, Head = {_blockTree.Head?.Header?.ToString(BlockHeader.Format.Short)}");
-            return null;
-        }
-
         _stats.CaptureStartStats();
 
         using ProcessingBranch processingBranch = PrepareBranchToProcess(suggestedBlock, options, token);

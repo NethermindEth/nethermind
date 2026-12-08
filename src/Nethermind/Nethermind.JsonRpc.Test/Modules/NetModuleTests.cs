@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -56,6 +57,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IWorldStateManager>(),
                 Substitute.For<IReadOnlyKeyValueStore>(),
                 blockTree,
+                new TotalDifficultyForkChoice(blockTree, Substitute.For<ISpecProvider>()),
                 Substitute.For<IBlockStore>(),
                 Substitute.For<IHeaderStore>(),
                 new HeaderDecoder(),

@@ -15,6 +15,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -45,6 +46,7 @@ namespace Nethermind.Synchronization
     public class SyncServer : ISyncServer
     {
         private readonly IBlockTree _blockTree;
+        private readonly IForkChoice _forkChoice;
         private readonly IBlockStore _blockStore;
         private readonly IHeaderStore _headerStore;
         private readonly IHeaderDecoder _headerDecoder;
@@ -87,6 +89,7 @@ namespace Nethermind.Synchronization
             IWorldStateManager worldStateManager,
             [KeyFilter(DbNames.Code)] IReadOnlyKeyValueStore codeDb,
             IBlockTree blockTree,
+            IForkChoice forkChoice,
             IBlockStore blockStore,
             IHeaderStore headerStore,
             IHeaderDecoder headerDecoder,
@@ -116,6 +119,7 @@ namespace Nethermind.Synchronization
             _stateDb = worldStateManager.HashServer;
             _codeDb = codeDb ?? throw new ArgumentNullException(nameof(codeDb));
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
+            _forkChoice = forkChoice;
             _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
             _headerStore = headerStore ?? throw new ArgumentNullException(nameof(headerStore));
             _headerDecoder = headerDecoder ?? throw new ArgumentNullException(nameof(headerDecoder));
@@ -322,7 +326,7 @@ namespace Nethermind.Synchronization
             }
 
             if (_logger.IsTrace) _logger.Trace($"SyncServer SyncPeer {nodeWhoSentTheBlock:hide} SuggestBlock BestSuggestedBlock {_blockTree.BestSuggestedBody}, Head: {_blockTree.Head}  Block {block.ToString(Block.Format.FullHashAndNumber)}");
-            AddBlockResult result = _blockTree.SuggestBlock(block, shouldSkipProcessing ? BlockTreeSuggestOptions.ForceDontSetAsMain : BlockTreeSuggestOptions.ShouldProcess);
+            AddBlockResult result = _forkChoice.SuggestBlock(_blockTree, block, shouldSkipProcessing ? BlockTreeSuggestOptions.ForceDontSetAsMain : BlockTreeSuggestOptions.ShouldProcess);
             if (_logger.IsTrace) _logger.Trace($"SyncServer block {block.ToString(Block.Format.FullHashAndNumber)}, SuggestBlock result: {result}.");
         }
 

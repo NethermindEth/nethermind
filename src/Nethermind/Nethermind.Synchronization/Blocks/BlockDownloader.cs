@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -41,6 +42,8 @@ namespace Nethermind.Synchronization.Blocks
         private static readonly IRlpDecoder<TxReceipt> _receiptEncoder = Rlp.GetDecoder<TxReceipt>() ?? throw new InvalidOperationException();
 
         private readonly IBlockTree _blockTree;
+
+        private readonly IForkChoice _forkChoice;
         private readonly IBlockValidator _blockValidator;
         private readonly ISyncReport _syncReport;
         private readonly IReceiptStorage _receiptStorage;
@@ -85,6 +88,7 @@ namespace Nethermind.Synchronization.Blocks
 
         public BlockDownloader(
             IBlockTree blockTree,
+            IForkChoice forkChoice,
             IBlockValidator blockValidator,
             ISyncReport syncReport,
             IReceiptStorage receiptStorage,
@@ -100,6 +104,7 @@ namespace Nethermind.Synchronization.Blocks
             ILogManager logManager)
         {
             _blockTree = blockTree;
+            _forkChoice = forkChoice;
             _blockValidator = blockValidator;
             _syncReport = syncReport;
             _receiptStorage = receiptStorage;
@@ -1099,7 +1104,7 @@ namespace Nethermind.Synchronization.Blocks
             if (shouldProcess && downloadReceipts && receipts is not null)
                 _receiptStorage.Insert(currentBlock, receipts, ensureCanonical: false);
 
-            AddBlockResult addResult = _blockTree.SuggestBlock(currentBlock, suggestOptions);
+            AddBlockResult addResult = _forkChoice.SuggestBlock(_blockTree, currentBlock, suggestOptions);
             bool handled = HandleAddResult(bestPeer, currentBlock.Header, isFirstInBatch, addResult);
 
             if (!shouldProcess && downloadReceipts && addResult is AddBlockResult.Added or AddBlockResult.AlreadyKnown)

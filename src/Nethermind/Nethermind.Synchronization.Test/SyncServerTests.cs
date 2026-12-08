@@ -14,6 +14,7 @@ using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -374,6 +375,7 @@ public class SyncServerTests
             ctx.WorldStateManager,
             new MemDb(),
             localBlockTree,
+                new TotalDifficultyForkChoice(localBlockTree, testSpecProvider),
             Substitute.For<IBlockStore>(),
             Substitute.For<IHeaderStore>(),
             new HeaderDecoder(),
@@ -589,6 +591,7 @@ public class SyncServerTests
             ctx.WorldStateManager,
             new MemDb(),
             localBlockTree,
+                new TotalDifficultyForkChoice(localBlockTree, testSpecProvider),
             Substitute.For<IBlockStore>(),
             Substitute.For<IHeaderStore>(),
             new HeaderDecoder(),
@@ -876,6 +879,7 @@ public class SyncServerTests
             Substitute.For<IWorldStateManager>(),
             new MemDb(),
             blockTree,
+            new TotalDifficultyForkChoice(blockTree, MainnetSpecProvider.Instance),
             Substitute.For<IBlockStore>(),
             Substitute.For<IHeaderStore>(),
             new HeaderDecoder(),
@@ -1017,6 +1021,7 @@ public class SyncServerTests
             worldStateManager,
             new MemDb(),
             localBlockTree,
+                new TotalDifficultyForkChoice(localBlockTree, MainnetSpecProvider.Instance),
             Substitute.For<IBlockStore>(),
             Substitute.For<IHeaderStore>(),
             new HeaderDecoder(),
@@ -1164,6 +1169,7 @@ public class SyncServerTests
             Substitute.For<IWorldStateManager>(),
             new MemDb(),
             blockTree,
+                new TotalDifficultyForkChoice(blockTree, MainnetSpecProvider.Instance),
             Substitute.For<IBlockStore>(),
             Substitute.For<IHeaderStore>(),
             new HeaderDecoder(),
@@ -1525,6 +1531,7 @@ public class SyncServerTests
                 WorldStateManager,
                 new MemDb(),
                 BlockTree,
+                new TotalDifficultyForkChoice(BlockTree, MainnetSpecProvider.Instance),
                 BlockStore,
                 HeaderStore,
                 new HeaderDecoder(),
@@ -1572,6 +1579,7 @@ public class SyncServerTests
                 WorldStateManager,
                 new MemDb(),
                 localBlockTree,
+            new TotalDifficultyForkChoice(localBlockTree, specProvider ?? MainnetSpecProvider.Instance),
                 blockStore ?? Substitute.For<IBlockStore>(),
                 headerStore ?? Substitute.For<IHeaderStore>(),
                 new HeaderDecoder(),
@@ -1593,6 +1601,7 @@ public class SyncServerTests
                 WorldStateManager,
                 new MemDb(),
                 BlockTree,
+            new TotalDifficultyForkChoice(BlockTree, MainnetSpecProvider.Instance),
                 Substitute.For<IBlockStore>(),
                 Substitute.For<IHeaderStore>(),
                 new HeaderDecoder(),

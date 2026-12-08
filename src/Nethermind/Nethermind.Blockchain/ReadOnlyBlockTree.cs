@@ -148,6 +148,8 @@ namespace Nethermind.Blockchain
             remove { }
         }
 
+        public void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing) => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(UpdateBestSuggested)} calls");
+
         public event EventHandler<BlockReplacementEventArgs> BlockAddedToMain
         {
             add { }
@@ -210,7 +212,6 @@ namespace Nethermind.Blockchain
 
         }
 
-        public bool IsBetterThanHead(BlockHeader? header) => _wrapped.IsBetterThanHead(header);
         public void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint) => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(UpdateBeaconMainChain)} calls");
         public void RecalculateTreeLevels() => throw new InvalidOperationException($"{nameof(ReadOnlyBlockTree)} does not expect {nameof(RecalculateTreeLevels)} calls");
         public (ulong BlockNumber, Hash256 BlockHash) SyncPivot

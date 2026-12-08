@@ -147,7 +147,7 @@ internal class XdcBlockTreeTests
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: true);
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: candidateRound, selfMined: candidateSelfMined, nonce: 1UL);
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.EqualTo(expectedOverride));
+        Assert.That(XdcForkChoice.IsSameTdButPreferred(candidate, 2, head, 2), Is.EqualTo(expectedOverride));
     }
 
     [Test]
@@ -156,7 +156,7 @@ internal class XdcBlockTreeTests
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: 5, selfMined: true, nonce: 1UL);
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 3, head, 2), Is.False);
+        Assert.That(XdcForkChoice.IsSameTdButPreferred(candidate, 3, head, 2), Is.False);
     }
 
     [Test]
@@ -165,7 +165,7 @@ internal class XdcBlockTreeTests
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
         XdcBlockHeader candidate = Build.A.XdcBlockHeader().WithNumber(1UL).TestObject;
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.False);
+        Assert.That(XdcForkChoice.IsSameTdButPreferred(candidate, 2, head, 2), Is.False);
     }
 
     private static XdcBlockHeader XdcHeaderWithRound(ulong number, Hash256 parentHash, ulong round, bool selfMined, ulong nonce = 0)

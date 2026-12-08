@@ -19,7 +19,7 @@ namespace Nethermind.Taiko;
 /// </summary>
 /// <remarks>
 /// On Taiko, <see cref="IBlockTree.BestSuggestedHeader"/> stays at genesis because P2P-downloaded
-/// blocks fail <c>BlockTree.BestSuggestedImprovementRequirementsSatisfied</c> (Taiko's
+/// blocks fail <c>TotalDifficultyForkChoice.ImprovesBestSuggested</c> (Taiko's
 /// <c>TotalDifficulty</c> is 0 and <see cref="Core.BlockExtensions.IsPoS(BlockHeader)"/> returns
 /// false for them). The default chain-merged check then locks the selector into
 /// <see cref="Synchronization.ParallelSync.SyncMode.BeaconHeaders"/> on every second-and-onwards

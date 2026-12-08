@@ -83,6 +83,9 @@ public class BlockTreeTestDouble : IBlockTree
         add { if (Inner is not null) Inner.NewSuggestedBlock += value; }
         remove { if (Inner is not null) Inner.NewSuggestedBlock -= value; }
     }
+
+    public virtual void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing) =>
+        Inner?.UpdateBestSuggested(block, updateHeader, process, nonBlockingProcessing);
     public event EventHandler<BlockEventArgs>? NewHeadBlock
     {
         add { if (Inner is not null) Inner.NewHeadBlock += value; }
@@ -220,7 +223,6 @@ public class BlockTreeTestDouble : IBlockTree
         Inner?.ForkChoiceUpdated(finalizedBlockHash, safeBlockBlockHash);
     public virtual int DeleteChainSlice(in ulong startNumber, ulong? endNumber = null, bool force = false) =>
         Inner?.DeleteChainSlice(startNumber, endNumber, force) ?? 0;
-    public virtual bool IsBetterThanHead(BlockHeader? header) => Inner?.IsBetterThanHead(header) ?? false;
     public virtual void UpdateBeaconMainChain(IReadOnlyList<BlockInfo>? blockInfos, ulong clearBeaconMainChainStartPoint) =>
         Inner?.UpdateBeaconMainChain(blockInfos, clearBeaconMainChainStartPoint);
     public virtual void RecalculateTreeLevels() => Inner?.RecalculateTreeLevels();
