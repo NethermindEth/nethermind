@@ -7,13 +7,11 @@ using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Stats.Model;
 using NSubstitute;
@@ -300,6 +298,6 @@ public class BeaconDiscoveryCustodianSearchTests
     }
 
     private static BeaconDiscovery CreateDiscovery(ITimestamper? timestamper = null, ILogManager? logManager = null) =>
-        BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        BeaconTestServices.CreateBeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             Substitute.For<IIPResolver>(), timestamper ?? Timestamper.Default, logManager ?? LimboLogs.Instance);
 }

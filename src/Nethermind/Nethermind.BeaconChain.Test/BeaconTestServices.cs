@@ -16,7 +16,6 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.BeaconChain.Test.P2P.Gossip;
-using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
@@ -69,8 +68,6 @@ internal static class BeaconTestServices
     public static LocalMetadataSource CreateLocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainStore? store = null) =>
         new(config ?? new BeaconChainConfig(), store ?? CreateBeaconChainStore());
 
-    public static CommitteeCacheLru CreateCommitteeCacheLru(int capacity = CommitteeCacheLru.DefaultCapacity) => new(capacity);
-
     public static BeaconChainStore CreateBeaconChainStore(IColumnsDb<BeaconChainDbColumns>? db = null, BeaconChainSpec? spec = null) =>
         new(db ?? new MemColumnsDb<BeaconChainDbColumns>(), spec ?? FuluSpec);
 
@@ -80,7 +77,7 @@ internal static class BeaconTestServices
         BeaconChainStore store = CreateBeaconChainStore(spec: spec);
         foreach (Hash256 root in roots)
         {
-            store.PutForkedBlock(root, SignedBeaconBlockCodec.IsGloasSlot(slot, spec)
+            store.PutForkedBlock(root, spec.IsGloasSlot(slot)
                 ? new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(slot))
                 : new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(slot, Hash256.Zero)));
         }
