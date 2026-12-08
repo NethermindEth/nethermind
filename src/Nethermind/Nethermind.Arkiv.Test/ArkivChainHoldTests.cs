@@ -332,7 +332,8 @@ public class ArkivChainHoldTests
     /// <summary>
     /// The native side reads exactly an address's 20 bytes for a build's sender, so a sender span of any other length is
     /// refused before it reaches the store (a longer one would be cut short, a shorter one overrun). The build goes on:
-    /// with each sender's own 20 bytes the block seals to its header's root.
+    /// with each sender's own 20 bytes the block seals to its header's root. Once the build is over, its own local
+    /// failure comes first, whatever the sender's width.
     /// </summary>
     [TestCase(19)]
     [TestCase(21)]
@@ -350,6 +351,12 @@ public class ArkivChainHoldTests
             Throws.ArgumentException.With.Message.Contains($"an address of 20 bytes, not {width}"));
         foreach (Transaction tx in B(21).Transactions) Apply(build, tx);
         Assert.That(ArkivBlockResult.Decode(build.Finish()).StateRoot, Is.EqualTo(B(21).StateRoot!));
+        ArkivNativeException over = Assert.Throws<ArkivNativeException>(() => build.Apply(encoded, padded.AsSpan(0, width)))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(over.Status, Is.EqualTo(ArkivStatus.Internal));
+            Assert.That(over.Message, Does.Contain("is over: it was finished"));
+        }
     }
 
     /// <summary>
@@ -720,10 +727,12 @@ public class ArkivChainHoldTests
     /// <summary>
     /// A call that changes the store rebuilds an older database's entity history first. A header below the recorded
     /// head is missing, so nothing below it is tied to the recorded branch: history stays unknown from block 1. With
-    /// holding on, an accepted import changes nothing until its child adopts it.
+    /// holding on, an accepted import changes nothing until its child adopts it. A preparation that finds no body for a
+    /// block further up is refused only after the blocks below it were replayed, so their adoption and its rebuild stay.
     /// </summary>
     [TestCase(false, "import")]
     [TestCase(false, "preparation")]
+    [TestCase(false, "preparation refused for want of a body after a replayed block")]
     [TestCase(true, "import")]
     public void A_call_that_moves_the_store_rebuilds_a_legacy_archive_first(bool holdHeadBlock, string call)
     {
@@ -733,6 +742,12 @@ public class ArkivChainHoldTests
         if (call == "preparation")
         {
             restarted.PrepareBuild(B(6).Header);
+        }
+        else if (call != "import")
+        {
+            tree.FindBlock(B(6).Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns((Block?)null);
+            Assert.That(() => restarted.PrepareBuild(B(7).Header),
+                Throws.InvalidOperationException.With.Message.Contains("has no body to replay"));
         }
         else
         {
@@ -895,6 +910,46 @@ public class ArkivChainHoldTests
             Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
             Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
             Assert.That(db[UnknownHistoryKey], Is.Null);
+        }
+    }
+
+    /// <summary>
+    /// The rebuild of an older database runs before an adoption, here over a header still missing, and the adoption
+    /// then fails before the store takes the block: the WAL sync of its intent fails, as a stop there would leave it.
+    /// Neither head moves, so nothing is certified: no stamp, and no cutoff logged. Once every header is back, a restart
+    /// rebuilds again and block 1 is served.
+    /// </summary>
+    [TestCase("import")]
+    [TestCase("replay")]
+    public void An_adoption_that_fails_before_the_store_takes_its_block_certifies_no_rebuild(string call)
+    {
+        IBlockTree tree = WriteLegacyArchiveWithAHeaderMissing();
+        LevelLogger logger = new();
+        using (ArkivChain restarted = Open(blockTree: tree, logs: logger.Manager))
+        {
+            _db.FailSyncAfterIntentFor = B(5).Hash;
+            if (call == "import") Assert.Throws<IOException>(() => restarted.Execute(B(5), commit: true));
+            else Assert.Throws<IOException>(() => restarted.PrepareBuild(B(6).Header));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Has.Length.EqualTo(1), "the rebuild ran first");
+                Assert.That(restarted.Head, Is.EqualTo((4UL, B(4).Hash!)));
+                Assert.That(NativeTag(restarted), Is.EqualTo(B(4).Hash));
+                Assert.That(_db[HistoryTrackingKey], Is.Null, "nothing was adopted, so nothing is certified");
+                Assert.That(logger.Containing("entity history is unknown from block"), Is.Empty);
+                Assert.That(restarted.IsEntityHistoryUnavailable(1), Is.True, "past reads still wait for a certified rebuild");
+            }
+        }
+
+        _tree[B(3).Hash!] = B(3);
+        tree.Head.Returns(B(4));
+        using ArkivChain reopened = Open(blockTree: tree);
+        ResultWrapper<JsonElement?> past = new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "block 1 is not refused");
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.Null);
         }
     }
 

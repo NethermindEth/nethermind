@@ -45,8 +45,9 @@ public sealed class ArkivBuildSession : IDisposable
     /// <summary>
     /// Applies one EIP-2718 transaction from <paramref name="sender"/>, an address's 20 bytes: its encoded receipt, or
     /// <see cref="ArkivNativeException"/> with <see cref="ArkivStatus.InvalidBlock"/> when Arkiv's executor refuses it
-    /// (the build goes on). Any other status ends the build. A sender of any other length throws
-    /// <see cref="ArgumentException"/> before the store is reached, and the build goes on.
+    /// (the build goes on). Any other status ends the build. While the build runs, a sender of any other length throws
+    /// <see cref="ArgumentException"/> before the store is reached, and the build goes on; once the build is over, its
+    /// local failure (<see cref="ArkivStatus.Internal"/>) comes first, whatever the sender.
     /// </summary>
     public byte[] Apply(ReadOnlySpan<byte> transaction, ReadOnlySpan<byte> sender) => _chain.ApplyToBuild(this, transaction, sender);
 
