@@ -14,10 +14,13 @@
 #
 # OUT_DIR must be a directory or absent. It is created; an empty one, or one an earlier run of this script made (it
 # keeps a .arkiv-benchmark marker), is replaced; any other nonempty OUT_DIR is refused unless BENCHMARK_REPLACE=1. The
-# root is refused, and so is an OUT_DIR that is or contains an input (the payloads, the Runner directory or the
-# arkiv-reth binary, the genesis file, these tools), with or without BENCHMARK_REPLACE. The client must be a regular
-# file (executable for arkiv-reth), and so must the genesis and payloads files. Nothing is removed before all of this
-# checks out. The feeder stops at the first payload or forkchoice status that is not VALID.
+# root is refused, and so is an OUT_DIR that holds any entry an input is reached through (the payloads, the Runner
+# directory and its nethermind.dll, the arkiv-reth binary, the genesis file, these tools): the input itself, a
+# directory on its path, or a link on the way to it, followed link by link. That holds with or without
+# BENCHMARK_REPLACE, and the client is launched with the paths checked. The Runner needs a regular nethermind.dll, the
+# arkiv-reth binary must be a regular executable file, and the genesis and payloads files regular nonempty files.
+# Nothing is removed before all of this checks out. The feeder stops at the first payload or forkchoice status that is
+# not VALID.
 set -euo pipefail
 pin_client=(); [ -n "${CLIENT_CPUS:-}" ] && pin_client=(taskset -c "$CLIENT_CPUS")
 pin_feeder=(); [ -n "${FEEDER_CPUS:-}" ] && pin_feeder=(taskset -c "$FEEDER_CPUS")
@@ -27,7 +30,7 @@ client=$1; payloads=$2; out=$(realpath -m "$3"); marker=.arkiv-benchmark
 tools=$(dirname "$(realpath "$0")")
 case "$client" in
   nethermind) [ -d "${NETHERMIND:-}" ] && [ -f "$NETHERMIND/nethermind.dll" ] || fail "NETHERMIND must be the Runner's output directory (no nethermind.dll in '${NETHERMIND:-}')"
-              inputs=("$NETHERMIND") ;;
+              inputs=("$NETHERMIND" "$NETHERMIND/nethermind.dll") ;;
   arkiv-reth) [ -f "${ARKIV_RETH:-}" ] && [ -x "$ARKIV_RETH" ] || fail "ARKIV_RETH must be the arkiv-reth binary, an executable file ('${ARKIV_RETH:-}')"
               [ -f "${GENESIS:-}" ] && [ -s "$GENESIS" ] || fail "GENESIS must be the network's genesis file, a nonempty file ('${GENESIS:-}')"
               inputs=("$ARKIV_RETH" "$GENESIS") ;;
@@ -35,9 +38,37 @@ case "$client" in
 esac
 [ -f "$payloads" ] && [ -s "$payloads" ] || fail "no payloads in $payloads"
 [ "$out" != / ] || fail "refusing / as the output directory"
-for input in "$payloads" "${inputs[@]}" "$tools"; do
-  case "$(realpath -m "$input")/" in "$out"/*) fail "the output directory $out is or contains the input $input" ;; esac
-done
+# Every entry an input is reached through, resolving its path one component and one link at a time as opening it does:
+# none may lie in OUT_DIR, or replacing OUT_DIR would remove the input or a link the launch goes through.
+why=$(python3 -I - "$out" "$payloads" "${inputs[@]}" "$tools" <<'PY' 2>&1
+import os, sys
+out, inputs = sys.argv[1], sys.argv[2:]
+
+def walk(path, depth=0):
+    """The entries opened while resolving `path` (each component, each link followed), and where it ends."""
+    if depth > 40:
+        sys.exit(f"too many links on the way to {path}")
+    cur, seen = ("/" if path.startswith("/") else os.getcwd()), []
+    for part in [p for p in path.split("/") if p not in ("", ".")]:
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        entry = os.path.join(cur, part)
+        seen.append(entry)
+        if os.path.islink(entry):
+            target = os.readlink(entry)
+            more, cur = walk(target if target.startswith("/") else os.path.join(cur, target), depth + 1)
+            seen += more
+        else:
+            cur = entry
+    return seen, cur
+
+for given in inputs:
+    hit = next((e for e in walk(given)[0] if e == out or e.startswith(out + "/")), None)
+    if hit:
+        sys.exit(f"the input {given} is reached through {hit}, inside the output directory {out}")
+PY
+) || fail "$why"
 [ ! -e "$out" ] || [ -d "$out" ] || fail "$out exists and is not a directory"
 payloads=$(realpath "$payloads")
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ] && [ ! -f "$out/$marker" ] && [ "${BENCHMARK_REPLACE:-}" != 1 ]; then
