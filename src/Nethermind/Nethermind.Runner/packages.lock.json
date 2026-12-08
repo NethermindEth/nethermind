@@ -421,7 +421,7 @@
           "Nethermind.Merge.Plugin": "[2.4.0-preview, )",
           "Nethermind.Network.Libp2p": "[2.4.0-preview, )",
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
-          "Snappier": "[1.3.2, )",
+          "Snappier": "[1.3.3, )",
           "YamlDotNet": "[18.1.1, )"
         }
       },
@@ -593,7 +593,7 @@
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
           "Nethermind.State": "[2.4.0-preview, )",
-          "Snappier": "[1.3.2, )"
+          "Snappier": "[1.3.3, )"
         }
       },
       "nethermind.erae": {
@@ -611,7 +611,7 @@
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
           "Nethermind.State": "[2.4.0-preview, )",
           "Polly": "[8.9.1, )",
-          "Snappier": "[1.3.2, )"
+          "Snappier": "[1.3.3, )"
         }
       },
       "nethermind.ethstats": {
@@ -837,7 +837,7 @@
           "Nethermind.Network.Enr": "[2.4.0-preview, )",
           "Nethermind.Network.Stats": "[2.4.0-preview, )",
           "Nethermind.Synchronization": "[2.4.0-preview, )",
-          "Snappier": "[1.3.2, )"
+          "Snappier": "[1.3.3, )"
         }
       },
       "nethermind.network.contract": {
@@ -898,7 +898,7 @@
           "Nethermind.Libp2p.Protocols.Quic": "[1.2.1, )",
           "Nethermind.Libp2p.Protocols.Yamux": "[1.2.1, )",
           "Nethermind.Logging": "[2.4.0-preview, )",
-          "Snappier": "[1.3.2, )"
+          "Snappier": "[1.3.3, )"
         }
       },
       "nethermind.network.stats": {
@@ -1621,9 +1621,9 @@
       },
       "Snappier": {
         "type": "CentralTransitive",
-        "requested": "[1.3.2, )",
-        "resolved": "1.3.2",
-        "contentHash": "qzLhDfEqzPvXajjI4csSieoiMTyUw1s5ofuCx/K7gMCzkl/p2Crf4wYZZK94Z+DKbYNY5RbU2mK7mzkLhFU7Nw=="
+        "requested": "[1.3.3, )",
+        "resolved": "1.3.3",
+        "contentHash": "SRuKWfwjGf575ZYWAlamjUQ1sZXTZ8YQlMNHP5QTsdjdbHox4fAl6GBclBI892oziSUNvfN1BnJdTKfwsV6kmw=="
       },
       "System.Configuration.ConfigurationManager": {
         "type": "CentralTransitive",

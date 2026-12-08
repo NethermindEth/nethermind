@@ -552,8 +552,8 @@ public class SocketRlpxConnectionTests
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Connection.EnableSnappy();
-        // The Snappy length prefix declares 17 MiB.
-        byte[] content = [0x80, 0x80, 0x80, 0x11, 0x00];
+        // Real data, since a declared length the payload cannot expand to is malformed rather than oversized.
+        byte[] content = Snappy.CompressToArray(new byte[SnappyParameters.MaxSnappyLength + 1]);
 
         await test.Peer.SendAsync(test.Peer.Encode(0x10, content, EncodingMode.Framed));
         await test.WaitForEventsAsync(1);
