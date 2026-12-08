@@ -108,8 +108,9 @@ public sealed class ArkivChain : IDisposable
     // TrieRootOf, persisted by that owner's AcceptRoot, dropped by that owner's DiscardRoot. Two owners of one block (an
     // import and a build of it, two imports) each keep their own entry, so neither drops or persists the other's. Under
     // _stagedLock, which also covers every write of a mapping with its caching, and every cache fill from the database,
-    // so the cache never keeps a value the database no longer has. Never the execution lock, so a staging or a lookup
-    // does not wait for an import.
+    // so no write of a mapping lands between another's write and caching. A store swap's batch that fails partway on a
+    // database that writes each change at once can leave a root written that the cache has not adopted
+    // (PublishReplacementHead). Never the execution lock, so a staging or a lookup does not wait for an import.
     private readonly Dictionary<ValueHash256, List<StagedRoot>> _stagedRoots = [];
     private readonly object _stagedLock = new();
     // The owner of mappings staged through the members that take none.
@@ -3802,10 +3803,14 @@ public sealed class ArkivChain : IDisposable
         // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
         if (followed is not null) EnsureCanonical(followed);
         ensureWanted?.Invoke();
-        // The block's mapping is written, cached and made durable as one step, under the lock that every other writer of
-        // the map and every lookup filling the cache from the database take (WriteRoot, TrieRootOf): the cache then ends
-        // with the value the database ends with. The lock is taken after the checks above and inside the execution lock;
-        // no holder of it takes the execution lock.
+        // The block's mapping is written, cached and made durable under the lock that every other writer of the map and
+        // every lookup filling the cache from the database take (WriteRoot, TrieRootOf), so no other write of a mapping
+        // or fill of the cache lands in between. Once the whole batch is written, its root enters the cache, before the
+        // WAL sync. A batch that fails leaves the cache as it was. On a database whose batch writes each change at once
+        // (MemDb's, the read-only overlay's) the writes before the failure stay, which can include this root, one the
+        // cache has then not adopted; the production database's batch applies its writes when it is disposed, and a
+        // failed one is cleared first, so there it writes nothing. The lock is taken after the checks above and inside
+        // the execution lock; no holder of it takes the execution lock.
         // That value is the one written last, not always the install's. An acceptance of the block, by an import that
         // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
         // and PublishedInstall then reads no install, unless the two roots are equal; one that came before is written
@@ -3837,8 +3842,11 @@ public sealed class ArkivChain : IDisposable
             // published, so the failure's recovery keeps the new store and this mapping, which a lookup then reads in
             // place of an older one and of one staged for the block (an import of it not accepted yet), as after a
             // publication that succeeded. A step that fails before this point leaves the cache as it was and the old
-            // store kept, so the block is looked up as before, whatever mapping of it the database already holds, the
-            // install's root or another. The entry is read while the bounded cache keeps it: once it is evicted, a
+            // store kept. A failure before the root is written leaves the block looked up as before, whatever mapping of
+            // it the database already holds, the install's root or another. A failure after it, on a database whose
+            // batch writes each change at once, leaves this root written but not cached: a cached mapping of the block
+            // is still read until it is evicted, and a lookup without one reads a mapping staged for the block first,
+            // then this root. The entry is read while the bounded cache keeps it: once it is evicted, a
             // mapping staged for the block is read before the written one again, as after any write of a mapping.
             if (trieRoot is not null) _roots.Set(hash, trieRoot);
             _db.SyncWal();
