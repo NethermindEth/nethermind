@@ -812,9 +812,10 @@ public class ArkivStateSyncTests
     /// <summary>
     /// A joining node installs a peer's copy of block 20 while its headers move on. The full-state finder the node is
     /// composed with, which sync mode selection, the block downloader and the runner ask, reports the installed block
-    /// however far past it the best known header is, so the node leaves state sync and executes from the next block;
-    /// Nethermind's own finder looks only 128 blocks back from the head and the best known header. The block is not
-    /// reported once the node follows another block at its height, or when the node does not hold its local trie.
+    /// however far past it the best known header is, so the node leaves state sync and executes from the next block; a
+    /// cold search of Nethermind's own finder checks 128 headers down from the head and from the best known header. The
+    /// block is not reported once the node follows another block at its height, or when the node does not hold its local
+    /// trie.
     /// </summary>
     [TestCase(127, true, true, 20UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(127 blocks)")]
     [TestCase(300, true, true, 20UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(300 blocks)")]
@@ -880,6 +881,200 @@ public class ArkivStateSyncTests
             Assert.That(store.ReceivedCalls(), Is.Empty, "nothing synced again");
             Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)));
         }
+    }
+
+    /// <summary>
+    /// A node that installed a peer's copy of block 20 and finished syncing from it starts again, its best known header
+    /// 300 blocks past that block, on the installed store or on another store an operator put at that location (one at a
+    /// sibling of block 10). The installed store is reported as full state, and nothing is fetched; the other store is
+    /// not, though the arkiv database and the local trie are the install's: the stock answer stands, and the peer's copy
+    /// is fetched and installed again.
+    /// </summary>
+    [TestCase(true, TestName = "A_start_on_another_store_than_the_installed_copy_does_not_report_its_block(installed store)")]
+    [TestCase(false, TestName = "A_start_on_another_store_than_the_installed_copy_does_not_report_its_block(another store)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_start_on_another_store_than_the_installed_copy_does_not_report_its_block(bool installedStore)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = new();
+        using (ArkivChain node = Joiner("node", db))
+        {
+            using CancellationTokenSource first = new(TimeSpan.FromMinutes(2));
+            await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes).Run(first.Token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "installed");
+                Assert.That(node.PublishedInstall, Is.Null, "finished");
+            }
+        }
+        Block other = RabdiFixture.Sibling(B(10));
+        _tree[other.Hash!] = other;
+        using (ArkivChain elsewhere = Open("other"))
+        {
+            for (int n = 1; n < 10; n++) elsewhere.Execute(B(n), commit: true);
+            elsewhere.Execute(other, commit: true);
+            Assert.That(NativeTag(elsewhere), Is.EqualTo(other.Hash));
+        }
+        int manifests = Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest));
+
+        using ArkivChain restarted = Joiner(installedStore ? "node" : "other", db, () => B(20).Hash);
+        using IContainer composed = Composed(restarted, LocalTrie(restarted, held: true), B(320));
+        IFullStateFinder finder = composed.Resolve<IFullStateFinder>();
+        ulong found = finder.FindBestFullState();
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => finder.FindBestFullState());
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, progress).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(found, Is.EqualTo(installedStore ? 20UL : 0UL));
+            if (installedStore)
+            {
+                Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(manifests), "no peer asked after the start");
+                Assert.That(store.ReceivedCalls(), Is.Empty, "nothing synced again");
+            }
+            else
+            {
+                Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.GreaterThan(manifests), "the peer asked again");
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            }
+            Assert.That(NativeTag(restarted), Is.EqualTo(B(20).Hash), "the installed copy is the store");
+            Assert.That(finder.FindBestFullState(), Is.EqualTo(20UL));
+        }
+    }
+
+    /// <summary>
+    /// A node that executed blocks 1 to 20 itself, its head block 0 and its best known header 300 blocks past block 20,
+    /// gets the stock finder's answer from the plugin's: only a peer's installed copy is reported past it.
+    /// </summary>
+    [Test]
+    public void A_store_the_node_executed_itself_is_left_to_the_stock_finder()
+    {
+        using ArkivChain node = Joiner("node", new MemDb());
+        for (int n = 1; n <= 20; n++) node.Execute(B(n), commit: true);
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        BlockHeader genesis = tree.FindHeader(RabdiFixture.GenesisHash, BlockTreeLookupOptions.None)!;
+        tree.Head.Returns(new Block(genesis));
+        tree.BestSuggestedHeader.Returns(B(320).Header);
+        IStateReader reader = Substitute.For<IStateReader>();
+        reader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c => c.Arg<BlockHeader?>()?.Hash == B(20).Hash);
+        FullStateFinder stock = new(tree, reader);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(new ArkivFullStateFinder(stock, node, tree, reader).FindBestFullState(), Is.EqualTo(stock.FindBestFullState()).And.Zero);
+        }
+    }
+
+    /// <summary>
+    /// When the stock answer is the store's block, the plugin's finder returns it without allocating, whether the node
+    /// executed that block itself or installed a peer's copy of it.
+    /// </summary>
+    [TestCase(false, TestName = "The_full_state_finder_allocates_nothing_when_the_stock_answer_is_current(executed store)")]
+    [TestCase(true, TestName = "The_full_state_finder_allocates_nothing_when_the_stock_answer_is_current(installed store)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task The_full_state_finder_allocates_nothing_when_the_stock_answer_is_current(bool installed)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        using ArkivChain node = Joiner("node", new MemDb());
+        if (installed)
+        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+            await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
+        }
+        else
+        {
+            for (int n = 1; n <= 20; n++) node.Execute(B(n), commit: true);
+        }
+        Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)));
+
+        ArkivFullStateFinder finder = new(new FixedAnswer(20), node, RabdiFixture.BlockTreeOver(_tree), Substitute.For<IStateReader>());
+        ulong found = 0;
+        for (int i = 0; i < 1_000; i++) found += finder.FindBestFullState();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++) found += finder.FindBestFullState();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(found, Is.EqualTo(11_000UL * 20));
+            Assert.That(allocated, Is.Zero);
+        }
+    }
+
+    /// <summary>
+    /// Once a node that installed a peer's copy of block 20 executes block 21 on it, the plugin's finder leaves the answer
+    /// to the stock finder, here none: block 20 is no longer the store's.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_installed_block_the_node_executed_past_is_left_to_the_stock_finder()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        using ArkivChain node = Joiner("node", new MemDb());
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
+        IFullStateFinder finder = Finder(node);
+        Assert.That(finder.FindBestFullState(), Is.EqualTo(20UL), "the installed store");
+
+        node.Execute(B(21), commit: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head, Is.EqualTo((21UL, B(21).Hash)));
+            Assert.That(finder.FindBestFullState(), Is.Zero);
+        }
+    }
+
+    /// <summary>
+    /// The installed store closes while the plugin's finder looks at its block, here as the node's state for it is looked
+    /// up: the block is not reported, as its store is no longer the open one.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_installed_store_closed_while_the_finder_looks_is_not_reported()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        using ArkivChain node = Joiner("node", new MemDb());
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
+        bool close = false;
+        IStateReader reader = Substitute.For<IStateReader>();
+        reader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c =>
+        {
+            if (close) node.Dispose();
+            return c.Arg<BlockHeader?>()?.Hash == B(20).Hash;
+        });
+        ArkivFullStateFinder finder = new(new FixedAnswer(0), node, RabdiFixture.BlockTreeOver(_tree), reader);
+        Assert.That(finder.FindBestFullState(), Is.EqualTo(20UL), "the installed store");
+
+        close = true;
+        Assert.That(finder.FindBestFullState(), Is.Zero);
+    }
+
+    /// <summary>A full-state finder with a fixed answer.</summary>
+    private sealed class FixedAnswer(ulong found) : IFullStateFinder
+    {
+        public ulong FindBestFullState() => found;
+    }
+
+    /// <summary>
+    /// The plugin's full-state finder over <paramref name="node"/> and the stock one, for a node whose head is block 0
+    /// and whose best known header is 300 blocks past block 20, with the local trie of the installed block 20.
+    /// </summary>
+    private IFullStateFinder Finder(ArkivChain node)
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        BlockHeader genesis = tree.FindHeader(RabdiFixture.GenesisHash, BlockTreeLookupOptions.None)!;
+        tree.Head.Returns(new Block(genesis));
+        tree.BestSuggestedHeader.Returns(B(320).Header);
+        IStateReader reader = LocalTrie(node, held: true);
+        return new ArkivFullStateFinder(new FullStateFinder(tree, reader), node, tree, reader);
     }
 
     /// <summary>

@@ -33,8 +33,8 @@ namespace Nethermind.Arkiv.Sync;
 /// installed only if its head commit is that block's — tagged with its hash, with the root its header carries. The local
 /// account trie is then built from the accounts the store holds, and Nethermind goes on as after any state sync: it
 /// executes the blocks from the next one on. The installed block is reported as full state however far the node's
-/// headers moved on while the copy was fetched (<see cref="ArkivFullStateFinder"/>); Nethermind's own finder looks only
-/// 128 blocks back from the head and from the best known header.
+/// headers moved on while the copy was fetched (<see cref="ArkivFullStateFinder"/>): a cold search of Nethermind's own
+/// finder checks 128 headers down from the head and from the best known header, each including its start.
 /// </summary>
 /// <remarks>
 /// <para>
