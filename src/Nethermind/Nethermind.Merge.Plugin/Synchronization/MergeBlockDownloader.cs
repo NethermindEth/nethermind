@@ -13,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.ParallelSync;
@@ -38,6 +39,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         IBlocksConfig blocksConfig,
         BlockAccessListServingWindow balServingWindow,
         IBlockAccessListStore balStore,
+        IInvalidChainTracker invalidChainTracker,
         ILogManager logManager,
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
@@ -73,6 +75,13 @@ namespace Nethermind.Merge.Plugin.Synchronization
             && _blockTree.GetInfo(header.Number, hash).Info is { IsBeaconBody: true }
                 ? _blockTree.FindBlock(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, header.Number)
                 : null;
+
+        /// <inheritdoc/>
+        protected override bool RecordsInvalidBlockBodies => true;
+
+        /// <inheritdoc/>
+        /// <remarks>Recorded as <c>engine_newPayload</c> records an invalid block, so forkchoice updates to it or its descendants are answered invalid.</remarks>
+        protected override void OnInvalidBlockBody(BlockHeader header) => invalidChainTracker.OnInvalidBlock(header.Hash!, header.ParentHash);
 
         /// <inheritdoc/>
         /// <remarks>

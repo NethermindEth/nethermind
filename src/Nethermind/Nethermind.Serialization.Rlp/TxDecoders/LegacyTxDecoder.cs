@@ -142,6 +142,54 @@ public sealed class LegacyTxDecoder(Func<Transaction>? transactionFactory = null
         return content.Length <= 32;
     }
 
+    /// <summary>
+    /// Whether <paramref name="encoded"/> is a legacy transaction whose items are all canonical and whose <c>v</c> is too
+    /// wide for a <see cref="ulong"/>, so that it fails to decode for its <c>v</c> alone.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="TryGetWideVError"/>, which names the error of any transaction that ends in such a <c>v</c>, this
+    /// applies the canonical checks of a full decode to every item, and to <c>r</c> and <c>s</c> those of
+    /// <see cref="SignatureBuilder"/>.
+    /// </remarks>
+    /// <param name="encoded">The transaction sequence, as the transaction trie stores it.</param>
+    /// <param name="chainId">The id of the chain the transaction is in.</param>
+    /// <param name="isOfChain">Whether the <c>v</c> is <c>35 + 2 * chainId + parity</c>, the EIP-155 <c>v</c> of <paramref name="chainId"/>.</param>
+    internal static bool IsCanonicalWithVTooWide(Memory<byte> encoded, ulong chainId, out bool isOfChain)
+    {
+        isOfChain = false;
+        Transaction fields = TxDecoder.TxObjectPool.Get();
+        try
+        {
+            RlpReader reader = new(encoded.Span);
+            RlpReader items = reader.EnterSequence<OnFlag>(out int itemLength);
+            DecodeLegacyFields<OnFlag>(fields, ref items, encoded, hasMaxFeePerGas: false);
+            UInt256 v = items.DecodeUInt256<OnFlag>();
+            if (v <= ulong.MaxValue
+                || !IsSignatureScalar(items.ReadIntegerBytes<OnFlag>())
+                || !IsSignatureScalar(items.ReadIntegerBytes<OnFlag>()))
+            {
+                return false;
+            }
+
+            reader.ExitSequence(in items, itemLength);
+            if (reader.HasNext) return false;
+
+            UInt256 chainV = (UInt256)chainId * 2 + 35;
+            isOfChain = v == chainV || v == chainV + 1;
+            return true;
+        }
+        catch (RlpReaderException)
+        {
+            return false;
+        }
+        finally
+        {
+            TxDecoder.TxObjectPool.Return(fields);
+        }
+    }
+
+    private static bool IsSignatureScalar(ReadOnlySpan<byte> value) => value.Length is > 0 and <= Hash256.Size;
+
     private readonly struct Payload : ITxPayloadDecoder
     {
         public static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)

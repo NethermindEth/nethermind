@@ -125,6 +125,28 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
     public BlockBody? DecodeWithEncodedTransactions(int index) =>
         (_decoder ?? BlockBodyDecoder.Instance).DecodeWithEncodedTransactions(GetEncoded(index));
 
+    /// <summary>The body at <paramref name="index"/> decoded alone, as a read of <see cref="Bodies"/> decodes it.</summary>
+    /// <remarks>
+    /// For a caller that judges each body on its own after a read of <see cref="Bodies"/> failed. The body does not refer
+    /// to the encoded memory, and the caller owns its pooled transactions.
+    /// </remarks>
+    /// <exception cref="RlpReaderException">The encoded body is not a valid body.</exception>
+    internal BlockBody? DecodeAlone(int index)
+    {
+        RlpReader reader = new(GetEncoded(index).Span);
+        BlockBody? body = (_decoder ?? BlockBodyDecoder.Instance).Decode(ref reader);
+        try
+        {
+            reader.CheckEnd();
+            return body;
+        }
+        catch
+        {
+            BlockBodyDecoder.ReturnTransactions(body);
+            throw;
+        }
+    }
+
     private BlockBody?[] DecodeBodies()
     {
         IMemoryOwner<byte> memory = _memoryOwner ?? throw new ObjectDisposedException(nameof(OwnedBlockBodies));

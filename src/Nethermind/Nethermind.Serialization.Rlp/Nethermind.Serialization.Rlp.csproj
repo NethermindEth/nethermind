@@ -11,6 +11,7 @@
     <InternalsVisibleTo Include="Nethermind.State" />
     <InternalsVisibleTo Include="Nethermind.Trie" />
     <InternalsVisibleTo Include="Nethermind.Merge.Plugin" />
+    <InternalsVisibleTo Include="Nethermind.Synchronization" />
     <InternalsVisibleTo Include="Nethermind.Stateless.Executor" />
   </ItemGroup>
 
