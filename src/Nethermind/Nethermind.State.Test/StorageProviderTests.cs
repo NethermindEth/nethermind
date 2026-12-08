@@ -3364,6 +3364,56 @@ public partial class StorageProviderTests(bool useFlat)
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Removed_account_storage_reads_zero_and_its_recreation_stores_a_rewrite_of_the_old_value(bool readAfterRemoval)
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState worldState = ctx.StateProvider;
+        Address address = ctx.Address1;
+        StorageCell cell = new(address, 1);
+        BlockHeader parent;
+        using (worldState.BeginScope(IWorldState.PreGenesis))
+        {
+            worldState.CreateAccount(address, 0);
+            worldState.Set(cell, (UInt256)7);
+            worldState.Commit(Frontier.Instance);
+            worldState.CommitTree(1);
+            parent = Build.A.BlockHeader.WithNumber(1).WithStateRoot(worldState.StateRoot).TestObject;
+        }
+
+        IWorldState expectedState = TestWorldStateFactory.CreateForTest();
+        Hash256 expectedRoot;
+        using (expectedState.BeginScope(IWorldState.PreGenesis))
+        {
+            expectedState.CreateAccount(address, 1);
+            expectedState.Set(cell, (UInt256)7);
+            expectedState.Commit(London.Instance);
+            expectedState.CommitTree(2);
+            expectedRoot = expectedState.StateRoot;
+        }
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.AddToBalance(address, UInt256.Zero, London.Instance);
+            worldState.Commit(London.Instance, commitRoots: false);
+            UInt256 valueAfterRemoval = UInt256.Zero;
+            if (readAfterRemoval) worldState.Get(cell, out valueAfterRemoval);
+            worldState.AddToBalanceAndCreateIfNotExists(address, UInt256.One, London.Instance);
+            worldState.Set(cell, (UInt256)7);
+            worldState.Commit(London.Instance);
+            worldState.CommitTree(2);
+            worldState.Get(cell, out UInt256 value);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(valueAfterRemoval, Is.EqualTo(UInt256.Zero));
+                Assert.That(value, Is.EqualTo((UInt256)7));
+                Assert.That(worldState.StateRoot, Is.EqualTo(expectedRoot));
+            }
+        }
+    }
+
     internal class Context : IDisposable
     {
         public WorldState StateProvider { get; }

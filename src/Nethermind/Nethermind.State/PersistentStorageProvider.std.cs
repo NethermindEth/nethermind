@@ -175,7 +175,7 @@ internal sealed partial class PersistentStorageProvider
         // We can recalculate the roots in parallel as they are all independent tries
         using ArrayPoolList<(
             AddressAsKey Key, PerContractState ContractState,
-            IWorldStateScopeProvider.IStorageWriteBatch WriteBatch, bool ClearStored
+            IWorldStateScopeProvider.IStorageWriteBatch WriteBatch
             )> storages = new(_toUpdateRoots.Count);
 
         foreach (KeyValuePair<AddressAsKey, bool> kv in _toUpdateRoots)
@@ -189,8 +189,7 @@ internal sealed partial class PersistentStorageProvider
             storages.Add((
                 kv.Key,
                 contractState,
-                writeBatch.CreateStorageWriteBatch(kv.Key, contractState.EstimatedChanges),
-                _recreatedAccounts.Remove(kv.Key)));
+                writeBatch.CreateStorageWriteBatch(kv.Key, contractState.EstimatedChanges)));
         }
 
         if (storages.Count == 0) return;
@@ -206,8 +205,8 @@ internal sealed partial class PersistentStorageProvider
             (storages, writes: 0, skips: 0),
             static (i, state) =>
             {
-                ref (AddressAsKey Key, PerContractState ContractState, IWorldStateScopeProvider.IStorageWriteBatch WriteBatch, bool ClearStored) kvp = ref state.storages.GetRef(i);
-                (int writes, int skipped) = kvp.ContractState.ProcessStorageChanges(kvp.WriteBatch, kvp.ClearStored);
+                ref (AddressAsKey Key, PerContractState ContractState, IWorldStateScopeProvider.IStorageWriteBatch WriteBatch) kvp = ref state.storages.GetRef(i);
+                (int writes, int skipped) = kvp.ContractState.ProcessStorageChanges(kvp.WriteBatch);
                 state.writes += writes;
                 state.skips += skipped;
 
