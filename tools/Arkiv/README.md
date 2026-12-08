@@ -112,8 +112,8 @@ peers (each is posted again until Lighthouse's API takes it, every `REGISTER_DEL
 `REGISTER_ATTEMPTS` times, 120; `cl.log` says whether all were registered or which were given up on), and syncs from
 genesis: every block is executed, nothing is restored from a snapshot. It writes the start time to
 `DATA_DIR/started.txt` at the first start; `tools/Arkiv/tools/sync_monitor.sh DATA_DIR [INTERVAL]` appends a
-timestamped sample of the node to `DATA_DIR/monitor.csv` every INTERVAL seconds (30; a decimal such as 0.5, .5 or 1.
-works) until stopped (it stops with an error if a sample cannot be written),
+timestamped sample of the node to `DATA_DIR/monitor.csv` every INTERVAL seconds (30 when omitted or empty; a supplied
+interval is a decimal such as 0.5, .5 or 1.) until stopped (it stops with an error if a sample cannot be written),
 and `python3 tools/Arkiv/tools/sync_report.py DATA_DIR` summarises the sync from both files, with the head reached at
 the first sample in which Lighthouse reports distance 0, not syncing and not optimistic (the execution height at that
 point is null if Nethermind did not answer in that sample).
@@ -503,5 +503,7 @@ report). It exits 1 when anything mismatched or failed (a call that failed on ei
 it takes addresses from, a node error against a recorded result), or when a section it ran compared nothing;
 `--no-live` drops the live section. Recorded errors are compared as data; a query vector the node answers -32006 below
 its head is skipped, as neither client keeps past query state. A node holding its head block pairs at the committed
-parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. A failed lookup of
-the node's head is retried, never taken for a held block; if no lookup succeeds, the run fails.
+parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. Only a block hash in
+the node's head reply counts as another head: a lookup that gives none (an error, no block, a malformed hash, or no
+answer after the tool's retries) is retried, never taken for a held block; if no lookup succeeds, the run fails and
+still writes its report.

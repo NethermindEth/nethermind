@@ -19,12 +19,14 @@ the same `engine_newPayloadV4` stream, one `engine_forkchoiceUpdatedV3` after ea
 be absent, empty, or one an earlier run made (it holds a `.arkiv-benchmark` marker); `BENCHMARK_REPLACE=1` replaces any
 other directory. A file, the root, and a directory holding any entry an input is reached through (the input itself, a
 directory on its path, or a link on the way, for the payloads, the Runner directory and its `nethermind.dll`, the
-arkiv-reth binary, the genesis file and the tools) are refused, and nothing is removed before the inputs check out.
-The Runner needs a regular `nethermind.dll`; the arkiv-reth binary must also be executable. The payloads are Rabdi's own blocks (from `eth_getBlockByNumber`, converted by
-`src/native/arkiv-ffi/examples/payloads.rs`, each re-hashed to its block hash). A run fails at the first `newPayload`
-or `forkchoiceUpdated` not answered `VALID`, so every block was fully executed and validated
-by both clients. Reported: wall time, newPayload latency percentiles (round trip from the feeder), peak RSS (`VmHWM`,
-sampled every 5 s), datadir size at the end.
+arkiv-reth binary, the genesis file, the tools and the feeder `engine_feed.py`) are refused, and nothing is removed
+before the inputs check out. The Runner needs a regular `nethermind.dll`; the arkiv-reth binary must also be
+executable, and `ARKIV_RETH` is a path, never looked up on PATH (a bare name is the file in the current directory):
+the file checked is the file launched. The feeder must be a regular file. The payloads are Rabdi's own blocks (from
+`eth_getBlockByNumber`, converted by `src/native/arkiv-ffi/examples/payloads.rs`, each re-hashed to its block hash).
+A run fails at the first `newPayload` or `forkchoiceUpdated` not answered `VALID`, so every block was fully executed
+and validated by both clients. Reported: wall time, newPayload latency percentiles (round trip from the feeder), peak
+RSS (`VmHWM`, sampled every 5 s), datadir size at the end.
 
 Host: 24 cores, 125 GiB RAM, NVMe (md RAID). The two series ran under different conditions, the same for both clients
 within each: the preliminary run sent head = safe = finalized and shared the host, unpinned, with the live archive
