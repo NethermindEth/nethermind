@@ -44,8 +44,11 @@ internal static class KeccakSingleTests
         }
         else
         {
-            Console.WriteLine("KeccakSingleTests: no AVX-512 here; only the general-register designs are tested.");
+            Console.WriteLine("KeccakSingleTests: no AVX-512 here; its designs are not tested.");
         }
+#if NET11_0_OR_GREATER
+        if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported) designs.Add(("LanesSha3", KeccakF1600Single.PermuteLanesSha3));
+#endif
         Check.Equal(Avx512F.IsSupported, KeccakF1600Single.IsAccelerated, "IsAccelerated");
 
         int count = TestOptions.Quick ? 200 : 2000;

@@ -37,22 +37,30 @@ internal static partial class LeanSphincsEngine<TP> where TP : struct, ILeanSphi
 
     /// <summary>
     /// Keccak-256 of a lane-aligned input of <paramref name="wordCount"/> lanes per state, the inputs kept lane by
-    /// lane like the states (element 8 * word + k). The first output lanes are left in the states.
+    /// lane like the states (element 8 * word + k). The first output lanes are left in the states. With
+    /// <paramref name="firstOnly"/>, only state 0 is hashed and the other states are left in any state.
     /// </summary>
-    internal static void Sponge(ref ulong s, ref ulong words, int wordCount, int used)
+    internal static void Sponge(ref ulong s, ref ulong words, int wordCount, int used, bool firstOnly = false)
     {
         for (int lane = 0; lane < KeccakLanes; lane++) Broadcast(ref s, lane, 0);
         int w = 0;
         for (; wordCount - w >= RateLanes; w += RateLanes)
         {
             for (int j = 0; j < RateLanes; j++) XorLane(ref s, j, ref words, w + j);
-            TP.Permute(ref s, used);
+            Permute(ref s, used, firstOnly);
         }
         int rest = wordCount - w;
         for (int j = 0; j < rest; j++) XorLane(ref s, j, ref words, w + j);
         XorBroadcast(ref s, rest, 0x01);
         XorBroadcast(ref s, RateLanes - 1, Pad);
-        TP.Permute(ref s, used);
+        Permute(ref s, used, firstOnly);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Permute(ref ulong s, int used, bool firstOnly)
+    {
+        if (firstOnly) TP.PermuteFirst(ref s);
+        else TP.Permute(ref s, used);
     }
 
     /// <summary>
@@ -69,7 +77,7 @@ internal static partial class LeanSphincsEngine<TP> where TP : struct, ILeanSphi
         words[32] = lane4;
         words[40] = 0;
         for (int i = 0; i < values.Length; i++) words[8 * (6 + i)] = values[i];
-        Sponge(ref MemoryMarshal.GetReference(state), ref MemoryMarshal.GetReference(words), 6 + values.Length, 1);
+        Sponge(ref MemoryMarshal.GetReference(state), ref MemoryMarshal.GetReference(words), 6 + values.Length, 1, firstOnly: true);
         lo = state[0];
         hi = state[8];
     }
@@ -492,7 +500,7 @@ internal static partial class LeanSphincsEngine<TP> where TP : struct, ILeanSphi
             Broadcast(ref s, 9, right ? q1 : p1);
             Broadcast(ref s, 10, 0x01);
             Tail(ref s, 11);
-            TP.Permute(ref s, 1);
+            TP.PermuteFirst(ref s);
             q0 = state[0];
             q1 = state[8];
         }

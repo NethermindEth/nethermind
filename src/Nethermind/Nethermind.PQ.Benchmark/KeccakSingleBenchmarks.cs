@@ -26,6 +26,10 @@ internal static class KeccakSingleBenchmarks
             if (Avx512F.VL.IsSupported)
                 Bench.Row("design: one lane per 128-bit register", () => KeccakF1600Single.PermuteLanesTwoRound(ref state[0]), null);
         }
+#if NET11_0_OR_GREATER
+        if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported)
+            Bench.Row("design: one lane per 128-bit register, Arm64 SHA3", () => KeccakF1600Single.PermuteLanesSha3(ref state[0]), null);
+#endif
         Bench.Row("eight states (KeccakF1600.PermuteX8), for scale", null, () => KeccakF1600.PermuteX8(ref x8[0]));
 
         Bench.Header("Keccak-f[1600] helpers, one state: microseconds per call", "this", "with Permute", "plain code");

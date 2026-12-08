@@ -235,9 +235,10 @@ internal static class LeanSphincsTests
         CountingPermuter.Reset();
         Check.True(LeanSphincsEngine<CountingPermuter>.Verify(key.PublicKey, message, signature), "counted verification");
         Check.Equal(515L, CountingPermuter.Permutations, "verification: 515 permutations");
+        Check.Equal(54L, CountingPermuter.FirstCalls, "verification: 54 one-state calls (T_k 4, T_v 3 x 8, Tree.fold 26)");
         long verifyCalls = CountingPermuter.Calls;
         Console.WriteLine($"  permutations: key generation 271,361 in {keyCalls:N0} eight-state calls; signing {specification - 271_361:N0} " +
-                          $"(specification {specification:N0} with the top tree) in {signCalls:N0} calls; verification 515 in {verifyCalls} calls");
+                          $"(specification {specification:N0} with the top tree) in {signCalls:N0} calls; verification 515 in {verifyCalls} eight-state and {CountingPermuter.FirstCalls} one-state calls");
     }
 
     /// <summary>The probability p of Section 7 and the average number of encoding attempts against 1/p.</summary>
