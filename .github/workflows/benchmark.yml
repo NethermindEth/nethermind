@@ -141,9 +141,18 @@ jobs:
         working-directory: base/src/Nethermind/Nethermind.Benchmark.Runner
         env:
           FILTER: ${{ inputs.filter }}
+          NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-base/evidence
         run: |
           read -ra patterns <<< "${FILTER}"
-          dotnet run -c Release -- --filter "${patterns[@]}" --join --buildTimeout 900 --artifacts "${RUNNER_TEMP}/bdn-base"
+          mkdir -p "${RUNNER_TEMP}/bdn-base"
+          dotnet run -c Release -- --filter "${patterns[@]}" --join --buildTimeout 900 --artifacts "${RUNNER_TEMP}/bdn-base" 2>&1 | tee "${RUNNER_TEMP}/bdn-base/console.log"
+          if [[ "${FILTER}" == *PackedHistoryProcessingBenchmark* ]]; then
+            grep -vE '^// Exceptions: [0-9]+[[:space:]]*$' "${RUNNER_TEMP}/bdn-base/console.log" > "${RUNNER_TEMP}/bdn-base/runtime-audit.log"
+            if grep -nE 'Exception|Invalid Blocks?|Unhandled|Fatal|ERROR|PK64_FAILURE' "${RUNNER_TEMP}/bdn-base/runtime-audit.log"; then
+              echo "::error::Packed history benchmark emitted a severe runtime signal"
+              exit 1
+            fi
+          fi
 
       - name: Run benchmarks at head
         id: run-head
@@ -151,9 +160,18 @@ jobs:
         working-directory: head/src/Nethermind/Nethermind.Benchmark.Runner
         env:
           FILTER: ${{ inputs.filter }}
+          NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-head/evidence
         run: |
           read -ra patterns <<< "${FILTER}"
-          dotnet run -c Release -- --filter "${patterns[@]}" --join --buildTimeout 900 --artifacts "${RUNNER_TEMP}/bdn-head"
+          mkdir -p "${RUNNER_TEMP}/bdn-head"
+          dotnet run -c Release -- --filter "${patterns[@]}" --join --buildTimeout 900 --artifacts "${RUNNER_TEMP}/bdn-head" 2>&1 | tee "${RUNNER_TEMP}/bdn-head/console.log"
+          if [[ "${FILTER}" == *PackedHistoryProcessingBenchmark* ]]; then
+            grep -vE '^// Exceptions: [0-9]+[[:space:]]*$' "${RUNNER_TEMP}/bdn-head/console.log" > "${RUNNER_TEMP}/bdn-head/runtime-audit.log"
+            if grep -nE 'Exception|Invalid Blocks?|Unhandled|Fatal|ERROR|PK64_FAILURE' "${RUNNER_TEMP}/bdn-head/runtime-audit.log"; then
+              echo "::error::Packed history benchmark emitted a severe runtime signal"
+              exit 1
+            fi
+          fi
 
       - name: Compare
         if: always()
@@ -175,8 +193,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Fail if the head run failed
-        if: steps.run-head.outcome != 'success'
+      - name: Fail if a required benchmark run failed
+        if: steps.run-head.outcome != 'success' || (contains(inputs.filter, 'PackedHistoryProcessingBenchmark') && steps.run-base.outcome != 'success')
         run: exit 1
 
   destroy-runner:
