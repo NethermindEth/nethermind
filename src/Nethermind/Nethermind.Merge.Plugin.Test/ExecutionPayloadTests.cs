@@ -412,24 +412,36 @@ public class ExecutionPayloadTests
         Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
     }
 
-    [TestCase(null, null, true)]
-    [TestCase(1UL, null, false)]
-    [TestCase(null, true, false)]
-    public void ValidateParams_for_V2_accepts_only_V1_and_V2_fields(ulong? slotNumber, bool? withBlockAccessList, bool expectedValid)
+    private static IEnumerable<TestCaseData> PreCancunVersionMismatchCases()
+    {
+        foreach ((IReleaseSpec spec, int version, string expectedError) in new (IReleaseSpec, int, string)[]
+                 {
+                     (Paris.Instance, EngineApiVersions.NewPayload.V1, "ExecutionPayloadV1 expected"),
+                     (Shanghai.Instance, EngineApiVersions.NewPayload.V2, "ExecutionPayloadV2 expected")
+                 })
+        {
+            yield return new TestCaseData(spec, version, null, false, null).SetName($"V{version}_without_later_fields_is_valid");
+            yield return new TestCaseData(spec, version, 1UL, false, expectedError).SetName($"V{version}_with_slotNumber_is_rejected");
+            yield return new TestCaseData(spec, version, null, true, expectedError).SetName($"V{version}_with_blockAccessList_is_rejected");
+        }
+    }
+
+    [TestCaseSource(nameof(PreCancunVersionMismatchCases))]
+    public void ValidateParams_before_Cancun_rejects_fields_of_later_versions(IReleaseSpec spec, int version, ulong? slotNumber, bool withBlockAccessList, string? expectedError)
     {
         ExecutionPayload payload = new()
         {
-            Withdrawals = [],
+            Withdrawals = spec.WithdrawalsEnabled ? [] : null,
             SlotNumber = slotNumber,
-            BlockAccessList = withBlockAccessList is null ? null : []
+            BlockAccessList = withBlockAccessList ? [] : null
         };
 
-        ValidationResult result = payload.ValidateParams(Shanghai.Instance, EngineApiVersions.NewPayload.V2, out string? error);
+        ValidationResult result = payload.ValidateParams(spec, version, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.EqualTo(expectedValid ? ValidationResult.Success : ValidationResult.Fail));
-            Assert.That(error, Is.EqualTo(expectedValid ? null : "ExecutionPayloadV2 expected"));
+            Assert.That(result, Is.EqualTo(expectedError is null ? ValidationResult.Success : ValidationResult.Fail));
+            Assert.That(error, Is.EqualTo(expectedError));
         }
     }
 
