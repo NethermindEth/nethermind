@@ -25,20 +25,21 @@ internal static class SnappyDecoder
     /// <exception cref="InvalidFrameException">The content is not a valid Snappy block.</exception>
     public static bool TryGetUncompressedLength(ReadOnlyMemory<byte> compressed, out int uncompressedLength, ILogger logger)
     {
-        try
-        {
-            uncompressedLength = Snappy.GetUncompressedLength(compressed.Span);
-        }
-        catch (InvalidDataException exception)
+        // Read the length here rather than with Snappier, which throws for a length the input could not expand to,
+        // so an oversized declaration is reported as over the limit instead of as a malformed block.
+        if (!SnappyBlockValidator.TryReadUncompressedLength(compressed.Span, out _, out uint declaredLength))
         {
             LogDecompressionFailure(logger, compressed);
-            throw new InvalidFrameException(exception);
+            throw new InvalidFrameException("Invalid Snappy length");
         }
 
-        if ((uint)uncompressedLength > (uint)SnappyParameters.MaxSnappyLength)
+        if (declaredLength > SnappyParameters.MaxSnappyLength)
         {
+            uncompressedLength = 0;
             return false;
         }
+
+        uncompressedLength = (int)declaredLength;
 
         if (!SnappyBlockValidator.IsValid(compressed.Span, uncompressedLength))
         {

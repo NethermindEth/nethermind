@@ -80,7 +80,9 @@ internal static class SnappyBlockValidator
         return written == expectedLength;
     }
 
-    private static bool TryReadUncompressedLength(ReadOnlySpan<byte> input, out int position, out uint length)
+    /// <summary>Reads the varint uncompressed length that prefixes a raw Snappy block.</summary>
+    /// <returns><see langword="false"/> when the prefix is truncated or longer than 32 bits.</returns>
+    public static bool TryReadUncompressedLength(ReadOnlySpan<byte> input, out int position, out uint length)
     {
         length = 0;
         position = 0;
