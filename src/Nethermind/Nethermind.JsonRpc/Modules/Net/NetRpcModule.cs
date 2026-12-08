@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
+#nullable enable
 using Nethermind.Core;
 using Nethermind.Logging;
 
@@ -14,7 +14,7 @@ namespace Nethermind.JsonRpc.Modules.Net
 
         public NetRpcModule(ILogManager logManager, INetBridge netBridge)
         {
-            _netBridge = netBridge ?? throw new ArgumentNullException(nameof(netBridge));
+            _netBridge = netBridge;
             _netVersionString = _netBridge.NetworkId.ToString();
         }
 
