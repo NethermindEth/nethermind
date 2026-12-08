@@ -2192,6 +2192,47 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>
+    /// The install compares the copy's head commit with the header on each count alone, before the store is swapped. Block
+    /// 20's copy offered as its sibling (the same GolemDB root under another hash) matches the root and not the tag; offered
+    /// under block 20's hash with another root in the header, it matches the tag and not the root. Each is refused, and the
+    /// node keeps its store and head.
+    /// </summary>
+    [TestCase(true, TestName = "A_copy_is_refused_unless_both_its_tag_and_its_root_are_the_headers(the root matches, the tag is another block's)")]
+    [TestCase(false, TestName = "A_copy_is_refused_unless_both_its_tag_and_its_root_are_the_headers(the tag matches, the root does not)")]
+    public void A_copy_is_refused_unless_both_its_tag_and_its_root_are_the_headers(bool rootMatches)
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+        BlockHeader offered;
+        if (rootMatches)
+        {
+            Block sibling = RabdiFixture.Sibling(B(20));
+            _tree[sibling.Hash!] = sibling;
+            offered = sibling.Header;
+        }
+        else
+        {
+            offered = B(20).Header.Clone();
+            offered.StateRoot = Keccak.Compute("another GolemDB root");
+        }
+
+        using ArkivChain node = Open("node");
+        node.Execute(B(1), commit: true);
+        Hash256 oldNativeTag = NativeTag(node);
+        _ = Fetch(server, copy, node.IncomingStoreDirectory);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((offered.StateRoot == B(20).StateRoot, offered.Hash == B(20).Hash), Is.EqualTo((rootMatches, !rootMatches)), "one count matches");
+            Assert.That(() => node.InstallStore(offered, static _ => Keccak.Zero),
+                Throws.TypeOf<InvalidDataException>().With.Message.StartsWith("Arkiv: state-sync store's head is block"), "refused before the swap");
+            Assert.That(node.Head, Is.EqualTo((1UL, B(1).Hash)));
+            Assert.That(NativeTag(node), Is.EqualTo(oldNativeTag));
+            Assert.That(node.Execute(B(2), commit: true).StateRoot, Is.EqualTo(B(2).StateRoot));
+        }
+    }
+
     [Test]
     public void Failed_account_trie_preparation_keeps_the_old_store_and_head()
     {
