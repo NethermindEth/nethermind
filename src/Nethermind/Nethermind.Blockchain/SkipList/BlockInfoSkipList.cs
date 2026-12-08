@@ -101,27 +101,28 @@ public sealed class BlockInfoSkipList(
     private UInt256? Walk(ulong number, ValueHash256 hash)
     {
         UInt256 accumulated = UInt256.Zero;
-        BlockHeader? current = null;
         while (true)
         {
+            // Checked before the header, which a database written by an earlier version may not have.
+            if (GetLegacyTotalDifficulty(number, hash) is { } legacyTotalDifficulty) return legacyTotalDifficulty + accumulated;
+
             BlockInfoSkipListEntry? entry = TryLoad(number, hash);
-            bool legacyChecked = false;
-            if (entry is null && current is null)
-            {
-                // Checked before the header, which a database written by an earlier version may not have.
-                if (GetLegacyTotalDifficulty(number, hash) is { } legacyTotalDifficulty) return legacyTotalDifficulty + accumulated;
-                legacyChecked = true;
-                current = FindHeader(hash, number);
-                if (current is null) return null;
-            }
+            BlockHeader? current = entry is null ? FindHeader(hash, number) : null;
+            if (entry is null && current is null) return null;
 
             UInt256 difficulty = entry?.Difficulty ?? current!.Difficulty;
             if (strategy.GetTotalDifficulty(number, hash, difficulty) is { } anchorTotalDifficulty) return anchorTotalDifficulty + accumulated;
-            if (entry is null && !legacyChecked && GetLegacyTotalDifficulty(number, hash) is { } headerLegacyTotalDifficulty) return headerLegacyTotalDifficulty + accumulated;
             if (number == 0) return null;
 
             ulong skipNumber = GetSkipNumber(number);
-            if ((strategy.GetHighestAnchorNumberBelow(number) ?? 0) <= skipNumber)
+            if (strategy.GetHighestAnchorNumberBelow(number) > skipNumber)
+            {
+                // Skipping would jump over an anchor, so step to the parent.
+                accumulated += difficulty;
+                number--;
+                hash = entry?.ParentHash ?? current!.ParentHash!.ValueHash256;
+            }
+            else
             {
                 entry ??= BuildEntry(current!, recursive: true);
                 if (entry is null) return null;
@@ -129,14 +130,6 @@ public sealed class BlockInfoSkipList(
                 number = skipNumber;
                 hash = entry.Value.SkipHash;
             }
-            else
-            {
-                accumulated += difficulty;
-                number--;
-                hash = entry?.ParentHash ?? current!.ParentHash!.ValueHash256;
-            }
-
-            current = null;
         }
     }
 
@@ -222,13 +215,6 @@ public sealed class BlockInfoSkipList(
         while (number > skipNumber)
         {
             BlockInfoSkipListEntry? entry = TryLoad(number, hash);
-            if (entry is null && TryGetLegacyRange(number, hash, skipNumber, out UInt256 legacyRangeDifficulty, out ValueHash256 skipHash))
-            {
-                skipDifficulty += legacyRangeDifficulty;
-                hash = skipHash;
-                break;
-            }
-
             if (entry is null && recursive && FindHeader(hash, number) is { } ancestor)
             {
                 entry = BuildEntry(ancestor, recursive);
@@ -243,28 +229,6 @@ public sealed class BlockInfoSkipList(
         BlockInfoSkipListEntry built = new(header.ParentHash.ValueHash256, header.Difficulty, hash, skipDifficulty);
         Store(db, header, built);
         return built;
-    }
-
-    /// <summary>
-    /// Sums difficulty over <c>(<paramref name="skipNumber"/>, <paramref name="number"/>]</c> from the total
-    /// difficulties an earlier version stored, when both ends are main chain blocks that have one.
-    /// </summary>
-    /// <remarks>Spares a database written by an earlier version from building entries for its whole history.</remarks>
-    private bool TryGetLegacyRange(ulong number, in ValueHash256 hash, ulong skipNumber, out UInt256 rangeDifficulty, out ValueHash256 skipHash)
-    {
-        if (blockTree.FindLevel(number)?.MainChainBlock is { TotalDifficulty.IsZero: false } block
-            && block.BlockHash.ValueHash256 == hash
-            && blockTree.FindLevel(skipNumber)?.MainChainBlock is { TotalDifficulty.IsZero: false } skipBlock
-            && skipBlock.TotalDifficulty <= block.TotalDifficulty)
-        {
-            rangeDifficulty = block.TotalDifficulty - skipBlock.TotalDifficulty;
-            skipHash = skipBlock.BlockHash.ValueHash256;
-            return true;
-        }
-
-        rangeDifficulty = default;
-        skipHash = default;
-        return false;
     }
 
     private UInt256? GetLegacyTotalDifficulty(ulong number, in ValueHash256 hash)
