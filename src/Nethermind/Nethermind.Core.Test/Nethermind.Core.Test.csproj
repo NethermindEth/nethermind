@@ -23,6 +23,9 @@
     <ProjectReference Include="..\Nethermind.Specs.Test\Nethermind.Specs.Test.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Nethermind.Crypto\PQ\LeanSphincs\LeanSphincsPrivateKey.cs" Link="Crypto\LeanSphincsPrivateKey.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Content Include="TestRopstenBlocks\*.*">
       <Link>TestRopstenBlocks\%(RecursiveDir)%(FileName)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
