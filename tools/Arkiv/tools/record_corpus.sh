@@ -7,7 +7,14 @@
 set -euo pipefail
 rpc=$1; from=$2; to=$3; out=$4
 checkout=$(realpath "$(dirname "$(realpath "$0")")/../../..")
-payloads=${PAYLOADS_BIN:-$checkout/src/native/arkiv-ffi/target/release/examples/payloads}
+if [ -n "${PAYLOADS_BIN:-}" ]; then
+  case "$PAYLOADS_BIN" in
+    /*) payloads=$PAYLOADS_BIN ;;
+    *) payloads=$PWD/$PAYLOADS_BIN ;;
+  esac
+else
+  payloads=$checkout/src/native/arkiv-ffi/target/release/examples/payloads
+fi
 # Checked before the download: the converter runs last, and the exit trap removes the blocks fetched.
 [ -f "$payloads" ] && [ -x "$payloads" ] || { echo "no payloads converter (an executable file) at $payloads: build it (cargo build --release --example payloads in src/native/arkiv-ffi) or set PAYLOADS_BIN" >&2; exit 2; }
 raw=$(mktemp); chunk=$(mktemp); trap 'rm -f "$raw" "$chunk"' EXIT

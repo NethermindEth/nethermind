@@ -76,7 +76,7 @@ class Rpc:
             else:
                 raise RuntimeError(f"{self.url}: batch failed")
             # A member that is not a JSON object answers nothing: its call gets the "no response" error below.
-            by_id = {r.get("id"): r for r in res if isinstance(r, dict)} if isinstance(res, list) else {}
+            by_id = {r["id"]: r for r in res if isinstance(r, dict) and type(r.get("id")) is int} if isinstance(res, list) else {}
             out.extend(by_id.get(b["id"], {"error": {"message": f"no response: {json.dumps(res)[:200]}"}}) for b in body)
             if self.pace:
                 time.sleep(self.pace)
