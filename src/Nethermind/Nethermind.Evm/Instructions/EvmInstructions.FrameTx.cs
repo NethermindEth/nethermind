@@ -5,6 +5,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Int256;
 
@@ -113,7 +114,6 @@ public static unsafe partial class EvmInstructions
             0x08 => stack.PushBytes<TTracingInst>(ctx.SigHash.BytesAsSpan),
             0x09 => stack.PushUInt256<TTracingInst>((UInt256)ctx.Frames.Length),
             0x0A => stack.PushUInt256<TTracingInst>((UInt256)ctx.CurrentFrameIndex),
-            0x0B => stack.PushUInt256<TTracingInst>((UInt256)ctx.ProofCount),
             0x0C => stack.PushUInt256<TTracingInst>((UInt256)(ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in gas))),
             0x0D when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.LegacyNonce),
             0x0E when TEip8250.IsActive => stack.PushUInt256<TTracingInst>((UInt256)(ctx.NonceKeys?.Length ?? 0)),
@@ -169,15 +169,9 @@ public static unsafe partial class EvmInstructions
     }
 
     /// <summary>EIP-8141 <c>frame_data</c>: whether the executing frame may read frame <paramref name="index"/>'s data.</summary>
-    /// <remarks>A proof frame reads no frame's data, and a proof frame's data is readable only by a <c>VERIFY</c> frame,
-    /// and only when it sets <c>PROOF_READ_FLAG</c>, so an unreadable proof can leave the transaction.</remarks>
-    private static bool CanReadFrameData(FrameTxContext ctx, int index)
-    {
-        TxFrame current = ctx.CurrentFrame;
-        TxFrame frame = ctx.Frames[index];
-        return !current.IsProof
-               && (!frame.IsProof || (current.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ProofRead) != 0));
-    }
+    /// <remarks>A proof frame reads no data, and no frame reads a proof frame's: only its verifier receives the proof.</remarks>
+    private static bool CanReadFrameData(FrameTxContext ctx, int index) =>
+        !ctx.CurrentFrame.IsProof && !ctx.Frames[index].IsProof;
 
     /// <summary>FRAMEPARAM (0xb3): read a frame-scoped field.</summary>
     [SkipLocalsInit]
@@ -238,31 +232,28 @@ public static unsafe partial class EvmInstructions
         return stack.PushUInt32<TTracingInst, OnFlag>(status);
     }
 
-    /// <summary>PROOFPARAM (0xb4): read the claim of a proof frame.</summary>
-    /// <remarks>A transaction is valid only if every claim holds, so a claim read here is verified.</remarks>
+    /// <summary>HASCLAIM (0xb4): push 1 if some proof frame proves the claim <c>(verifier, key, msg)</c>, and 0 otherwise.</summary>
+    /// <remarks>A transaction is valid only if every claim holds, so 1 means <c>verifier</c> accepted a proof for <c>key</c>
+    /// and <c>msg</c>. Operands are compared as whole words (EIP-8141 § HASCLAIM).</remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static EvmExceptionType InstructionProofParam<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    public static EvmExceptionType InstructionHasClaim<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
         FrameTxContext? ctx = vm.TxExecutionContext.FrameTxContext;
         if (ctx is null) return EvmExceptionType.BadInstruction;
 
-        if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
-        // Spec stack order: frameIndex on top, param second.
-        if (!stack.PopUInt256(out UInt256 frameIndex, out UInt256 param)) return EvmExceptionType.StackUnderflow;
-        // The proof frames lead the frame list, so an index below their count names one.
-        if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.ProofCount) return EvmExceptionType.BadInstruction;
+        if (!TGasPolicy.UpdateGas<VeryLowGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+        // Spec stack order: verifier on top, then key, then msg.
+        if (!stack.PopWord256(out Span<byte> verifierWord)) return EvmExceptionType.StackUnderflow;
+        ValueHash256 verifier = new(verifierWord);
+        if (!stack.PopWord256(out Span<byte> keyWord)) return EvmExceptionType.StackUnderflow;
+        ValueHash256 key = new(keyWord);
+        if (!stack.PopWord256(out Span<byte> msgWord)) return EvmExceptionType.StackUnderflow;
 
-        int index = (int)frameIndex.u0;
-        TxFrame frame = ctx.Frames[index];
-        return !param.IsUint64 ? EvmExceptionType.BadInstruction : param.u0 switch
-        {
-            0x00 => stack.PushBytes<TTracingInst>(frame.GetProofKey()),
-            0x01 => stack.PushAddress<TTracingInst>(ctx.ResolvedTarget(index)),
-            0x02 => stack.PushBytes<TTracingInst>(frame.GetProofMsg()),
-            _ => EvmExceptionType.BadInstruction,
-        };
+        return ctx.HasClaim(in verifier, in key, new ValueHash256(msgWord))
+            ? stack.PushOne<TTracingInst>()
+            : stack.PushZero<TTracingInst, OnFlag>();
     }
 }

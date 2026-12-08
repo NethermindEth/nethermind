@@ -8,12 +8,15 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Client;
 using Nethermind.JsonRpc.Data;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
@@ -178,7 +181,7 @@ public partial class EthRpcModuleTests
 
         Transaction decoded = TxRlpDecoder.DecodeCompleteNotNull(
             result.Raw,
-            RlpBehaviors.AllowUnsigned | RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+            RlpBehaviors.AllowUnsigned | RlpBehaviors.SkipTypedWrapping);
 
         using (Assert.EnterMultipleScope())
         {
@@ -196,6 +199,36 @@ public partial class EthRpcModuleTests
             Assert.That(result.Tx, Is.TypeOf(expectedEchoType),
                 "tx echo must preserve subclass so JSON shape survives for clients that branch on type");
         }
+    }
+
+    [Test]
+    public async Task SignTransaction_WhenBlobCarryingFrameTx_ReturnsCanonicalRaw()
+    {
+        byte[] versionedHash = new byte[32];
+        versionedHash[0] = 0x01;
+        FrameTransactionForRpc rpcTx = new()
+        {
+            From = new Address(UnlockedTestAccount),
+            Gas = 100_000,
+            Nonce = 0,
+            MaxFeePerGas = 3,
+            MaxPriorityFeePerGas = 1,
+            MaxFeePerBlobGas = 1,
+            BlobVersionedHashes = [versionedHash],
+            Frames =
+            [
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, StateGas = 0 },
+                new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000, StateGas = 0 },
+            ],
+        };
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        ctx.Test.RpcConfig.EnableEthSignTransaction = true;
+        string serialized = await ctx.Test.TestEthRpc("eth_signTransaction", rpcTx);
+        JsonRpcResponse<ParsedSignTransactionResult> response = ctx.Test.JsonSerializer.Deserialize<JsonRpcResponse<ParsedSignTransactionResult>>(serialized)!;
+        Assert.That(response.Result, Is.Not.Null, serialized);
+
+        Transaction decoded = TxRlpDecoder.DecodeCompleteNotNull(response.Result!.Raw, RlpBehaviors.AllowUnsigned | RlpBehaviors.SkipTypedWrapping);
+        Assert.That(decoded.BlobVersionedHashes, Is.EqualTo(new[] { versionedHash }));
     }
 
     private async Task<string> SignTransaction(TransactionForRpc rpcTx)

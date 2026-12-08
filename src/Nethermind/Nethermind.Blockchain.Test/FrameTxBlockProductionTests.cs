@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using Autofac;
+using Ethereum.PostQuantum;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -221,7 +221,7 @@ public class FrameTxBlockProductionTests
         Address signer = DefaultCodeSigner.Address;
         Transaction frameTx = FrameTx(signer,
             FrameTxTestFrames.Secp256k1Proof(signer),
-            FrameTxTestFrames.DefaultSelfVerify(),
+            FrameTxTestFrames.SelfVerify(),
             new TxFrame(FrameMode.Sender, 0, Observer, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
         FrameTxTestFrames.SignSecp256k1(frameTx, DefaultCodeSigner);
         if (tampered)
@@ -256,26 +256,18 @@ public class FrameTxBlockProductionTests
         }
     }
 
-    /// <summary>The node's leanSPHINCS verifier precompile accepts a real witness and rejects a tampered one.</summary>
-    /// <remarks>Uses the Nethermind.Crypto.Lean package vectors, which ship only where its native library does.</remarks>
+    /// <summary>The node's leanSPHINCS protocol verifier accepts a real witness and rejects a tampered one.</summary>
     [Test]
     public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
     {
-        string vectors = Path.Combine(AppContext.BaseDirectory, "lean-vectors");
-        if (!Directory.Exists(vectors)) Assert.Ignore("Nethermind.Crypto.Lean ships its native library and vectors for Linux only");
-        byte[] publicKey = File.ReadAllBytes(Path.Combine(vectors, "sphincs-key.bin"));
-        byte[] message = File.ReadAllBytes(Path.Combine(vectors, "sphincs-message.bin"));
-        // The vector is a native witness: the public key ahead of the signature.
-        byte[] signature = File.ReadAllBytes(Path.Combine(vectors, "sphincs-signature.bin"))[publicKey.Length..];
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
+        byte[] message = TestItem.KeccakB.BytesToArray();
+        byte[] signature = key.Sign(message);
         if (tampered) signature[^1] ^= 1;
 
-        Result<byte[]> result = LeanSphincsVerifierPrecompile.Instance.Run((byte[])[.. publicKey, .. message, .. signature], Eip8141Prototype.Instance);
+        Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run((byte[])[.. key.GetPublicKey(), .. message, .. signature], Eip8141Prototype.Instance);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
-            if (!tampered) Assert.That(result.Data, Is.EqualTo(UInt256.One.ToBigEndian()));
-        }
+        Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
     }
 
     private static TxReceipt[] ProcessBlock(Chain chain, ulong slot, params Transaction[] transactions)
@@ -322,7 +314,7 @@ public class FrameTxBlockProductionTests
     {
         using Chain chain = new(contracts);
 
-        BlockToProduce blockToProduce = new(ProductionHeader(), candidates, []);
+        BlockToProduce blockToProduce = new(ProductionHeader(), Array.ConvertAll(candidates, static tx => (MempoolTransaction)tx), []);
 
         BlockProcessor.BlockProductionTransactionsExecutor executor = new(
             new BuildUpTransactionProcessorAdapter(chain.Processor),
@@ -340,7 +332,7 @@ public class FrameTxBlockProductionTests
         ulong stateGas = receiptsTracer.BlockStateGasUsed;
         receiptsTracer.EndBlockTrace();
 
-        Block producedBlock = new(blockToProduce.Header, blockToProduce.Transactions.ToArray(), []);
+        Block producedBlock = new(blockToProduce.Header, blockToProduce.Transactions.Select(static tx => tx.Transaction).ToArray(), []);
         return new Produced(producedBlock, receipts, executionGas, stateGas, contracts);
     }
 

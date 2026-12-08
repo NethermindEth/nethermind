@@ -12,6 +12,7 @@ GUEST_PACKAGE := Nethermind.Sp1.Runtime
 
 # MUL on the uint256_mul precompile without the frame a call from managed code takes.
 GUEST_OBJECTS := mul.o
+GUEST_OBJECTS += merkle.o
 
 # BIN_DIR must be set before the include - BFLAT_REFS expands it.
 include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk

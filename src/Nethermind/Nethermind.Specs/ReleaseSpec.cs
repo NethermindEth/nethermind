@@ -219,12 +219,6 @@ public class ReleaseSpec : IReleaseSpec
         }
 
         if (IsRip7212Enabled || IsEip7951Enabled) cache.Add(PrecompiledAddresses.P256Verify);
-        if (IsEip8141Enabled)
-        {
-            cache.Add(Eip8141Constants.Secp256k1VerifierAddress);
-            cache.Add(Eip8141Constants.P256VerifierAddress);
-            cache.Add(Eip8141Constants.LeanSphincsVerifierAddress);
-        }
 
         return cache.ToFrozenSet();
     }

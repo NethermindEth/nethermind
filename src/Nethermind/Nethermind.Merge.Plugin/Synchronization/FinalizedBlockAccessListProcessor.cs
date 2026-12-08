@@ -3,14 +3,17 @@
 
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.State;
 
 namespace Nethermind.Merge.Plugin.Synchronization;
 
@@ -54,19 +57,31 @@ public sealed class FinalizedBlockAccessListProcessor(
         // Applying the list skips the post-execution item limit check, so a list over the limit is executed instead.
         if (Eip7928Constants.ExceedsItemLimit(list.ItemCount, block.GasLimit)) return Execute(BalCatchUpFallbackReason.ItemLimitExceeded);
 
+        bool hasTransactions = block.Transactions.Length > 0;
+        // The downloader stores receipts only after checking them against the receipts root.
+        if (hasTransactions && !receiptStorage.HasBlock(block.Number, block.Hash!)) return Execute(BalCatchUpFallbackReason.NoReceipts);
+
+        token.ThrowIfCancellationRequested();
+        Task? warmup = StartWarmup(list);
         TxReceipt[] receipts = [];
-        if (block.Transactions.Length > 0)
+        try
         {
-            // The downloader stores receipts only after checking them against the receipts root.
-            if (!receiptStorage.HasBlock(block.Number, block.Hash!)) return Execute(BalCatchUpFallbackReason.NoReceipts);
-            receipts = receiptStorage.Get(block);
-            // The downloader stored them before senders were recovered, and a cached copy is served as stored.
-            receiptsRecovery.TryRecover(block, receipts, forceRecoverSender: true);
+            if (hasTransactions)
+            {
+                receipts = receiptStorage.Get(block);
+                // The downloader stored them before senders were recovered, and a cached copy is served as stored.
+                receiptsRecovery.TryRecover(block, receipts, forceRecoverSender: true);
+            }
+
+            // No transactions run, so background work such as prewarming can stop before the writes are applied.
+            _transactionsExecuted?.Invoke(block);
+            token.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            WaitForWarmup(warmup);
         }
 
-        // No transactions run, so background work such as prewarming can stop before the writes are applied.
-        _transactionsExecuted?.Invoke(block);
-        token.ThrowIfCancellationRequested();
         state.Commit(spec);
         state.ApplyBal(list, token);
         token.ThrowIfCancellationRequested();
@@ -87,6 +102,37 @@ public sealed class FinalizedBlockAccessListProcessor(
             CountFallback(reason);
             if (_logger.IsDebug) _logger.Debug($"Executing finalized {block.ToString(Block.Format.Short)}: {reason}");
             return inner.ProcessOne(block, options, blockTracer, spec, token);
+        }
+    }
+
+    private Task? StartWarmup(ReadOnlyBlockAccessList list)
+    {
+        try
+        {
+            return WorldState.HintBalWrites(state, list);
+        }
+        catch (Exception ex)
+        {
+            if (_logger.IsDebug) _logger.Debug($"BAL catch-up warmup failed to start: {ex}");
+            return null;
+        }
+    }
+
+    private void WaitForWarmup(Task? warmup)
+    {
+        if (warmup is null) return;
+
+        try
+        {
+            warmup.GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            // Warmup is best-effort and may be cancelled independently of block processing.
+        }
+        catch (Exception ex)
+        {
+            if (_logger.IsDebug) _logger.Debug($"BAL catch-up warmup faulted: {ex}");
         }
     }
 

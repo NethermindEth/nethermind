@@ -47,7 +47,13 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         BlockReceiptsTracer? receiptsTracer = txTracer.GetTracer<BlockReceiptsTracer>();
         Debug.Assert(receiptsTracer is not null, $"Simulate must be traced through a {nameof(BlockReceiptsTracer)}.");
         ulong cumulativeStateGasBefore = receiptsTracer?.BlockStateGasUsed ?? 0;
-        TransactionResult result = simulateRequestState.Validate ? transactionProcessor.Execute(transaction, txTracer) : transactionProcessor.Trace(transaction, txTracer);
+        ExecutionOptions mode = simulateRequestState.Validate ? ExecutionOptions.Commit : ExecutionOptions.SkipValidationAndCommit;
+        TransactionResult result = transactionProcessor.Process(transaction, txTracer, mode | ExecutionOptions.SkipRollupFees);
+        if (result.Error == TransactionResult.ErrorType.GasLimitBelowIntrinsicGas)
+        {
+            // Like geth's applyMessageWithEVM, whose wrapped error eth_simulateV1 returns as is.
+            result = TransactionResult.WithDetail(result.Error, $"err: {result.ErrorDescription} (supplied gas {transaction.GasLimit})");
+        }
 
         ulong blockGasUsed = transaction.BlockGasUsed;
         ulong blockStateGasUsed = receiptsTracer?.BlockStateGasUsed.SaturatingSub(cumulativeStateGasBefore) ?? 0;

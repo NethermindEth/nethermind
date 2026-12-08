@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -8,7 +9,9 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Exceptions;
 
 namespace Nethermind.Consensus.Clique
 {
@@ -21,8 +24,6 @@ namespace Nethermind.Consensus.Clique
         private const string CannotVoteOnNonValidatorMessage = "Not a signer node - cannot vote";
 
         private readonly ICliqueBlockProducerRunner? _cliqueBlockProducer = blockProducerRunner as ICliqueBlockProducerRunner;
-        private readonly ISnapshotManager _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
-        private readonly IBlockFinder _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
 
         public bool ProduceBlock(Hash256 parentHash)
         {
@@ -57,53 +58,49 @@ namespace Nethermind.Consensus.Clique
 
         public Snapshot GetSnapshot(ulong? number = null)
         {
-            Block head = _blockTree.Head;
+            BlockHeader head = HeadHeader;
             if (number is not null && head.Number != number.Value)
             {
-                head = _blockTree.FindBlock(number.Value);
+                head = Found(blockTree.FindBlock(number.Value)?.Header, number.Value);
             }
-            return _snapshotManager.GetOrCreateSnapshot(head.Number, head.Hash);
+            return SnapshotOf(head);
         }
 
-        public Snapshot GetSnapshot(Hash256 hash)
-        {
-            BlockHeader head = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            return _snapshotManager.GetOrCreateSnapshot(head.Number, head.Hash);
-        }
+        public Snapshot GetSnapshot(Hash256 hash) => SnapshotOf(Found(blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded), hash));
 
-        public Address[] GetSigners()
-        {
-            Block head = _blockTree.Head;
-            return _snapshotManager.GetOrCreateSnapshot(head.Number, head.Hash).Signers.Select(static s => s.Key).ToArray();
-        }
+        public Address[] GetSigners() => SnapshotOf(HeadHeader).Signers.Select(static s => s.Key).ToArray();
 
         public Address[] GetSigners(ulong number)
         {
-            BlockHeader header = _blockTree.FindHeader(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            return _snapshotManager.GetOrCreateSnapshot(header.Number, header.Hash).Signers
+            BlockHeader header = Found(blockTree.FindHeader(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded), number);
+            return SnapshotOf(header).Signers
                 .Select(static s => s.Key).ToArray();
         }
 
-        public string[] GetSignersAnnotated()
-        {
-            Block header = _blockTree.Head;
-            return _snapshotManager.GetOrCreateSnapshot(header.Number, header.Hash).Signers
+        public string[] GetSignersAnnotated() =>
+            SnapshotOf(HeadHeader).Signers
                 .Select(static s => string.Concat(s.Key, $" ({KnownAddresses.GetDescription(s.Key)})")).ToArray();
-        }
 
         public Address[] GetSigners(Hash256 hash)
         {
-            BlockHeader header = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            return _snapshotManager.GetOrCreateSnapshot(header.Number, header.Hash).Signers
+            BlockHeader header = Found(blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded), hash);
+            return SnapshotOf(header).Signers
                 .Select(static s => s.Key).ToArray();
         }
 
         public string[] GetSignersAnnotated(Hash256 hash)
         {
-            BlockHeader header = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            return _snapshotManager.GetOrCreateSnapshot(header.Number, header.Hash).Signers
+            BlockHeader header = Found(blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded), hash);
+            return SnapshotOf(header).Signers
                 .Select(static s => string.Concat(s.Key, $" ({KnownAddresses.GetDescription(s.Key)})")).ToArray();
         }
+
+        private BlockHeader HeadHeader => blockTree.Head?.Header ?? throw new RpcErrorException(ErrorCodes.ResourceNotFound, "Head block not found");
+
+        private static BlockHeader Found(BlockHeader? header, object blockId) =>
+            header ?? throw new RpcErrorException(ErrorCodes.ResourceNotFound, $"Block {blockId} not found");
+
+        private Snapshot SnapshotOf(BlockHeader header) => snapshotManager.GetOrCreateSnapshot(header.Number, header.GetOrCalculateHash());
 
         public ResultWrapper<bool> clique_produceBlock(Hash256 parentHash) => ResultWrapper<bool>.Success(ProduceBlock(parentHash));
 
@@ -128,17 +125,17 @@ namespace Nethermind.Consensus.Clique
         {
             if (hash is null)
             {
-                return ResultWrapper<Address>.Fail($"Hash parameter cannot be null");
+                return ResultWrapper<Address?>.Fail($"Hash parameter cannot be null");
             }
 
-            BlockHeader? header = _blockTree.FindHeader(hash);
+            BlockHeader? header = blockTree.FindHeader(hash);
             if (header is null)
             {
-                return ResultWrapper<Address>.Fail($"Could not find block with hash {hash}");
+                return ResultWrapper<Address?>.Fail($"Could not find block with hash {hash}");
             }
 
-            header.Author ??= _snapshotManager.GetBlockSealer(header);
-            return ResultWrapper<Address>.Success(header.Author);
+            header.Author ??= snapshotManager.GetBlockSealer(header);
+            return ResultWrapper<Address?>.Success(header.Author);
         }
 
         public ResultWrapper<bool> clique_propose(Address signer, bool vote)

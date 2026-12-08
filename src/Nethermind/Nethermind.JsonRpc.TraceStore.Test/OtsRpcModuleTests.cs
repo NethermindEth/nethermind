@@ -180,7 +180,7 @@ public class OtsRpcModuleTests
         using Fixture f = new(specProvider: new TestSpecProvider(spec));
         Assert.That(BlobGasCalculator.TryCalculateFeePerBlobGas(excessBlobGas, spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas), Is.True);
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressE, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressE),
-            FrameTxTestFrames.DefaultSelfVerify(0, FrameTxTestFrames.PrefixFrameGas), FrameTxTestFrames.Execution());
+            FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas), FrameTxTestFrames.Execution());
         if (carriesBlobs) tx.BlobVersionedHashes = [new byte[32]];
         Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas), Is.True);
         tx.MaxFee = (UInt256)maxGas * baseFee + (UInt256)maxGas * 3 + maxGas / 2 + (UInt256)tx.GetBlobGas() * feePerBlobGas;
@@ -1135,7 +1135,7 @@ public class OtsRpcModuleTests
 
     [Test]
     public async Task Index_includes_all_call_participants_and_excludes_rewards(
-        [Values("from", "to", "create", "suicide", "precompile", "reverted", "excluded-flag", "reward")] string kind, [Values] bool positions)
+        [Values("from", "to", "create", "suicide", "precompile", "reverted", "excluded-flag", "reward", "empty-reward")] string kind, [Values] bool positions)
     {
         using IndexEnvironment env = new();
         await using Fixture f = new(env, positions: positions);
@@ -1149,14 +1149,23 @@ public class OtsRpcModuleTests
             case "reverted": child.Error = "Reverted"; break;
             case "excluded-flag": child.IncludeInTrace = false; break;
         }
-        if (kind == "reward") f.Traces[3].Add(new() { Action = new() { Type = "reward", Author = TestItem.AddressF } });
-        else f.Traces[3][0].Action!.Subtraces.Add(child);
-        f.Save(3);
+        if (kind == "empty-reward")
+        {
+            f.AddBlock();
+            f.Traces[4].Add(new() { Action = new() { Type = "reward", Author = TestItem.AddressF } });
+            f.Save(4);
+        }
+        else
+        {
+            if (kind == "reward") f.Traces[3].Add(new() { Action = new() { Type = "reward", Author = TestItem.AddressF } });
+            else f.Traces[3][0].Action!.Subtraces.Add(child);
+            f.Save(3);
+        }
         await BuildIndex(f);
         using ResultWrapper<OtsSearchResult> result = f.Module.ots_searchTransactionsBefore(TestItem.AddressF, 0, 25);
         Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success), result.Result.Error);
         OtsSearchResult page = result.Data;
-        Assert.That(page.Txs.Count, Is.EqualTo(kind == "reward" ? 0 : 1));
+        Assert.That(page.Txs.Count, Is.EqualTo(kind is "reward" or "empty-reward" ? 0 : 1));
     }
 
     [Test]
@@ -1297,17 +1306,27 @@ public class OtsRpcModuleTests
     }
 
     [Test]
-    public async Task Index_restart_validates_checkpoint_and_namespace([Values("valid", "missing", "range", "hash", "config", "repair")] string state)
+    public async Task Index_restart_validates_checkpoint_and_namespace([Values("valid", "missing", "v3", "range", "flags", "hash", "config", "repair")] string state)
     {
         using IndexEnvironment env = new();
         await using (Fixture f = new(env))
         {
             await BuildIndex(f);
             byte[] checkpoint = env.Database!.GetColumnDb(LogIndexColumns.Meta).Get(TraceAddressIndex.CheckpointKey)!;
-            if (state == "missing") env.Database.GetColumnDb(LogIndexColumns.Meta).Remove(TraceAddressIndex.CheckpointKey);
-            if (state is "range" or "hash")
+            if (state is "missing" or "v3")
             {
-                checkpoint[state == "range" ? 4 : ^1] ^= 1;
+                env.Database.GetColumnDb(LogIndexColumns.Meta).Remove(TraceAddressIndex.CheckpointKey);
+                if (state == "v3") env.Database.GetColumnDb(LogIndexColumns.Meta).Set("trace-address-checkpoint-v3"u8, checkpoint[..72]);
+            }
+            if (state is "range" or "flags" or "hash")
+            {
+                int index = state switch
+                {
+                    "range" => 4,
+                    "flags" => 8,
+                    _ => checkpoint.Length - 1,
+                };
+                checkpoint[index] ^= 1;
                 env.Database.GetColumnDb(LogIndexColumns.Meta).Set(TraceAddressIndex.CheckpointKey, checkpoint);
             }
             using (Assert.EnterMultipleScope())

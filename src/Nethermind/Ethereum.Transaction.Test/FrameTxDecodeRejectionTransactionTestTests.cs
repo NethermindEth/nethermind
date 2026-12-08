@@ -73,8 +73,8 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
         yield return new TestCaseData(FrameTxPayload.Encode(nonce: NonceOf2Pow64).ToHexString(true),
                 "TransactionException.NONCE_TOO_BIG")
             .SetName("A nonce wider than 64 bits is not NONCE_TOO_BIG");
-        yield return new TestCaseData("0x06", "TransactionException.TYPE_6_INVALID_SIGNATURE")
-            .SetName("The type byte alone is not TYPE_6_INVALID_SIGNATURE");
+        yield return new TestCaseData("0x06", "TransactionException.TYPE_6_INVALID_FRAME_EXECUTION")
+            .SetName("The type byte alone is not TYPE_6_INVALID_FRAME_EXECUTION");
     }
 
     [TestCaseSource(nameof(MislabelledRejectionCases))]

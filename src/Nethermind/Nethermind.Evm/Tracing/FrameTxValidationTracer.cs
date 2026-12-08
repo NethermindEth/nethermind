@@ -141,12 +141,13 @@ public sealed class FrameTxValidationTracer(
 
         // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
         // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
-        // authority, which is the dependency that rule exists to close.
-        if ((isDeployFrame || frame.IsProof) && IsForbiddenCallTarget(target))
+        // authority, which is the dependency that rule exists to close. A protocol verifier runs no code.
+        bool runsTargetCode = isDeployFrame || (frame.IsProof && !Eip8141Constants.IsProtocolVerifier(target));
+        if (runsTargetCode && IsForbiddenCallTarget(target))
         {
             Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} is neither a precompile nor an undelegated contract");
         }
-        else if ((isDeployFrame || frame.IsProof) && HasMutableCode(target))
+        else if (runsTargetCode && HasMutableCode(target))
         {
             Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} has mutable code");
         }

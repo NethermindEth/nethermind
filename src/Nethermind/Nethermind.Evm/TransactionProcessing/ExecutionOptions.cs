@@ -44,10 +44,9 @@ public enum ExecutionOptions
     FrameValidationPrefixOnly = 32,
 
     /// <summary>
-    /// Asserts the caller has already evaluated this transaction's verifier-precompile proof frames directly, gas
-    /// included, against the same spec, so the prefix simulation charges them without running them.
-    /// Read only under <see cref="FrameValidationPrefixOnly"/>.
-    /// Some paths compare these options by exact equality, so do not OR it into another mode.
+    /// Asserts the caller already evaluated this transaction's protocol-verifier proof frames, gas included, so the prefix
+    /// simulation charges them without running them. Read only under <see cref="FrameValidationPrefixOnly"/>; some paths
+    /// compare options by exact equality, so do not OR it into another mode.
     /// </summary>
     FrameProofsPreVerified = 64,
 
@@ -57,6 +56,25 @@ public enum ExecutionOptions
 
     /// <summary>With <see cref="Warmup"/>: charge gas and value in full, so a sender that cannot pay fails the run.</summary>
     StrictWarmup = 256,
+
+    /// <summary>
+    /// Skip the transaction gas caps, as <c>eth_call</c> and <c>debug_traceCall</c> do: all gas after the intrinsic cost
+    /// is execution gas.
+    /// </summary>
+    /// <remarks>
+    /// Neither EIP-8037's <c>TX_MAX_TOTAL_GAS_LIMIT</c> rejects the gas limit, nor EIP-7825's cap moves gas into the
+    /// EIP-8037 state-gas reservoir or limits the intrinsic and floor costs.
+    /// </remarks>
+    SkipTxGasCaps = 512,
+
+    /// <summary>
+    /// Charge no rollup fees: a processor that charges fees beyond gas, such as an L1 data fee or an operator fee, neither
+    /// buys, refunds nor pays them out.
+    /// Set only by RPC routes that run a call built from call arguments.
+    /// Block processing, block production, prewarming and replays of mined transactions must never set it.
+    /// A processor without rollup fees ignores it. Runs with <see cref="CommitAndRestore"/> are exempt without it.
+    /// </summary>
+    SkipRollupFees = 1024,
 
     /// <summary>
     /// Skip potential fail checks and commit state after execution

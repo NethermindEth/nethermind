@@ -85,8 +85,7 @@ public struct ReceiptRecoveryBlock
     /// <summary>Returns the hash of the next transaction without decoding its fields.</summary>
     /// <remarks>
     /// Legacy transactions hash their complete RLP list, while typed transactions hash the contents
-    /// of the enclosing RLP string. The database-backed path hashes those slices directly, except that under
-    /// <see cref="FrameTxSszHash.IsEnabled"/> it decodes a frame transaction to hash its tree.
+    /// of the enclosing RLP string. The database-backed path hashes those slices directly.
     /// </remarks>
     public Hash256 GetNextTransactionHash()
     {
@@ -104,8 +103,8 @@ public struct ReceiptRecoveryBlock
         Hash256? transactionHash = transaction.Hash;
         if (transactionHash is null)
         {
-            transaction.Hash = transactionHash = transaction.Type == TxType.FrameTx && FrameTxSszHash.IsEnabled
-                ? new Hash256(FrameTxSszHash.ComputeTxHash(transaction))
+            transaction.Hash = transactionHash = transaction.Type == TxType.FrameTx
+                ? FrameTxHash.Compute(transaction)
                 : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
         }
 
@@ -122,9 +121,7 @@ public struct ReceiptRecoveryBlock
         }
 
         ReadOnlySpan<byte> hashInput = ReadNextTransactionHashInput(out int encodedLength);
-        ValueHash256 hash = FrameTxSszHash.IsEnabled && hashInput[0] == (byte)TxType.FrameTx
-            ? FrameTxSszHash.ComputeTxHash(TxDecoder.Instance.Decode(hashInput, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes)!)
-            : ValueKeccak.Compute(hashInput);
+        ValueHash256 hash = hashInput[0] == (byte)TxType.FrameTx ? FrameTxHash.ComputeValue(hashInput) : ValueKeccak.Compute(hashInput);
         _currentTransactionPosition += encodedLength;
         _currentTransactionIndex++;
         return hash;

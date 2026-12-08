@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
@@ -18,7 +19,7 @@ namespace Nethermind.Serialization.Rlp;
 /// </remarks>
 public readonly ref struct NetworkReceipt
 {
-    private const int BloomItemLength = 3 + BloomFilter.ByteLength;
+    internal const int BloomItemLength = 3 + BloomFilter.ByteLength;
     private const int PostTransactionStateItemLength = 1 + Hash256.Size;
 
     private NetworkReceipt(TxType type, ReadOnlySpan<byte> statusOrState, ReadOnlySpan<byte> gasUsedTotalItem, ulong gasUsedTotal,
@@ -221,7 +222,7 @@ public readonly ref struct NetworkReceipt
         }
         else if (Bloom.IsEmpty || !Bloom.ContainsAnyExcept((byte)0))
         {
-            writer.Encode(CalculateBloom().Bytes);
+            WriteCalculatedBloom(ref writer);
         }
         else
         {
@@ -232,21 +233,47 @@ public readonly ref struct NetworkReceipt
         writer.EndSequence(sequence);
     }
 
-    private BloomFilter CalculateBloom()
+    [SkipLocalsInit]
+    private void WriteCalculatedBloom(scoped ref RlpWriter writer)
     {
-        BloomFilter bloom = new();
-        RlpReader items = new RlpReader(Logs).EnterSequence(out _);
-        while (items.HasNext)
+        if (Logs.Length <= 1)
         {
-            RlpReader log = items.EnterSequence(out int logLength);
-            bloom.Set(log.ReadBytes());
-            RlpReader topics = log.EnterSequence(out int topicsLength);
-            while (topics.HasNext) bloom.Set(topics.ReadBytes());
-            log.ExitSequence(in topics, topicsLength);
-            log.SkipItem();
-            items.ExitSequence(in log, logLength);
+            writer.Encode(BloomFilter.Empty.ReadOnlyBytes);
+            return;
         }
 
-        return bloom;
+        BloomFilter.BloomData bloom = default;
+        Span<byte> bloomBytes = bloom.AsSpan();
+        BloomFilter.Batcher.Init(out BloomFilter.Batcher batcher);
+        AddEncodedLogs(ref batcher, Logs, 0, bloomBytes);
+        batcher.FlushAtOffsets(bloomBytes);
+        writer.Encode(bloomBytes);
+    }
+
+    /// <remarks>Caller must pass <paramref name="encodedLogs"/> previously accepted by <see cref="TryGetLogsGas"/>.</remarks>
+    internal static void AddEncodedLogs(ref BloomFilter.Batcher batcher, ReadOnlySpan<byte> encodedLogs, int bloomOffset, Span<byte> targetBuffer)
+    {
+        RlpReader items = new RlpReader(encodedLogs).EnterSequence<OffFlag>(out _);
+        while (items.HasNext)
+        {
+            RlpReader log = items.EnterSequence<OffFlag>(out int logItemLength);
+            items.ReadRaw(logItemLength);
+            // Every validated log begins with 0x94 + 20-byte address, followed by canonical 0..4 32-byte topics.
+            ReadOnlySpan<byte> logBytes = log.ReadRaw(log.Remaining);
+            batcher.AddAddressAtOffset(logBytes.Slice(1, Address.Size), bloomOffset, targetBuffer);
+            byte topicsPrefix = logBytes[1 + Address.Size];
+            if (topicsPrefix == 0xe1)
+            {
+                batcher.AddTopicAtOffset(logBytes.Slice(1 + Address.Size + 2, Hash256.Size), bloomOffset, targetBuffer);
+            }
+            else if (topicsPrefix == 0xf8)
+            {
+                int end = 1 + Address.Size + 2 + logBytes[1 + Address.Size + 1];
+                for (int offset = 1 + Address.Size + 2; offset < end; offset += 1 + Hash256.Size)
+                {
+                    batcher.AddTopicAtOffset(logBytes.Slice(offset + 1, Hash256.Size), bloomOffset, targetBuffer);
+                }
+            }
+        }
     }
 }

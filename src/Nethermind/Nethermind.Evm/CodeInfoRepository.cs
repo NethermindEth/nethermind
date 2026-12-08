@@ -67,6 +67,8 @@ public class CodeInfoRepository : ICodeInfoRepository
         return byIndex;
     }
 
+    internal FrozenDictionary<AddressAsKey, CodeInfo> Precompiles => _localPrecompiles;
+
     public bool IsCodeOverridable => false;
 
     public CodeInfo GetCachedCodeInfo(Address codeSource, bool followDelegation, IReleaseSpec vmSpec, out Address? delegationAddress)
@@ -94,11 +96,13 @@ public class CodeInfoRepository : ICodeInfoRepository
     }
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
-        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile : null;
+        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile
+        : ProtocolVerifiers.IsActive(codeSource, vmSpec) ? _localPrecompiles.GetValueOrDefault(codeSource)?.Precompile
+        : null;
 
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec)
     {
-        if (!vmSpec.IsPrecompile(target))
+        if (!vmSpec.IsPrecompile(target) && !ProtocolVerifiers.IsActive(target, vmSpec))
             return InternalGetCodeInfo(target);
 
         _worldState.RecordAccountAccess(target);

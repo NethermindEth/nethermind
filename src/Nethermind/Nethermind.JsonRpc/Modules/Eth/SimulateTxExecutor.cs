@@ -74,7 +74,8 @@ public class SimulateTxExecutor<TTrace>(
                             return error;
                         }
 
-                        tx.ChainId = _simulateBridge.GetChainId();
+                        // An unsigned legacy transaction has a v of 0, which carries no EIP-155 chain id.
+                        tx.ChainId = tx.Type == TxType.Legacy ? null : _simulateBridge.GetChainId();
 
                         calls[i] = new TransactionWithSourceDetails
                         {
@@ -281,14 +282,12 @@ public class SimulateTxExecutor<TTrace>(
     }
 
     /// <summary>
-    /// Returns the spec-mandated error message for well-known eth_simulateV1 error types,
-    /// or <see langword="null"/> when no override is required.
+    /// Returns a fixed error message for some eth_simulateV1 error types,
+    /// or <see langword="null"/> to keep the transaction's own error.
     /// </summary>
     private static string? MapSimulateErrorMessage(TransactionResult txResult) =>
         txResult.Error switch
         {
-            TransactionResult.ErrorType.GasLimitBelowIntrinsicGas
-                => SimulateErrorMessages.IntrinsicGas,
             TransactionResult.ErrorType.MaxFeePerGasBelowBaseFee
                 or TransactionResult.ErrorType.MinerPremiumNegative
                 => SimulateErrorMessages.FeeCapBelowBaseFee,
@@ -325,12 +324,6 @@ public class SimulateTxExecutor<TTrace>(
 /// </summary>
 internal static class SimulateErrorMessages
 {
-    /// <summary>
-    /// Returned when the transaction gas limit is below the intrinsic gas cost
-    /// (error code <see cref="ErrorCodes.IntrinsicGas"/>).
-    /// </summary>
-    public const string IntrinsicGas = "Not enough gas provided to pay for intrinsic gas for a transaction";
-
     /// <summary>
     /// Returned when <c>maxFeePerGas</c> is below the block <c>baseFeePerGas</c>
     /// (error code <see cref="ErrorCodes.FeeCapBelowBaseFee"/>).

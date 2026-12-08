@@ -6,14 +6,16 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 
 namespace Nethermind.BeaconChain.Api.Common;
 
-/// <summary>Resolves the three queryable committee epochs through the node's shared cache.</summary>
-internal sealed class StateCommitteeCache(CommitteeCacheLru committees)
+/// <summary>Resolves the three queryable committee epochs without evicting the node's live shufflings.</summary>
+internal sealed class StateCommitteeCache
 {
+    private readonly CommitteeCacheLru _committees = new();
+
     internal CommitteeCache Get(ApiState state, ulong epoch)
     {
         ulong currentEpoch = BeaconStateAccessors.ComputeEpochAtSlot(state.Slot);
         if (epoch != currentEpoch && !(currentEpoch > 0 && epoch == currentEpoch - 1) && epoch != currentEpoch + 1)
             throw new ArgumentOutOfRangeException(nameof(epoch));
-        return state.GetCommittees(committees, epoch);
+        return state.GetCommittees(_committees, epoch);
     }
 }

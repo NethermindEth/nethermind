@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
@@ -32,6 +33,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool IsActive => true;
     }
 
+    /// <summary>Untraced instruction execution that still emits action-level stack-underflow error details.</summary>
+    private struct ActionTracingFlag : IFlag
+    {
+        public static bool IsActive => false;
+    }
+
     /// <summary>The execution gas a handler carries in its scalar argument, read back from <paramref name="gas"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong GetExecutionGas(ref TGasPolicy gas) => TGasPolicy.GetRemainingGas(in gas);
@@ -50,6 +57,41 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         SetExecutionGas(ref fixedGas, gas);
     }
 
+    /// <summary>Passes an out-of-gas halt of a <see cref="LoadFixedGas"/> body to the frame's policy.</summary>
+    /// <param name="frameGas">The frame's policy.</param>
+    /// <param name="unspentGas">The gas left when the failed charge was attempted; see the overloads below for fused bodies.</param>
+    /// <param name="exceptionType">How the body ended; anything but out of gas reports nothing.</param>
+    /// <remarks>Only on the exceptional exit; see <see cref="IGasPolicy{TSelf}.OnFixedGasOutOfGas"/>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReportFixedGasHalt(ref TGasPolicy frameGas, ulong unspentGas, EvmExceptionType exceptionType)
+    {
+        if (exceptionType == EvmExceptionType.OutOfGas)
+            TGasPolicy.OnFixedGasOutOfGas(ref frameGas, unspentGas);
+    }
+
+    /// <summary>The gas left at the failed charge of a jump that started with <paramref name="gas"/> and may skip its JUMPDEST.</summary>
+    /// <remarks>
+    /// Either the jump's own charge failed, leaving all of <paramref name="gas"/>, or the skipped JUMPDEST's single unit
+    /// did, which only happens with nothing left.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong FusedJumpHaltGas<TCost>(ulong gas) where TCost : struct, GasPolicy.IGasCost =>
+        gas < TCost.GasCost ? gas : 0;
+
+    /// <summary>The gas left at the failed charge of a PUSH2 that started with <paramref name="gas"/> and may fuse a jump.</summary>
+    /// <param name="gas">The carried gas the PUSH2 started with.</param>
+    /// <param name="code">The frame's code.</param>
+    /// <param name="pc">The program counter the body halted with.</param>
+    /// <remarks>
+    /// The push's charge fails with all of <paramref name="gas"/> left. A fused jump's charge fails before the counter
+    /// moves, so it still follows the PUSH2 opcode, with the push paid. A skipped JUMPDEST or CALLDEST fails after the
+    /// counter moved past it, and only with nothing left.
+    /// </remarks>
+    private static ulong FusedPush2HaltGas(ulong gas, ref byte code, nint pc) =>
+        gas < GasPolicy.VeryLowGasCost.GasCost ? gas
+        : Unsafe.Add(ref code, pc - 1) == (byte)Instruction.PUSH2 ? gas - GasPolicy.VeryLowGasCost.GasCost
+        : 0;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
         GetOpcodeHandlers<TTracingInst, TCancelable>()
@@ -59,6 +101,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     /// <summary>Whether the dispatch table should be rebuilt before the coming transaction.</summary>
     private partial bool ShouldRefreshOpcodes();
+
+    /// <summary>Whether the lazy action-tracing tables should be cleared before the coming action-only transaction.</summary>
+    private partial bool ShouldRefreshActionOpcodes();
+
+    /// <summary>Ensures any runtime JIT event listener for precode-stub resolution is attached before handlers compile.</summary>
+    static partial void EnsureOpcodeStubResolverInitialized();
+
+    /// <summary>Notifies the precode-stub resolver that a transaction is starting, bounding its listener lifetime across all tracing modes.</summary>
+    static partial void OnOpcodeTransactionPrepared();
 
     /// <summary>Resolves the dispatch table the coming transaction runs on.</summary>
     /// <remarks>
@@ -86,15 +137,26 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // Per transaction, not per table build: a cached table would otherwise let a later block
         // outside the compiled fork range run against rules that do not describe it.
         SpecFlags.Validate(spec);
+        OnOpcodeTransactionPrepared();
         OpcodeTable table = GetOpcodeTable();
 
-        // Traced tables are left alone: a tracing run is short, and rebuilding one would cost more than
-        // the promoted code it could pick up.
-        if (!TTracingInst.IsActive && ShouldRefreshOpcodes())
-            table.RefreshNonTraced(spec);
+        // Instruction-traced tables are left alone: such runs are short, and rebuilding them would cost more
+        // than the promoted code they could pick up.
+        if (DispatchFlags.ConstTracing && !TTracingInst.IsActive && _tracerFlags.IsTracingActions)
+        {
+            if (ShouldRefreshActionOpcodes())
+                table.RefreshActions();
 
+            _opcodeHandlers = table.GetHandlers<ActionTracingFlag, TCancelable>(spec);
+        }
+        else
+        {
+            if (!TTracingInst.IsActive && ShouldRefreshOpcodes())
+                table.RefreshNonTraced(spec);
+
+            _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
+        }
         _executionHandlers = table.GetExecutionHandlers(spec);
-        _opcodeHandlers = table.GetHandlers<TTracingInst, TCancelable>(spec);
         PrepareFrameCodeRunner<TTracingInst>(spec);
         if (TTracingInst.IsActive && _txTracer is IInstructionTracingFilter filter)
         {
@@ -104,34 +166,52 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         if (_txExecutionContext.IsPureContext)
-            PreparePureOpcodes();
+            PreparePureOpcodes<TTracingInst, TCancelable>(spec);
     }
 
     /// <summary>
     /// EIP-8141 pure context: every opcode that reads the call's context, another account, the chain, the block or the
     /// transaction, and every opcode the pure context does not admit, halts exceptionally.
     /// </summary>
-    /// <remarks>
-    /// Rebuilt for each proof frame rather than cached: the source table can be a filtered one that is refilled in
-    /// place. A <c>STATICCALL</c> stays in the table and refuses a target other than a precompile itself, and the
-    /// writes the static context already forbids stay too, so they fail as a static call's do.
-    /// </remarks>
-    private void PreparePureOpcodes()
+    /// <remarks>Rebuilt only when the source table changes; a filtered source refilled in place drops the cached build.
+    /// <c>STATICCALL</c> stays and refuses non-precompile targets. <c>PUSH2</c> runs unfused, as the untraced one otherwise
+    /// runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.</remarks>
+    private void PreparePureOpcodes<TTracingInst, TCancelable>(IReleaseSpec spec)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
     {
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] source = _opcodeHandlers;
+        bool unfusePush2 = !TTracingInst.IsActive && spec.IsEip7979Enabled;
+        if (_pureOpcodeHandlers is not null && _pureSource == source && _pureUnfusedPush2 == unfusePush2)
+        {
+            _opcodeHandlers = _pureOpcodeHandlers;
+            return;
+        }
+
         if (_pureOpcodeHandlers is null || _pureOpcodeHandlers.Length != source.Length)
             _pureOpcodeHandlers = new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[source.Length];
+        _pureSource = source;
+        _pureUnfusedPush2 = unfusePush2;
 
-        // Every undefined opcode holds the one bad-instruction entry, in both halves of a table; 0x0c is never assigned.
+        // Every undefined opcode holds the one bad-instruction entry; 0x0c is never assigned.
         const int NeverAssigned = 0x0c;
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> badInstruction = source[NeverAssigned];
         for (int i = 0; i < source.Length; i++)
-            _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)(i % FallbackHandlersOffset)) ? source[i] : badInstruction;
+            _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)i) ? source[i] : badInstruction;
+
+        if (unfusePush2)
+        {
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> push2 =
+                OpcodeHandler<Push2Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+            _pureOpcodeHandlers[(int)Instruction.PUSH2] = push2;
+        }
 
         _opcodeHandlers = _pureOpcodeHandlers;
     }
 
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureOpcodeHandlers;
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureSource;
+    private bool _pureUnfusedPush2;
 
     /// <summary>Whether <paramref name="opcode"/> may run in the EIP-8141 pure context.</summary>
     /// <remarks>An allowlist, so an opcode a later EIP introduces halts until that EIP admits it.</remarks>
@@ -164,6 +244,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             _filteredTracedSource = _opcodeHandlers;
             _filteredSilentSource = silent;
             _filteredInstructionMask = mask;
+            if (_pureSource == _filteredOpcodeHandlers) _pureSource = null;
             for (int opcode = 0; opcode < _filteredOpcodeHandlers.Length; opcode++)
             {
                 _filteredOpcodeHandlers[opcode] = (mask & (UInt256.One << opcode)) != UInt256.Zero
@@ -174,10 +255,28 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         _opcodeHandlers = _filteredOpcodeHandlers!;
     }
 
-    private sealed unsafe class OpcodeTable
+    /// <summary>Whether tables of this tracing mode have their precode stubs resolved.</summary>
+    /// <remarks>
+    /// Instruction-traced runs call the tracer on traced instructions, which dwarfs the extra jump through a stub. Filtered
+    /// runs copy their silent entries when the filtered table is built, so resolving the silent source later would not
+    /// reach the copy, and silent handlers are never warmed.
+    /// </remarks>
+    private static bool ResolvesPrecodeStubs<TTracingInst>() where TTracingInst : struct, IFlag => !TTracingInst.IsActive;
+
+    /// <summary>Whether tables of this tracing mode start the JIT listener and keep it running while they hold a stub whose target is unverified.</summary>
+    /// <remarks>Action-tracing tables share most handlers with the warmed untraced ones, but their own may never run.</remarks>
+    private static bool TracksPrecodeStubs<TTracingInst>() where TTracingInst : struct, IFlag =>
+        ResolvesPrecodeStubs<TTracingInst>() && typeof(TTracingInst) != typeof(ActionTracingFlag);
+
+    /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
+        public OpcodeTable() : this(opcodeHooks: false) { }
+
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTrace;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? NoTraceCancelable;
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? Actions;
+        public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? ActionsCancelable;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? Traced;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? TracedCancelable;
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? Silent;
@@ -193,6 +292,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return System.Threading.Interlocked.CompareExchange(ref _executionHandlers, handlers, null) ?? handlers;
         }
 
+        partial void ResolveHandlersIfNeeded<TTracingInst, TCancelable>(
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers)
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag;
+
+        private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
+            BuildHandlers<TTracingInst, TCancelable>(IReleaseSpec spec)
+            where TTracingInst : struct, IFlag
+            where TCancelable : struct, IFlag
+        {
+            if (TracksPrecodeStubs<TTracingInst>())
+                EnsureOpcodeStubResolverInitialized();
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
+                GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec, opcodeHooks);
+            ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);
+            return handlers;
+        }
+
         /// <summary>The table for this combination of flags, built on first use.</summary>
         /// <param name="spec">The fork whose opcode set the table describes.</param>
         public delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
@@ -203,25 +320,50 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? table =
                 ref typeof(TTracingInst) == typeof(SilentInstructionFlag)
                     ? ref (TCancelable.IsActive ? ref SilentCancelable : ref Silent)
+                    : ref typeof(TTracingInst) == typeof(ActionTracingFlag)
+                    ? ref (TCancelable.IsActive ? ref ActionsCancelable : ref Actions)
                     : ref TTracingInst.IsActive
                     ? ref (TCancelable.IsActive ? ref TracedCancelable : ref Traced)
                     : ref (TCancelable.IsActive ? ref NoTraceCancelable : ref NoTrace);
 
-            return table ??= GenerateOpcodeHandlers<TTracingInst, TCancelable>(spec);
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? handlers = table;
+            if (handlers is not null)
+            {
+                ResolveHandlersIfNeeded<TTracingInst, TCancelable>(handlers);
+                return handlers;
+            }
+
+            handlers = BuildHandlers<TTracingInst, TCancelable>(spec);
+            Volatile.Write(ref table, handlers);
+            return handlers;
         }
 
-        /// <summary>Rebuilds both non-traced tables from whatever the JIT has promoted since the last build.</summary>
+        /// <summary>Rebuilds both ordinary non-traced tables and clears lazy action-tracing tables so subsequent runs pick up newly promoted JIT code.</summary>
         /// <remarks>
-        /// A captured function pointer keeps pointing at the code it was taken from. Both non-traced tables
-        /// share one cadence, so a rebuild has to cover both: which one a given transaction asks for follows
+        /// A captured function pointer keeps pointing at the code it was taken from. Both ordinary non-traced
+        /// tables share one cadence, so a rebuild covers both: which one a given transaction asks for follows
         /// the node's mix of block processing and RPC, and block processing is what the cadence exists for.
+        /// Rebuilding also serves as the periodic backstop for precode-stub resolution and recaptures frame-level
+        /// <see cref="ExecutionHandlers"/> after Tier-1 promotion.
+        /// Action-tracing tables are cleared rather than eagerly rebuilt so nodes that never trace actions pay
+        /// nothing, while action-tracing runs also clear them on their own cadence via <see cref="RefreshActions"/>.
         /// The tracing flag is fixed to off here rather than taken from the caller, so a caller inside a
         /// traced run cannot fill the non-traced tables with tracing handlers.
         /// </remarks>
         public void RefreshNonTraced(IReleaseSpec spec)
         {
-            NoTrace = GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
-            NoTraceCancelable = GenerateOpcodeHandlers<OffFlag, OnFlag>(spec);
+            Volatile.Write(ref NoTrace, BuildHandlers<OffFlag, OffFlag>(spec));
+            Volatile.Write(ref NoTraceCancelable, BuildHandlers<OffFlag, OnFlag>(spec));
+            Actions = null;
+            ActionsCancelable = null;
+            System.Threading.Volatile.Write(ref _executionHandlers, null);
+        }
+
+        /// <summary>Clears lazy action-tracing tables and frame handlers so subsequent action-only runs pick up newly promoted JIT code.</summary>
+        public void RefreshActions()
+        {
+            Actions = null;
+            ActionsCancelable = null;
             System.Threading.Volatile.Write(ref _executionHandlers, null);
         }
     }

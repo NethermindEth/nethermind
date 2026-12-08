@@ -83,12 +83,12 @@ public partial class EthRpcModule
             TxFrame frame = tx.Frames![i];
             fillExecution[i] = input[i].ExecutionGas is null;
             // A proof frame's state limit is zero by construction, and it is charged its whole execution limit, so a
-            // verifier precompile gets exactly its access and cost rather than whatever a search settles on.
+            // protocol verifier gets exactly its access and cost rather than whatever a search settles on.
             fillState[i] = input[i].StateGas is null && !frame.IsProof;
             Address verifier = frame.Target ?? tx.SenderAddress!;
-            if (fillExecution[i] && frame.IsProof && spec.IsPrecompile(verifier) && FrameTxProofVerifier.GetVerifierPrecompile(verifier) is { } precompile)
+            if (fillExecution[i] && frame.IsProof && FrameTxProofVerifier.GetProtocolVerifier(verifier) is { } protocolVerifier)
             {
-                ulong gas = Eip8038Constants.WarmAccess + precompile.BaseGasCost(spec) + precompile.DataGasCost(frame.Data, spec);
+                ulong gas = Eip8038Constants.WarmAccess + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(frame.Data, spec);
                 tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, gas, 0, frame.Value, frame.Data);
                 fillExecution[i] = false;
             }

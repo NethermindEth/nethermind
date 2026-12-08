@@ -116,7 +116,6 @@ public class Eth70ProtocolHandlerTests
             Assert.That(_handler.Name, Is.EqualTo("eth70"));
             Assert.That(_handler.ProtocolVersion, Is.EqualTo(70));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(18));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
             Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
             Assert.That(_handler.HeadHash, Is.Null);
             Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -934,7 +933,7 @@ public class Eth70ProtocolHandlerTests
     [TestCase(false, false, 2, 1, "Block gas used mismatch between receipts and header", true)]
     [TestCase(false, false, 2, 2, null, true)]
     // Deposit receipts are not kept encoded, so the block takes the decoded checks.
-    [TestCase(false, false, 1, 2, "Block gas used exceeds header value", false, TxType.DepositTx)]
+    [TestCase(false, false, 1, 2, "Block gas used exceeds header value", false, (TxType)0x7E)]
     public async Task Should_validate_receipt_cumulative_against_header_gas_used_by_spec(
         bool isEip7778Enabled,
         bool isEip8037Enabled,

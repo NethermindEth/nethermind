@@ -22,7 +22,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
 
-/// <summary>The EIP-8141 verifier precompiles, called from the EVM, and <see cref="FrameTxProofVerifier"/>, the pool's
+/// <summary>The EIP-8141 protocol verifiers, which halt any message call, and <see cref="FrameTxProofVerifier"/>, the pool's
 /// direct evaluation of the proof frames that target them.</summary>
 public class FrameTxProofVerifierTests : VirtualMachineTestsBase
 {
@@ -45,7 +45,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         _leanVerifier.Fault = null;
         Dictionary<AddressAsKey, CodeInfo> precompiles = new(new EthereumPrecompileProvider().GetPrecompiles())
         {
-            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsVerifierPrecompile(_leanVerifier))
+            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsProtocolVerifier(_leanVerifier))
         };
         _processor = new EthereumTransactionProcessor(BlobBaseFeeCalculator.Instance, SpecProvider, TestState, Machine,
             new CacheCodeInfoRepository(TestState, new FixedPrecompileProvider(precompiles.ToFrozenDictionary()), new StaticCodeCache(16)),
@@ -53,52 +53,50 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     }
 
     [TestCaseSource(nameof(ValidInputs))]
-    public void VerifierPrecompile_ValidProof_ReturnsTheWordOneOnExactlyItsGas(Address verifier, byte[] input)
-    {
-        (bool succeeded, UInt256 word, _) = CallVerifier(verifier, input, PrecompileGas(verifier));
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(succeeded, Is.True);
-            Assert.That(word, Is.EqualTo(UInt256.One));
-        }
-    }
-
-    [TestCaseSource(nameof(ValidInputs))]
-    public void VerifierPrecompile_ValidProofGivenLessThanItsGas_Fails(Address verifier, byte[] input)
-    {
-        (bool succeeded, _, _) = CallVerifier(verifier, input, PrecompileGas(verifier) - 1);
-
-        Assert.That(succeeded, Is.False);
-    }
-
-    /// <summary>A failed verification consumes all the gas it was given, so the success path, given the same gas over an
-    /// input of the same length, consumes the precompile's cost and nothing more.</summary>
-    [TestCaseSource(nameof(ValidInputs))]
-    public void VerifierPrecompile_ValidProof_ConsumesExactlyItsGas(Address verifier, byte[] input)
-    {
-        ulong callGas = PrecompileGas(verifier) + CallGasSlack;
-        byte[] wrongMsg = (byte[])input.Clone();
-        wrongMsg[63] ^= 1;
-
-        (bool succeeded, _, ulong spent) = CallVerifier(verifier, input, callGas);
-        (bool failed, _, ulong failedSpent) = CallVerifier(verifier, wrongMsg, callGas);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(succeeded, Is.True);
-            Assert.That(failed, Is.False);
-            Assert.That(failedSpent - spent, Is.EqualTo(callGas - PrecompileGas(verifier)));
-        }
-    }
+    public void ProtocolVerifier_ValidProof_Succeeds(Address verifier, byte[] input) =>
+        Assert.That(Verifier(verifier).Run(input, Spec).IsSuccess, Is.True);
 
     [TestCaseSource(nameof(InvalidInputs))]
-    public void VerifierPrecompile_InvalidProof_FailsConsumingAllGas(Address verifier, byte[] input)
-    {
-        ulong callGas = PrecompileGas(verifier) + CallGasSlack;
+    public void ProtocolVerifier_InvalidProof_Fails(Address verifier, byte[] input) =>
+        Assert.That(Verifier(verifier).Run(input, Spec).IsSuccess, Is.False);
 
-        (bool succeeded, _, ulong spent) = CallVerifier(verifier, input, callGas);
-        (_, _, ulong spentWithMoreGas) = CallVerifier(verifier, input, callGas + CallGasSlack);
+    /// <summary>EIP-8141 § Protocol Verifiers: claim-only, so no spec lists one as a precompile.</summary>
+    [Test]
+    public void ProtocolVerifier_ReportsItsCostAsBaseGasAndIsNoPrecompile(
+        [Values(0x81a1, 0x81a2, 0x81a3)] int address)
+    {
+        Address verifier = Address.FromNumber((UInt256)address);
+        IPrecompile protocolVerifier = FrameTxProofVerifier.GetProtocolVerifier(verifier)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Eip8141Constants.IsProtocolVerifier(verifier), Is.True);
+            Assert.That(protocolVerifier.BaseGasCost(Spec), Is.EqualTo(VerifierGas(verifier)));
+            Assert.That(protocolVerifier.DataGasCost(new byte[64], Spec), Is.Zero);
+            Assert.That(Spec.IsPrecompile(verifier), Is.False);
+        }
+    }
+
+    /// <summary>A leanSPHINCS verifier that cannot reach a verdict is a fault of the node, so it escapes rather than failing
+    /// the claim.</summary>
+    [Test]
+    public void LeanSphincsVerifier_NativeBackendFault_Escapes()
+    {
+        _leanVerifier.Fault = new NativeLeanBackendException("backend missing");
+
+        Assert.That(() => Verifier(Eip8141Constants.LeanSphincsVerifierAddress).Run(LeanInput(), Spec), Throws.TypeOf<NativeLeanBackendException>());
+    }
+
+    /// <summary>EIP-8141 § Protocol Verifiers: any message call to one halts, consuming the gas given to it, even with a
+    /// valid proof as its input.</summary>
+    [Test]
+    public void CallToProtocolVerifier_HaltsConsumingItsGas(
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
+    {
+        ulong callGas = Eip8141Constants.Secp256k1VerifierGasCost + CallGasSlack;
+
+        (bool succeeded, _, ulong spent) = CallVerifier(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input(), callGas, call);
+        (_, _, ulong spentWithMoreGas) = CallVerifier(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input(), callGas + CallGasSlack, call);
 
         using (Assert.EnterMultipleScope())
         {
@@ -108,35 +106,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void VerifierPrecompile_ReportsItsCostAsBaseGasAndNoDataGas(
-        [Values(0x81a1, 0x81a2, 0x81a3)] int address)
-    {
-        Address verifier = Address.FromNumber((UInt256)address);
-        IPrecompile precompile = FrameTxProofVerifier.GetVerifierPrecompile(verifier)!;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(Eip8141Constants.IsVerifierPrecompile(verifier), Is.True);
-            Assert.That(precompile.BaseGasCost(Spec), Is.EqualTo(PrecompileGas(verifier)));
-            Assert.That(precompile.DataGasCost(new byte[64], Spec), Is.Zero);
-            Assert.That(Spec.IsPrecompile(verifier), Is.True, "active with EIP-8141");
-            Assert.That(Amsterdam.Instance.IsPrecompile(verifier), Is.False, "inactive without EIP-8141");
-        }
-    }
-
-    /// <summary>A leanSPHINCS verifier that cannot reach a verdict is a fault of the node, so it escapes the call rather
-    /// than failing it.</summary>
-    [Test]
-    public void LeanSphincsVerifier_NativeBackendFault_EscapesTheCall()
-    {
-        _leanVerifier.Fault = new NativeLeanBackendException("backend missing");
-
-        Assert.That(() => CallVerifier(Eip8141Constants.LeanSphincsVerifierAddress, LeanInput(), PrecompileGas(Eip8141Constants.LeanSphincsVerifierAddress)),
-            Throws.TypeOf<NativeLeanBackendException>());
-    }
-
-    [Test]
-    public void VerifyPrecompileClaims_ProofsThatHold_ReturnTrue()
+    public void VerifyProtocolVerifierClaims_ProofsThatHold_ReturnTrue()
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
@@ -145,7 +115,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             FrameTxTestFrames.SelfVerify());
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
 
-        bool holds = FrameTxProofVerifier.VerifyPrecompileClaims(tx, Spec, preempt: null, out bool preempted, out string? error);
+        bool holds = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out bool preempted, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -156,7 +126,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void VerifyPrecompileClaims_SigHashChangedAfterSigning_ClaimDoesNotHold()
+    public void VerifyProtocolVerifierClaims_SigHashChangedAfterSigning_ClaimDoesNotHold()
     {
         // Mutating a blob field after signing must invalidate the proof, proving the signature hash covers it.
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.SelfVerify());
@@ -167,15 +137,15 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         AssertDoesNotHold(tx);
     }
 
-    [TestCase(0UL, true, TestName = "VerifyPrecompileClaims_LimitCoversWarmAccessAndPrecompile_Holds")]
-    [TestCase(1UL, false, TestName = "VerifyPrecompileClaims_LimitOneShort_DoesNotHold")]
-    public void VerifyPrecompileClaims_ChargesTheWarmAccessAndThePrecompile(ulong shortfall, bool holds)
+    [TestCase(0UL, true, TestName = "VerifyProtocolVerifierClaims_LimitCoversWarmAccessAndPrecompile_Holds")]
+    [TestCase(1UL, false, TestName = "VerifyProtocolVerifierClaims_LimitOneShort_DoesNotHold")]
+    public void VerifyProtocolVerifierClaims_ChargesTheWarmAccessAndThePrecompile(ulong shortfall, bool holds)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
             FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 1, FrameTxTestFrames.Secp256k1ProofGas - shortfall),
             FrameTxTestFrames.SelfVerify());
 
-        bool result = FrameTxProofVerifier.VerifyPrecompileClaims(tx, Spec, preempt: null, out _, out string? error);
+        bool result = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out _, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -185,33 +155,25 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     }
 
     [TestCaseSource(nameof(InvalidCurveInputs))]
-    public void VerifyPrecompileClaims_InvalidProof_DoesNotHold(Address verifier, byte[] input)
+    public void VerifyProtocolVerifierClaims_InvalidProof_DoesNotHold(Address verifier, byte[] input)
     {
-        TxFrame proof = new(FrameMode.Proof, FrameFlags.None, verifier, PrecompileGas(verifier) + Eip8038Constants.WarmAccess, UInt256.Zero, input);
+        TxFrame proof = new(FrameMode.Proof, FrameFlags.None, verifier, VerifierGas(verifier) + Eip8038Constants.WarmAccess, UInt256.Zero, input);
         AssertDoesNotHold(FrameTxTestFrames.FrameTx(TestItem.AddressA, proof, FrameTxTestFrames.SelfVerify()));
     }
 
     /// <summary>A contract verifier's claim depends on state, so only execution can evaluate it.</summary>
     [Test]
-    public void VerifyPrecompileClaims_ContractVerifier_IsLeftToExecution()
+    public void VerifyProtocolVerifierClaims_ContractVerifier_IsLeftToExecution()
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
             FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressA.Bytes, Message.Bytes, [0xde, 0xad], 50_000),
             FrameTxTestFrames.SelfVerify());
 
-        Assert.That(FrameTxProofVerifier.VerifyPrecompileClaims(tx, Spec, preempt: null, out _, out string? error), Is.True, error);
+        Assert.That(FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out _, out string? error), Is.True, error);
     }
 
     [Test]
-    public void VerifyPrecompileClaims_VerifierInactiveAtTheSpec_IsLeftToExecution()
-    {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, MismatchedSignerProof(), FrameTxTestFrames.SelfVerify());
-
-        Assert.That(FrameTxProofVerifier.VerifyPrecompileClaims(tx, Amsterdam.Instance, preempt: null, out _, out string? error), Is.True, error);
-    }
-
-    [Test]
-    public void VerifyPrecompileClaims_Preempted_StopsBeforeTheSecondEvaluationWithoutAVerdict()
+    public void VerifyProtocolVerifierClaims_Preempted_StopsBeforeTheSecondEvaluationWithoutAVerdict()
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
             FrameTxTestFrames.Proof(TestItem.AddressC, TestItem.AddressA.Bytes, Message.Bytes, [0xde, 0xad], 50_000),
@@ -220,7 +182,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             FrameTxTestFrames.SelfVerify());
         int polls = 0;
 
-        bool holds = FrameTxProofVerifier.VerifyPrecompileClaims(tx, Spec, () => ++polls > 0, out bool preempted, out string? error);
+        bool holds = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, () => ++polls > 0, out bool preempted, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -231,15 +193,15 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCase(1, true, TestName = "VerifyPrecompileClaims_SingleProof_IsNeverPreempted")]
-    [TestCase(3, false, TestName = "VerifyPrecompileClaims_NotPreempted_PollsBeforeEachLaterEvaluation")]
-    public void VerifyPrecompileClaims_NotPreempted_PollsBeforeEachLaterEvaluation(int proofCount, bool requestPreemption)
+    [TestCase(1, true, TestName = "VerifyProtocolVerifierClaims_SingleProof_IsNeverPreempted")]
+    [TestCase(3, false, TestName = "VerifyProtocolVerifierClaims_NotPreempted_PollsBeforeEachLaterEvaluation")]
+    public void VerifyProtocolVerifierClaims_NotPreempted_PollsBeforeEachLaterEvaluation(int proofCount, bool requestPreemption)
     {
         TxFrame[] proofs = [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyA, 1), FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 2), FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 3)];
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [.. proofs[..proofCount], FrameTxTestFrames.SelfVerify()]);
         int polls = 0;
 
-        bool holds = FrameTxProofVerifier.VerifyPrecompileClaims(tx, Spec, () =>
+        bool holds = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, () =>
         {
             polls++;
             return requestPreemption;
@@ -255,7 +217,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
 
     private void AssertDoesNotHold(Transaction tx)
     {
-        bool holds = FrameTxProofVerifier.VerifyPrecompileClaims(tx, Spec, preempt: null, out bool preempted, out string? error);
+        bool holds = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Spec, preempt: null, out bool preempted, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -265,22 +227,23 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         }
     }
 
-    /// <summary>STATICCALLs <paramref name="verifier"/> with <paramref name="input"/> and <paramref name="callGas"/>.</summary>
+    /// <summary>Calls <paramref name="verifier"/> by <paramref name="call"/> with <paramref name="input"/> and <paramref name="callGas"/>.</summary>
     /// <returns>Whether the call succeeded, the word it returned, and the gas the transaction spent.</returns>
-    /// <remarks>The output lands past the input, so a failed call leaves no input bytes to be mistaken for it, and every
-    /// call of one input length expands memory alike.</remarks>
-    private (bool Succeeded, UInt256 Word, ulong GasSpent) CallVerifier(Address verifier, byte[] input, ulong callGas)
+    /// <remarks>The output lands past the input, so a failed call leaves no input bytes to be mistaken for it.</remarks>
+    private (bool Succeeded, UInt256 Word, ulong GasSpent) CallVerifier(Address verifier, byte[] input, ulong callGas, Instruction call)
     {
         int outputOffset = (input.Length + 31) / 32 * 32;
-        byte[] code = Prepare.EvmCode
+        Prepare prepare = Prepare.EvmCode
             .StoreDataInMemory(0, input)
             .PushData(32)
             .PushData(outputOffset)
             .PushData(input.Length)
-            .PushData(0)
+            .PushData(0);
+        if (call is Instruction.CALL or Instruction.CALLCODE) prepare = prepare.PushData(0);
+        byte[] code = prepare
             .PushData(verifier)
             .PushData((UInt256)callGas)
-            .Op(Instruction.STATICCALL)
+            .Op(call)
             .PushData(outputOffset + 32)
             .Op(Instruction.MSTORE)
             .PushData(64)
@@ -294,7 +257,10 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         return (!new UInt256(output.AsSpan(32, 32), isBigEndian: true).IsZero, new UInt256(output.AsSpan(0, 32), isBigEndian: true), tracer.GasSpent);
     }
 
-    private static ulong PrecompileGas(Address verifier) =>
+    private IPrecompile Verifier(Address verifier) =>
+        verifier == Eip8141Constants.LeanSphincsVerifierAddress ? new LeanSphincsProtocolVerifier(_leanVerifier) : FrameTxProofVerifier.GetProtocolVerifier(verifier)!;
+
+    private static ulong VerifierGas(Address verifier) =>
         verifier == Eip8141Constants.Secp256k1VerifierAddress ? Eip8141Constants.Secp256k1VerifierGasCost
         : verifier == Eip8141Constants.P256VerifierAddress ? Eip8141Constants.P256VerifierGasCost
         : Eip8141Constants.LeanSphincsVerifierGasCost;

@@ -290,7 +290,6 @@ public class FrameTxSszHashTests
         yield return Case("CallData", tx => Replace(tx, CallIndex, data: [0xca, 0xfe]));
         yield return Case("ProofKey", tx => Replace(tx, ProofIndex, data: FrameTxTestFrames.ProofData([9], [], tx.Frames![ProofIndex].Proof.Span)));
         yield return Case("ProofMsg", tx => Replace(tx, ProofIndex, data: FrameTxTestFrames.ProofData(tx.Frames![ProofIndex].GetProofKey(), [9], tx.Frames![ProofIndex].Proof.Span)));
-        yield return Case("ProofRead", tx => Replace(tx, ProofIndex, flags: FrameFlags.ProofRead));
 
         static TestCaseData Case(string name, Action<Transaction> change) => new TestCaseData(change).SetArgDisplayNames(name);
     }

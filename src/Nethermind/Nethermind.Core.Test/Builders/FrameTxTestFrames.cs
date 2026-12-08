@@ -18,7 +18,7 @@ public static class FrameTxTestFrames
     public const ulong PrefixFrameGas = 100_000;
 
     /// <summary>The execution gas a proof frame needs to verify a secp256k1 signature: the warm access of its
-    /// verifier precompile plus the precompile's cost.</summary>
+    /// protocol verifier plus the verifier's cost.</summary>
     public const ulong Secp256k1ProofGas = Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost;
 
     public static Transaction FrameTx(params TxFrame[] frames) => FrameTx(TestItem.AddressA, frames);
@@ -82,8 +82,7 @@ public static class FrameTxTestFrames
 
     /// <summary>A chain of secp256k1 proof frames over explicit digests that all require curve recovery, the last one
     /// failing.</summary>
-    /// <remarks>The admission measurements need the worst case: no claim short-circuits before the mismatch,
-    /// so the whole chain is recovered before the transaction is rejected.</remarks>
+    /// <remarks>The worst case for admission measurements: the whole chain is recovered before the rejection.</remarks>
     public static TxFrame[] RecoveredSecp256k1Proofs(int count)
     {
         TxFrame[] proofs = new TxFrame[count];
@@ -99,11 +98,8 @@ public static class FrameTxTestFrames
         return proofs;
     }
 
-    /// <summary>A default-code VERIFY frame approving execution and payment on the claim of the proof frame at
-    /// <paramref name="proofIndex"/>.</summary>
-    public static TxFrame DefaultSelfVerify(byte proofIndex = 0, ulong gasLimit = 1_000) =>
-        new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit, UInt256.Zero, new[] { proofIndex });
-
+    /// <summary>A self_verify frame: with default code, it approves execution and payment on the sender's secp256k1 claim over
+    /// the canonical signature hash.</summary>
     public static TxFrame SelfVerify(ulong gasLimit = 1_000) =>
         new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit, UInt256.Zero, default);
 

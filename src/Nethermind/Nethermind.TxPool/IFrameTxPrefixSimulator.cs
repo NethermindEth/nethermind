@@ -17,7 +17,7 @@ public interface IFrameTxPrefixSimulator
     /// <remarks>Serialized node-wide and bounded by a per-simulation timeout, a cumulative per-head budget and
     /// <c>MAX_VERIFY_GAS</c>; the result says which of those, if any, ended it.</remarks>
     /// <param name="tx">The frame transaction to simulate. Any other type is rejected rather than executed.</param>
-    /// <param name="proofsPreVerified">Assert only if this exact transaction's verifier-precompile proof frames have
+    /// <param name="proofsPreVerified">Assert only if this exact transaction's protocol-verifier proof frames have
     /// already been evaluated directly at chain head; the simulation then charges them without running them. The two sides read
     /// the head separately, so a head change between them can only mis-admit, never mis-reject.</param>
     /// <param name="local">Exempt from the per-head budget that rations simulation between gossiping peers,

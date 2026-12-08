@@ -241,7 +241,7 @@ public static class FrameTxValidation
         return error is null;
     }
 
-    /// <summary>The number of leading proof frames of <paramref name="frames"/>, <c>TXPARAM_PROOF_COUNT</c>.</summary>
+    /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>
     public static int ProofFrameCount(TxFrame[] frames)
     {
         int count = 0;
@@ -296,11 +296,9 @@ public static class FrameTxValidation
     /// which its width charge scales, saturating at <see cref="ulong.MaxValue"/>.
     /// </summary>
     /// <remarks>
-    /// The transaction's intrinsic gas, which prices its data, EIP-8250 nonce key access and EIP-8272 recent-root
-    /// references, plus the validation prefix's declared execution limits through payment approval, its proof frames'
-    /// included. Reading declared limits rather than a first simulation, it also covers
-    /// a later revalidation that runs more work. Application execution past the prefix and the separately bounded state
-    /// gas are excluded. A transaction whose gas budget cannot be computed is charged the maximum.
+    /// Intrinsic gas plus the declared execution limits of the validation prefix through payment approval, proof frames
+    /// included; declared limits so that a later revalidation running more work is covered. Application execution past the
+    /// prefix and state gas are excluded. A transaction whose gas budget cannot be computed is charged the maximum.
     /// </remarks>
     public static ulong AdmissionGas(Transaction transaction, IReleaseSpec spec)
     {

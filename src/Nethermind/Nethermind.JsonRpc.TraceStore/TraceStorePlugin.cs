@@ -20,7 +20,7 @@ using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
-using Nethermind.Init.Modules;
+using Nethermind.State;
 
 namespace Nethermind.JsonRpc.TraceStore;
 
@@ -39,8 +39,11 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
     {
         protected override void Load(ContainerBuilder builder)
         {
+            if (traceStoreConfig.AddressIndexEnabled) TraceAddressIndex.ValidateConfiguration(traceStoreConfig, TraceAddressIndex.ExperimentalPositionsEnabled);
+
             builder
-                .AddDatabase(DbName)
+                .AddKeyedSingleton<IDb>(DbName, ctx => ctx.Resolve<IDbFactory>().CreateDb(
+                    new DbSettings(DbName, DbName) { PersistRepairMarkerUntilAcknowledged = true }))
                 .AddDecorator<IRocksDbConfigFactory, TraceStoreRocksDbConfigFactory>()
                 .AddSingleton<TraceStorePruner>()
                 .AddSingleton<ITraceSerializer<ParityLikeTxTrace>, ITraceStoreConfig, ILogManager>((config, logManager) =>
@@ -55,7 +58,9 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
                         ctx.Resolve<ITraceStoreConfig>().TraceTypes,
                         ctx.Resolve<IJsonRpcConfig>(),
                         ctx.Resolve<ILogManager>(),
-                        ctx.Resolve<ITraceStoreConfig>().DeserializationParallelization))
+                        ctx.Resolve<ITraceStoreConfig>().DeserializationParallelization,
+                        ctx.ResolveOptional<TraceAddressIndex>(),
+                        ctx.ResolveOptional<IStateReader>()))
                 .AddSingleton<IMainProcessingModule, TraceStoreMainProcessingModule>()
                 .RegisterBoundedJsonRpcModule<IOtsRpcModule, AutoRpcModuleFactory<IOtsRpcModule>>(int.Max(1, traceStoreConfig.OtsModuleConcurrentInstances), jsonRpcConfig.Timeout)
                 .AddScoped<IOtsRpcModule, OtsRpcModule>();
@@ -63,8 +68,7 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
             if (traceStoreConfig.AddressIndexEnabled)
                 builder.AddSingleton<TraceAddressIndex>().AddStep(typeof(StartTraceAddressIndex));
 
-            if (traceStoreConfig.BlocksToKeep != 0)
-                builder.ResolveOnServiceActivation<TraceStorePruner, IBlockTree>();
+            builder.ResolveOnServiceActivation<TraceStorePruner, IBlockTree>();
         }
     }
 

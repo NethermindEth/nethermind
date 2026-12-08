@@ -14,12 +14,9 @@ namespace Nethermind.TxPool.Filters;
 /// <c>MAX_VERIFY_STATE_GAS</c> of state gas.
 /// </summary>
 /// <remarks>
-/// A public-mempool DoS bound, not a validity rule: a block carrying such a transaction stays valid. Must run after
-/// <see cref="MalformedTxFilter"/>, which guarantees the frame list is well-formed, and before
-/// <see cref="FrameTxProofFilter"/>, so the per-claim verification it gates stays bounded. A
-/// configured gas limit of 0 lifts the operator ceiling, matching the other per-sender pool limits; the proof frames
-/// then fall back to the default <see cref="TxPoolConfig.DefaultFrameTxMaxVerifyGas"/>, so lifting the ceiling
-/// cannot uncap the verification the pool runs before simulating.
+/// A public-mempool DoS bound, not a validity rule. Must run after <see cref="MalformedTxFilter"/> and before
+/// <see cref="FrameTxProofFilter"/>. A configured limit of 0 lifts the operator ceiling, but proof frames then fall back to
+/// <see cref="TxPoolConfig.DefaultFrameTxMaxVerifyGas"/>, so the pool's pre-simulation verification stays capped.
 /// </remarks>
 internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger logger) : IIncomingTxFilter
 {
@@ -28,7 +25,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
         : Math.Max(txPoolConfig.FrameTxMaxVerifyGas, Eip8141Constants.MaxVerifyGas);
     private readonly ulong _maxVerifyStateGas = txPoolConfig.FrameTxMaxVerifyStateGas;
 
-    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
+    public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
     {
         if (!tx.SupportsFrames)
         {
@@ -37,7 +34,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
 
         if (_maxVerifyGas != 0)
         {
-            ulong verifyGas = FrameTxValidation.ValidationWorkGas(tx);
+            ulong verifyGas = FrameTxValidation.ValidationWorkGas(tx.Transaction);
             if (verifyGas > _maxVerifyGas)
             {
                 Metrics.PendingTransactionsFrameTxVerifyGasTooHigh++;
@@ -48,7 +45,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
         else
         {
             ulong proofGas = 0;
-            TxFrame[] frames = tx.Frames ?? [];
+            TxFrame[] frames = tx.Transaction.Frames ?? [];
             for (int i = 0; i < FrameTxValidation.ProofFrameCount(frames); i++)
             {
                 proofGas = proofGas.SaturatingAdd(frames[i].ExecutionGasLimit);
@@ -64,7 +61,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
 
         if (_maxVerifyStateGas != 0)
         {
-            ulong verifyStateGas = FrameTxValidation.ValidationWorkStateGas(tx);
+            ulong verifyStateGas = FrameTxValidation.ValidationWorkStateGas(tx.Transaction);
             if (verifyStateGas > _maxVerifyStateGas)
             {
                 Metrics.PendingTransactionsFrameTxVerifyStateGasTooHigh++;
