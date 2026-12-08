@@ -644,6 +644,24 @@ public class FrameTxValidationTests
         }
     }
 
+    [Test]
+    public void TryCalculateGasBudget_AfterTheNonceChanges_RepricesTheEmptyKeySet()
+    {
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        spec.IsEip8250Enabled.Returns(true);
+        Transaction tx = CreateValidFrameTx(static _ => { });
+
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong smallNonceIntrinsic, out _, out _), Is.True);
+
+        // rlp(0x80) takes a prefix byte more than rlp(0), and the memo must not answer for the old nonce.
+        tx.Nonce = 0x80;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong largeNonceIntrinsic, out _, out _), Is.True);
+            Assert.That(largeNonceIntrinsic, Is.GreaterThan(smallNonceIntrinsic));
+        }
+    }
+
     [TestCase(new ulong[] { }, 0ul)]
     [TestCase(new ulong[] { 0 }, 12_100ul)]
     [TestCase(new ulong[] { 1 }, 12_100ul)]

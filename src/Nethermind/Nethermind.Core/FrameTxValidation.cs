@@ -607,24 +607,27 @@ public static class FrameTxValidation
     {
         // Read once: re-reading them to stamp the memo would key a value on stats it was not computed from.
         (int ZeroBytes, int NonZeroBytes) frameCalldata = transaction.FrameCalldataStats;
+        ulong nonce = transaction.Nonce;
 
         if (Volatile.Read(ref transaction.IntrinsicGasMemo) is FrameGasBudgetMemo memo
             && ReferenceEquals(memo.Spec, spec)
-            && memo.FrameCalldata == frameCalldata)
+            && memo.FrameCalldata == frameCalldata
+            && memo.Nonce == nonce)
         {
             (intrinsicGas, floorGas, maxGas) = (memo.IntrinsicGas, memo.FloorGas, memo.MaxGas);
             return memo.Priced;
         }
 
-        bool priced = CalculateGasBudget(transaction, spec, out intrinsicGas, out floorGas, out maxGas);
+        bool priced = CalculateGasBudget(transaction, spec, frameCalldata, nonce, out intrinsicGas, out floorGas, out maxGas);
         Volatile.Write(ref transaction.IntrinsicGasMemo, new FrameGasBudgetMemo(
-            spec, frameCalldata, priced, intrinsicGas, floorGas, maxGas));
+            spec, frameCalldata, nonce, priced, intrinsicGas, floorGas, maxGas));
         return priced;
     }
 
     private sealed record FrameGasBudgetMemo(
         IReleaseSpec Spec,
         (int ZeroBytes, int NonZeroBytes) FrameCalldata,
+        ulong Nonce,
         bool Priced,
         ulong IntrinsicGas,
         ulong FloorGas,
@@ -680,7 +683,8 @@ public static class FrameTxValidation
         return true;
     }
 
-    private static bool CalculateGasBudget(Transaction transaction, IReleaseSpec spec, out ulong intrinsicGas, out ulong floorGas, out ulong maxGas)
+    private static bool CalculateGasBudget(Transaction transaction, IReleaseSpec spec, (int ZeroBytes, int NonZeroBytes) frameCalldata, ulong nonce,
+        out ulong intrinsicGas, out ulong floorGas, out ulong maxGas)
     {
         intrinsicGas = 0;
         floorGas = 0;
@@ -727,9 +731,9 @@ public static class FrameTxValidation
         if (spec.IsEip8250Enabled)
         {
             // An empty key set, absent or [], is one transaction, so both forms price the nonce_calldata of [].
-            (int zeroBytes, int nonZeroBytes) = transaction.NonceKeys is { Length: > 0 } nonceKeys
-                ? transaction.FrameCalldataStats
-                : EmptyKeySetNonceCalldata(transaction.Nonce);
+            (int zeroBytes, int nonZeroBytes) = transaction.NonceKeys is { Length: > 0 }
+                ? frameCalldata
+                : EmptyKeySetNonceCalldata(nonce);
             tokens += (ulong)zeroBytes + (ulong)nonZeroBytes * spec.GasCosts.TxDataNonZeroMultiplier;
             dataLength += (ulong)(zeroBytes + nonZeroBytes);
             keyedNonceAccessCost = (ulong)(transaction.NonceKeys?.Length ?? 0) * Eip8250Constants.KeyedNonceAccessCost;
