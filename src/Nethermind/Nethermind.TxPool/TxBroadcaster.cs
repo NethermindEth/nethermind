@@ -4,16 +4,19 @@
 using System;
 using NonBlocking;
 using System.Collections.Generic;
-using System.Linq;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Resettables;
 using Nethermind.Core.Timers;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.TxPool.Collections;
+using Nethermind.TxPool.Comparison;
 using ITimer = Nethermind.Core.Timers.ITimer;
 
 namespace Nethermind.TxPool
@@ -26,7 +29,6 @@ namespace Nethermind.TxPool
         private readonly ITxPoolConfig _txPoolConfig;
         private readonly IChainHeadInfoProvider _headInfo;
         private readonly ITxGossipPolicy _txGossipPolicy;
-        private readonly Func<Transaction, bool> _gossipFilter;
 
         /// <summary>
         /// Timer for rebroadcasting pending own transactions.
@@ -68,10 +70,14 @@ namespace Nethermind.TxPool
 
         private readonly TimeSpan _minTimeBetweenPersistedTxBroadcast = TimeSpan.FromSeconds(1);
 
+        /// <summary>Persistent txs carrying an EIP-8141 expiry deadline; zero lets the per-head sweep skip the walk.</summary>
+        /// <remarks>Maintained from the pool's own insert and removal events, so no mutation path can bypass it.</remarks>
+        private int _expiringFrameTxCount;
+
         private readonly ILogger _logger;
         private readonly ITimestamper _timestamper;
 
-        public TxBroadcaster(IComparer<Transaction> comparer,
+        public TxBroadcaster(IComparer<MempoolTransaction> comparer,
             ITimerFactory timerFactory,
             ITxPoolConfig txPoolConfig,
             IChainHeadInfoProvider chainHeadInfoProvider,
@@ -83,10 +89,10 @@ namespace Nethermind.TxPool
             _headInfo = chainHeadInfoProvider;
             _timestamper = timestamper ?? Timestamper.Default;
             _txGossipPolicy = transactionsGossipPolicy ?? ShouldGossip.Instance;
-            // Allocate closure once
-            _gossipFilter = _txGossipPolicy.ShouldGossipTransaction;
             _logger = logManager?.GetClassLogger<TxBroadcaster>() ?? throw new ArgumentNullException(nameof(logManager));
             _persistentTxs = new TxDistinctSortedPool(txPoolConfig.Size, comparer, logManager);
+            _persistentTxs.Inserted += OnInsertedTx;
+            _persistentTxs.Removed += OnRemovedTx;
             _accumulatedTemporaryTxs = new ResettableList<Transaction>(512, 4);
             _txsToSend = new ResettableList<Transaction>(512, 4);
 
@@ -99,9 +105,9 @@ namespace Nethermind.TxPool
         }
 
         // only for testing reasons
-        internal Transaction[] GetSnapshot() => _persistentTxs.GetSnapshot();
+        internal MempoolTransaction[] GetSnapshot() => _persistentTxs.GetSnapshot();
 
-        public bool Broadcast(Transaction tx, bool isPersistent)
+        public bool Broadcast(MempoolTransaction tx, bool isPersistent)
         {
             if (isPersistent)
             {
@@ -113,44 +119,105 @@ namespace Nethermind.TxPool
             return true;
         }
 
-        private bool StartBroadcast(Transaction tx)
+        private bool StartBroadcast(MempoolTransaction tx)
         {
             // broadcast local tx only if MaxFeePerGas is not lower than configurable percent of current base fee
             // (70% by default). Otherwise only add to persistent txs and broadcast when tx will be ready for inclusion
 
             if (tx is not null
-                && (tx.MaxFeePerGas >= _baseFeeThreshold || tx.IsFree())
-                && _persistentTxs.TryInsert(tx.Hash, tx.SupportsBlobs ? new LightTransaction(tx) : tx, out Transaction? removed)
-                && removed?.Hash != tx.Hash)
+                && (tx.Transaction.MaxFeePerGas >= _baseFeeThreshold || tx.Transaction.IsFree()))
             {
-                NotifyPeersAboutLocalTx(tx);
-                return true;
+                MempoolTransaction broadcastTx = PrecomputeBlobAnnouncement(tx);
+                if (_persistentTxs.TryInsert(tx.Transaction.Hash, broadcastTx, out MempoolTransaction? removed)
+                    && removed?.Hash != tx.Hash)
+                {
+                    NotifyPeersAboutLocalTx(broadcastTx.Transaction);
+                    return true;
+                }
             }
 
             return false;
         }
 
-        private void BroadcastOnce(Transaction tx)
+        private void BroadcastOnce(MempoolTransaction tx)
         {
+            Transaction broadcastTx = PrecomputeBlobAnnouncement(tx).Transaction;
             lock (_accumulatedTxsLock)
             {
-                _accumulatedTemporaryTxs.Add(tx);
+                _accumulatedTemporaryTxs.Add(broadcastTx);
             }
         }
 
-        public void AnnounceOnce(ITxPoolPeer peer, Transaction[] txs)
+        private static MempoolTransaction PrecomputeBlobAnnouncement(MempoolTransaction tx) =>
+            tx.Transaction.CarriesBlobs && tx.Transaction is not LightTransaction
+                ? tx with { Transaction = new LightTransaction(tx), NetworkWrapper = null }
+                : tx;
+
+        public void AnnounceOnce(ITxPoolPeer peer, MempoolTransaction[] txs)
         {
-            if (txs.Length > 0)
+            if (txs.Length > 0 && CanGossipTransactions)
             {
-                Notify(peer, txs, false);
+                using ArrayPoolListRef<Transaction> gossipable = GetGossipable(txs, static tx => tx.Transaction);
+                Notify(peer, gossipable.AsSpan(), false);
             }
         }
 
         public void OnNewHead(object? sender, Block block)
         {
             _baseFeeThreshold = CalculateBaseFeeThreshold();
+            StopBroadcastingExpiredFrameTxs(block.Timestamp);
             BroadcastPersistentTxs();
         }
+
+        /// <summary>Stops broadcasting EIP-8141 frame transactions whose expiry deadline has passed as of the new head.</summary>
+        /// <remarks>
+        /// The pool's own expiry pass reaches only the pending pools, so a locally submitted frame tx that has since
+        /// been evicted from them survives here alone and would be re-announced every head for the rest of the node's
+        /// life. Such a transaction can never be included: the expiry-verifier predeploy reverts once
+        /// <c>block.timestamp &gt; deadline</c>, and the comparison is strict here to match that condition exactly.
+        /// No fork gate is needed — only a frame transaction ever carries a deadline.
+        /// </remarks>
+        private void StopBroadcastingExpiredFrameTxs(ulong timestamp)
+        {
+            if (Volatile.Read(ref _expiringFrameTxCount) == 0)
+            {
+                return;
+            }
+
+            foreach (MempoolTransaction tx in _persistentTxs.GetSnapshot())
+            {
+                if (tx.SupportsFrames
+                    && FrameTxValidation.TryGetExpiryDeadline(tx.Transaction, out ulong deadline)
+                    && timestamp > deadline)
+                {
+                    StopBroadcast(tx.Hash!);
+                    // The only signal that the node stopped announcing a transaction its own user submitted.
+                    if (_logger.IsDebug) _logger.Debug($"Stopped broadcasting expired frame transaction {tx.Hash} (deadline {deadline} < head timestamp {timestamp}).");
+                }
+            }
+        }
+
+        private void OnInsertedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolEventArgs args)
+        {
+            if (HasExpiryDeadline(args.Value.Transaction)) Interlocked.Increment(ref _expiringFrameTxCount);
+        }
+
+        private void OnRemovedTx(object? sender, SortedPool<ValueHash256, MempoolTransaction, AddressAsKey>.SortedPoolRemovedEventArgs args)
+        {
+            if (HasExpiryDeadline(args.Value.Transaction))
+            {
+                int remaining = Interlocked.Decrement(ref _expiringFrameTxCount);
+                AssertExpiringFrameTxCountNotNegative(remaining);
+            }
+        }
+
+        // Drift that would defeat the fast path for good. Judged on the decrement's own result, because
+        // re-reading the field lets a concurrent insert hide the excursion.
+        [Conditional("DEBUG")]
+        private static void AssertExpiringFrameTxCountNotNegative(int remaining) =>
+            Debug.Assert(remaining >= 0, "Expiring frame transaction count went negative.");
+
+        private static bool HasExpiryDeadline(Transaction tx) => tx.SupportsFrames && FrameTxValidation.TryGetExpiryDeadline(tx, out _);
 
         internal UInt256 CalculateBaseFeeThreshold()
         {
@@ -192,10 +259,7 @@ namespace Nethermind.TxPool
                 {
                     if (_logger.IsTrace) _logger.Trace($"Broadcasting {transactionsToSend.Count} persistent transactions to all peers.");
 
-                    foreach ((_, ITxPoolPeer peer) in _peers)
-                    {
-                        Notify(peer, transactionsToSend, true);
-                    }
+                    NotifyAllPeers(transactionsToSend, true);
                 }
                 else
                 {
@@ -206,10 +270,7 @@ namespace Nethermind.TxPool
                 {
                     if (_logger.IsTrace) _logger.Trace($"Announcing {hashesToSend.Count} hashes of persistent transactions to all peers.");
 
-                    foreach ((_, ITxPoolPeer peer) in _peers)
-                    {
-                        Notify(peer, hashesToSend, false);
-                    }
+                    NotifyAllPeers(hashesToSend, false);
                 }
             }
             else
@@ -230,12 +291,13 @@ namespace Nethermind.TxPool
             List<Transaction>? persistentHashesToSend = null;
 
             bool broadcastAllTxs = _txPoolConfig.PeerNotificationThreshold == 100;
-            IEnumerable<Transaction> txsToPickFrom = broadcastAllTxs
+            IEnumerable<MempoolTransaction> txsToPickFrom = broadcastAllTxs
                 ? _persistentTxs.GetSnapshot()
                 : _persistentTxs.GetFirsts();
 
-            foreach (Transaction tx in txsToPickFrom)
+            foreach (MempoolTransaction mempoolTx in txsToPickFrom)
             {
+                Transaction tx = mempoolTx.Transaction;
                 if (numberOfPersistentTxsToBroadcast > 0)
                 {
                     if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee))
@@ -245,7 +307,7 @@ namespace Nethermind.TxPool
 
                     if (tx.CanBeBroadcast())
                     {
-                        persistentTxsToSend ??= new List<Transaction>(numberOfPersistentTxsToBroadcast);
+                        persistentTxsToSend ??= [with(numberOfPersistentTxsToBroadcast)];
                         persistentTxsToSend.Add(tx);
                     }
                     else
@@ -254,7 +316,7 @@ namespace Nethermind.TxPool
                         {
                             continue;
                         }
-                        persistentHashesToSend ??= new List<Transaction>(numberOfPersistentTxsToBroadcast);
+                        persistentHashesToSend ??= [with(numberOfPersistentTxsToBroadcast)];
                         persistentHashesToSend.Add(tx);
                     }
                     numberOfPersistentTxsToBroadcast--;
@@ -272,7 +334,7 @@ namespace Nethermind.TxPool
         {
             if (_persistentTxs.Count != 0)
             {
-                bool hasBeenRemoved = _persistentTxs.TryRemove(txHash, out Transaction? _);
+                bool hasBeenRemoved = _persistentTxs.TryRemove(txHash, out MempoolTransaction? _);
                 if (hasBeenRemoved)
                 {
                     if (_logger.IsTrace) _logger.Trace(
@@ -281,13 +343,23 @@ namespace Nethermind.TxPool
             }
         }
 
-        public void EnsureStopBroadcastUpToNonce(Address address, ulong nonce)
+        /// <summary>Stops announcing the sender's persistent transactions that <paramref name="includedTx"/>
+        /// has made unmineable.</summary>
+        /// <remarks>Inclusion consumes every EIP-8250 key the transaction names, so a persistent entry is
+        /// superseded when it shares any of them: sequences in the sender's disjoint domains advance
+        /// independently and stay announceable at the same numeric value.</remarks>
+        public void EnsureStopBroadcastUpToNonce(Transaction includedTx)
         {
             if (_persistentTxs.Count != 0)
             {
-                foreach (Transaction tx in _persistentTxs.TakeWhile(address, t => t.Nonce <= nonce))
+                ulong nonce = includedTx.Nonce;
+                // Ascending nonce order bounds the scan; the domain decides which of those entries is superseded.
+                foreach (MempoolTransaction tx in _persistentTxs.TakeWhile(includedTx.SenderAddress!, t => t.Transaction.Nonce <= nonce))
                 {
-                    StopBroadcast(tx.Hash!);
+                    if (CompetingTransactionEqualityComparer.OverlapsNonceDomain(includedTx, tx.Transaction))
+                    {
+                        StopBroadcast(tx.Hash!);
+                    }
                 }
             }
         }
@@ -304,33 +376,73 @@ namespace Nethermind.TxPool
 
                 if (_logger.IsTrace) _logger.Trace($"Broadcasting transactions to all peers");
 
-                foreach ((_, ITxPoolPeer peer) in _peers)
+                try
                 {
-                    Notify(peer, _txsToSend, false);
+                    NotifyAllPeers(_txsToSend, false);
                 }
-
-                _txsToSend.Reset();
+                finally
+                {
+                    _txsToSend.Reset();
+                }
             }
 
-            // Don't broadcast txs while producing a block as it
-            // allocates a lot and we want to minimize GCs at this time
-            // also head about to change which could change the filter results
-            if (!_headInfo.IsProcessingBlock)
+            try
             {
-                NotifyPeers();
+                // Don't broadcast txs while producing a block as it
+                // allocates a lot and we want to minimize GCs at this time
+                // also head about to change which could change the filter results
+                if (!_headInfo.IsProcessingBlock)
+                {
+                    NotifyPeers();
+                }
             }
-            _timer.Enabled = true;
+            finally
+            {
+                _timer.Enabled = true;
+            }
         }
 
         private bool CanGossipTransactions => _txGossipPolicy.CanGossipTransactions;
 
-        private void Notify(ITxPoolPeer peer, IEnumerable<Transaction> txs, bool sendFullTx)
+        private void NotifyAllPeers(IList<Transaction> txs, bool sendFullTx)
+        {
+            if (!CanGossipTransactions || _peers.IsEmpty) return;
+
+            using ArrayPoolListRef<Transaction> gossipable = GetGossipable(txs, static tx => tx);
+            foreach ((_, ITxPoolPeer peer) in _peers)
+            {
+                Notify(peer, gossipable.AsSpan(), sendFullTx);
+            }
+        }
+
+        /// <summary>Filters with the gossip policy once, so every peer is handed the same span.</summary>
+        /// <remarks>A throwing policy yields an empty batch, so it cannot stop the broadcast timer.</remarks>
+        private ArrayPoolListRef<Transaction> GetGossipable<T>(IList<T> txs, Func<T, Transaction> getTransaction)
+        {
+            ArrayPoolListRef<Transaction> gossipable = new(txs.Count);
+            try
+            {
+                for (int i = 0; i < txs.Count; i++)
+                {
+                    Transaction tx = getTransaction(txs[i]);
+                    if (_txGossipPolicy.ShouldGossipTransaction(tx)) gossipable.Add(tx);
+                }
+            }
+            catch (Exception e)
+            {
+                gossipable.Clear();
+                if (_logger.IsError) _logger.Error("Failed to apply the transaction gossip policy.", e);
+            }
+            return gossipable;
+        }
+
+        private void Notify(ITxPoolPeer peer, ReadOnlySpan<Transaction> txs, bool sendFullTx)
         {
             if (CanGossipTransactions)
             {
                 try
                 {
-                    peer.SendNewTransactions(txs.Where(_gossipFilter), sendFullTx);
+                    peer.SendNewTransactions(txs, sendFullTx);
                     if (_logger.IsTrace) TracePeerSend(peer);
                 }
                 catch (Exception e)
@@ -365,22 +477,26 @@ namespace Nethermind.TxPool
             }
         }
 
-        public bool TryGetPersistentTx(Hash256 hash, out Transaction? transaction)
+        public bool TryGetPersistentTx(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
-            if (_persistentTxs.TryGetValue(hash, out transaction) && !transaction.SupportsBlobs)
+            if (_persistentTxs.TryGetValue(hash, out transaction) && !transaction.CarriesBlobs)
             {
                 return true;
             }
 
-            transaction = default;
+            transaction = null;
             return false;
         }
 
         public bool ContainsTx(Hash256 hash) => _persistentTxs.ContainsKey(hash);
 
+        public long GetRemovalGeneration(Address sender) => _persistentTxs.GetRemovalGeneration(sender);
+
         public bool AddPeer(ITxPoolPeer peer) => _peers.TryAdd(peer.Id, peer);
 
         public bool RemovePeer(PublicKey nodeId) => _peers.TryRemove(nodeId, out _);
+
+        public bool RemovePeer(ITxPoolPeer peer) => _peers.TryRemove(KeyValuePair.Create(peer.Id, peer));
 
         public void Dispose() => _timer.Dispose();
     }

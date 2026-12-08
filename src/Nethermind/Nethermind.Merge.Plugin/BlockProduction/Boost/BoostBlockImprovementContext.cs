@@ -24,8 +24,14 @@ public class BoostBlockImprovementContext : IBlockImprovementContext
     private readonly SharedCancellationTokenSource _improvementCancellation;
     private CancellationTokenSource? _timeOutCancellation;
     private CancellationTokenSource? _linkedCancellation;
+    private volatile BlockProductionSnapshot _best;
+    private int _disposed;
 
-    public BoostBlockImprovementContext(Block currentBestBlock,
+    // Test seams for pausing a late build after its Disposed check and a disposer before it pins.
+    internal Action? PassedDisposedCheck;
+    internal Action? Pinning;
+
+    public BoostBlockImprovementContext(Block? currentBestBlock,
         IBlockProducer blockProducer,
         TimeSpan timeout,
         BlockHeader parentHeader,
@@ -38,45 +44,63 @@ public class BoostBlockImprovementContext : IBlockImprovementContext
         _boostRelay = boostRelay;
         _stateReader = stateReader;
         _improvementCancellation = cts;
-        _timeOutCancellation = new CancellationTokenSource(timeout);
-        _linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, _timeOutCancellation.Token);
-        CurrentBestBlock = currentBestBlock;
+        _linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        _timeOutCancellation = CancellationTokenSource.CreateLinkedTokenSource(_linkedCancellation.Token);
+        _timeOutCancellation.CancelAfter(timeout);
+        _best = new(currentBestBlock, UInt256.Zero);
         StartDateTime = startDateTime;
-        ImprovementTask = StartImprovingBlock(blockProducer, parentHeader, payloadAttributes, _linkedCancellation.Token);
+        ImprovementTask = StartImprovingBlock(blockProducer, parentHeader, payloadAttributes, _timeOutCancellation.Token, _linkedCancellation.Token);
     }
 
     private async Task<Block?> StartImprovingBlock(
         IBlockProducer blockProducer,
         BlockHeader parentHeader,
         PayloadAttributes payloadAttributes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken abandonToken)
     {
 
         payloadAttributes = await _boostRelay.GetPayloadAttributes(payloadAttributes, cancellationToken);
         Address feeRecipient = payloadAttributes.SuggestedFeeRecipient!;
         _stateReader.TryGetAccount(parentHeader, feeRecipient, out AccountStruct account);
         UInt256 balanceBefore = account.Balance;
-        Block? block = await blockProducer.BuildBlock(parentHeader, _feesTracer, payloadAttributes, IBlockProducer.Flags.None, cancellationToken);
-        if (block is not null)
+        Block? block = await blockProducer.BuildBlock(parentHeader, _feesTracer, payloadAttributes, IBlockProducer.Flags.None, cancellationToken, abandonToken);
+        if (block is not null && TrySetBest(new(block, _feesTracer.Fees), _best))
         {
-            CurrentBestBlock = block;
-            BlockFees = _feesTracer.Fees;
             _stateReader.TryGetAccount(parentHeader, feeRecipient, out account);
             await _boostRelay.SendPayload(new BoostExecutionPayloadV1 { Block = ExecutionPayload.Create(block), Profit = account.Balance - balanceBefore }, cancellationToken);
         }
 
-        return CurrentBestBlock;
+        return _best.CurrentBestBlock;
+    }
+
+    // A build that ignored cancellation can finish after the payload was handed out; it must not replace it.
+    private bool TrySetBest(BlockProductionSnapshot best, BlockProductionSnapshot expected)
+    {
+        if (Disposed) return false;
+        PassedDisposedCheck?.Invoke();
+        return Interlocked.CompareExchange(ref _best, best, expected) == expected;
+    }
+
+    // Swaps in an equal snapshot so a TrySetBest that passed the Disposed check before it was set fails its CAS.
+    // Every disposer pins: one returning early could hand out a snapshot that a pending CAS then replaces.
+    private void PinBest()
+    {
+        Pinning?.Invoke();
+        BlockProductionSnapshot best;
+        do best = _best;
+        while (Interlocked.CompareExchange(ref _best, new(best.CurrentBestBlock, best.BlockFees), best) != best);
     }
 
     public Task<Block?> ImprovementTask { get; }
-    public Block? CurrentBestBlock { get; private set; }
-    public UInt256 BlockFees { get; private set; }
-    public bool Disposed { get; private set; }
+    public BlockProductionSnapshot Best => _best;
+    public bool Disposed => Volatile.Read(ref _disposed) != 0;
     public DateTimeOffset StartDateTime { get; }
 
     public void Dispose()
     {
-        Disposed = true;
+        Interlocked.Exchange(ref _disposed, 1);
+        PinBest();
         CancellationTokenExtensions.CancelDisposeAndClear(ref _linkedCancellation);
         CancellationTokenExtensions.CancelDisposeAndClear(ref _timeOutCancellation);
     }

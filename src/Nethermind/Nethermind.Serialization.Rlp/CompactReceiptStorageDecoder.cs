@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Serialization.FluentRlp;
 using System;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using static Nethermind.Serialization.Rlp.Rlp;
 
@@ -14,81 +15,120 @@ namespace Nethermind.Serialization.Rlp
 {
     [Decoder(RlpDecoderKey.Storage)]
     [method: DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(CompactReceiptStorageDecoder))]
-    public sealed class CompactReceiptStorageDecoder() : RlpDecoder<TxReceipt>, IReceiptRefDecoder
+    public sealed class CompactReceiptStorageDecoder() : RlpDecoder<TxReceipt>, IReceiptRefTopicDecoder
     {
         public static readonly CompactReceiptStorageDecoder Instance = new();
 
-        protected override TxReceipt? DecodeInternal(ref RlpReader decoderContext,
+        protected override TxReceipt? DecodeInternal(ref RlpReader reader,
             RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+            => rlpBehaviors.IsTrustedInput() ? Decode<OffFlag>(ref reader, rlpBehaviors) : Decode<OnFlag>(ref reader, rlpBehaviors);
+
+        internal static TxReceipt? Decode<TCanonicalChecks>(ref RlpReader reader, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
         {
-            if (decoderContext.IsNextItemEmptyList())
-            {
-                decoderContext.ReadByte();
-                return null;
-            }
+            if (reader.TryReadEmptySequence()) return null;
 
             TxReceipt txReceipt = new();
-            int receiptEnd = decoderContext.ReadSequenceLength() + decoderContext.Position;
+            RlpReader fields = reader.EnterSequence<TCanonicalChecks>(out int receiptLength);
 
-            byte[] firstItem = decoderContext.DecodeByteArray();
+            ReadOnlySpan<byte> firstItem = fields.ReadBytes<TCanonicalChecks>();
             if (firstItem.Length == 1)
             {
                 txReceipt.StatusCode = firstItem[0];
             }
             else
             {
+                if (firstItem.Length != 0 && firstItem.Length != Hash256.Size)
+                {
+                    ThrowUnexpectedPostStateLength(firstItem.Length);
+                }
+
                 txReceipt.PostTransactionState = firstItem.Length == 0 ? null : new Hash256(firstItem);
             }
 
-            txReceipt.Sender = decoderContext.DecodeAddress();
-            txReceipt.GasUsedTotal = decoderContext.DecodeULong();
+            txReceipt.Sender = fields.DecodeAddressOrNull();
+            txReceipt.GasUsedTotal = fields.DecodeULong<TCanonicalChecks>();
 
-            int sequenceLength = decoderContext.ReadSequenceLength();
-            int lastCheck = sequenceLength + decoderContext.Position;
+            RlpReader logs = fields.EnterSequence<TCanonicalChecks>(out int logsLength);
+            txReceipt.Logs = DecodeLogs<TCanonicalChecks>(ref logs);
+            fields.ExitSequence(in logs, logsLength);
 
-            // Don't know the size exactly, I'll just assume its just an address and add some margin
-            using ArrayPoolListRef<LogEntry> logEntries = new(sequenceLength * 2 / Rlp.LengthOfAddressRlp);
-            while (decoderContext.Position < lastCheck)
+            // EIP-8141: only frame receipts carry data past the logs sequence — a trailing extension holding the
+            // payer and per-frame receipts. Pre-fork receipts end at the logs, so the branch never fires for them.
+            if (fields.HasNext)
             {
-                logEntries.Add(CompactLogEntryDecoder.Instance.Decode(ref decoderContext, RlpBehaviors.AllowExtraBytes));
+                txReceipt.TxType = TxType.FrameTx;
+                // Null-tolerant like the sender above: an earlier build wrote a payer-less receipt, and
+                // refusing to parse it would take the whole block's receipt array with it.
+                txReceipt.Payer = fields.DecodeAddressOrNull();
+                txReceipt.FrameReceipts = FrameReceiptRlp.DecodeStoredFrames<TCanonicalChecks>(ref fields, CompactLogEntryDecoder.Instance, rlpBehaviors);
             }
 
-            txReceipt.Logs = logEntries.ToArray();
+            reader.ExitSequence(in fields, receiptLength, rlpBehaviors);
 
-            bool allowExtraBytes = (rlpBehaviors & RlpBehaviors.AllowExtraBytes) != 0;
-            if (!allowExtraBytes)
+            // EIP-7668: the bloom would be discarded. Otherwise TxReceipt computes it from the logs on first read.
+            if ((rlpBehaviors & RlpBehaviors.Eip7668Receipts) != 0)
             {
-                decoderContext.Check(lastCheck);
+                txReceipt.Bloom = Bloom.ZeroLength;
             }
-
-            // Handle any remaining extra bytes
-            if (decoderContext.Position < receiptEnd && allowExtraBytes)
-            {
-                decoderContext.Position = receiptEnd;
-            }
-
-            txReceipt.Bloom = new Bloom(txReceipt.Logs);
 
             return txReceipt;
         }
 
+        /// <summary>Decodes the logs of a stored receipt, and leaves out the null ones.</summary>
+        private static LogEntry[] DecodeLogs<TCanonicalChecks>(ref RlpReader logs) where TCanonicalChecks : struct, IFlag
+        {
+            // Each log takes at least one byte, so the count cannot reach the bound.
+            int count = logs.CountItems<TCanonicalChecks>(logs.Remaining + 1);
+            if (count == 0) return [];
+
+            LogEntry[] logEntries = new LogEntry[count];
+            // A span store has no covariance check, unlike an array store of a reference type.
+            Span<LogEntry> span = logEntries;
+            int decoded = 0;
+            for (int i = 0; i < span.Length; i++)
+            {
+                LogEntry? logEntry = CompactLogEntryDecoder.Decode<TCanonicalChecks>(ref logs);
+                if (logEntry is not null)
+                {
+                    span[decoded++] = logEntry;
+                }
+            }
+
+            if (decoded != count) Array.Resize(ref logEntries, decoded);
+            return logEntries;
+        }
+
+        [DoesNotReturn, StackTraceHidden]
+        private static void ThrowUnexpectedPostStateLength(int length)
+            => throw new RlpReaderException($"Unexpected post-transaction state length {length}; expected 0 or {Hash256.Size} bytes");
+
         public void DecodeStructRef(scoped ref RlpReader decoderContext, RlpBehaviors rlpBehaviors,
             out TxReceiptStructRef item)
+        {
+            if (rlpBehaviors.IsTrustedInput())
+            {
+                DecodeStructRef<OffFlag>(ref decoderContext, out item);
+            }
+            else
+            {
+                DecodeStructRef<OnFlag>(ref decoderContext, out item);
+            }
+        }
+
+        private static void DecodeStructRef<TCanonicalChecks>(scoped ref RlpReader decoderContext, out TxReceiptStructRef item)
+            where TCanonicalChecks : struct, IFlag
         {
             // Note: This method runs at 2.5 million times/sec on my machine
             item = new TxReceiptStructRef();
 
-            if (decoderContext.IsNextItemEmptyList())
+            if (decoderContext.TryReadEmptySequence())
             {
-                decoderContext.ReadByte();
                 return;
             }
 
-            (int prefixLength, int contentLength) = decoderContext.PeekPrefixAndContentLength();
-            int receiptEnd = decoderContext.Position + prefixLength + contentLength;
-            decoderContext.SkipLength();
+            RlpReader fields = decoderContext.EnterSequence<TCanonicalChecks>(out int receiptLength);
 
-            ReadOnlySpan<byte> firstItem = decoderContext.DecodeByteArraySpan(RlpLimit.L32);
+            ReadOnlySpan<byte> firstItem = fields.DecodeByteArraySpan<TCanonicalChecks>(RlpLimit.L32);
             if (firstItem.Length == 1)
             {
                 item.StatusCode = firstItem[0];
@@ -99,36 +139,39 @@ namespace Nethermind.Serialization.Rlp
                     firstItem.Length == 0 ? new Hash256StructRef() : new Hash256StructRef(firstItem);
             }
 
-            decoderContext.DecodeAddressStructRef(out item.Sender);
-            item.GasUsedTotal = decoderContext.DecodeULong();
+            fields.DecodeAddressStructRef(out item.Sender);
+            item.GasUsedTotal = fields.DecodeULong<TCanonicalChecks>();
+            item.LogsRlp = fields.ReadEncodedItem<TCanonicalChecks>();
 
-            (int PrefixLength, int ContentLength) =
-                decoderContext.PeekPrefixAndContentLength();
-            int logsBytes = ContentLength + PrefixLength;
-            item.LogsRlp = decoderContext.Data.Slice(decoderContext.Position, logsBytes);
-            decoderContext.SkipItem();
-
-            // Handle any remaining extra bytes
-            bool allowExtraBytes = (rlpBehaviors & RlpBehaviors.AllowExtraBytes) != 0;
-            if (decoderContext.Position < receiptEnd && allowExtraBytes)
+            // EIP-8141: skip a frame-tx receipt's trailing extension so the next receipt in the array stays aligned.
+            if (fields.HasNext)
             {
-                decoderContext.Position = receiptEnd;
+                item.TxType = TxType.FrameTx;
+                decoderContext.ExitSequenceIgnoringRest(in fields, receiptLength);
+            }
+            else
+            {
+                decoderContext.ExitSequence(in fields, receiptLength);
             }
         }
 
         public void DecodeLogEntryStructRef(scoped ref RlpReader decoderContext, RlpBehaviors none,
             out LogEntryStructRef current) => CompactLogEntryDecoder.DecodeLogEntryStructRef(ref decoderContext, none, out current);
 
-        public Hash256[] DecodeTopics(RlpReader reader) => CompactLogEntryDecoder.DecodeTopics(reader);
+        public Hash256[] DecodeTopics(RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None) => CompactLogEntryDecoder.DecodeTopics(reader, rlpBehaviors);
+
+        public RlpReader StartDecodingTopics(scoped ref RlpReader reader) => CompactLogEntryDecoder.StartDecodingTopics(ref reader);
+
+        public void DecodeTopic(ref RlpReader reader, int index, scoped Span<byte> topic) => CompactLogEntryDecoder.DecodeTopic(ref reader, topic);
 
         // Refstruct decode does not generate bloom
         public bool CanDecodeBloom => false;
 
-        public override void Encode<TWriter>(ref TWriter writer, TxReceipt? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        public override void Encode(ref RlpWriter writer, TxReceipt? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         {
             if (item is null)
             {
-                writer.WriteByte(Rlp.EmptyListByte);
+                writer.EncodeNullObject();
                 return;
             }
 
@@ -137,7 +180,7 @@ namespace Nethermind.Serialization.Rlp
             bool isEip658receipts = (rlpBehaviors & RlpBehaviors.Eip658Receipts) == RlpBehaviors.Eip658Receipts;
 
             // Note: Any byte saved here is about 3GB on mainnet.
-            writer.StartSequence(totalContentLength);
+            RlpSequence sequence = writer.StartSequence(totalContentLength);
             if (isEip658receipts)
             {
                 writer.Encode(item.StatusCode);
@@ -150,13 +193,24 @@ namespace Nethermind.Serialization.Rlp
             writer.Encode(item.Sender);
             writer.Encode(item.GasUsedTotal);
 
-            writer.StartSequence(logsLength);
+            RlpSequence logsSequence = writer.StartSequence(logsLength);
 
-            LogEntry[] logs = item.Logs ?? [];
+            LogEntry[] logs = GetLogs(item);
             for (int i = 0; i < logs.Length; i++)
             {
                 CompactLogEntryDecoder.Instance.Encode(ref writer, logs[i]);
             }
+
+            writer.EndSequence(logsSequence);
+
+            if (item.TxType == TxType.FrameTx)
+            {
+                // Repeats the logs the top-level union already holds, at the cost noted above: DecodeStructRef
+                // hands eth_getLogs one contiguous LogsRlp span, which N per-frame sequences cannot supply.
+                FrameReceiptRlp.EncodeStoredExtension(ref writer, item, CompactLogEntryDecoder.Instance);
+            }
+
+            writer.EndSequence(sequence);
         }
 
         private static (int Total, int Logs) GetContentLength(TxReceipt? item, RlpBehaviors rlpBehaviors)
@@ -183,13 +237,18 @@ namespace Nethermind.Serialization.Rlp
             int logsLength = GetLogsLength(item);
             contentLength += Rlp.LengthOfSequence(logsLength);
 
+            if (item.TxType == TxType.FrameTx)
+            {
+                contentLength += FrameReceiptRlp.GetStoredExtensionLength(item, CompactLogEntryDecoder.Instance);
+            }
+
             return (contentLength, logsLength);
         }
 
         private static int GetLogsLength(TxReceipt item)
         {
             int logsLength = 0;
-            LogEntry[] logs = item.Logs ?? [];
+            LogEntry[] logs = GetLogs(item);
             for (int i = 0; i < logs.Length; i++)
             {
                 logsLength += CompactLogEntryDecoder.Instance.GetLength(logs[i]);
@@ -198,7 +257,10 @@ namespace Nethermind.Serialization.Rlp
             return logsLength;
         }
 
-        public override int GetLength(TxReceipt item, RlpBehaviors rlpBehaviors)
+        private static LogEntry[] GetLogs(TxReceipt item)
+            => item.Logs ?? throw new RlpReaderException("Receipt logs are null.");
+
+        public override int GetLength(TxReceipt? item, RlpBehaviors rlpBehaviors)
         {
             (int Total, _) = GetContentLength(item, rlpBehaviors);
             return Rlp.LengthOfSequence(Total);

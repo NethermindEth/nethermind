@@ -11,6 +11,7 @@ using Nethermind.Facade.Filters.Topics;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 using Nethermind.Core.Timers;
 using ITimer = Nethermind.Core.Timers.ITimer;
 
@@ -20,9 +21,10 @@ namespace Nethermind.Facade.Filters
     {
         private readonly TimeSpan _timeout;
         private int _currentFilterId = -1;
-        private readonly Lock _locker = new();
         private readonly ConcurrentDictionary<int, FilterBase> _filters = new();
         private readonly ITimer _timer;
+        private readonly int _maxFiltersPerOwner;
+        private readonly ConcurrentDictionary<UInt128, int> _ownerFilterCounts = new();
 
         public bool FilterExists(int filterId) => _filters.ContainsKey(filterId);
 
@@ -55,8 +57,10 @@ namespace Nethermind.Facade.Filters
         // https://github.com/dotnet/runtime/pull/38296
         private IEnumerator<KeyValuePair<int, FilterBase>>? _enumerator;
 
-        public FilterStore(ITimerFactory timerFactory, int timeout = 15 * 60 * 1000, int cleanupInterval = 5 * 60 * 1000)
+        /// <param name="maxFiltersPerOwner">The max number of filters one owner can have saved at once, <c>0</c> for no limit.</param>
+        public FilterStore(ITimerFactory timerFactory, int timeout = 15 * 60 * 1000, int cleanupInterval = 5 * 60 * 1000, int maxFiltersPerOwner = 0)
         {
+            _maxFiltersPerOwner = maxFiltersPerOwner;
             _timeout = TimeSpan.FromMilliseconds(timeout);
             _timer = timerFactory.CreateTimer(TimeSpan.FromMilliseconds(cleanupInterval));
             _timer.AutoReset = false;
@@ -66,8 +70,14 @@ namespace Nethermind.Facade.Filters
 
         private void OnElapsed(object? sender, EventArgs e)
         {
-            CleanupStaleFilters();
-            _timer.Enabled = true;
+            try
+            {
+                CleanupStaleFilters();
+            }
+            finally
+            {
+                _timer.Enabled = true;
+            }
         }
 
         private void CleanupStaleFilters()
@@ -129,24 +139,66 @@ namespace Nethermind.Facade.Filters
                 GetAddress(addresses),
                 GetTopicsFilter(topics));
 
-        public void RemoveFilter(int filterId)
+        public bool RemoveFilter(int filterId)
         {
-            _filters.TryRemove(filterId, out _);
+            if (!_filters.TryRemove(filterId, out FilterBase? filter))
+            {
+                return false;
+            }
+
+            if (filter.Owner is { } owner)
+            {
+                ReleaseOwnerSlot(owner);
+            }
+
             FilterRemoved?.Invoke(this, new FilterEventArgs(filterId));
+            return true;
         }
 
         public event EventHandler<FilterEventArgs>? FilterRemoved;
 
-        public void SaveFilter(FilterBase filter)
+        internal event EventHandler<FilterEventArgs>? FilterSaved;
+
+        /// <summary>Saves the filter unless a filter with its ID is already saved or its owner already has the max number of filters saved.</summary>
+        /// <param name="owner">The client that installs the filter, or <see langword="null"/> when it has none and is not limited.</param>
+        /// <returns><see langword="false"/> when the filter is not saved.</returns>
+        public bool TrySaveFilter(FilterBase filter, UInt128? owner = null)
         {
-            if (!_filters.TryAdd(filter.Id, filter))
+            // Checked first so saving a stored filter again does not overwrite its owner.
+            if (_filters.ContainsKey(filter.Id))
             {
-                throw new InvalidOperationException($"Filter with ID {filter.Id} already exists");
+                return false;
             }
 
-            lock (_locker)
+            if (_maxFiltersPerOwner <= 0)
             {
-                _currentFilterId = Math.Max(filter.Id, _currentFilterId);
+                owner = null;
+            }
+            else if (owner is { } key && _ownerFilterCounts.AddOrUpdate(key, 1, static (_, count) => count + 1) > _maxFiltersPerOwner)
+            {
+                ReleaseOwnerSlot(key);
+                return false;
+            }
+
+            // Set before publishing so a concurrent RemoveFilter always sees the owner it must release.
+            filter.Owner = owner;
+            if (!_filters.TryAdd(filter.Id, filter))
+            {
+                if (owner is { } added) ReleaseOwnerSlot(added);
+                return false;
+            }
+
+            InterlockedEx.Max(ref _currentFilterId, filter.Id);
+            FilterSaved?.Invoke(this, new FilterEventArgs(filter.Id));
+            return true;
+        }
+
+        private void ReleaseOwnerSlot(UInt128 owner)
+        {
+            // Removes the entry only if no save has taken a slot since the decrement.
+            if (_ownerFilterCounts.AddOrUpdate(owner, 0, static (_, count) => count - 1) == 0)
+            {
+                _ownerFilterCounts.TryRemove(KeyValuePair.Create(owner, 0));
             }
         }
 
@@ -154,10 +206,7 @@ namespace Nethermind.Facade.Filters
         {
             if (generateId)
             {
-                lock (_locker)
-                {
-                    return ++_currentFilterId;
-                }
+                return Interlocked.Increment(ref _currentFilterId);
             }
 
             return 0;

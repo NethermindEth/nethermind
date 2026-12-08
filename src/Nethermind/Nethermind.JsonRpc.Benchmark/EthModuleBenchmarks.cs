@@ -29,7 +29,7 @@ using Nethermind.TxPool;
 using Nethermind.Wallet;
 using Nethermind.Config;
 using Nethermind.Core.Test.Modules;
-using Nethermind.Db.LogIndex;
+using Nethermind.Facade.Filters;
 using Nethermind.Network;
 
 namespace Nethermind.JsonRpc.Benchmark
@@ -68,12 +68,14 @@ namespace Nethermind.JsonRpc.Benchmark
             IBlockchainBridge bridge = _container.Resolve<IBlockchainBridgeFactory>().CreateBlockchainBridge();
 
             ISpecProvider specProvider = _container.Resolve<ISpecProvider>();
-            FeeHistoryOracle feeHistoryOracle = new(blockTree, NullReceiptStorage.Instance, specProvider);
+            FeeHistoryOracle feeHistoryOracle = new(blockTree, NullReceiptStorage.Instance, specProvider, new JsonRpcConfig());
 
             _headBlockSignal = new HeadBlockSignal(blockTree);
             _ethModule = new EthRpcModule(
                 _container.Resolve<IJsonRpcConfig>(),
                 bridge,
+                _container.Resolve<FilterStore>(),
+                _container.Resolve<FilterManager>(),
                 blockTree,
                 blockTree,
                 _container.Resolve<IReceiptFinder>(),
@@ -81,24 +83,23 @@ namespace Nethermind.JsonRpc.Benchmark
                 NullTxPool.Instance,
                 NullTxSender.Instance,
                 NullWallet.Instance,
-                LimboLogs.Instance,
+                NullLogManager.Instance,
                 specProvider,
                 _container.Resolve<IGasPriceOracle>(),
                 _container.Resolve<IEthSyncingInfo>(),
                 feeHistoryOracle,
                 _container.Resolve<IProtocolsManager>(),
                 _container.Resolve<IForkInfo>(),
-                new LogIndexConfig(),
-                new ReceiptConfig(),
                 new BlocksConfig().SecondsPerSlot,
                 _headBlockSignal,
                 new EthCapabilitiesProvider(
                     blockTree.AsReadOnly(),
-                    _container.Resolve<IWorldStateManager>(),
+                    _container.Resolve<IStateBoundary>(),
                     _container.Resolve<ISyncConfig>(),
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
-                    Substitute.For<IHistoryPruner>()));
+                    Substitute.For<IHistoryPruner>()),
+                new BlockForRpcFactory());
         }
 
         [GlobalCleanup]

@@ -92,6 +92,10 @@ namespace Nethermind.Consensus.Processing
         private long _startAccountCacheMisses;
         private long _startStorageCacheHits;
         private long _startStorageCacheMisses;
+        private long _startPreBlockAccountHits;
+        private long _startPreBlockAccountMisses;
+        private long _startPreBlockStorageHits;
+        private long _startPreBlockStorageMisses;
         private long _startCodeCacheHits;
         private long _startCodeCacheMisses;
         private long _startEip7702DelegationsSet;
@@ -199,6 +203,10 @@ namespace Nethermind.Consensus.Processing
             _startAccountCacheMisses = DbMetrics.MainThreadStateTreeReads;
             _startStorageCacheHits = DbMetrics.MainThreadStorageTreeCache;
             _startStorageCacheMisses = DbMetrics.MainThreadStorageTreeReads;
+            _startPreBlockAccountHits = DbMetrics.MainThreadPreBlockAccountHits;
+            _startPreBlockAccountMisses = DbMetrics.MainThreadPreBlockAccountMisses;
+            _startPreBlockStorageHits = DbMetrics.MainThreadPreBlockStorageHits;
+            _startPreBlockStorageMisses = DbMetrics.MainThreadPreBlockStorageMisses;
             _startCodeCacheHits = Evm.Metrics.MainThreadCodeDbCache;
             _startCodeCacheMisses = Evm.Metrics.MainThreadCodeReads;
             _startEip7702DelegationsSet = Evm.Metrics.MainThreadEip7702DelegationsSet;
@@ -275,6 +283,10 @@ namespace Nethermind.Consensus.Processing
                 blockData.DeltaAccountCacheMisses = DbMetrics.MainThreadStateTreeReads - _startAccountCacheMisses;
                 blockData.DeltaStorageCacheHits = DbMetrics.MainThreadStorageTreeCache - _startStorageCacheHits;
                 blockData.DeltaStorageCacheMisses = DbMetrics.MainThreadStorageTreeReads - _startStorageCacheMisses;
+                blockData.DeltaPreBlockAccountHits = DbMetrics.MainThreadPreBlockAccountHits - _startPreBlockAccountHits;
+                blockData.DeltaPreBlockAccountMisses = DbMetrics.MainThreadPreBlockAccountMisses - _startPreBlockAccountMisses;
+                blockData.DeltaPreBlockStorageHits = DbMetrics.MainThreadPreBlockStorageHits - _startPreBlockStorageHits;
+                blockData.DeltaPreBlockStorageMisses = DbMetrics.MainThreadPreBlockStorageMisses - _startPreBlockStorageMisses;
                 blockData.DeltaCodeCacheHits = Evm.Metrics.MainThreadCodeDbCache - _startCodeCacheHits;
                 blockData.DeltaCodeCacheMisses = Evm.Metrics.MainThreadCodeReads - _startCodeCacheMisses;
                 blockData.DeltaAccountReads = blockData.DeltaAccountCacheMisses;
@@ -410,29 +422,6 @@ namespace Nethermind.Consensus.Processing
             if (data.BaseBlock is null || !_stateReader.HasStateForBlock(data.BaseBlock) || block.StateRoot is null || !_stateReader.HasStateForBlock(block.Header))
                 return;
 
-            UInt256 rewards = default;
-            try
-            {
-                if (!isMev)
-                {
-                    rewards = CalculateBalanceChange(data.BaseBlock, block.Header, beneficiary);
-                }
-                else
-                {
-                    // Sometimes the beneficiary has done their own balance changing tx
-                    // So prefer the mev reward tx value
-                    rewards = lastTx.Value;
-                    if (rewards.IsZero)
-                    {
-                        rewards = CalculateBalanceChange(data.BaseBlock, block.Header, lastTx.To);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                if (_logger.IsError) _logger.Error("Error when calculating block rewards", ex);
-            }
-
             long reportMs = GetReportMs();
             if (reportMs - _lastReportMs > 1000 || _logger.IsDebug)
             {
@@ -479,9 +468,7 @@ namespace Nethermind.Consensus.Processing
             double chunkMs = (chunkMicroseconds == 0 ? -1 : chunkMicroseconds / 1000.0);
             double runMs = (data.RunMicroseconds == 0 ? -1 : data.RunMicroseconds / 1000.0);
             string blockGas = "";
-            // Read the stable gauges (published once per block, never reset) rather than the transient
-            // per-block aggregates: GenerateReport runs on the ThreadPool and can fire after the next
-            // block's ResetBlockStats has already cleared the transient values.
+            // Read the gauges, published once per processed block and never reset.
             if (Evm.Metrics.GasPriceMax != 0f)
             {
                 float minGas = Evm.Metrics.GasPriceMin;
@@ -521,6 +508,8 @@ namespace Nethermind.Consensus.Processing
 
             if (_logger.IsInfo)
             {
+                // Two balance reads that only the single-block line shows, so they wait for the throttle and the level.
+                UInt256 rewards = chunkBlocks > 1 ? default : CalculateRewards();
                 if (chunkBlocks > 1)
                 {
                     _logger.Info($"Processed    {chunkFirstBlockNumber,10}...{block.Number,9}   | {chunkMs,10:N1} ms  | slot    {runMs,11:N0} ms |{blockGas}");
@@ -615,6 +604,29 @@ namespace Nethermind.Consensus.Processing
                 }
             }
 
+            UInt256 CalculateRewards()
+            {
+                try
+                {
+                    if (!isMev) return CalculateBalanceChange(data.BaseBlock, block.Header, beneficiary);
+
+                    // Sometimes the beneficiary has done their own balance changing tx
+                    // So prefer the mev reward tx value
+                    return lastTx.Value.IsZero ? CalculateBalanceChange(data.BaseBlock, block.Header, lastTx.To) : lastTx.Value;
+                }
+                // The report runs later on the thread pool, so pruning may have removed the state it reads.
+                catch (Nethermind.Trie.MissingTrieNodeException ex)
+                {
+                    if (_logger.IsDebug) _logger.Debug($"Block rewards unavailable for report, state pruned: {ex.Message}");
+                    return default;
+                }
+                catch (Exception ex)
+                {
+                    if (_logger.IsError) _logger.Error("Error when calculating block rewards", ex);
+                    return default;
+                }
+            }
+
             UInt256 CalculateBalanceChange(BlockHeader? startBlock, BlockHeader endBlock, Address beneficiary)
             {
                 UInt256 beforeBalance = _stateReader.GetBalance(startBlock, beneficiary);
@@ -660,8 +672,18 @@ namespace Nethermind.Consensus.Processing
                     evmMs = executionMs;
                 }
 
-                double accountHitRate = CalculateHitRate(data.DeltaAccountCacheHits, data.DeltaAccountCacheMisses);
-                double storageHitRate = CalculateHitRate(data.DeltaStorageCacheHits, data.DeltaStorageCacheMisses);
+                // Pre-block counters cover first-in-block touches only, so their rate = prewarm coverage.
+                // The legacy counters blend the per-block change-dict layer (repeat reads) into hits — kept
+                // as repeat_hits so the aggregate stays derivable. Fall back to legacy when the prewarmer
+                // scope is absent (counters zero, e.g. PreWarmStateOnBlockProcessing=false).
+                bool hasPreBlockStats = data.DeltaPreBlockAccountHits + data.DeltaPreBlockAccountMisses
+                    + data.DeltaPreBlockStorageHits + data.DeltaPreBlockStorageMisses > 0;
+                double accountHitRate = hasPreBlockStats
+                    ? CalculateHitRate(data.DeltaPreBlockAccountHits, data.DeltaPreBlockAccountMisses)
+                    : CalculateHitRate(data.DeltaAccountCacheHits, data.DeltaAccountCacheMisses);
+                double storageHitRate = hasPreBlockStats
+                    ? CalculateHitRate(data.DeltaPreBlockStorageHits, data.DeltaPreBlockStorageMisses)
+                    : CalculateHitRate(data.DeltaStorageCacheHits, data.DeltaStorageCacheMisses);
                 double codeHitRate = CalculateHitRate(data.DeltaCodeCacheHits, data.DeltaCodeCacheMisses);
 
                 // Blob count was already summed in UpdateStats on the block-processing thread
@@ -722,8 +744,19 @@ namespace Nethermind.Consensus.Processing
                     writer.WriteEndObject();
 
                     writer.WriteStartObject("cache");
-                    WriteCacheEntry(writer, "account", data.DeltaAccountCacheHits, data.DeltaAccountCacheMisses, accountHitRate);
-                    WriteCacheEntry(writer, "storage", data.DeltaStorageCacheHits, data.DeltaStorageCacheMisses, storageHitRate);
+                    if (hasPreBlockStats)
+                    {
+                        WriteCacheEntry(writer, "account", data.DeltaPreBlockAccountHits, data.DeltaPreBlockAccountMisses, accountHitRate,
+                            repeatHits: data.DeltaAccountCacheHits - data.DeltaPreBlockAccountHits);
+                        WriteCacheEntry(writer, "storage", data.DeltaPreBlockStorageHits, data.DeltaPreBlockStorageMisses, storageHitRate,
+                            repeatHits: data.DeltaStorageCacheHits - data.DeltaPreBlockStorageHits);
+                    }
+                    else
+                    {
+                        WriteCacheEntry(writer, "account", data.DeltaAccountCacheHits, data.DeltaAccountCacheMisses, accountHitRate);
+                        WriteCacheEntry(writer, "storage", data.DeltaStorageCacheHits, data.DeltaStorageCacheMisses, storageHitRate);
+                    }
+
                     WriteCacheEntry(writer, "code", data.DeltaCodeCacheHits, data.DeltaCodeCacheMisses, codeHitRate);
                     writer.WriteEndObject();
 
@@ -782,12 +815,13 @@ namespace Nethermind.Consensus.Processing
                 if (_logger.IsError) _logger.Error($"Error logging slow block {block.Number}", ex);
             }
 
-            static void WriteCacheEntry(Utf8JsonWriter writer, string name, long hits, long misses, double hitRate)
+            static void WriteCacheEntry(Utf8JsonWriter writer, string name, long hits, long misses, double hitRate, long? repeatHits = null)
             {
                 writer.WriteStartObject(name);
                 writer.WriteNumber("hits", hits);
                 writer.WriteNumber("misses", misses);
                 writer.WriteNumber("hit_rate", hitRate);
+                if (repeatHits is not null) writer.WriteNumber("repeat_hits", repeatHits.Value);
                 writer.WriteEndObject();
             }
         }
@@ -853,6 +887,10 @@ namespace Nethermind.Consensus.Processing
                 data.DeltaAccountCacheMisses = 0;
                 data.DeltaStorageCacheHits = 0;
                 data.DeltaStorageCacheMisses = 0;
+                data.DeltaPreBlockAccountHits = 0;
+                data.DeltaPreBlockAccountMisses = 0;
+                data.DeltaPreBlockStorageHits = 0;
+                data.DeltaPreBlockStorageMisses = 0;
                 data.DeltaCodeCacheHits = 0;
                 data.DeltaCodeCacheMisses = 0;
                 data.DeltaEip7702DelegationsSet = 0;
@@ -913,6 +951,10 @@ namespace Nethermind.Consensus.Processing
             public long DeltaAccountCacheMisses;
             public long DeltaStorageCacheHits;
             public long DeltaStorageCacheMisses;
+            public long DeltaPreBlockAccountHits;
+            public long DeltaPreBlockAccountMisses;
+            public long DeltaPreBlockStorageHits;
+            public long DeltaPreBlockStorageMisses;
             public long DeltaCodeCacheHits;
             public long DeltaCodeCacheMisses;
             public long DeltaEip7702DelegationsSet;

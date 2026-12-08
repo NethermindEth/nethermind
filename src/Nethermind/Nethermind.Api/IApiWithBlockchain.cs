@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Consensus;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Processing;
-using Nethermind.Consensus.Processing.CensorshipDetector;
-using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -15,28 +12,16 @@ namespace Nethermind.Api
 {
     public interface IApiWithBlockchain : IApiWithStores
     {
-        (IApiWithStores GetFromApi, IApiWithBlockchain SetInApi) ForInit => (this, this);
-        (IApiWithStores GetFromApi, IApiWithBlockchain SetInApi) ForBlockchain => (this, this);
-
-        CompositeBlockPreprocessorStep BlockPreprocessor { get; }
-        IBlockProducer? BlockProducer { get; set; }
-        IBlockProducerRunner BlockProducerRunner { get; set; }
-
-        IManualBlockProductionTrigger ManualBlockProductionTrigger { get; }
         IMainProcessingContext MainProcessingContext { get; }
-        ITxSender? TxSender { get; set; }
+        ITxSender? TxSender { get; }
         INonceManager? NonceManager { get; }
-        ITxPool? TxPool { get; set; }
+        ITxPool? TxPool { get; }
 
-        ITransactionComparerProvider? TransactionComparerProvider { get; set; }
+        ITransactionComparerProvider? TransactionComparerProvider { get; }
 
         [SkipServiceCollection]
         TxValidator? TxValidator { get; }
 
-        [SkipServiceCollection]
-        ITxValidator? HeadTxValidator { get; }
-
         IBackgroundTaskScheduler BackgroundTaskScheduler { get; }
-        ICensorshipDetector CensorshipDetector { get; set; }
     }
 }

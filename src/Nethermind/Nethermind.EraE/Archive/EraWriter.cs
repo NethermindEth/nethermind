@@ -16,9 +16,9 @@ using Nethermind.Era1.Exceptions;
 using Nethermind.EraE.E2Store;
 using Nethermind.EraE.Proofs;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Snappier;
-using Timestamper = Nethermind.Core.Timestamper;
 
 namespace Nethermind.EraE.Archive;
 
@@ -37,25 +37,25 @@ public sealed class EraWriter : IDisposable
     private const int BeaconSlotSeconds = 12;
     private const int IndexFieldSize = 8; // sizeof(long) — each ComponentIndex field is a little-endian int64
 
-    private readonly HeaderDecoder _headerDecoder = new();
-    private readonly BlockBodyDecoder _blockBodyDecoder = BlockBodyDecoder.Instance;
+    private readonly IRlpDecoder<BlockHeader> _headerDecoder = Rlp.GetDecoderOrThrow<BlockHeader>();
+    private readonly IRlpDecoder<BlockBody> _blockBodyDecoder = Rlp.GetDecoderOrThrow<BlockBody>();
     private readonly E2StoreWriter _e2StoreWriter;
     private readonly ISpecProvider _specProvider;
     private readonly IBeaconRootsProvider? _beaconRootsProvider;
     private readonly SlotTime? _slotTime;
 
     // Buffered per-block RLP payloads. These are written in section order during Finalize().
-    private readonly ArrayPoolList<ArrayPoolSpan<byte>> _headers = new(MaxEraSize);
-    private readonly ArrayPoolList<ArrayPoolSpan<byte>> _bodies = new(MaxEraSize);
-    private readonly ArrayPoolList<ArrayPoolSpan<byte>> _receipts = new(MaxEraSize);
+    private readonly ArrayPoolList<ArrayPoolSpan<byte>> _headers = [with(MaxEraSize)];
+    private readonly ArrayPoolList<ArrayPoolSpan<byte>> _bodies = [with(MaxEraSize)];
+    private readonly ArrayPoolList<ArrayPoolSpan<byte>> _receipts = [with(MaxEraSize)];
 
     // Per-block byte offsets recorded during Finalize() and written into the ComponentIndex.
     // Each stores the absolute file position of the entry's TLV header.
-    private readonly ArrayPoolList<long> _headerOffsets = new(MaxEraSize);
-    private readonly ArrayPoolList<long> _bodyOffsets = new(MaxEraSize);
-    private readonly ArrayPoolList<long> _receiptsOffsets = new(MaxEraSize);
+    private readonly ArrayPoolList<long> _headerOffsets = [with(MaxEraSize)];
+    private readonly ArrayPoolList<long> _bodyOffsets = [with(MaxEraSize)];
+    private readonly ArrayPoolList<long> _receiptsOffsets = [with(MaxEraSize)];
 
-    private readonly ArrayPoolList<UInt256> _totalDifficulties = new(MaxEraSize);
+    private readonly ArrayPoolList<UInt256> _totalDifficulties = [with(MaxEraSize)];
 
     private ulong _startNumber;
     private bool _firstBlock = true;
@@ -86,13 +86,19 @@ public sealed class EraWriter : IDisposable
         {
             _slotTime = new SlotTime(
                 specProvider.BeaconChainGenesisTimestamp.Value * MillisecondsPerSecond,
-                new Timestamper(),
-                TimeSpan.FromSeconds(BeaconSlotSeconds),
-                TimeSpan.Zero);
+                TimeSpan.FromSeconds(BeaconSlotSeconds));
         }
     }
 
-    public async Task Add(Block block, TxReceipt[] receipts, CancellationToken cancellation = default)
+    public Task Add(Block block, TxReceipt[] receipts, CancellationToken cancellation = default) =>
+        AddCore(block, null, receipts, cancellation);
+
+    /// <summary>Adds <paramref name="block"/> with its body already encoded, so its transactions are not encoded again.</summary>
+    /// <param name="encodedBody">The encoded body of <paramref name="block"/> with its sequence prefix.</param>
+    public Task Add(Block block, Memory<byte> encodedBody, TxReceipt[] receipts, CancellationToken cancellation = default) =>
+        AddCore(block, encodedBody, receipts, cancellation);
+
+    private async Task AddCore(Block block, Memory<byte>? encodedBody, TxReceipt[] receipts, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(block);
         ArgumentNullException.ThrowIfNull(receipts);
@@ -131,7 +137,7 @@ public sealed class EraWriter : IDisposable
 
         RlpBehaviors rlpBehaviors = spec.IsEip658Enabled ? RlpBehaviors.Eip658Receipts : RlpBehaviors.None;
 
-        AddEncodedPayloads(block, receipts, rlpBehaviors, spec.IsEip658Enabled);
+        AddEncodedPayloads(block, encodedBody, receipts, rlpBehaviors, spec.IsEip658Enabled);
 
         if (isPostMerge && _beaconRootsProvider is not null && _slotTime is not null)
         {
@@ -179,85 +185,79 @@ public sealed class EraWriter : IDisposable
         }
 
         long[] tdOffsets = needsTd ? ArrayPool<long>.Shared.Rent(blockCount) : [];
-        try
+        // Write sections in EraE spec order:
+        // Version | Header* | Body* | Receipts* | TD* | Accumulator? | ComponentIndex
+
+        for (int i = 0; i < blockCount; i++)
         {
-            // Write sections in EraE spec order:
-            // Version | Header* | Body* | Receipts* | TD* | Accumulator? | ComponentIndex
-
-            for (int i = 0; i < blockCount; i++)
-            {
-                _headerOffsets.Add(_e2StoreWriter.Position);
-                await WriteCompressed(EntryTypes.CompressedHeader, _headers[i].AsReadOnlyMemory(), cancellation);
-            }
-
-            for (int i = 0; i < blockCount; i++)
-            {
-                _bodyOffsets.Add(_e2StoreWriter.Position);
-                await WriteCompressed(EntryTypes.CompressedBody, _bodies[i].AsReadOnlyMemory(), cancellation);
-            }
-
-            for (int i = 0; i < blockCount; i++)
-            {
-                _receiptsOffsets.Add(_e2StoreWriter.Position);
-                await WriteCompressed(EntryTypes.CompressedSlimReceipts, _receipts[i].AsReadOnlyMemory(), cancellation);
-            }
-
-            if (needsTd)
-            {
-                for (int i = 0; i < blockCount; i++)
-                {
-                    tdOffsets[i] = _e2StoreWriter.Position;
-                    await _e2StoreWriter.WriteEntry(
-                        EntryTypes.TotalDifficulty,
-                        _totalDifficulties[i].ToLittleEndian(),
-                        cancellation);
-                }
-            }
-
-            ValueHash256 accumulatorRoot = default;
-            if (needsTd)
-            {
-                accumulatorRoot = _blocksRootContext!.AccumulatorRoot;
-                await _e2StoreWriter.WriteEntry(EntryTypes.AccumulatorRoot, accumulatorRoot.ToByteArray(), cancellation);
-            }
-
-            // ComponentIndex
-            // Layout: starting_number | [header_off, body_off, receipts_off, [td_off]] * N | component_count | block_count
-            // Offsets are negative int64 LE, relative to start of the ComponentIndex TLV (including 8-byte header).
-            long componentIndexStart = _e2StoreWriter.Position;
-            int indexDataLength = IndexFieldSize + blockCount * componentCount * IndexFieldSize + IndexFieldSize + IndexFieldSize;
-
-            using ArrayPoolList<byte> indexBytes = new(indexDataLength, indexDataLength);
-            Span<byte> span = indexBytes.AsSpan();
-
-            WriteUInt64(span, 0, _startNumber);
-
-            for (int i = 0; i < blockCount; i++)
-            {
-                int baseOff = IndexFieldSize + i * componentCount * IndexFieldSize;
-                WriteInt64(span, baseOff + IndexFieldSize * 0, _headerOffsets[i] - componentIndexStart);
-                WriteInt64(span, baseOff + IndexFieldSize * 1, _bodyOffsets[i] - componentIndexStart);
-                WriteInt64(span, baseOff + IndexFieldSize * 2, _receiptsOffsets[i] - componentIndexStart);
-                if (needsTd)
-                    WriteInt64(span, baseOff + IndexFieldSize * 3, tdOffsets[i] - componentIndexStart);
-            }
-
-            int tailOff = IndexFieldSize + blockCount * componentCount * IndexFieldSize;
-            WriteInt64(span, tailOff, componentCount);
-            WriteInt64(span, tailOff + IndexFieldSize, blockCount);
-
-            await _e2StoreWriter.WriteEntry(EntryTypes.ComponentIndex, indexBytes.AsMemory(), cancellation);
-            await _e2StoreWriter.Flush(cancellation);
-
-            _finalized = true;
-            DisposePayloads();
-            return (accumulatorRoot, _e2StoreWriter.FinalizeChecksum());
+            _headerOffsets.Add(_e2StoreWriter.Position);
+            await WriteCompressed(EntryTypes.CompressedHeader, _headers[i].AsReadOnlyMemory(), cancellation);
         }
-        finally
+
+        for (int i = 0; i < blockCount; i++)
         {
-            if (needsTd)
-                ArrayPool<long>.Shared.Return(tdOffsets);
+            _bodyOffsets.Add(_e2StoreWriter.Position);
+            await WriteCompressed(EntryTypes.CompressedBody, _bodies[i].AsReadOnlyMemory(), cancellation);
         }
+
+        for (int i = 0; i < blockCount; i++)
+        {
+            _receiptsOffsets.Add(_e2StoreWriter.Position);
+            await WriteCompressed(EntryTypes.CompressedSlimReceipts, _receipts[i].AsReadOnlyMemory(), cancellation);
+        }
+
+        if (needsTd)
+        {
+            for (int i = 0; i < blockCount; i++)
+            {
+                tdOffsets[i] = _e2StoreWriter.Position;
+                await _e2StoreWriter.WriteEntry(
+                    EntryTypes.TotalDifficulty,
+                    _totalDifficulties[i].ToLittleEndian(),
+                    cancellation);
+            }
+        }
+
+        ValueHash256 accumulatorRoot = default;
+        if (needsTd)
+        {
+            accumulatorRoot = _blocksRootContext!.AccumulatorRoot;
+            await _e2StoreWriter.WriteEntry(EntryTypes.AccumulatorRoot, accumulatorRoot.ToByteArray(), cancellation);
+        }
+
+        // ComponentIndex
+        // Layout: starting_number | [header_off, body_off, receipts_off, [td_off]] * N | component_count | block_count
+        // Offsets are negative int64 LE, relative to start of the ComponentIndex TLV (including 8-byte header).
+        long componentIndexStart = _e2StoreWriter.Position;
+        int indexDataLength = IndexFieldSize + blockCount * componentCount * IndexFieldSize + IndexFieldSize + IndexFieldSize;
+
+        using ArrayPoolList<byte> indexBytes = new(indexDataLength, indexDataLength);
+        Span<byte> span = indexBytes.AsSpan();
+
+        WriteUInt64(span, 0, _startNumber);
+
+        for (int i = 0; i < blockCount; i++)
+        {
+            int baseOff = IndexFieldSize + i * componentCount * IndexFieldSize;
+            WriteInt64(span, baseOff + IndexFieldSize * 0, _headerOffsets[i] - componentIndexStart);
+            WriteInt64(span, baseOff + IndexFieldSize * 1, _bodyOffsets[i] - componentIndexStart);
+            WriteInt64(span, baseOff + IndexFieldSize * 2, _receiptsOffsets[i] - componentIndexStart);
+            if (needsTd)
+                WriteInt64(span, baseOff + IndexFieldSize * 3, tdOffsets[i] - componentIndexStart);
+        }
+
+        int tailOff = IndexFieldSize + blockCount * componentCount * IndexFieldSize;
+        WriteInt64(span, tailOff, componentCount);
+        WriteInt64(span, tailOff + IndexFieldSize, blockCount);
+
+        await _e2StoreWriter.WriteEntry(EntryTypes.ComponentIndex, indexBytes.AsMemory(), cancellation);
+        await _e2StoreWriter.Flush(cancellation);
+
+        _finalized = true;
+        DisposePayloads();
+        ValueHash256 checksum = _e2StoreWriter.FinalizeChecksum();
+        if (needsTd) ArrayPool<long>.Shared.Return(tdOffsets);
+        return (accumulatorRoot, checksum);
     }
 
     public void Dispose()
@@ -289,10 +289,12 @@ public sealed class EraWriter : IDisposable
         ArrayPoolSpan<byte> bytes = new(Rlp.LengthOfSequence(totalLength));
         try
         {
-            RlpWriter writer = new(bytes);
-            writer.StartSequence(totalLength);
+            RlpWriter writer = RlpWriter.ContentWriter(bytes);
+            RlpSequence sequence = writer.StartSequence(totalLength);
             foreach (TxReceipt receipt in receipts)
                 WriteReceipt(ref writer, receipt, isEip658);
+            writer.EndSequence(sequence);
+            Rlp.CheckLength(in writer, bytes.Length);
             return bytes;
         }
         catch
@@ -315,8 +317,7 @@ public sealed class EraWriter : IDisposable
         return 1 + statusLength + Rlp.LengthOf(receipt.GasUsedTotal) + Rlp.LengthOfSequence(logsLength);
     }
 
-    private static void WriteReceipt<TWriter>(ref TWriter writer, TxReceipt receipt, bool isEip658)
-        where TWriter : struct, IRlpWriteBackend, allows ref struct
+    private static void WriteReceipt(ref RlpWriter writer, TxReceipt receipt, bool isEip658)
     {
         int logsLength = 0;
         if (receipt.Logs is not null)
@@ -328,7 +329,7 @@ public sealed class EraWriter : IDisposable
         int statusLength = isEip658 ? 1 : Rlp.LengthOf(receipt.PostTransactionState);
         int contentLength = 1 + statusLength + Rlp.LengthOf(receipt.GasUsedTotal) + Rlp.LengthOfSequence(logsLength);
 
-        writer.StartSequence(contentLength);
+        RlpSequence sequence = writer.StartSequence(contentLength);
 
         // TxType: empty byte array for legacy, single byte for typed (EIP-2718)
         if (receipt.TxType == TxType.Legacy)
@@ -346,12 +347,15 @@ public sealed class EraWriter : IDisposable
 
         writer.Encode(receipt.GasUsedTotal);
 
-        writer.StartSequence(logsLength);
+        RlpSequence logsSequence = writer.StartSequence(logsLength);
         if (receipt.Logs is not null)
         {
             foreach (LogEntry log in receipt.Logs)
                 LogEntryDecoder.Instance.Encode(ref writer, log);
         }
+
+        writer.EndSequence(logsSequence);
+        writer.EndSequence(sequence);
     }
 
     private async Task WriteCompressed(ushort entryType, ReadOnlyMemory<byte> data, CancellationToken cancellation)
@@ -397,7 +401,14 @@ public sealed class EraWriter : IDisposable
         payloads.Clear();
     }
 
-    private void AddEncodedPayloads(Block block, TxReceipt[] receipts, RlpBehaviors rlpBehaviors, bool isEip658)
+    private static ArrayPoolSpan<byte> CopyOf(ReadOnlySpan<byte> bytes)
+    {
+        ArrayPoolSpan<byte> copy = new(bytes.Length);
+        bytes.CopyTo(copy);
+        return copy;
+    }
+
+    private void AddEncodedPayloads(Block block, Memory<byte>? encodedBody, TxReceipt[] receipts, RlpBehaviors rlpBehaviors, bool isEip658)
     {
         ArrayPoolSpan<byte> headerRlp = _headerDecoder.EncodeToArrayPoolSpan(block.Header, rlpBehaviors);
         try
@@ -410,7 +421,11 @@ public sealed class EraWriter : IDisposable
             throw;
         }
 
-        ArrayPoolSpan<byte> bodyRlp = _blockBodyDecoder.EncodeToArrayPoolSpan(block.Body, rlpBehaviors);
+        // The body is kept until the epoch is written, after the caller has released its encoded body.
+        ArrayPoolSpan<byte> bodyRlp = encodedBody is { } encoded
+            ? CopyOf(encoded.Span)
+            : _blockBodyDecoder.EncodeToArrayPoolSpan(block.Body, rlpBehaviors);
+
         try
         {
             _bodies.Add(bodyRlp);

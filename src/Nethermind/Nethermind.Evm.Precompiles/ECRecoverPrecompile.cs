@@ -12,18 +12,16 @@ using System.Runtime.InteropServices;
 
 namespace Nethermind.Evm.Precompiles;
 
-public class ECRecoverPrecompile : IPrecompile<ECRecoverPrecompile>
+public partial class ECRecoverPrecompile : IPrecompile<ECRecoverPrecompile>
 {
-    public static ECRecoverPrecompile Instance { get; } = new();
-    private static readonly Result<byte[]> Empty = Array.Empty<byte>();
-
     private ECRecoverPrecompile() { }
 
-    public static Address Address { get; } = Address.FromNumber(1);
-
-    public static string Name => "ECREC";
+    public string Name => VirtualMachineStatics.EcRecoverPrecompileName;
 
     private const int InputLength = 128;
+
+    [ThreadStatic] private static byte[]? cachedInput;
+    [ThreadStatic] private static Result<byte[]> cachedResult;
 
     public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
 
@@ -38,14 +36,27 @@ public class ECRecoverPrecompile : IPrecompile<ECRecoverPrecompile>
         return end < 0 ? ReadOnlyMemory<byte>.Empty : clamped[..(end + 1)];
     }
 
+    // The public key without the SEC1 uncompressed-point prefix, as the address hashes it.
+    private const int PublicKeyLength = 64;
+
     private readonly byte[] _zero31 = new byte[31];
 
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
     {
-#if !ZK_EVM
-        Metrics.ECRecoverPrecompile++;
-#endif
-        return inputData.Length >= 128 ? RunInternal(inputData.Span) : RunInternal(inputData);
+        if (inputData.Length < InputLength)
+            return RunInternal(inputData);
+
+        ReadOnlySpan<byte> effectiveInput = inputData.Span[..InputLength];
+        byte[]? lastInput = cachedInput;
+        if (lastInput is not null && effectiveInput.SequenceEqual(lastInput))
+            return cachedResult;
+
+        Result<byte[]> result = RunInternal(effectiveInput);
+
+        lastInput ??= cachedInput = new byte[InputLength];
+        effectiveInput.CopyTo(lastInput);
+        cachedResult = result;
+        return result;
     }
 
     private Result<byte[]> RunInternal(ReadOnlyMemory<byte> inputData)
@@ -73,13 +84,7 @@ public class ECRecoverPrecompile : IPrecompile<ECRecoverPrecompile>
         ReadOnlySpan<byte> signature = inputDataSpan.Slice(64, 64);
         byte recoveryId = Signature.GetRecoveryId(v);
 
-        int publicKeyLen =
-#if ZK_EVM
-            64;
-#else
-            65;
-#endif
-        Span<byte> publicKey = stackalloc byte[publicKeyLen];
+        Span<byte> publicKey = stackalloc byte[RecoveredPublicKeyLength];
 
         if (!EthereumEcdsa.RecoverAddressRaw(signature, recoveryId, message, publicKey))
             return Empty;
@@ -87,9 +92,7 @@ public class ECRecoverPrecompile : IPrecompile<ECRecoverPrecompile>
         byte[] result = new byte[32];
         ref byte resultRef = ref MemoryMarshal.GetArrayDataReference(result);
 
-#if !ZK_EVM
-        publicKey = publicKey[1..];
-#endif
+        publicKey = publicKey[(RecoveredPublicKeyLength - PublicKeyLength)..];
 
         KeccakCache.ComputeTo(publicKey, out Unsafe.As<byte, ValueHash256>(ref resultRef));
         // Clear the first 12 bytes, as address is the last 20 bytes of the hash

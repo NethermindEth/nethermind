@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using System.Runtime.CompilerServices;
+using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.Enr;
 using Nethermind.Stats.Model;
@@ -9,9 +13,13 @@ namespace Nethermind.Network.Discovery.Kademlia;
 
 public abstract class KademliaAdapterBase(
     string protocolName,
-    ILogger logger)
+    ILogger logger,
+    NetworkListenerState listenerState)
 {
+    protected NetworkListenerState ListenerState { get; } = listenerState;
+
     protected ILogger Logger { get; } = logger;
+    protected IPAddress LocalIp => ListenerState.DiscoveryAddress ?? ListenerState.PreferredAddress;
 
     protected abstract ValueTask<NodeRecord?> RequestRemoteRecord(
         Node node,
@@ -22,6 +30,26 @@ public abstract class KademliaAdapterBase(
 
     protected virtual bool IsEnrValidForNode(Node node, NodeRecord record) => true;
 
+    internal static bool HasExpectedNodeId(NodeRecord record, ValueHash256 expectedNodeId)
+        => record.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)?.Decompress().Hash == expectedNodeId;
+
+    /// <remarks>
+    /// <see cref="IPAddress.Equals(object)"/> also compares the IPv6 scope, which the socket sets for a link-local
+    /// source but a record never carries.
+    /// </remarks>
+    [SkipLocalsInit]
+    internal static bool HasSameAddressBytes(IPAddress left, IPAddress right)
+    {
+        Span<byte> leftBytes = stackalloc byte[16];
+        Span<byte> rightBytes = stackalloc byte[16];
+        return left.TryWriteBytes(leftBytes, out int leftLength) &&
+               right.TryWriteBytes(rightBytes, out int rightLength) &&
+               leftBytes[..leftLength].SequenceEqual(rightBytes[..rightLength]);
+    }
+
+    protected virtual bool TryCreateNodeFromEnr(Node currentNode, NodeRecord record, [NotNullWhen(true)] out Node? refreshedNode)
+        => CompositeDiscoveryApp.TryCreateReachableDiscoveryNode(record, LocalIp, currentNode.DiscoveryAddress, out refreshedNode);
+
     protected async Task RefreshRemoteRecordIfNewer(Node node, ulong advertisedSequence, CancellationToken token)
     {
         if (advertisedSequence == 0)
@@ -29,7 +57,7 @@ public abstract class KademliaAdapterBase(
             return;
         }
 
-        if (node.Enr is { Signature: not null } currentRecord && currentRecord.EnrSequence >= advertisedSequence)
+        if (node.HighestObservedEnrSequence >= advertisedSequence)
         {
             return;
         }
@@ -43,22 +71,33 @@ public abstract class KademliaAdapterBase(
         {
             while (true)
             {
+                if (token.IsCancellationRequested)
+                {
+                    node.TryClearEnrRequest(node.RequestingEnrSequence);
+                    return;
+                }
+
                 ulong requestedSequence = node.RequestingEnrSequence;
                 if (requestedSequence == 0)
                 {
                     return;
                 }
 
-                if (node.Enr is { Signature: not null } signedRecord && signedRecord.EnrSequence >= requestedSequence)
+                ulong observedSequence = node.HighestObservedEnrSequence;
+                if (observedSequence >= requestedSequence)
                 {
-                    node.TryClearEnrRequest(signedRecord.EnrSequence);
-                    return;
+                    if (node.TryClearEnrRequest(observedSequence))
+                    {
+                        return;
+                    }
+
+                    continue;
                 }
 
                 NodeRecord? record = await RequestRemoteRecord(node, requestedSequence, token);
                 if (record is null)
                 {
-                    if (Logger.IsTrace) Logger.Trace($"No usable {protocolName} ENR available from {node} after advertised sequence {requestedSequence}.");
+                    if (Logger.IsTrace) Logger.Trace($"No usable {protocolName} ENR available from {node:hide} after advertised sequence {requestedSequence}.");
                     if (node.TryClearEnrRequest(requestedSequence))
                     {
                         return;
@@ -69,7 +108,7 @@ public abstract class KademliaAdapterBase(
 
                 if (record.EnrSequence < node.RequestingEnrSequence)
                 {
-                    if (Logger.IsTrace) Logger.Trace($"Ignoring stale {protocolName} ENR from {node}; requested sequence {node.RequestingEnrSequence}, received {record.EnrSequence}.");
+                    if (Logger.IsTrace) Logger.Trace($"Ignoring stale {protocolName} ENR from {node:hide}; requested sequence {node.RequestingEnrSequence}, received {record.EnrSequence}.");
                     if (node.TryClearEnrRequest(requestedSequence))
                     {
                         return;
@@ -80,7 +119,9 @@ public abstract class KademliaAdapterBase(
 
                 if (!IsEnrValidForNode(node, record))
                 {
-                    if (Logger.IsTrace) Logger.Trace($"Ignoring {protocolName} ENR from {node}; record is not valid for the node.");
+                    // Do not observe a sequence from a record that is not authenticated for this node;
+                    // doing so could suppress a later valid refresh.
+                    if (Logger.IsTrace) Logger.Trace($"Ignoring {protocolName} ENR from {node:hide}; record is not valid for the node.");
                     if (node.TryClearEnrRequest(requestedSequence))
                     {
                         return;
@@ -89,10 +130,10 @@ public abstract class KademliaAdapterBase(
                     continue;
                 }
 
-                if (!Node.TryFromDiscoveryEnr(record, out Node? refreshedNode))
+                if (!TryCreateNodeFromEnr(node, record, out Node? refreshedNode))
                 {
-                    if (Logger.IsTrace) Logger.Trace($"Ignoring {protocolName} ENR from {node}; record has no usable discovery endpoint.");
-                    if (node.TryClearEnrRequest(requestedSequence))
+                    if (Logger.IsTrace) Logger.Trace($"Retaining the reachable {protocolName} endpoint for {node:hide}; the newer ENR has no acceptable discovery endpoint.");
+                    if (node.ObserveEnrSequence(record.EnrSequence))
                     {
                         return;
                     }
@@ -100,13 +141,13 @@ public abstract class KademliaAdapterBase(
                     continue;
                 }
 
-                node.Enr = record;
-                ulong requestingSequence = node.RequestingEnrSequence;
-                if (requestingSequence > record.EnrSequence)
+                refreshedNode.MergeEnrStateFrom(node);
+                if (!refreshedNode.SetVerifiedEnr(record))
                 {
-                    refreshedNode.TryRequestEnrSequence(requestingSequence);
+                    continue;
                 }
 
+                ulong requestingSequence = refreshedNode.RequestingEnrSequence;
                 node = refreshedNode;
                 AddOrRefreshRemoteNode(refreshedNode);
                 if (requestingSequence == 0)
@@ -122,7 +163,7 @@ public abstract class KademliaAdapterBase(
         catch (Exception e)
         {
             node.TryClearEnrRequest(node.RequestingEnrSequence);
-            if (Logger.IsTrace) Logger.Trace($"Failed to refresh {protocolName} ENR for {node}: {e}");
+            if (Logger.IsTrace) Logger.Trace($"Failed to refresh {protocolName} ENR for {node:hide}: {e:hide}");
         }
     }
 }

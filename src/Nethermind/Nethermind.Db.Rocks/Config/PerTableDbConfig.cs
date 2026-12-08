@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -12,13 +13,18 @@ namespace Nethermind.Db.Rocks.Config;
 
 public class PerTableDbConfig : IRocksDbConfig
 {
-    private readonly string _tableName;
+    private readonly string? _tableName;
     private readonly string? _columnName;
     private readonly IDbConfig _dbConfig;
     private readonly string[] _prefixes;
     private readonly string[] _reversedPrefixes;
 
-    public PerTableDbConfig(IDbConfig dbConfig, string dbName, string? columnName = null, bool validate = true)
+    /// <summary>Reads global options with optional per-table and column overrides.</summary>
+    /// <param name="dbConfig">The shared database configuration.</param>
+    /// <param name="dbName">The database name, or <see langword="null"/> for global-only defaults.</param>
+    /// <param name="columnName">The column name. Ignored when <paramref name="dbName"/> is null.</param>
+    /// <param name="validate">Whether to validate named database option declarations in debug builds.</param>
+    public PerTableDbConfig(IDbConfig dbConfig, string? dbName, string? columnName = null, bool validate = true)
     {
         _dbConfig = dbConfig;
         _tableName = dbName;
@@ -64,12 +70,17 @@ public class PerTableDbConfig : IRocksDbConfig
     public bool EnableFileWarmer => ReadConfig<bool>(nameof(EnableFileWarmer));
     public double CompressibilityHint => ReadConfig<double>(nameof(CompressibilityHint));
     public FlushOnExitMode FlushOnExit => ReadConfig<FlushOnExitMode?>(nameof(FlushOnExit)) ?? FlushOnExitMode.WalOnly;
-    public IntPtr? BlockCache => null;
+    public nint? BlockCache => null;
 
     private T? ReadConfig<T>(string propertyName) => ReadConfig<T>(_dbConfig, propertyName, _reversedPrefixes);
 
     private string[] GetPrefixes()
     {
+        if (_tableName is null)
+        {
+            return [];
+        }
+
         if (_tableName.StartsWith("State"))
         {
             return ["StateDb"];
@@ -157,6 +168,6 @@ public class PerTableDbConfig : IRocksDbConfig
         }
     }
 
-    private static PropertyInfo? GetProperty(Type type, string name) =>
+    private static PropertyInfo? GetProperty([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.NonPublicProperties)] Type type, string name) =>
         type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
 }

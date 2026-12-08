@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Extensions;
 
 namespace Nethermind.Db
 {
@@ -14,12 +15,12 @@ namespace Nethermind.Db
     /// In-memory database with MVCC-based snapshot support.
     /// Uses Multi-Version Concurrency Control to enable O(1) snapshot creation.
     /// </summary>
-    public class SnapshotableMemDb(string name = nameof(SnapshotableMemDb), bool neverPrune = false) : IFullDb, ISortedKeyValueStore, IKeyValueStoreWithSnapshot
+    public class SnapshotableMemDb(string name = nameof(SnapshotableMemDb), bool neverPrune = false) : IFullDb, ISortedKeyValueStore, IKeyValueStoreWithSnapshot, IRangeRemovableKeyValueStore
     {
-        private readonly SortedSet<(byte[] Key, int Version, byte[]? Value)> _db = new(new EntryComparer());
+        private readonly SortedSet<(byte[] Key, int Version, byte[]? Value)> _db = [with(new EntryComparer())];
         private readonly EntryComparer _entryComparer = new();
         private int _currentVersion = 0;
-        private readonly HashSet<int> _activeSnapshotVersions = [];
+        private readonly SortedList<int, int> _activeSnapshotVersions = [];
         private readonly Lock _versionLock = new();
         private readonly bool _neverPrune = neverPrune;
 
@@ -32,24 +33,6 @@ namespace Nethermind.Db
         {
             get => Get(key);
             set => Set(key, value);
-        }
-
-        public KeyValuePair<byte[], byte[]?>[] this[byte[][] keys]
-        {
-            get
-            {
-                KeyValuePair<byte[], byte[]?>[] result = new KeyValuePair<byte[], byte[]?>[keys.Length];
-                lock (_versionLock)
-                {
-                    ReadsCount += keys.Length;
-                    for (int i = 0; i < keys.Length; i++)
-                    {
-                        byte[] key = keys[i];
-                        result[i] = new KeyValuePair<byte[], byte[]?>(key, GetValueAtVersion(key, _currentVersion));
-                    }
-                }
-                return result;
-            }
         }
 
         public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
@@ -84,6 +67,22 @@ namespace Nethermind.Db
 
         public void Remove(ReadOnlySpan<byte> key) => Set(key, null);
 
+        /// <summary>Half-open, matching the RocksDB range tombstone this stands in for in tests. Goes through
+        /// <see cref="Set"/> so the versioning that snapshots rely on sees each removal.</summary>
+        public void RemoveRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+        {
+            foreach (byte[] key in Keys)
+            {
+                if (Bytes.BytesComparer.Compare(key, firstKeyInclusive) >= 0 && Bytes.BytesComparer.Compare(key, lastKeyExclusive) < 0)
+                {
+                    Set(key, null);
+                }
+            }
+        }
+
+        // Removing already returned the memory; there is no deferred storage to give back.
+        public void ReclaimRange(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) { }
+
         public bool KeyExists(ReadOnlySpan<byte> key)
         {
             byte[] keyArray = key.ToArray();
@@ -102,14 +101,12 @@ namespace Nethermind.Db
             lock (_versionLock)
             {
                 _db.Clear();
-                _currentVersion = 0;
-                _activeSnapshotVersions.Clear();
             }
         }
 
-        public IEnumerable<KeyValuePair<byte[], byte[]?>> GetAll(bool ordered = false)
+        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false)
         {
-            List<KeyValuePair<byte[], byte[]?>> result;
+            List<KeyValuePair<byte[], byte[]>> result;
             lock (_versionLock)
             {
                 result = [];
@@ -118,7 +115,7 @@ namespace Nethermind.Db
                     byte[]? value = GetValueAtVersion(key, _currentVersion);
                     if (value is not null)
                     {
-                        result.Add(new KeyValuePair<byte[], byte[]?>(key, value));
+                        result.Add(new KeyValuePair<byte[], byte[]>(key, value));
                     }
                 }
             }
@@ -179,10 +176,7 @@ namespace Nethermind.Db
             {
                 lock (_versionLock)
                 {
-                    return GetAllUniqueKeys()
-                        .Select(k => GetValueAtVersion(k, _currentVersion))
-                        .Where(v => v is not null)
-                        .ToArray()!;
+                    return GetAllValues().ToArray();
                 }
             }
         }
@@ -230,12 +224,13 @@ namespace Nethermind.Db
             }
         }
 
-        public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+        public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None)
         {
             int version;
             lock (_versionLock)
             {
                 version = _currentVersion;
+                AddActiveVersion(version);
             }
             return new MemDbSortedView(this, version, firstKeyInclusive.ToArray(), lastKeyExclusive.ToArray());
         }
@@ -246,16 +241,22 @@ namespace Nethermind.Db
             lock (_versionLock)
             {
                 int snapshotVersion = _currentVersion;
-                _activeSnapshotVersions.Add(snapshotVersion);
+                AddActiveVersion(snapshotVersion);
                 return new MemDbSnapshot(this, snapshotVersion);
             }
         }
+
+        private void AddActiveVersion(int version) =>
+            _activeSnapshotVersions[version] = _activeSnapshotVersions.GetValueOrDefault(version) + 1;
 
         internal void OnSnapshotDisposed(int version)
         {
             lock (_versionLock)
             {
-                _activeSnapshotVersions.Remove(version);
+                if (--_activeSnapshotVersions[version] == 0)
+                {
+                    _activeSnapshotVersions.Remove(version);
+                }
 
                 // Skip pruning if disabled
                 if (_neverPrune)
@@ -271,7 +272,7 @@ namespace Nethermind.Db
                 }
 
                 // Slow path: prune versions older than oldest active snapshot
-                int minVersion = _activeSnapshotVersions.Min();
+                int minVersion = _activeSnapshotVersions.Keys[0];
                 PruneVersionsOlderThan(minVersion);
             }
         }
@@ -285,9 +286,9 @@ namespace Nethermind.Db
             }
         }
 
-        internal IEnumerable<KeyValuePair<byte[], byte[]?>> GetAllAtVersion(int version)
+        internal IEnumerable<KeyValuePair<byte[], byte[]>> GetAllAtVersion(int version)
         {
-            List<KeyValuePair<byte[], byte[]?>> result;
+            List<KeyValuePair<byte[], byte[]>> result;
             lock (_versionLock)
             {
                 result = [];
@@ -296,7 +297,7 @@ namespace Nethermind.Db
                     byte[]? value = GetValueAtVersion(key, version);
                     if (value is not null)
                     {
-                        result.Add(new KeyValuePair<byte[], byte[]?>(key, value));
+                        result.Add(new KeyValuePair<byte[], byte[]>(key, value));
                     }
                 }
             }
@@ -310,8 +311,8 @@ namespace Nethermind.Db
         /// </summary>
         private byte[]? GetValueAtVersion(byte[] key, int version)
         {
-            (byte[] key, int, byte[]) lower = (key, 0, (byte[]?)null);
-            (byte[] key, int version, byte[]) upper = (key, version, (byte[]?)null);
+            (byte[] key, int, byte[]?) lower = (key, 0, null);
+            (byte[] key, int version, byte[]?) upper = (key, version, null);
 
             if (_entryComparer.Compare(lower, upper) > 0)
                 return null;
@@ -329,7 +330,7 @@ namespace Nethermind.Db
             byte[]? lastKey = null;
             foreach ((byte[] Key, int Version, byte[]? Value) entry in _db)
             {
-                if (lastKey == null || lastKey.AsSpan().SequenceCompareTo(entry.Key) != 0)
+                if (lastKey is null || lastKey.AsSpan().SequenceCompareTo(entry.Key) != 0)
                 {
                     lastKey = entry.Key;
                     yield return entry.Key;
@@ -438,8 +439,8 @@ namespace Nethermind.Db
         /// </summary>
         private void RemovePreviousVersions(byte[] key, int currentVersion)
         {
-            (byte[] key, int, byte[]) lower = (key, 0, (byte[]?)null);
-            (byte[] key, int, byte[]) upper = (key, currentVersion - 1, (byte[]?)null);
+            (byte[] key, int, byte[]?) lower = (key, 0, null);
+            (byte[] key, int, byte[]?) upper = (key, currentVersion - 1, null);
 
             if (_entryComparer.Compare(lower, upper) > 0)
                 return;
@@ -477,6 +478,7 @@ namespace Nethermind.Db
         {
             private readonly SnapshotableMemDb _db = db;
             private readonly int _snapshotVersion = snapshotVersion;
+            private bool _disposed;
 
             public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => _db.GetAtVersion(key, _snapshotVersion);
 
@@ -511,16 +513,27 @@ namespace Nethermind.Db
                 }
             }
 
-            public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) => new MemDbSortedView(_db, _snapshotVersion, firstKeyInclusive.ToArray(), lastKeyExclusive.ToArray());
+            public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None)
+            {
+                lock (_db._versionLock)
+                {
+                    _db.AddActiveVersion(_snapshotVersion);
+                }
+                return new MemDbSortedView(_db, _snapshotVersion, firstKeyInclusive.ToArray(), lastKeyExclusive.ToArray());
+            }
 
-            public void Dispose() => _db.OnSnapshotDisposed(_snapshotVersion);
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, true)) return;
+                _db.OnSnapshotDisposed(_snapshotVersion);
+            }
         }
 
         /// <summary>
         /// Sorted view iterator for a range of keys.
         /// Uses GetViewBetween for efficient range queries instead of scanning from the beginning.
         /// </summary>
-        private sealed class MemDbSortedView(SnapshotableMemDb db, int version, byte[] firstKey, byte[] lastKey) : ISortedView
+        private sealed class MemDbSortedView(SnapshotableMemDb db, int version, byte[] firstKey, byte[] lastKey) : IBackwardSeekableSortedView
         {
             private readonly SnapshotableMemDb _db = db;
             private readonly int _version = version;
@@ -528,14 +541,15 @@ namespace Nethermind.Db
             private readonly byte[] _lastKey = lastKey;
             private byte[]? _currentKey;
             private byte[]? _currentValue;
+            private bool _disposed;
 
             public bool StartBefore(ReadOnlySpan<byte> key)
             {
                 byte[] keyArray = key.ToArray();
                 lock (_db._versionLock)
                 {
-                    (byte[] _firstKey, int, byte[]) lower = (_firstKey, 0, (byte[]?)null);
-                    (byte[] keyArray, int, byte[]) upper = (keyArray, 0, (byte[]?)null);
+                    (byte[] _firstKey, int, byte[]?) lower = (_firstKey, 0, null);
+                    (byte[] keyArray, int, byte[]?) upper = (keyArray, 0, null);
 
                     if (_db._entryComparer.Compare(lower, upper) > 0)
                     {
@@ -545,53 +559,83 @@ namespace Nethermind.Db
                         return true;
                     }
 
-                    SortedSet<(byte[] Key, int Version, byte[]? Value)> view = _db._db.GetViewBetween(lower, upper);
-
-                    byte[]? bestKey = null;
-                    byte[]? bestValue = null;
-                    byte[]? candidateKey = null;
-                    byte[]? candidateValue = null;
-
-                    foreach ((byte[] Key, int Version, byte[]? Value) entry in view)
-                    {
-                        if (candidateKey is not null && candidateKey.AsSpan().SequenceCompareTo(entry.Key) != 0)
-                        {
-                            if (candidateValue is not null)
-                            {
-                                bestKey = candidateKey;
-                                bestValue = candidateValue;
-                            }
-                            candidateKey = null;
-                            candidateValue = null;
-                        }
-
-                        if (entry.Version <= _version)
-                        {
-                            candidateKey = entry.Key;
-                            candidateValue = entry.Value;
-                        }
-                    }
-
-                    if (candidateValue is not null)
-                    {
-                        bestKey = candidateKey;
-                        bestValue = candidateValue;
-                    }
-
-                    _currentKey = bestKey;
-                    _currentValue = bestValue;
-                    return bestKey is not null;
+                    return MoveToLastInRange(lower, upper);
                 }
             }
 
-            public bool MoveNext()
+            public bool SeekBefore(ReadOnlySpan<byte> key)
             {
                 lock (_db._versionLock)
                 {
-                    (byte[], int, byte[]) lower = _currentKey is not null
-                        ? (_currentKey, int.MaxValue, (byte[]?)null)
-                        : (_firstKey, 0, (byte[]?)null);
-                    (byte[] _lastKey, int, byte[]) upper = (_lastKey, 0, (byte[]?)null);
+                    if (key.SequenceCompareTo(_firstKey) < 0 || _firstKey.AsSpan().SequenceCompareTo(_lastKey) >= 0)
+                    {
+                        _currentKey = null;
+                        _currentValue = null;
+                        return false;
+                    }
+
+                    (byte[], int, byte[]?) lower = (_firstKey, 0, null);
+                    (byte[], int, byte[]?) upper = key.SequenceCompareTo(_lastKey) >= 0
+                        ? (_lastKey, 0, null)
+                        : (key.ToArray(), int.MaxValue, null);
+
+                    return MoveToLastInRange(lower, upper);
+                }
+            }
+
+            private bool MoveToLastInRange((byte[], int, byte[]?) lower, (byte[], int, byte[]?) upper)
+            {
+                SortedSet<(byte[] Key, int Version, byte[]? Value)> view = _db._db.GetViewBetween(lower, upper);
+
+                byte[]? bestKey = null;
+                byte[]? bestValue = null;
+                byte[]? candidateKey = null;
+                byte[]? candidateValue = null;
+
+                foreach ((byte[] Key, int Version, byte[]? Value) entry in view)
+                {
+                    if (candidateKey is not null && candidateKey.AsSpan().SequenceCompareTo(entry.Key) != 0)
+                    {
+                        if (candidateValue is not null)
+                        {
+                            bestKey = candidateKey;
+                            bestValue = candidateValue;
+                        }
+                        candidateKey = null;
+                        candidateValue = null;
+                    }
+
+                    if (entry.Version <= _version)
+                    {
+                        candidateKey = entry.Key;
+                        candidateValue = entry.Value;
+                    }
+                }
+
+                if (candidateValue is not null)
+                {
+                    bestKey = candidateKey;
+                    bestValue = candidateValue;
+                }
+
+                _currentKey = bestKey;
+                _currentValue = bestValue;
+                return bestKey is not null;
+            }
+
+            public bool MoveNext() => MoveToFirstFrom(_currentKey is not null
+                ? (_currentKey, int.MaxValue, null)
+                : (_firstKey, 0, null));
+
+            public bool SeekTo(ReadOnlySpan<byte> key) => MoveToFirstFrom(key.SequenceCompareTo(_firstKey) < 0
+                ? (_firstKey, 0, null)
+                : (key.ToArray(), 0, null));
+
+            private bool MoveToFirstFrom((byte[], int, byte[]?) lower)
+            {
+                lock (_db._versionLock)
+                {
+                    (byte[] _lastKey, int, byte[]?) upper = (_lastKey, 0, null);
 
                     if (_db._entryComparer.Compare(lower, upper) > 0)
                         return false;
@@ -639,8 +683,10 @@ namespace Nethermind.Db
 
             public void Dispose()
             {
+                if (Interlocked.Exchange(ref _disposed, true)) return;
                 _currentKey = null;
                 _currentValue = null;
+                _db.OnSnapshotDisposed(_version);
             }
         }
 
@@ -650,12 +696,12 @@ namespace Nethermind.Db
         private sealed class MemDbWriteBatch(SnapshotableMemDb db) : IWriteBatch
         {
             private readonly SnapshotableMemDb _db = db;
-            private readonly ArrayPoolList<(byte[] Key, byte[]? Value, WriteFlags Flags)> _operations = new(16);
+            private readonly ArrayPoolList<(byte[] Key, byte[]? Value, WriteFlags Flags)> _operations = [with(16)];
             private bool _disposed;
 
             public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
             {
-                if (_disposed) throw new ObjectDisposedException(nameof(MemDbWriteBatch));
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 _operations.Add((key.ToArray(), value, flags));
             }
 
@@ -665,7 +711,7 @@ namespace Nethermind.Db
 
             public void Clear()
             {
-                if (_disposed) throw new ObjectDisposedException(nameof(MemDbWriteBatch));
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 _operations.Clear();
             }
 

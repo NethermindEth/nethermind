@@ -11,26 +11,23 @@ public class BuiltInStepsModule : Module
 {
     public static readonly StepInfo[] BuiltInSteps =
     [
-        typeof(ApplyMemoryHint),
+        typeof(ConfigureMemoryAllocators),
         typeof(DatabaseMigrations),
-        typeof(EraEStep),
-        typeof(EraStep),
         typeof(InitializeBlockchain),
         typeof(EvmWarmer),
         typeof(InitializeBlockProducer),
         typeof(InitializeBlockTree),
         typeof(InitializeNetwork),
-        typeof(InitializePlugins),
         typeof(InitializePrecompiles),
         typeof(InitTxTypesAndRlp),
         typeof(LoadGenesisBlock),
         typeof(LogHardwareInfo),
-        typeof(RegisterPluginRpcModules),
         typeof(RegisterRpcModules),
         typeof(ReviewBlockTree),
         typeof(SetupKeyStore),
         typeof(StartBlockProcessor),
         typeof(StartBlockProducer),
+        typeof(StartHistoryPruner),
         typeof(StartMonitoring),
         typeof(StartLogIndex)
     ];

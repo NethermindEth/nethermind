@@ -57,17 +57,17 @@ namespace Nethermind.Trie.Pruning
 
         // Acquire lock, then persist and flush cache.
         // Used for full pruning operation that change underlying node storage.
-        TrieStore.StableLockScope PrepareStableState(CancellationToken cancellationToken);
+        StableLockScope PrepareStableState(CancellationToken cancellationToken);
     }
 
     /// <summary>
     /// A block committer identifies the scope at which a commit for a block should happen.
     /// The commit started via <see cref="IScopedTrieStore.BeginCommit"/> which is called by <see cref="PatriciaTree.Commit"/>
-    /// Depending on <see cref="TryRequestConcurrencyQuota"/>, multiple patricia trie commit may run at the same time.
+    /// When <see cref="SupportsParallelCommit"/> is true, multiple trie commits may run at the same time.
     /// </summary>
     public interface IBlockCommitter : IDisposable
     {
-        bool TryRequestConcurrencyQuota() => false;
-        void ReturnConcurrencyQuota() { }
+        /// <summary>Whether storage tries can be committed concurrently.</summary>
+        bool SupportsParallelCommit => false;
     }
 }

@@ -17,7 +17,7 @@ namespace Ethereum.Test.Base
                 FileTestsSource fileTestsSource = new(testName, wildcard);
                 IEnumerable<EthereumTest> tests = fileTestsSource.LoadTests(TestType.State);
 
-                return tests;
+                return WithTypedLoadFailures(tests);
             }
 
             string testsDirectory = GetGeneralStateTestsDirectory();
@@ -32,10 +32,27 @@ namespace Ethereum.Test.Base
                 FileTestsSource fileTestsSource = new(testFile, wildcard);
 
                 IEnumerable<EthereumTest> tests = fileTestsSource.LoadTests(TestType.State);
-                generalStateTests.AddRange(tests);
+                generalStateTests.AddRange(WithTypedLoadFailures(tests));
             }
 
             return generalStateTests;
+        }
+
+        /// <summary>Restates a file-level load failure as a <see cref="GeneralStateTest"/>.</summary>
+        /// <remarks>
+        /// <see cref="FileTestsSource"/> reports an unreadable file as a <see cref="FailedToLoadTest"/>,
+        /// which does not derive from <see cref="GeneralStateTest"/>. Direct callers of <see cref="Load"/>
+        /// get the typed failure from here, and <see cref="TestsSourceLoader.LoadTests{TTestType}"/> passes
+        /// it through unchanged.
+        /// </remarks>
+        private static IEnumerable<EthereumTest> WithTypedLoadFailures(IEnumerable<EthereumTest> tests)
+        {
+            foreach (EthereumTest test in tests)
+            {
+                yield return test is FailedToLoadTest
+                    ? new GeneralStateTest { Name = test.Name, LoadFailure = test.LoadFailure }
+                    : test;
+            }
         }
 
         private string GetGeneralStateTestsDirectory()

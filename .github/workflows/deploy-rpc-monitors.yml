@@ -7,18 +7,22 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-and-push:
     name: Build and push Docker image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
+        uses: ./.github/actions/setup-dotnet
 
       - name: Publish
         run: dotnet publish tools/RpcTests/RpcTests.Monitor/RpcTests.Monitor.csproj -c Release -o publish
@@ -28,12 +32,13 @@ jobs:
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
         with:
-          username: ${{ secrets.DOCKER_HUB_USERNAME }}
-          password: ${{ secrets.DOCKER_HUB_PASSWORD }}
+          username: ${{ vars.DOCKERHUB_ORGANIZATION }}
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: publish
           file: tools/RpcTests/RpcTests.Monitor/Dockerfile
@@ -51,12 +56,12 @@ jobs:
           - name: Mainnet
             container: rpc-monitor-mainnet
             target_secret: RPC_MONITOR_MAINNET_TARGET
-            reference_url: https://ethereum-rpc.publicnode.com
+            reference_secret: RPC_MONITOR_MAINNET_REFERENCE
             test_glob: mainnet/**/*
           - name: Gnosis
             container: rpc-monitor-gnosis
             target_secret: RPC_MONITOR_GNOSIS_TARGET
-            reference_url: https://gnosis-rpc.publicnode.com
+            reference_secret: RPC_MONITOR_GNOSIS_REFERENCE
             test_glob: gnosis/**/*
     steps:
       - name: Deploy ${{ matrix.name }} monitor
@@ -65,11 +70,12 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.RPC_MONITOR_SLACK_BOT_TOKEN }}
           SLACK_CHANNEL_ID: ${{ secrets.RPC_MONITOR_SLACK_CHANNEL_ID }}
           TARGET_URL: ${{ secrets[matrix.target_secret] }}
+          REFERENCE_URL: ${{ secrets[matrix.reference_secret] }}
         with:
           host: ${{ secrets.RPC_MONITOR_SSH_HOST }}
           username: ${{ secrets.RPC_MONITOR_SSH_USER }}
           key: ${{ secrets.RPC_MONITOR_SSH_KEY }}
-          envs: SLACK_BOT_TOKEN,SLACK_CHANNEL_ID,TARGET_URL
+          envs: SLACK_BOT_TOKEN,SLACK_CHANNEL_ID,TARGET_URL,REFERENCE_URL
           script: |
             docker pull nethermindeth/rpc-monitor:latest
             docker stop ${{ matrix.container }} 2>/dev/null || true
@@ -84,6 +90,6 @@ jobs:
               nethermindeth/rpc-monitor:latest \
               --name "${{ matrix.name }}" \
               --target "$TARGET_URL" \
-              --reference "${{ matrix.reference_url }}" \
+              --reference "$REFERENCE_URL" \
               --tests "${{ matrix.test_glob }}" \
               --report-at "12:00:00"

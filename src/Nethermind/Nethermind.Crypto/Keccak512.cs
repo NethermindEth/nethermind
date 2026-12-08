@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers.Binary;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Crypto
@@ -43,8 +42,6 @@ namespace Nethermind.Crypto
 
             return Core.Extensions.Bytes.ToHexString(Bytes, withZeroX);
         }
-
-        public static Keccak512 Compute(Rlp rlp) => InternalCompute(rlp.Bytes);
 
         public static Keccak512 Compute(byte[]? input)
         {
@@ -100,9 +97,9 @@ namespace Nethermind.Crypto
 
         public readonly bool Equals(Keccak512 other) => Core.Extensions.Bytes.AreEqual(other.Bytes, Bytes);
 
-        public readonly override bool Equals(object obj) => obj?.GetType() == typeof(Keccak512) && Equals((Keccak512)obj);
+        public readonly override bool Equals(object? obj) => obj?.GetType() == typeof(Keccak512) && Equals((Keccak512)obj);
 
-        public readonly override int GetHashCode() => BinaryPrimitives.ReadInt32LittleEndian(Bytes);
+        public readonly override int GetHashCode() => Bytes is null ? 0 : BinaryPrimitives.ReadInt32LittleEndian(Bytes);
 
         public static bool operator ==(Keccak512 a, Keccak512 b) => Core.Extensions.Bytes.AreEqual(a.Bytes, b.Bytes);
 

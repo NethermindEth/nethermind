@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
@@ -17,8 +18,11 @@ namespace Nethermind.Evm.Test
         {
             using VmStateScope scope = CreateEvmStateScope();
             StorageCell storageCell = new(TestItem.AddressA, 1);
-            Assert.That(scope.VmState.AccessTracker.IsCold(TestItem.AddressA), Is.True);
-            Assert.That(scope.VmState.AccessTracker.IsCold(storageCell), Is.True);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scope.VmState.AccessTracker.IsCold(TestItem.AddressA), Is.True);
+                Assert.That(scope.VmState.AccessTracker.IsCold(storageCell), Is.True);
+            }
         }
 
         [Test]
@@ -43,8 +47,11 @@ namespace Nethermind.Evm.Test
 
             for (int i = 0; i < TestItem.Addresses.Length; i++)
             {
-                Assert.That(scope.VmState.AccessTracker.IsCold(TestItem.Addresses[i]), Is.False);
-                Assert.That(scope.VmState.AccessTracker.IsCold(new StorageCell(TestItem.Addresses[i], 1)), Is.False);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(scope.VmState.AccessTracker.IsCold(TestItem.Addresses[i]), Is.False);
+                    Assert.That(scope.VmState.AccessTracker.IsCold(new StorageCell(TestItem.Addresses[i], 1)), Is.False);
+                }
             }
         }
 
@@ -63,15 +70,35 @@ namespace Nethermind.Evm.Test
         public void Nothing_to_commit()
         {
             using VmStateScope parent = CreateEvmStateScope();
-            using VmStateScope child = CreateEvmStateScope(parent.VmState);
-            child.VmState.CommitToParent(parent.VmState);
+            using (VmStateScope child = CreateEvmStateScope(parent.VmState))
+            {
+                child.VmState.CommitToParent(parent.VmState);
+            }
+
+            AssertParentIsUntouched(parent.VmState);
         }
 
         [Test]
         public void Nothing_to_restore()
         {
             using VmStateScope parent = CreateEvmStateScope();
-            using VmStateScope _ = CreateEvmStateScope(parent.VmState);
+            using (VmStateScope _ = CreateEvmStateScope(parent.VmState))
+            {
+            }
+
+            AssertParentIsUntouched(parent.VmState);
+        }
+
+        // An empty commit or restore must not corrupt the parent state.
+        private static void AssertParentIsUntouched(VmState<EthereumGasPolicy> parent)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(parent.Refund, Is.EqualTo(0));
+                Assert.That(parent.AccessTracker.Logs, Is.Empty);
+                Assert.That(parent.AccessTracker.DestroyList, Is.Empty);
+                Assert.That(parent.AccessTracker.IsCold(TestItem.AddressA), Is.True);
+            }
         }
 
         [Test]
@@ -97,6 +124,73 @@ namespace Nethermind.Evm.Test
             }
 
             Assert.That(parent.VmState.AccessTracker.IsCold(TestItem.AddressA), Is.True);
+        }
+
+        [Test]
+        public void Advanced_access_snapshot_keeps_preloads_but_not_child_effects()
+        {
+            using VmStateScope parent = CreateEvmStateScope();
+            using (VmStateScope child = CreateEvmStateScope(parent.VmState))
+            {
+                child.VmState.AccessTracker.WarmUp(TestItem.AddressA);
+                child.VmState.TakeAccessSnapshot();
+                child.VmState.AccessTracker.WarmUp(TestItem.AddressB);
+                child.VmState.AccessTracker.Logs.Add(new LogEntry(Address.Zero, Bytes.Empty, []));
+                child.VmState.AccessTracker.ToBeDestroyed(TestItem.AddressC);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(parent.VmState.AccessTracker.IsCold(TestItem.AddressA), Is.False);
+                Assert.That(parent.VmState.AccessTracker.IsCold(TestItem.AddressB), Is.True);
+                Assert.That(parent.VmState.AccessTracker.Logs, Is.Empty);
+                Assert.That(parent.VmState.AccessTracker.DestroyList, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void Enclosing_revert_still_drops_advanced_child_preloads()
+        {
+            using VmStateScope root = CreateEvmStateScope();
+            using (VmStateScope parent = CreateEvmStateScope(root.VmState))
+            {
+                using (VmStateScope child = CreateEvmStateScope(parent.VmState))
+                {
+                    child.VmState.AccessTracker.WarmUp(TestItem.AddressA);
+                    child.VmState.TakeAccessSnapshot();
+                }
+                Assert.That(parent.VmState.AccessTracker.IsCold(TestItem.AddressA), Is.False);
+            }
+            Assert.That(root.VmState.AccessTracker.IsCold(TestItem.AddressA), Is.True);
+        }
+
+        [Test]
+        public void Cached_frame_restores_access_by_the_tracing_of_each_parent([Values] bool firstParentTracesAccess, [Values] bool parentsShareTrackedState)
+        {
+            VmState<EthereumGasPolicy>[] frameCache = new VmState<EthereumGasPolicy>[1];
+            VmState<EthereumGasPolicy> cachedFrame = null;
+            List<object> trackedStates = [];
+            foreach (bool tracesAccess in new[] { firstParentTracesAccess, !firstParentTracesAccess })
+            {
+                StackAccessTracker tracker = new(tracesAccess);
+                trackedStates.Add(tracker.AccessedAddresses);
+                using (VmStateScope parent = new(VmState<EthereumGasPolicy>.RentTopLevel(EthereumGasPolicy.FromULong(10000), ExecutionType.CALL, RentExecutionEnvironment(), in tracker, Snapshot.Empty)))
+                {
+                    using (VmStateScope child = CreateEvmStateScope(parent.VmState, frameCache))
+                    {
+                        cachedFrame ??= child.VmState;
+                        Assert.That(child.VmState, Is.SameAs(cachedFrame));
+                        child.VmState.AccessTracker.WarmUp(TestItem.AddressA);
+                    }
+
+                    Assert.That(parent.VmState.AccessTracker.IsCold(TestItem.AddressA), Is.EqualTo(!tracesAccess));
+                }
+
+                // The per-thread pool hands a disposed state to the next parent.
+                if (parentsShareTrackedState) tracker.Dispose();
+            }
+
+            Assert.That(trackedStates[1], parentsShareTrackedState ? Is.SameAs(trackedStates[0]) : Is.Not.SameAs(trackedStates[0]));
         }
 
         [Test]
@@ -204,24 +298,42 @@ namespace Nethermind.Evm.Test
         }
 
         [Test]
-        public void Can_dispose_without_init()
-        {
-            using VmStateScope scope = CreateEvmStateScope();
-        }
+        public void Can_dispose_without_init() =>
+            Assert.DoesNotThrow(static () =>
+            {
+                // Dispose must accept a state whose stacks were never initialized.
+                using VmStateScope _ = CreateEvmStateScope();
+            });
 
         [Test]
-        public void Can_dispose_after_init()
-        {
-            using VmStateScope scope = CreateEvmStateScope();
-            scope.VmState.InitializeStacks(default, out EvmStack _);
-        }
+        public void Can_dispose_after_init() =>
+            Assert.DoesNotThrow(static () =>
+            {
+                // Dispose must return the initialized stacks to the pool without an error.
+                using VmStateScope scope = CreateEvmStateScope();
+                scope.VmState.InitializeStacks(default, out EvmStack _);
+            });
 
-        private static VmStateScope CreateEvmStateScope(VmState<EthereumGasPolicy> parentVmState = null) =>
+        private static VmStateScope CreateEvmStateScope(
+            VmState<EthereumGasPolicy> parentVmState = null,
+            VmState<EthereumGasPolicy>[] frameCache = null,
+            bool isTracingAccess = false) =>
             new(parentVmState is null
                 ? VmState<EthereumGasPolicy>.RentTopLevel(EthereumGasPolicy.FromULong(10000),
                     ExecutionType.CALL,
                     RentExecutionEnvironment(),
-                    new StackAccessTracker(),
+                    new StackAccessTracker(isTracingAccess),
+                    Snapshot.Empty)
+                : frameCache is not null
+                ? VmState<EthereumGasPolicy>.RentFrame(frameCache,
+                    EthereumGasPolicy.FromULong(10000),
+                    0,
+                    0,
+                    ExecutionType.CALL,
+                    false,
+                    false,
+                    RentExecutionEnvironment(),
+                    parentVmState.AccessTracker,
                     Snapshot.Empty)
                 : VmState<EthereumGasPolicy>.RentFrame(EthereumGasPolicy.FromULong(10000),
                     0,

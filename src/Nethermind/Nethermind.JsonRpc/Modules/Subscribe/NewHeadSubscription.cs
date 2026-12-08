@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading.Tasks;
 using Nethermind.Core.Attributes;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -14,10 +15,10 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 {
     public class NewHeadSubscription : Subscription
     {
-        private readonly IBlockTree _blockTree;
+        private readonly BroadcastHub<NewHeadSubscription, BlockReplacementEventArgs> _hub;
         private readonly bool _includeTransactions;
-        private readonly ISpecProvider _specProvider;
-
+        private readonly NewHeadPayloadCache _payloads;
+        private readonly Func<Block, Task> _send;
 
         [ConstructorWithSideEffect]
         public NewHeadSubscription(
@@ -25,30 +26,53 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             IBlockTree? blockTree,
             ILogManager? logManager,
             ISpecProvider specProvider,
+            IBlockForRpcFactory blockForRpcFactory,
             TransactionsOption? options = null)
-            : base(jsonRpcDuplexClient)
+            : this(jsonRpcDuplexClient, blockTree, logManager, new NewHeadPayloadCache(specProvider, blockForRpcFactory), options)
         {
-            _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
+        }
+
+        [ConstructorWithSideEffect]
+        internal NewHeadSubscription(
+            IJsonRpcDuplexClient jsonRpcDuplexClient,
+            IBlockTree? blockTree,
+            ILogManager? logManager,
+            NewHeadPayloadCache payloads,
+            TransactionsOption? options = null,
+            BroadcastHub<NewHeadSubscription, BlockReplacementEventArgs>? hub = null)
+            : base(jsonRpcDuplexClient, MaxQueuedBlocks)
+        {
+            ArgumentNullException.ThrowIfNull(blockTree);
+            _hub = hub ?? CreateHub(blockTree);
             _logger = logManager?.GetClassLogger<NewHeadSubscription>() ?? throw new ArgumentNullException(nameof(logManager));
             _includeTransactions = options?.IncludeTransactions ?? false;
-            _specProvider = specProvider;
+            _payloads = payloads;
+            _send = Send;
 
-            _blockTree.BlockAddedToMain += OnBlockAddedToMain;
+            _hub.Add(this);
             if (_logger.IsTrace) _logger.Trace($"NewHeads subscription {Id} will track BlockAddedToMain");
         }
 
-        private void OnBlockAddedToMain(object? sender, BlockReplacementEventArgs e) => ScheduleAction(async () =>
+        internal static BroadcastHub<NewHeadSubscription, BlockReplacementEventArgs> CreateHub(IBlockTree? blockTree) => new(
+            handler => blockTree!.BlockAddedToMain += handler,
+            handler => blockTree!.BlockAddedToMain -= handler,
+            static (subscribers, e) =>
+            {
+                foreach (NewHeadSubscription sub in subscribers) sub.ScheduleAction(sub._send, e.Block);
+            });
+
+        private async Task Send(Block block)
         {
-            using JsonRpcResult result = CreateSubscriptionMessage(new BlockForRpc(e.Block, _includeTransactions, _specProvider));
+            using JsonRpcResult result = CreateSubscriptionMessage(_payloads.Get(block, _includeTransactions));
             await JsonRpcDuplexClient.SendJsonRpcResult(result);
             if (_logger.IsTrace) _logger.Trace($"NewHeads subscription {Id} printed new block");
-        });
+        }
 
         public override string Type => SubscriptionType.EthSubscription.NewHeads;
 
         public override void Dispose()
         {
-            _blockTree.BlockAddedToMain -= OnBlockAddedToMain;
+            if (!_hub.Remove(this)) return;
             base.Dispose();
             if (_logger.IsTrace) _logger.Trace($"NewHeads subscription {Id} will no longer track BlockAddedToMain");
         }

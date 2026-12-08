@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
+using System.Collections.Frozen;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -11,21 +12,38 @@ using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using System.Text.Json.Serialization;
 using System.Runtime.CompilerServices;
-using Nethermind.Facade.Eth.RpcTransaction;
-using Nethermind.Core.BlockAccessLists;
 
 namespace Nethermind.Facade.Eth;
 
+[GenerateJsonWriter]
 public class BlockForRpc
 {
-    private static readonly BlockDecoder _blockDecoder = new();
+    private static IRlpDecoder<Block> _blockDecoder = new BlockDecoder();
+    private static FrozenDictionary<RlpDecoderKey, IRlpDecoder>? _decodersSnapshot;
+
+    /// <summary>Cached against the registry snapshot so plugin decoder replacements are picked up.</summary>
+    private static IRlpDecoder<Block> BlockDecoder
+    {
+        get
+        {
+            FrozenDictionary<RlpDecoderKey, IRlpDecoder> snapshot = Rlp.Decoders;
+            if (ReferenceEquals(Volatile.Read(ref _decodersSnapshot), snapshot))
+            {
+                return _blockDecoder;
+            }
+
+            IRlpDecoder<Block> decoder = Rlp.GetDecoder<Block>() ?? new BlockDecoder();
+            _blockDecoder = decoder;
+            Volatile.Write(ref _decodersSnapshot, snapshot);
+            return decoder;
+        }
+    }
 
     public BlockForRpc() { }
 
     [SkipLocalsInit]
     public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
     {
-        bool isAuRaBlock = block.Header.AuRaSignature is not null;
         Difficulty = block.Difficulty;
         ExtraData = block.ExtraData;
         GasLimit = block.GasLimit;
@@ -33,62 +51,52 @@ public class BlockForRpc
         Hash = block.Hash;
         LogsBloom = block.Bloom;
         Miner = block.Beneficiary;
-        if (!isAuRaBlock)
+        MixHash = block.MixHash;
+        Nonce = block.Nonce;
+
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        if (spec.IsEip1559Enabled)
         {
-            MixHash = block.MixHash;
-            Nonce = new byte[8];
-            BinaryPrimitives.WriteUInt64BigEndian(Nonce, block.Nonce);
-        }
-        else
-        {
-            Author = block.Author;
-            Step = block.Header.AuRaStep;
-            Signature = block.Header.AuRaSignature;
+            BaseFeePerGas = block.Header.BaseFeePerGas;
         }
 
-        if (specProvider is not null)
+        if (spec.IsEip4844Enabled)
         {
-            IReleaseSpec spec = specProvider.GetSpec(block.Header);
-            if (spec.IsEip1559Enabled)
-            {
-                BaseFeePerGas = block.Header.BaseFeePerGas;
-            }
+            BlobGasUsed = block.Header.BlobGasUsed;
+            ExcessBlobGas = block.Header.ExcessBlobGas;
+        }
 
-            if (spec.IsEip4844Enabled)
-            {
-                BlobGasUsed = block.Header.BlobGasUsed;
-                ExcessBlobGas = block.Header.ExcessBlobGas;
-            }
+        if (spec.IsEip4788Enabled)
+        {
+            ParentBeaconBlockRoot = block.ParentBeaconBlockRoot;
+        }
 
-            if (spec.IsEip4788Enabled)
-            {
-                ParentBeaconBlockRoot = block.ParentBeaconBlockRoot;
-            }
+        if (spec.IsEip7843Enabled)
+        {
+            SlotNumber = block.SlotNumber;
+        }
 
-            if (spec.IsEip7843Enabled)
-            {
-                SlotNumber = block.SlotNumber;
-            }
-
-            // Intentional divergence from Geth: non-merge chains still emit totalDifficulty when it's loaded.
-            if (specProvider.MergeBlockNumber is null)
-            {
-                TotalDifficulty = block.TotalDifficulty;
-            }
+        // Intentional divergence from Geth: non-merge chains still emit totalDifficulty when it's loaded. A chain that
+        // merges omits it for every block, pre-merge ones included, as the execution-apis test vectors expect. Such a
+        // chain may not know its merge block (mainnet's chainspec has only a TTD), so the TTD also counts.
+        if (specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null)
+        {
+            TotalDifficulty = block.TotalDifficulty;
         }
 
         Number = block.Number;
         ParentHash = block.ParentHash;
         ReceiptsRoot = block.ReceiptsRoot;
         Sha3Uncles = block.UnclesHash;
-        Size = _blockDecoder.GetLength(block, RlpBehaviors.None);
+        // Blocks built from payloads have no stored encoding, so the length is computed once and kept.
+        Size = block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
         StateRoot = block.StateRoot;
         Timestamp = block.Timestamp;
 
         if (!skipTxs)
         {
             Transactions = includeFullTransactionData
-                    ? GetTransactionsForRpc(block, specProvider.ChainId)
+                    ? GetTransactionsForRpc(block, specProvider.ChainId, spec)
                     : GetTransactionHashes(block.Transactions);
         }
         TransactionsRoot = block.TxRoot;
@@ -97,7 +105,6 @@ public class BlockForRpc
         WithdrawalsRoot = block.Header.WithdrawalsRoot;
         RequestsHash = block.Header.RequestsHash;
         BlockAccessListHash = block.Header.BlockAccessListHash;
-        BlockAccessList = block.BlockAccessList;
     }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -111,14 +118,15 @@ public class BlockForRpc
     public Hash256? Hash { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
-    public Bloom LogsBloom { get; set; }
+    public Bloom? LogsBloom { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public Address? Miner { get; set; }
     public Hash256? MixHash { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
-    public byte[]? Nonce { get; set; }
+    [JsonConverter(typeof(BlockNonceConverter))]
+    public ulong? Nonce { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public ulong? Number { get; set; }
@@ -135,7 +143,7 @@ public class BlockForRpc
     public UInt256 Timestamp { get; set; }
 
     public UInt256? BaseFeePerGas { get; set; }
-    public object[] Transactions { get; set; }
+    public BlockTransactions? Transactions { get; set; }
     public Hash256 TransactionsRoot { get; set; }
     public Hash256[] Uncles { get; set; }
 
@@ -161,14 +169,11 @@ public class BlockForRpc
     public Hash256? BlockAccessListHash { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ReadOnlyBlockAccessList? BlockAccessList { get; set; }
-
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ulong? SlotNumber { get; set; }
 
-    private static object[] GetTransactionHashes(Transaction[] transactions)
+    private static BlockTransactions GetTransactionHashes(Transaction[] transactions)
     {
-        if (transactions.Length == 0) return Array.Empty<Hash256>();
+        if (transactions.Length == 0) return BlockTransactions.Empty;
 
         Hash256[] hashes = new Hash256[transactions.Length];
         for (int i = 0; i < transactions.Length; i++)
@@ -178,26 +183,7 @@ public class BlockForRpc
         return hashes;
     }
 
-    private static object[] GetTransactionsForRpc(Block block, ulong chainId)
-    {
-        Transaction[] transactions = block.Transactions;
-        if (transactions.Length == 0) return Array.Empty<TransactionForRpc>();
-
-        TransactionForRpc[] txs = new TransactionForRpc[transactions.Length];
-        for (int i = 0; i < transactions.Length; i++)
-        {
-            TransactionForRpcContext extraData = new(
-                chainId: chainId,
-                blockHash: block.Hash,
-                blockNumber: block.Number,
-                txIndex: i,
-                blockTimestamp: block.Timestamp,
-                baseFee: block.BaseFeePerGas,
-                receipt: null);
-            txs[i] = TransactionForRpc.FromTransaction(transactions[i], extraData);
-        }
-        return txs;
-    }
+    private static BlockTransactions GetTransactionsForRpc(Block block, ulong chainId, IReleaseSpec spec) => BlockTransactions.FromBlock(block, chainId, spec);
 
     private static Hash256[] GetUnclesHashes(BlockHeader[] headers)
     {

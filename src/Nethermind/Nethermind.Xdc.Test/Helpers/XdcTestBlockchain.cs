@@ -7,6 +7,7 @@ using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Rewards;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -14,6 +15,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
@@ -114,6 +116,7 @@ public class XdcTestBlockchain : TestBlockchain
         JsonSerializer = new EthereumJsonSerializer();
 
         IConfigProvider configProvider = new ConfigProvider([.. CreateConfigs()]);
+        configProvider.GetConfig<IFlatDbConfig>().Enabled = UseFlatDb;
 
         ContainerBuilder builder = ConfigureContainer(new ContainerBuilder(), configProvider);
         configurer?.Invoke(builder);
@@ -129,7 +132,7 @@ public class XdcTestBlockchain : TestBlockchain
         _fromXdcContainer = Container.Resolve<FromXdcContainer>();
         _fromContainer = Container.Resolve<FromContainer>();
 
-        BlockchainProcessor.Start();
+        BlockProcessingQueue.Start();
 
         BlockProducer = CreateTestBlockProducer();
         BlockProducerRunner ??= CreateBlockProducerRunner();
@@ -182,12 +185,16 @@ public class XdcTestBlockchain : TestBlockchain
                     ctx.Resolve<IChainHeadInfoProvider>(),
                     ctx.Resolve<ITxPoolConfig>(),
                     ctx.Resolve<ITxValidator>(),
+                    new SpecChangeTxValidator(ctx.Resolve<ISpecProvider>().ChainId),
                     ctx.Resolve<ILogManager>(),
                     new XdcTransactionComparerProvider(ctx.Resolve<ISpecProvider>(), ctx.Resolve<IBlockTree>()).GetDefaultComparer(),
+                    ctx.Resolve<FrameTxWidthLedger>(),
                     ctx.Resolve<ITxGossipPolicy>(),
-                    new SignTransactionFilter(ctx.Resolve<ISnapshotManager>(), ctx.Resolve<IBlockTree>(), ctx.Resolve<ISpecProvider>()),
-                    ctx.Resolve<ITxValidator>()
-                );
+                    [
+                        new SignTransactionFilter(ctx.Resolve<ISnapshotManager>(), ctx.Resolve<IBlockTree>(), ctx.Resolve<ISpecProvider>()),
+                        new BlackListedAddressFilter(ctx.Resolve<IChainHeadInfoProvider>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>()),
+                        new MinGasPriceFilter(ctx.Resolve<IChainHeadInfoProvider>(), ctx.Resolve<ISpecProvider>(), ctx.Resolve<ILogManager>())
+                    ]);
 
                 return txPool;
             })
@@ -224,11 +231,11 @@ public class XdcTestBlockchain : TestBlockchain
         xdcSpec.MasternodeReward = (UInt256)2 * Unit.Ether; // 2 Ether in Wei per masternode
         xdcSpec.ProtectorReward = Unit.Ether;               // 1 Ether in Wei per protector
         xdcSpec.ObserverReward = Unit.Ether / 2;            // 0.5 Ether in Wei per observer
+        xdcSpec.MinimumGasPrice = XdcConstants.DefaultMinGasPrice * XdcConstants.Gas50xMultiplier;
         xdcSpec.MinimumMinerBlockPerEpoch = 1;
         xdcSpec.MinimumSigningTx = 1;
         xdcSpec.GasLimitBoundDivisor = 1024UL;
         xdcSpec.LimitPenaltyEpoch = 4;
-        xdcSpec.LimitPenaltyEpochV2 = 0;
 
         xdcSpec.BlackListedAddresses =
             [
@@ -539,9 +546,7 @@ public class XdcTestBlockchain : TestBlockchain
             newRoundWaitHandle.SetResult();
         void SignRandom(Vote vote)
         {
-            KeccakRlpWriter writer = new();
-            voteDecoder.Encode(ref writer, vote, RlpBehaviors.ForSealing);
-            ValueHash256 hash = writer.GetValueHash();
+            ValueHash256 hash = voteDecoder.ComputeValueHash(vote, RlpBehaviors.ForSealing);
             RandomSigner!.TrySign(in hash, out Signature signature);
             vote.Signature = signature;
             vote.Signer = RandomSigner.Address;
@@ -555,9 +560,9 @@ public class XdcTestBlockchain : TestBlockchain
         XdcBlockHeader head = (XdcBlockHeader)BlockTree.Head!.Header;
         IXdcReleaseSpec spec = SpecProvider.GetXdcSpec(head, XdcContext.CurrentRound);
 
-        TaskCompletionSource newHeadWaitHandle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource mainChainUpdated = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        BlockTree.NewHeadBlock += OnNewHead;
+        BlockTree.OnUpdateMainChain += OnMainChainUpdated;
         try
         {
             //by setting the correct signer the block producer runner should trigger trying to propose a block
@@ -566,17 +571,23 @@ public class XdcTestBlockchain : TestBlockchain
             Timestamper.Set(DateTimeOffset.FromUnixTimeSeconds((long)(head.Timestamp + spec.MinePeriod)).UtcDateTime);
             ConsensusModule.StartRoundTask(head, XdcContext.CurrentRound);
 
-            Task waitingForHead = await Task.WhenAny(newHeadWaitHandle.Task, Task.Delay(10_000));
-            if (waitingForHead != newHeadWaitHandle.Task)
+            Task waitingForHead = await Task.WhenAny(mainChainUpdated.Task, Task.Delay(10_000));
+            if (waitingForHead != mainChainUpdated.Task)
                 Assert.Fail("Timed out waiting for new head after setting leader as signer.");
         }
         finally
         {
-            BlockTree.NewHeadBlock -= OnNewHead;
+            BlockTree.OnUpdateMainChain -= OnMainChainUpdated;
         }
 
-        void OnNewHead(object? sender, BlockEventArgs e) =>
-            newHeadWaitHandle.SetResult();
+        void OnMainChainUpdated(object? sender, OnUpdateMainChainArgs e)
+        {
+            if (e.WereProcessed && BlockTree.Head is { } newHead && newHead.Number > head.Number &&
+                e.Headers.Any(header => header.Hash == newHead.Hash))
+            {
+                mainChainUpdated.TrySetResult();
+            }
+        }
     }
 
     public void CreateAndCommitQC(XdcBlockHeader header)
@@ -602,7 +613,8 @@ public class XdcTestBlockchain : TestBlockchain
 
     public TransactionBuilder<Transaction> CreateTransactionBuilder()
     {
-        TransactionBuilder<Transaction> txBuilder = BuildSimpleTransaction;
+        // The harness sets a real floor, so anything cheaper is rejected on pool admission as it would be on a live node.
+        TransactionBuilder<Transaction> txBuilder = BuildSimpleTransaction.WithGasPrice(XdcConstants.DefaultMinGasPrice * XdcConstants.Gas50xMultiplier);
 
         Block? head = BlockFinder.Head;
         if (head is not null)

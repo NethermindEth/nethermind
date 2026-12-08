@@ -67,7 +67,7 @@ public class ChainLevelHelper(
         if (_logger.IsTrace) _logger.Trace($"ChainLevelHelper.GetNextHeaders - starting point is {startingPoint}");
 
         int effectiveMax = maxCount + skipLastBlockCount;
-        List<BlockHeader> headers = new(effectiveMax);
+        List<BlockHeader> headers = [with(effectiveMax)];
         int i = 0;
 
         while (i < effectiveMax)
@@ -113,7 +113,6 @@ public class ChainLevelHelper(
 
             if (beaconMainChainBlock.IsBeaconInfo)
             {
-                newHeader.TotalDifficulty = beaconMainChainBlock.TotalDifficulty == 0 ? null : beaconMainChainBlock.TotalDifficulty; // This is suppose to be removed, but I forgot to remove it before testing, so we only tested with this line in. Need to remove this back....
                 if (beaconMainChainBlock.TotalDifficulty != 0)
                 {
                     newHeader.TotalDifficulty = beaconMainChainBlock.TotalDifficulty;
@@ -161,7 +160,6 @@ public class ChainLevelHelper(
     /// Returns a number BEFORE the lowest beacon info where the forward beacon sync should start, or the latest
     /// block that was processed where we should continue processing.
     /// </summary>
-    /// <returns></returns>
     private (ulong?, Hash256?) GetStartingPoint()
     {
         ulong startingPoint = Math.Min(_blockTree.BestKnownNumber + 1, _beaconPivot.ProcessDestination?.Number ?? ulong.MaxValue);
@@ -180,6 +178,12 @@ public class ChainLevelHelper(
         {
             return (startingPoint, beaconMainChainBlock.BlockHash);
         }
+
+        if (TryAnchorAtForwardFront(startingPoint, out ulong anchorNumber, out Hash256? anchorHash))
+        {
+            return (anchorNumber, anchorHash);
+        }
+
         BlockInfo? parentBlockInfo = null;
         Hash256 currentHash = beaconMainChainBlock.BlockHash;
         // in normal situation we will have one iteration of this loop, in some cases a few. Thanks to that we don't need to add extra pointer to manage forward syncing
@@ -216,6 +220,49 @@ public class ChainLevelHelper(
         } while (shouldContinue);
 
         return (startingPoint, parentBlockInfo.BlockHash);
+    }
+
+    private bool TryAnchorAtForwardFront(ulong startingPoint, out ulong anchorNumber, out Hash256? anchorHash)
+    {
+        anchorNumber = 0;
+        anchorHash = null;
+
+        Block? head = _blockTree.Head;
+        Block? bestSuggested = _blockTree.BestSuggestedBody;
+        Block? front = (bestSuggested?.Number ?? 0) >= (head?.Number ?? 0) ? bestSuggested : head;
+        if (front?.Hash is null || front.Number + 1 >= startingPoint)
+        {
+            return false;
+        }
+
+        // Parity with the walk's pivot clamp: never anchor below the fast-sync pivot.
+        if (_syncConfig.FastSync && front.Number < _beaconPivot.PivotDestinationNumber)
+        {
+            return false;
+        }
+
+        BlockInfo? frontInfo = _blockTree.GetInfo(front.Number, front.Hash).Info;
+        if (frontInfo is null || frontInfo.IsBeaconInfo)
+        {
+            return false;
+        }
+
+        BlockInfo? successor = _blockTree.FindLevel(front.Number + 1)?.BeaconMainChainBlock;
+        if (successor is null || !successor.IsBeaconInfo)
+        {
+            return false;
+        }
+
+        BlockHeader? successorHeader = _blockTree.FindHeader(successor.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+        if (successorHeader is null || successorHeader.ParentHash != front.Hash)
+        {
+            return false;
+        }
+
+        if (_logger.IsDebug) _logger.Debug($"Anchoring forward sync at front {front.Number} instead of walking down from {startingPoint}");
+        anchorNumber = front.Number;
+        anchorHash = front.Hash;
+        return true;
     }
 
     private BlockInfo? GetBeaconMainChainBlockInfo(ulong startingPoint)

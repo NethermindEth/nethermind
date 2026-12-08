@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -15,11 +17,18 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Evm;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.JsonRpc.Test;
 using Nethermind.Logging;
+using Nethermind.Network;
+using Nethermind.State;
 using Nethermind.Xdc.Contracts;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Test.Helpers;
 using Nethermind.Xdc.Types;
+using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
 using System.Collections.Generic;
@@ -50,14 +59,16 @@ public class RewardTests
         XdcBlockHeader checkpointHeader = builder.TestObject;
         IXdcReleaseSpec spec = Substitute.For<IXdcReleaseSpec>();
         spec.SwitchBlock.Returns(0UL);
-        XdcRewardCalculatorSource source = CreateRewardCalculatorSource(isSubnet);
-        XdcRewardCalculator rewardCalculator = (XdcRewardCalculator)source.Get(
+        XdcRewardCalculator rewardCalculator = CreateRewardCalculator(isSubnet,
             CreateXdcTransactionProcessor(Substitute.For<ISpecProvider>(), Substitute.For<IMasternodeVotingContract>()));
 
         HashSet<Address> masternodes = rewardCalculator.GetRewardMasternodes(checkpointHeader, spec);
 
-        Assert.That(rewardCalculator, isSubnet ? Is.TypeOf<XdcSubnetRewardCalculator>() : Is.TypeOf<XdcRewardCalculator>());
-        Assert.That(masternodes, Has.Count.EqualTo(expectedCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rewardCalculator, isSubnet ? Is.TypeOf<XdcSubnetRewardCalculator>() : Is.TypeOf<XdcRewardCalculator>());
+            Assert.That(masternodes, Has.Count.EqualTo(expectedCount));
+        }
         if (!isSubnet)
         {
             Assert.That(masternodes, Is.EquivalentTo(extraDataMasternodes));
@@ -91,8 +102,7 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState),
-            Substitute.For<IRewardsStore>()
+            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState)
         );
 
         XdcBlockHeader head = (XdcBlockHeader)chain.BlockTree.Head!.Header;
@@ -141,17 +151,23 @@ public class RewardTests
         BlockReward[] rewardsAt3E = rewardCalculator.CalculateRewards(block3E);
 
         Address foundation = spec.FoundationWallet;
-        Assert.That(foundation, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(foundation, Is.Not.Null);
 
-        Assert.That(rewardsAt3E, Has.Length.EqualTo(2));
+            Assert.That(rewardsAt3E, Has.Length.EqualTo(2));
+        }
 
         UInt256 totalAt3E = rewardsAt3E.Aggregate(UInt256.Zero, (acc, r) => acc + r.Value);
         UInt256 foundationRewardAt3E = rewardsAt3E.Single(r => r.Address == foundation).Value;
         UInt256 ownerRewardAt3E = rewardsAt3E.Single(r => r.Address != foundation).Value;
 
         // Check 90/10 split on totals
-        Assert.That(foundationRewardAt3E, Is.EqualTo(totalAt3E / 10));
-        Assert.That(ownerRewardAt3E, Is.EqualTo(totalAt3E * 90 / 100));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(foundationRewardAt3E, Is.EqualTo(totalAt3E / 10));
+            Assert.That(ownerRewardAt3E, Is.EqualTo(totalAt3E * 90 / 100));
+        }
 
         // === Part 2: signing hash in a different epoch still counts ===
 
@@ -195,8 +211,11 @@ public class RewardTests
         UInt256 foundationRewardAt4E = rewardsAt4E.Single(r => r.Address == foundation).Value;
         UInt256 ownerRewardAt4E = rewardsAt4E.Single(r => r.Address != foundation).Value;
 
-        Assert.That(foundationRewardAt4E, Is.EqualTo(totalAt4E / 10));
-        Assert.That(ownerRewardAt4E, Is.EqualTo(totalAt4E * 90 / 100));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(foundationRewardAt4E, Is.EqualTo(totalAt4E / 10));
+            Assert.That(ownerRewardAt4E, Is.EqualTo(totalAt4E * 90 / 100));
+        }
 
         // === Part 3: if no signing tx, reward should be empty ===
 
@@ -228,8 +247,7 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState),
-            Substitute.For<IRewardsStore>()
+            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState)
         );
 
         XdcBlockHeader head = (XdcBlockHeader)chain.BlockTree.Head!.Header;
@@ -408,7 +426,7 @@ public class RewardTests
             .Returns(ci => ci.ArgAt<Address>(1));
 
         SigningTxCache signingTxCache = new(tree, specProvider);
-        XdcRewardCalculator rewardCalculator = new(epochSwitchManager, specProvider, tree, votingContract, Substitute.For<IMintedRecordContract>(), signingTxCache, CreateXdcTransactionProcessor(specProvider, votingContract), Substitute.For<IRewardsStore>());
+        XdcRewardCalculator rewardCalculator = new(epochSwitchManager, specProvider, tree, votingContract, Substitute.For<IMintedRecordContract>(), signingTxCache, CreateXdcTransactionProcessor(specProvider, votingContract));
         BlockReward[] rewards = rewardCalculator.CalculateRewards(blocks.Last());
 
         Assert.That(rewards, Has.Length.EqualTo(3));
@@ -430,14 +448,21 @@ public class RewardTests
         }
     }
 
-    [Test]
-    public void TestHookRewardAfterUpgrade()
+    // The rewarded epoch 901..1799 holds 59 sign slots (915, 930, ..., 1785). A fixed payout gives every signer its
+    // full tier reward; a proportional one scales it by the slots signed, e.g. 500 * 2 / 59 = 16 for signer2.
+    // A V1 checkpoint has no standby nodes, so only its masternodes are paid.
+    [TestCase(false, false, 450, 450, 360, 360, 270, 210, 2100)]
+    [TestCase(true, false, 7, 14, 5, 11, 4, 2, 43)]
+    [TestCase(false, true, 450, 450, 0, 0, 0, 100, 1000)]
+    public void TestHookRewardAfterUpgrade(bool proportional, bool rewardedCheckpointIsSwitchBlock, int signer1Reward,
+        int signer2Reward, int protector1Reward, int protector2Reward, int observer1Reward, int foundationReward,
+        int expectedTotalMinted)
     {
         const ulong epochLength = 900;
         const ulong mergeSignRange = 15;
         const ulong checkpointNumber = 2700;
 
-        PrivateKey[] keys = XdcTestHelper.GeneratePrivateKeys(9);
+        PrivateKey[] keys = XdcTestHelper.GeneratePrivateKeys(11);
         PrivateKey[] masternodeKeys = [keys[0], keys[1], keys[2], keys[3], keys[4]];
         PrivateKey signer1 = masternodeKeys.First();
         PrivateKey signer2 = masternodeKeys.Last();
@@ -445,6 +470,8 @@ public class RewardTests
         PrivateKey protector2 = keys[6];
         PrivateKey observer1 = keys[7];
         PrivateKey observer2 = keys[8];
+        PrivateKey candidateAfterRewardedEpoch = keys[9];
+        PrivateKey standbyBeyondObserverCap = keys[10];
 
         Address[] masternodes = masternodeKeys.Select(key => key.Address).ToArray();
 
@@ -459,11 +486,13 @@ public class RewardTests
         xdcSpec.EpochLength.Returns(epochLength);
         xdcSpec.FoundationWallet.Returns(foundationWalletAddr);
         xdcSpec.BlockSignerContract.Returns(blockSignerContract);
-        xdcSpec.SwitchBlock.Returns(0UL);
+        ulong switchBlock = rewardedCheckpointIsSwitchBlock ? epochLength : 0;
+        xdcSpec.SwitchBlock.Returns(switchBlock);
         xdcSpec.MergeSignRange.Returns(mergeSignRange);
         xdcSpec.IsTipUpgradeRewardEnabled.Returns(true);
+        xdcSpec.IsTipProportionalRewardEnabled.Returns(proportional);
         xdcSpec.MaxProtectorNodes.Returns(2);
-        xdcSpec.MaxObserverNodes.Returns(2);
+        xdcSpec.MaxObserverNodes.Returns(1);
         xdcSpec.MasternodeReward.Returns((UInt256)500);
         xdcSpec.ProtectorReward.Returns((UInt256)400);
         xdcSpec.ObserverReward.Returns((UInt256)300);
@@ -481,7 +510,7 @@ public class RewardTests
             XdcBlockHeaderBuilder builder = Build.A.XdcBlockHeader()
                 .WithNumber(i)
                 .WithValidators(masternodes);
-            if (i == 0)
+            if (i <= switchBlock)
             {
                 builder.WithExtraData(XdcTestHelper.BuildV1ExtraData(masternodes));
             }
@@ -513,6 +542,8 @@ public class RewardTests
             BuildSigningTx(xdcSpec, 1785, blockHeaders[1785].Hash!, protector2, nonce: 6),
             BuildSigningTx(xdcSpec, 1785, blockHeaders[1785].Hash!, observer1, nonce: 7),
             BuildSigningTx(xdcSpec, 1785, blockHeaders[1785].Hash!, observer2, nonce: 8),
+            BuildSigningTx(xdcSpec, 1785, blockHeaders[1785].Hash!, candidateAfterRewardedEpoch, nonce: 9),
+            BuildSigningTx(xdcSpec, 1785, blockHeaders[1785].Hash!, standbyBeyondObserverCap, nonce: 10),
         ];
 
         blocks[916] = new Block(blockHeaders[916], new BlockBody(txsAt916, null, null));
@@ -523,19 +554,28 @@ public class RewardTests
         tree.FindBlock(Arg.Any<Hash256>(), Arg.Any<ulong?>())
             .Returns(ci => blocks[(int)ci.ArgAt<ulong?>(1)!]);
 
+        // The rewarded epoch's standby nodes, which the current candidates no longer match.
+        XdcBlockHeader rewardedCheckpoint = blockHeaders[epochLength];
+        epochSwitchManager.GetEpochSwitchInfo(rewardedCheckpoint).Returns(new EpochSwitchInfo(
+            masternodes,
+            [protector1.Address, protector2.Address, observer1.Address, standbyBeyondObserverCap.Address],
+            [observer2.Address],
+            new BlockRoundInfo(rewardedCheckpoint.Hash!, epochLength, epochLength)));
+
         IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
         votingContract.GetCandidateOwner(Arg.Any<IWorldState>(), Arg.Any<Address>())
             .Returns(ci => ci.ArgAt<Address>(1));
-        Address[] rewardCandidates =
+        Address[] currentCandidates =
         [
             ..masternodes,
+            candidateAfterRewardedEpoch.Address,
             protector1.Address,
             protector2.Address,
             observer1.Address,
             observer2.Address,
         ];
-        votingContract.GetCandidates(Arg.Any<BlockHeader>()).Returns(rewardCandidates);
-        votingContract.GetCandidateStake(Arg.Any<BlockHeader>(), Arg.Any<Address>()).Returns(UInt256.One);
+        votingContract.GetCandidates(Arg.Any<ITransactionProcessor>(), Arg.Any<BlockHeader>()).Returns(currentCandidates);
+        votingContract.GetCandidateStake(Arg.Any<ITransactionProcessor>(), Arg.Any<BlockHeader>(), Arg.Any<Address>()).Returns(UInt256.One);
 
         IWorldState worldState = TestWorldStateFactory.CreateForTest(TestMemDbProvider.Init(), LimboLogs.Instance);
         using IDisposable _ = worldState.BeginScope(IWorldState.PreGenesis);
@@ -556,22 +596,21 @@ public class RewardTests
             votingContract,
             mintedRecordContract,
             signingTxCache,
-            transactionProcessor,
-            Substitute.For<IRewardsStore>());
+            transactionProcessor);
 
         BlockReward[] rewards = rewardCalculator.CalculateRewards(blocks[(int)checkpointNumber]);
 
-        using (Assert.EnterMultipleScope())
+        Dictionary<Address, UInt256> expectedRewards = new()
         {
-            Assert.That(rewards, Has.Length.EqualTo(6));
-            Assert.That(rewards.Single(r => r.Address == signer1.Address).Value, Is.EqualTo((UInt256)450));
-            Assert.That(rewards.Single(r => r.Address == signer2.Address).Value, Is.EqualTo((UInt256)450));
-            Assert.That(rewards.Single(r => r.Address == protector1.Address).Value, Is.EqualTo((UInt256)360));
-            Assert.That(rewards.Single(r => r.Address == protector2.Address).Value, Is.EqualTo((UInt256)360));
-            Assert.That(rewards.Single(r => r.Address == observer1.Address).Value, Is.EqualTo((UInt256)270));
-            Assert.That(rewards.Single(r => r.Address == foundationWalletAddr).Value, Is.EqualTo((UInt256)210));
-            Assert.That(rewards.Any(r => r.Address == observer2.Address), Is.False);
-        }
+            [signer1.Address] = (UInt256)signer1Reward,
+            [signer2.Address] = (UInt256)signer2Reward,
+            [protector1.Address] = (UInt256)protector1Reward,
+            [protector2.Address] = (UInt256)protector2Reward,
+            [observer1.Address] = (UInt256)observer1Reward,
+            [foundationWalletAddr] = (UInt256)foundationReward,
+        };
+        Assert.That(rewards.ToDictionary(r => r.Address, r => r.Value),
+            Is.EquivalentTo(expectedRewards.Where(r => !r.Value.IsZero)));
 
         // Validate minted-record accounting side effects produced by the reward upgrade path.
         UInt256 epochNumber = 3;
@@ -587,11 +626,97 @@ public class RewardTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(totalMinted, Is.EqualTo((UInt256)2100));
+            Assert.That(totalMinted, Is.EqualTo((UInt256)expectedTotalMinted));
             Assert.That(rewardBlock, Is.EqualTo((UInt256)checkpointNumber));
             Assert.That(onsetBlock, Is.EqualTo((UInt256)checkpointNumber));
             Assert.That(totalBurned, Is.EqualTo(UInt256.Zero));
         }
+    }
+
+    // Regression test: CalculateRewards must always recalculate, even when the header already
+    // carries a ProcessedRewards from a previous processing pass (e.g. a block reprocessed after
+    // a reorg). A previous version short-circuited on a non-null ProcessedRewards and returned the
+    // cached BlockRewards, which also skipped IMintedRecordContract.UpdateAccounting.
+    [Test]
+    public void CalculateRewards_CalledTwiceOnSameHeader_RecalculatesInsteadOfReturningCachedProcessedRewards()
+    {
+        const ulong epochLength = 4;
+        const ulong checkpointNumber = 2 * epochLength;
+
+        Address[] masternodes = [Address.FromNumber(1), Address.FromNumber(2)];
+        Address foundationWalletAddr = Address.FromNumber(0x68);
+        Address blockSignerContract = Address.FromNumber(0x89);
+
+        IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
+        epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>())
+            .Returns(ci => ((XdcBlockHeader)ci.Args()[0]!).Number % epochLength == 0);
+
+        IXdcReleaseSpec xdcSpec = Substitute.For<IXdcReleaseSpec>();
+        xdcSpec.EpochLength.Returns(epochLength);
+        xdcSpec.FoundationWallet.Returns(foundationWalletAddr);
+        xdcSpec.BlockSignerContract.Returns(blockSignerContract);
+        xdcSpec.SwitchBlock.Returns(0UL);
+        xdcSpec.MergeSignRange.Returns(1UL);
+        xdcSpec.IsTipUpgradeRewardEnabled.Returns(true);
+        xdcSpec.MaxProtectorNodes.Returns(0);
+        xdcSpec.MaxObserverNodes.Returns(0);
+        xdcSpec.MasternodeReward.Returns((UInt256)100);
+
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcSpec);
+
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        XdcBlockHeader[] blockHeaders = new XdcBlockHeader[checkpointNumber + 1];
+        for (ulong i = 0; i <= checkpointNumber; i++)
+        {
+            XdcBlockHeaderBuilder builder = Build.A.XdcBlockHeader()
+                .WithNumber(i)
+                .WithValidators(masternodes);
+            if (i == 0)
+                builder.WithExtraData(XdcTestHelper.BuildV1ExtraData(masternodes));
+            else
+                builder.WithExtraConsensusData(new ExtraFieldsV2(i, Build.A.QuorumCertificate().TestObject));
+            blockHeaders[i] = builder.TestObject;
+        }
+
+        tree.FindHeader(Arg.Any<Hash256>(), Arg.Any<ulong?>())
+            .Returns(ci => blockHeaders[(int)ci.ArgAt<ulong?>(1)!]);
+
+        IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
+        ISigningTxCache signingTxCache = Substitute.For<ISigningTxCache>();
+        signingTxCache.GetSigningTransactions(Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<IXdcReleaseSpec>())
+            .Returns([]);
+        IMintedRecordContract mintedRecordContract = Substitute.For<IMintedRecordContract>();
+
+        XdcRewardCalculator rewardCalculator = new(
+            epochSwitchManager,
+            specProvider,
+            tree,
+            votingContract,
+            mintedRecordContract,
+            signingTxCache,
+            CreateXdcTransactionProcessor(specProvider, votingContract));
+
+        XdcBlockHeader checkpointHeader = blockHeaders[checkpointNumber];
+        Block block = new(checkpointHeader);
+
+        BlockReward[] rewardsFirstPass = rewardCalculator.CalculateRewards(block);
+
+        Assert.That(rewardsFirstPass, Is.Empty);
+        mintedRecordContract.Received(1).UpdateAccounting(
+            Arg.Any<ITransactionProcessor>(), checkpointHeader, Arg.Any<XdcBlockHeader?>(), xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
+        mintedRecordContract.ClearReceivedCalls();
+
+        // Simulate a stale cached result left over from an earlier processing pass.
+        checkpointHeader.ProcessedRewards = new XdcProcessedRewards(
+            [new BlockReward(foundationWalletAddr, (UInt256)999)],
+            XdcEpochRewards.Empty);
+
+        BlockReward[] rewardsSecondPass = rewardCalculator.CalculateRewards(block);
+
+        Assert.That(rewardsSecondPass, Is.Empty, "the stale cached reward must not be returned - CalculateRewards must always recalculate");
+        mintedRecordContract.Received(1).UpdateAccounting(
+            Arg.Any<ITransactionProcessor>(), checkpointHeader, Arg.Any<XdcBlockHeader?>(), xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
     }
 
     [Test]
@@ -608,9 +733,7 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract),
-            Substitute.For<IRewardsStore>()
-            );
+            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract));
 
         UInt256 totalReward = UInt256.Parse("171000000000000000000");
         ulong totalSigner = 177, sign = 59;
@@ -647,8 +770,7 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract),
-            Substitute.For<IRewardsStore>());
+            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract));
 
         Address signer = new("0x80b329b66ddfe2180904d6ae737283a3f1860b83");
         Address foundationWalletAddr = new("0x5cb041be27deb4a506ad63d082c6043b4a5c6898");
@@ -658,9 +780,12 @@ public class RewardTests
 
         (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(signer, reward, foundationWalletAddr);
 
-        Assert.That(holderReward.Address, Is.EqualTo(foundationWalletAddr));
-        Assert.That(holderReward.Value, Is.EqualTo(expectedFoundationReward));
-        Assert.That(foundationWalletReward, Is.EqualTo(UInt256.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(holderReward.Address, Is.EqualTo(foundationWalletAddr));
+            Assert.That(holderReward.Value, Is.EqualTo(expectedFoundationReward));
+            Assert.That(foundationWalletReward, Is.EqualTo(UInt256.Zero));
+        }
     }
 
     private static Transaction BuildSigningTx(IXdcReleaseSpec spec, ulong blockNumber, Hash256 blockHash, PrivateKey signer, ulong nonce = 0)
@@ -679,7 +804,7 @@ public class RewardTests
             .TestObject;
     }
 
-    private static XdcRewardCalculatorSource CreateRewardCalculatorSource(bool isSubnet)
+    private static XdcRewardCalculator CreateRewardCalculator(bool isSubnet, ITransactionProcessor transactionProcessor)
     {
         IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
@@ -687,11 +812,101 @@ public class RewardTests
         IMasternodeVotingContract masternodeVotingContract = Substitute.For<IMasternodeVotingContract>();
         IMintedRecordContract mintedRecordContract = Substitute.For<IMintedRecordContract>();
         ISigningTxCache signingTxCache = Substitute.For<ISigningTxCache>();
-        IRewardsStore rewardsStore = Substitute.For<IRewardsStore>();
-
         return isSubnet
-            ? new XdcSubnetRewardCalculatorSource(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, rewardsStore)
-            : new XdcRewardCalculatorSource(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, rewardsStore);
+            ? new XdcSubnetRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor)
+            : new XdcRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor);
+    }
+
+    [Test]
+    public async Task TraceOfHistoricalCheckpoint_ReportsTheRewardsTheChainPaid()
+    {
+        const ulong epochLength = 50;
+        // A signature of a block in the second epoch is rewarded at the checkpoint ending the third. Earlier
+        // checkpoints would count signatures back to the test genesis, which carries no V1 masternodes.
+        const ulong checkpoint = 3 * epochLength;
+        IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
+        votingContract.GetCandidateOwner(Arg.Any<IWorldState>(), Arg.Any<Address>()).Returns(ci => ci.ArgAt<Address>(1));
+        using XdcTestBlockchain chain = await XdcTestBlockchain.Create(configurer: builder => builder
+            // The RPC modules need a fork id, which the test chain spec cannot provide.
+            .AddSingleton(Substitute.For<IForkInfo>())
+            .AddScoped<IRewardCalculator>(ctx => new FromBlockRewardCalculator(checkpoint, new XdcRewardCalculator(
+                ctx.Resolve<IEpochSwitchManager>(),
+                ctx.Resolve<ISpecProvider>(),
+                ctx.Resolve<IBlockTree>(),
+                votingContract,
+                ctx.Resolve<IMintedRecordContract>(),
+                ctx.Resolve<ISigningTxCache>(),
+                ctx.Resolve<ITransactionProcessor>()))));
+        chain.ChangeReleaseSpec(spec =>
+        {
+            spec.EpochLength = epochLength;
+            spec.MergeSignRange = 5;
+        });
+        IXdcReleaseSpec spec = chain.SpecProvider.GetXdcSpec((XdcBlockHeader)chain.BlockTree.Head!.Header, chain.XdcContext.CurrentRound);
+
+        await chain.AddBlocks(spec.EpochLength + spec.MergeSignRange - chain.BlockTree.Head!.Number);
+        BlockHeader signedHeader = chain.BlockTree.Head!.Header;
+        await chain.AddBlock(BuildSigningTx(spec, signedHeader.Number, signedHeader.Hash!, chain.Signer.Key!,
+            chain.ReadOnlyState.GetNonce(chain.Signer.Address)));
+        await chain.AddBlocks(checkpoint + 2 - chain.BlockTree.Head!.Number);
+
+        BlockHeader checkpointHeader = chain.BlockTree.FindHeader(checkpoint)!;
+        BlockHeader parentHeader = chain.BlockTree.FindHeader(checkpoint - 1)!;
+        UInt256 foundationReward = chain.StateReader.GetBalance(checkpointHeader, spec.FoundationWallet)
+            - chain.StateReader.GetBalance(parentHeader, spec.FoundationWallet);
+        Assert.That(foundationReward, Is.Not.EqualTo(UInt256.Zero), "precondition: the checkpoint pays rewards");
+
+        ITraceRpcModule trace = chain.Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>().Create();
+        string traceResponse = await RpcTest.TestSerializedRequest(trace, "trace_block", $"0x{checkpoint:x}");
+        IDebugRpcModule debug = chain.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+        string debugResponse = await RpcTest.TestSerializedRequest(debug, "debug_traceBlockByNumber", $"0x{checkpoint:x}");
+
+        JToken[] rewards = [.. JToken.Parse(traceResponse)["result"]!.Where(t => (string?)t["type"] == "reward")];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(debugResponse)["error"], Is.Null, debugResponse);
+            Assert.That(rewards, Has.Length.EqualTo(2), traceResponse);
+            Assert.That(rewards
+                    .Where(r => (string?)r["action"]!["author"] == spec.FoundationWallet.ToString())
+                    .Select(r => new UInt256(Bytes.FromHexString((string)r["action"]!["value"]!), isBigEndian: true)),
+                Is.EqualTo(new[] { foundationReward }), traceResponse);
+        }
+    }
+
+    [Test]
+    public void UpdateAccounting_CarriesTotalsFromParentEpoch_WhenRoundIsFarAhead()
+    {
+        const ulong epochLength = 900;
+        IXdcReleaseSpec spec = Substitute.For<IXdcReleaseSpec>();
+        spec.EpochLength.Returns(epochLength);
+        IWorldState worldState = TestWorldStateFactory.CreateForTest(TestMemDbProvider.Init(), LimboLogs.Instance);
+        using IDisposable _ = worldState.BeginScope(IWorldState.PreGenesis);
+        XdcTransactionProcessor transactionProcessor = CreateXdcTransactionProcessor(
+            Substitute.For<ISpecProvider>(), Substitute.For<IMasternodeVotingContract>(), worldState);
+        MintedRecordContract contract = new();
+        XdcBlockHeader onset = HeaderAtRound(1, 3 * epochLength);
+        contract.UpdateAccounting(transactionProcessor, onset, null, spec, 100, 10);
+
+        // A block replayed without header validation can claim any round; its real parent is the onset block.
+        const ulong craftedRound = ulong.MaxValue - 1;
+        contract.UpdateAccounting(transactionProcessor, HeaderAtRound(2, craftedRound), onset, spec, 5, 1);
+
+        MintedRecordAccounting accounting = contract.GetEpochAccounting(worldState, craftedRound / epochLength);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accounting.Minted, Is.EqualTo((UInt256)105));
+            Assert.That(accounting.Burned, Is.EqualTo((UInt256)11));
+        }
+
+        static XdcBlockHeader HeaderAtRound(ulong number, ulong round) => Build.A.XdcBlockHeader()
+            .WithNumber(number)
+            .WithExtraConsensusData(new ExtraFieldsV2(round, Build.A.QuorumCertificate().TestObject))
+            .TestObject;
+    }
+
+    private sealed class FromBlockRewardCalculator(ulong firstBlock, IRewardCalculator inner) : IRewardCalculator
+    {
+        public BlockReward[] CalculateRewards(Block block) => block.Number < firstBlock ? [] : inner.CalculateRewards(block);
     }
 
     private static XdcTransactionProcessor CreateXdcTransactionProcessor(
@@ -706,9 +921,9 @@ public class RewardTests
             LimboLogs.Instance,
             masternodeVotingContract);
 
-    private static UInt256 ReadStorageUInt256(IWorldState worldState, Address address, UInt256 slot)
+    private static UInt256 ReadStorageUInt256(IWorldState worldState, Address address, in UInt256 slot)
     {
-        ReadOnlySpan<byte> value = worldState.Get(new StorageCell(address, slot));
-        return value.Length == 0 ? UInt256.Zero : new UInt256(value, isBigEndian: true);
+        worldState.Get(new StorageCell(address, slot), out UInt256 value);
+        return value;
     }
 }

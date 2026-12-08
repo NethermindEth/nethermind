@@ -7,14 +7,21 @@ using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
-using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.KeyStore;
+using Nethermind.Logging;
 using Nethermind.Wallet;
 
 namespace Nethermind.JsonRpc.Modules.Personal
 {
-    public class PersonalRpcModule(IEcdsa ecdsa, IWallet wallet, IKeyStore keyStore) : IPersonalRpcModule
+    public class PersonalRpcModule(IEcdsa ecdsa, IWallet wallet, IKeyStore keyStore, ILogManager logManager) : IPersonalRpcModule
     {
+        private readonly ILogger _logger = logManager.GetClassLogger<PersonalRpcModule>();
+
+        public PersonalRpcModule(IEcdsa ecdsa, IWallet wallet, IKeyStore keyStore)
+            : this(ecdsa, wallet, keyStore, NullLogManager.Instance)
+        {
+        }
+
         [RequiresSecurityReview("Consider removing any operations that allow to provide passphrase in JSON RPC")]
         public ResultWrapper<Address> personal_importRawKey(byte[] keyData, string passphrase)
         {
@@ -23,7 +30,19 @@ namespace Nethermind.JsonRpc.Modules.Personal
             return ResultWrapper<Address>.Success(privateKey.Address);
         }
 
-        public ResultWrapper<Address[]> personal_listAccounts() => ResultWrapper<Address[]>.Success(wallet.GetAccounts());
+        public ResultWrapper<Address[]> personal_listAccounts()
+        {
+            try
+            {
+                return ResultWrapper<Address[]>.Success(wallet.GetAccounts());
+            }
+            catch (Exception e)
+            {
+                const string message = "Error while getting key addresses from wallet.";
+                if (_logger.IsError) _logger.Error(message, e);
+                return ResultWrapper<Address[]>.Fail(message);
+            }
+        }
 
         public ResultWrapper<bool> personal_lockAccount(Address address)
         {
@@ -47,14 +66,17 @@ namespace Nethermind.JsonRpc.Modules.Personal
             return ResultWrapper<Address>.Success(wallet.NewAccount(notSecuredHere));
         }
 
-        [RequiresSecurityReview("Consider removing any operations that allow to provide passphrase in JSON RPC")]
-        public ResultWrapper<Hash256> personal_sendTransaction(TransactionForRpc transaction, string passphrase) => throw new NotImplementedException();
-
         public ResultWrapper<Address> personal_ecRecover(byte[] message, byte[] signature)
         {
             if (signature.Length != Signature.Size)
             {
                 return ResultWrapper<Address>.Fail($"Invalid signature length: {signature.Length}. Expected {Signature.Size} bytes.", ErrorCodes.InvalidParams);
+            }
+
+            byte recoveryByte = signature[^1];
+            if (recoveryByte is not (Signature.VOffset or Signature.VOffset + 1))
+            {
+                return ResultWrapper<Address>.Fail($"Invalid signature recovery byte: {recoveryByte}. Expected {Signature.VOffset} or {Signature.VOffset + 1}.", ErrorCodes.InvalidParams);
             }
 
             Hash256 msgHash = Eip191Hasher.HashMessage(message);

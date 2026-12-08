@@ -14,7 +14,9 @@ using Nethermind.Serialization.Json;
 
 namespace Nethermind.Facade.Eth.RpcTransaction;
 
-public class LegacyTransactionForRpc : TransactionForRpc, ITxTyped, IFromTransaction<LegacyTransactionForRpc>
+[GenerateJsonWriter(RegisterWithSerializer = false)]
+[RepopulatableTransaction]
+public class LegacyTransactionForRpc : SignableTransactionForRpc, ITxTyped, IFromTransaction<LegacyTransactionForRpc>, IJsonOnDeserializing, IJsonOnDeserialized
 {
     public static TxType TxType => TxType.Legacy;
 
@@ -35,16 +37,59 @@ public class LegacyTransactionForRpc : TransactionForRpc, ITxTyped, IFromTransac
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public UInt256? Value { get; set; }
 
-    // Required for compatibility with some CLs like Prysm
-    // Accept during deserialization, ignore during serialization
-    // See: https://github.com/NethermindEth/nethermind/pull/6067
+    /// <summary>Sets calldata through the legacy alias for <see cref="Input"/>.</summary>
+    /// <remarks>
+    /// Accepted during deserialization for compatibility with clients such as Prysm, but never serialized.
+    /// JSON retains both aliases for submission validation; calls prefer <see cref="Input"/>. Assignments in code update <see cref="Input"/> directly.
+    /// </remarks>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonConverter(typeof(StrictHexByteArrayConverter))]
-    public byte[]? Data { set { Input = value; } private get { return null; } }
+    public byte[]? Data
+    {
+        private get => null;
+        set
+        {
+            if (_isDeserializing) _data = value;
+            else Input = value;
+        }
+    }
 
+    private byte[]? _data;
+    private bool _isDeserializing;
+
+    /// <remarks>
+    /// The last JSON assignment sets each alias, including null. A non-null input takes precedence over data;
+    /// submissions additionally require both non-null aliases to agree, as in Geth's setDefaults.
+    /// </remarks>
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     [JsonConverter(typeof(StrictHexByteArrayConverter))]
-    public byte[]? Input { get; set; }
+    public byte[]? Input
+    {
+        get => _input ?? _data;
+        set
+        {
+            if (!_isDeserializing) _data = null;
+            _input = value;
+        }
+    }
+
+    private byte[]? _input;
+
+    void IJsonOnDeserializing.OnDeserializing() => _isDeserializing = true;
+
+    void IJsonOnDeserialized.OnDeserialized() => _isDeserializing = false;
+
+    internal override bool HasConflictingCalldata => _data is not null && _input is not null && !_input.AsSpan().SequenceEqual(_data);
+
+    internal override string? GetSubmissionDataError(string? conversionError = null)
+    {
+        if (HasConflictingCalldata)
+            return RpcTransactionErrors.DataAndInputDiffer;
+        if (conversionError is not null) return conversionError;
+        if (Type?.SupportsFrames() != true && To is null && Input is null or { Length: 0 })
+            return RpcTransactionErrors.ContractCreationWithoutData;
+        return null;
+    }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public virtual UInt256? GasPrice { get; set; }
@@ -67,14 +112,19 @@ public class LegacyTransactionForRpc : TransactionForRpc, ITxTyped, IFromTransac
     public LegacyTransactionForRpc() { }
 
     public LegacyTransactionForRpc(Transaction transaction, in TransactionForRpcContext extraData)
-        : base(transaction, extraData)
+        : base(transaction, extraData) { }
+
+    internal override void Populate(Transaction transaction, in TransactionForRpcContext extraData)
     {
+        base.Populate(transaction, extraData);
+        _data = null;
+        _isDeserializing = false;
         Nonce = transaction.Nonce;
         To = transaction.To;
         From = transaction.SenderAddress;
         Gas = transaction.GasLimit;
         Value = transaction.Value;
-        Input = transaction.Data.AsArray();
+        _input = transaction.Data.AsArray();
         GasPrice = transaction.GasPrice;
 
         Signature? signature = transaction.Signature;
@@ -96,9 +146,6 @@ public class LegacyTransactionForRpc : TransactionForRpc, ITxTyped, IFromTransac
 
     public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
     {
-        if (validateUserInput && To is null && Input is null or { Length: 0 })
-            return RpcTransactionErrors.ContractCreationWithoutData;
-
         Result<Transaction> baseResult = base.ToTransaction(validateUserInput, gasCap, spec);
         if (baseResult.IsError) return baseResult;
 
@@ -111,20 +158,23 @@ public class LegacyTransactionForRpc : TransactionForRpc, ITxTyped, IFromTransac
         tx.ChainId = ChainId;
         tx.SenderAddress = From ?? Address.Zero;
 
-        // null Gas → caller didn't specify, default to gasCap (uncapped if gasCap is unset).
-        // explicit Gas (including 0) → use as-is, capped at gasCap. This matches Geth: gas: 0x0
-        // is a literal request that fails the intrinsic gas check, not a "missing" signal.
+        // Omitted gas falls back to the lower of the RPC gas cap and the processor-enforced cap; an explicit gas
+        // is only lowered to the RPC gas cap, so a request above the processor-enforced cap still fails validation in
+        // eth_estimateGas and eth_createAccessList; eth_call and debug_traceCall skip the cap.
+        // Explicit zero is a literal request that fails the intrinsic gas check, not a missing-gas default.
         ulong effectiveCap = gasCap.EffectiveGasCap();
+        ulong processorCap = spec?.GetProcessorEnforcedTxGasLimitCap() ?? ulong.MaxValue;
         tx.GasLimit = Gas is null
-            ? effectiveCap
+            ? Math.Min(effectiveCap, processorCap)
             : Math.Min(Gas.Value, effectiveCap);
 
         if ((R?.IsZero == false || S?.IsZero == false) && (R is not null || S is not null))
         {
-            ulong v = V is null ? 0
-                : V.Value > 1
-                    ? V.Value.ToUInt64(null) // non protected
-                    : EthereumEcdsaExtensions.CalculateV(ChainId ?? 0, V.Value == 1); // protected
+            if (!TryGetSignatureV(out ulong v))
+                return RpcTransactionErrors.NoEip155V(ChainId ?? 0);
+            // A signature carries a v of 27 or more: the request gave none, or one that is no y-parity either.
+            if (v < Signature.VOffset)
+                return RpcTransactionErrors.InvalidSignatureV;
 
             tx.Signature = new(R ?? UInt256.Zero, S ?? UInt256.Zero, v);
         }
@@ -132,7 +182,30 @@ public class LegacyTransactionForRpc : TransactionForRpc, ITxTyped, IFromTransac
         return tx;
     }
 
+    /// <summary>The <c>v</c> the transaction's signature carries for the request's <see cref="V"/>.</summary>
+    /// <returns>False when a y-parity <c>v</c> has no EIP-155 <c>v</c> for <see cref="ChainId"/>.</returns>
+    /// <remarks>A legacy request's <c>v</c> of 0 or 1 is a y-parity, protected for <see cref="ChainId"/> as in EIP-155.</remarks>
+    internal virtual bool TryGetSignatureV(out ulong v)
+    {
+        v = 0;
+        if (V is not { } value) return true;
+        if (value > 1)
+        {
+            // Non protected. No signature carries a v above a ulong; 0 has the caller report it as unusable.
+            v = value.IsUint64 ? value.ToUInt64(null) : 0;
+            return true;
+        }
+
+        return EthereumEcdsaExtensions.TryCalculateV(ChainId ?? 0, value == 1, out v); // protected
+    }
+
     public override bool ShouldSetBaseFee() => GasPrice.IsPositive();
+
+    public override Result FillDefaults(in TxFillContext context)
+    {
+        GasPrice ??= context.GasPrice;
+        return Result.Success;
+    }
 
     public static LegacyTransactionForRpc FromTransaction(Transaction tx, in TransactionForRpcContext extraData) =>
         new(tx, extraData);

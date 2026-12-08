@@ -42,7 +42,7 @@ namespace Nethermind.Synchronization.ParallelSync
         /// <summary>
         /// How many blocks can fast sync stay behind while state nodes is still syncing
         /// </summary>
-        private const ulong StickyStateNodesDelta = 32;
+        internal const ulong StickyStateNodesDelta = 32;
 
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
         private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;
@@ -51,6 +51,10 @@ namespace Nethermind.Synchronization.ParallelSync
         private readonly IBetterPeerStrategy _betterPeerStrategy = betterPeerStrategy;
         private readonly bool _needToWaitForHeaders = syncConfig.NeedToWaitForHeader;
         private readonly ILogger _logger = logManager.GetClassLogger<MultiSyncModeSelector>();
+        private readonly Lock _modeLock = new();
+
+        private volatile SyncMode _current = SyncMode.Disconnected;
+        private EventHandler<SyncModeChangedEventArgs>? _changed;
 
         private bool FastSyncEnabled => _syncConfig.FastSync;
         private bool FastBodiesEnabled => FastSyncEnabled && _syncConfig.DownloadBodiesInFastSync;
@@ -65,11 +69,13 @@ namespace Nethermind.Synchronization.ParallelSync
 
         private CancellationTokenSource? _cancellation = new();
 
-        public event EventHandler<SyncModeChangedEventArgs>? Preparing;
-        public event EventHandler<SyncModeChangedEventArgs>? Changing;
-        public event EventHandler<SyncModeChangedEventArgs>? Changed;
+        public event EventHandler<SyncModeChangedEventArgs>? Changed
+        {
+            add { lock (_modeLock) _changed += value; }
+            remove { lock (_modeLock) _changed -= value; }
+        }
 
-        public SyncMode Current { get; private set; } = SyncMode.Disconnected;
+        public SyncMode Current => _current;
 
         public async Task StartAsync()
         {
@@ -121,6 +127,7 @@ namespace Nethermind.Synchronization.ParallelSync
                 // to avoid expensive checks we make this simple check at the beginning
                 else
                 {
+                    // Throws when the progress pointers stay misaligned. The loop in StartAsync logs it and keeps the current mode.
                     Snapshot best = EnsureSnapshot(peerDifficulty, peerBlock.Value, inBeaconControl);
                     best.IsInBeaconHeaders = ShouldBeInBeaconHeaders();
 
@@ -151,42 +158,34 @@ namespace Nethermind.Synchronization.ParallelSync
                     }
                     else
                     {
-                        try
-                        {
-                            best.IsInFastSync = ShouldBeInFastSyncMode(best);
-                            best.IsInStateSync = ShouldBeInStateSyncMode(best);
-                            best.IsInStateNodes = ShouldBeInStateNodesMode(best);
-                            best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
-                            best.IsInFastBodies = ShouldBeInFastBodiesMode(best);
-                            best.IsInFastReceipts = ShouldBeInFastReceiptsMode(best);
-                            best.IsInFastBlockAccessLists = ShouldBeInFastBlockAccessListsMode(best);
-                            best.IsInFullSync = ShouldBeInFullSyncMode(best);
-                            best.IsInDisconnected = ShouldBeInDisconnectedMode(best);
-                            best.IsInWaitingForBlock = ShouldBeInWaitingForBlockMode(best);
-                            if (_logger.IsTrace) _logger.Trace($"Snapshot: {BuildStateStringDebug(best)}");
+                        best.IsInFastSync = ShouldBeInFastSyncMode(best);
+                        best.IsInStateSync = ShouldBeInStateSyncMode(best);
+                        best.IsInStateNodes = ShouldBeInStateNodesMode(best);
+                        best.IsInFastHeaders = ShouldBeInFastHeadersMode(best);
+                        best.IsInFastBodies = ShouldBeInFastBodiesMode(best);
+                        best.IsInFastReceipts = ShouldBeInFastReceiptsMode(best);
+                        best.IsInFastBlockAccessLists = ShouldBeInFastBlockAccessListsMode(best);
+                        best.IsInFullSync = ShouldBeInFullSyncMode(best);
+                        best.IsInDisconnected = ShouldBeInDisconnectedMode(best);
+                        best.IsInWaitingForBlock = ShouldBeInWaitingForBlockMode(best);
+                        if (_logger.IsTrace) _logger.Trace($"Snapshot: {BuildStateStringDebug(best)}");
 
-                            newModes = SyncMode.None;
-                            CheckAddFlag(best.IsInBeaconHeaders, SyncMode.BeaconHeaders, ref newModes);
-                            CheckAddFlag(best.IsInFastHeaders, SyncMode.FastHeaders, ref newModes);
-                            CheckAddFlag(best.IsInFastBodies, SyncMode.FastBodies, ref newModes);
-                            CheckAddFlag(best.IsInFastReceipts, SyncMode.FastReceipts, ref newModes);
-                            CheckAddFlag(best.IsInFastBlockAccessLists, SyncMode.FastBlockAccessLists, ref newModes);
-                            CheckAddFlag(best.IsInFastSync, SyncMode.FastSync, ref newModes);
-                            CheckAddFlag(best.IsInFullSync, SyncMode.Full, ref newModes);
-                            CheckAddFlag(best.IsInStateNodes, SyncMode.StateNodes, ref newModes);
-                            CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
-                            CheckAddFlag(best.IsInWaitingForBlock, SyncMode.WaitingForBlock, ref newModes);
-                            SyncMode current = Current;
-                            if (IsTheModeSwitchWorthMentioning(current, newModes))
-                            {
-                                if (_logger.IsInfo)
-                                    _logger.Info($"Changing sync {current} to {newModes} at {BuildStateString(best)}");
-                            }
-                        }
-                        catch (InvalidAsynchronousStateException)
+                        newModes = SyncMode.None;
+                        CheckAddFlag(best.IsInBeaconHeaders, SyncMode.BeaconHeaders, ref newModes);
+                        CheckAddFlag(best.IsInFastHeaders, SyncMode.FastHeaders, ref newModes);
+                        CheckAddFlag(best.IsInFastBodies, SyncMode.FastBodies, ref newModes);
+                        CheckAddFlag(best.IsInFastReceipts, SyncMode.FastReceipts, ref newModes);
+                        CheckAddFlag(best.IsInFastBlockAccessLists, SyncMode.FastBlockAccessLists, ref newModes);
+                        CheckAddFlag(best.IsInFastSync, SyncMode.FastSync, ref newModes);
+                        CheckAddFlag(best.IsInFullSync, SyncMode.Full, ref newModes);
+                        CheckAddFlag(best.IsInStateNodes, SyncMode.StateNodes, ref newModes);
+                        CheckAddFlag(best.IsInDisconnected, SyncMode.Disconnected, ref newModes);
+                        CheckAddFlag(best.IsInWaitingForBlock, SyncMode.WaitingForBlock, ref newModes);
+                        SyncMode current = Current;
+                        if (IsTheModeSwitchWorthMentioning(current, newModes))
                         {
-                            newModes = SyncMode.Disconnected;
-                            reason = "Snapshot Misalignment";
+                            if (_logger.IsInfo)
+                                _logger.Info($"Changing sync {current.ToFlagsString()} to {newModes.ToFlagsString()} at {BuildStateString(best)}");
                         }
                     }
 
@@ -213,21 +212,21 @@ namespace Nethermind.Synchronization.ParallelSync
         {
             if (_logger.IsTrace)
             {
-                _logger.Trace($"Changing state to {newModes} | {reason}");
+                _logger.Trace($"Changing state to {newModes.ToFlagsString()} | {reason}");
             }
 
             SyncMode previous = Current;
 
             SyncModeChangedEventArgs args = new(previous, newModes);
 
-            // Changing is invoked here so we can block until all the subsystems are ready to switch
-            // for example when switching to Full sync we need to ensure that we safely transition
-            // DBS and processors if needed
+            EventHandler<SyncModeChangedEventArgs>? changed;
+            lock (_modeLock)
+            {
+                _current = newModes;
+                changed = _changed;
+            }
 
-            Preparing?.Invoke(this, args);
-            Changing?.Invoke(this, args);
-            Current = newModes;
-            Changed?.Invoke(this, args);
+            changed?.Invoke(this, args);
         }
 
         /// <summary>
@@ -580,6 +579,13 @@ namespace Nethermind.Synchronization.ParallelSync
             // and think that we have an invalid snapshot
             Snapshot best = TakeSnapshot(peerDifficulty, peerBlock, inBeaconControl);
 
+            // A pre-merge reorg to a shorter, heavier branch lowers the best header between the reads.
+            // Recalculating then would reset the pointers by number, back onto the lighter branch.
+            if (IsSnapshotInvalid(best))
+            {
+                best = TakeSnapshot(peerDifficulty, peerBlock, inBeaconControl);
+            }
+
             if (IsSnapshotInvalid(best))
             {
                 string stateString = BuildStateStringDebug(best);
@@ -610,7 +616,15 @@ namespace Nethermind.Synchronization.ParallelSync
             UInt256 chainDifficulty = _syncProgressResolver.ChainDifficulty;
             ulong pivotNumber = _syncProgressResolver.SyncPivot.BlockNumber;
 
-            return new(processed, state, block, header, chainDifficulty, peerBlock, peerDifficulty, inBeaconControl, targetBlock, pivotNumber);
+            if (state <= header)
+            {
+                return new Snapshot(processed, state, block, header, chainDifficulty, peerBlock, peerDifficulty, inBeaconControl,
+                    targetBlock, pivotNumber);
+            }
+            if (_logger.IsDebug) _logger.Debug($"Best full state {state} is ahead of best header {header}; clamping for sync mode selection.");
+            state = header;
+
+            return new Snapshot(processed, state, block, header, chainDifficulty, peerBlock, peerDifficulty, inBeaconControl, targetBlock, pivotNumber);
         }
 
         private static bool IsSnapshotInvalid(Snapshot best) =>

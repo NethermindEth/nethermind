@@ -2,42 +2,31 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Threading;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.Precompiles;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
-public class CodeInfo : IThreadPoolWorkItem, IEquatable<CodeInfo>
+public sealed partial class CodeInfo : IEquatable<CodeInfo>
 {
-    public static CodeInfo Empty { get; }
-    // Empty code sentinel
-    private static readonly JumpDestinationAnalyzer _emptyAnalyzer;
-
-    static CodeInfo()
-    {
-        CodeInfo stub = new(); // allocate without analyzer
-        _emptyAnalyzer = new JumpDestinationAnalyzer(stub, skipAnalysis: true);
-        Empty = new CodeInfo(_emptyAnalyzer);
-    }
-
     // Empty
     private CodeInfo() { }
-    private CodeInfo(JumpDestinationAnalyzer analyzer)
-    {
-        _analyzer = analyzer;
-        _streamBuildState = StreamBuildUnavailable;
-    }
+    private CodeInfo(JumpDestinationAnalyzer analyzer) => _analyzer = analyzer;
 
     // Regular contract
     public CodeInfo(ReadOnlyMemory<byte> code)
     {
-        Code = code;
+        InitializeCode(code);
         if (code.Length == 0)
         {
             _analyzer = _emptyAnalyzer;
-            _streamBuildState = StreamBuildUnavailable;
         }
         else
         {
@@ -50,80 +39,121 @@ public class CodeInfo : IThreadPoolWorkItem, IEquatable<CodeInfo>
     {
         Precompile = precompile;
         _analyzer = null;
-        _streamBuildState = StreamBuildUnavailable;
     }
 
-    protected CodeInfo(IPrecompile precompile, ReadOnlyMemory<byte> code)
+    /// <summary>Creates a precompile descriptor that also exposes its stored bytecode to code inspection operations.</summary>
+    /// <param name="precompile">The implementation used when the descriptor is dispatched as a precompile.</param>
+    /// <param name="code">The stored bytecode exposed by code inspection operations.</param>
+    /// <remarks>The bytecode is not analyzed for regular EVM execution because precompile dispatch handles it.</remarks>
+    public CodeInfo(IPrecompile precompile, ReadOnlyMemory<byte> code)
     {
         Precompile = precompile;
-        Code = code;
+        InitializeCode(code);
         _analyzer = null;
-        _streamBuildState = StreamBuildUnavailable;
     }
 
-    public ReadOnlyMemory<byte> Code { get; }
-    public ReadOnlySpan<byte> CodeSpan => Code.Span;
+    public partial ReadOnlyMemory<byte> Code { get; }
+    public partial ReadOnlySpan<byte> CodeSpan { get; }
+
+    /// <summary>The length of <see cref="Code"/>.</summary>
+    internal partial int CodeLength { get; }
+
+    partial void InitializeCode(ReadOnlyMemory<byte> code);
+
+    /// <summary>Creates the code info that a creation frame at <paramref name="callDepth"/> runs <paramref name="initCode"/> with.</summary>
+    /// <param name="initCode">The init code, from <see cref="LoadInitCode"/> or owned by the caller.</param>
+    /// <param name="callDepth">The call depth of the creation frame.</param>
+    /// <param name="executionBuffer">The owned padded array returned for these bytes by <see cref="LoadInitCode"/>, if available.</param>
+    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth, byte[]? executionBuffer = null);
+
+    /// <summary>
+    /// Loads the <paramref name="length"/> bytes of <paramref name="memory"/> at <paramref name="location"/> as the init code
+    /// of a creation frame at <paramref name="callDepth"/>, for <see cref="ForInitCode"/>.
+    /// </summary>
+    /// <param name="memory">The memory of the creating frame, whose expansion over the range has been charged.</param>
+    /// <param name="location">The start of the init code in <paramref name="memory"/>.</param>
+    /// <param name="length">The length of the init code.</param>
+    /// <param name="callDepth">The call depth of the creation frame.</param>
+    /// <param name="executionBuffer">Receives the owned padded array when the load prepares one for the child.</param>
+    /// <returns>The init code in natural byte order.</returns>
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out byte[]? executionBuffer);
+
+    /// <summary>The number of zero bytes that follow <see cref="ExecutionCodeSpan"/> in its backing array.</summary>
+    /// <remarks>
+    /// A PUSH32 in the last byte reads 32 immediate bytes, and the next opcode read then lands on the
+    /// next-to-last padding byte, which is STOP; the guest reads that opcode together with the byte after it.
+    /// </remarks>
+    internal const int ExecutionPadding = 34;
+
+    /// <summary>The code that dispatch runs, followed in memory by <see cref="ExecutionPadding"/> zero bytes.</summary>
+    /// <remarks>
+    /// Untraced dispatch reads into the padding instead of checking the program counter against the code
+    /// length. The padding is never JUMPDEST, and jump destinations are bounded by the code length anyway.
+    /// </remarks>
+    internal partial ReadOnlySpan<byte> ExecutionCodeSpan { get; }
+
+    internal static byte[] CreatePaddedCode(ReadOnlySpan<byte> code)
+    {
+        byte[] padded = CreateExecutionBuffer(code.Length);
+        code.CopyTo(padded);
+        return padded;
+    }
+
+    /// <summary>Allocates a buffer for <paramref name="codeLength"/> code bytes followed by <see cref="ExecutionPadding"/> zero bytes.</summary>
+    internal static byte[] CreateExecutionBuffer(int codeLength)
+    {
+        byte[] buffer = GC.AllocateUninitializedArray<byte>(codeLength + ExecutionPadding);
+        buffer.AsSpan(codeLength).Clear();
+        return buffer;
+    }
+    private Address? _delegatedAddress;
+    internal Address? DelegatedAddress
+    {
+        get
+        {
+            if (CodeLength != Eip7702Constants.DelegationHeaderLength + Address.Size)
+            {
+                return null;
+            }
+
+            Address? delegatedAddress = Volatile.Read(ref _delegatedAddress);
+            if (delegatedAddress is not null)
+            {
+                return delegatedAddress;
+            }
+
+            if (!ICodeInfoRepository.TryGetDelegatedAddress(CodeSpan, out Address? parsedAddress))
+            {
+                return null;
+            }
+
+            return Interlocked.CompareExchange(ref _delegatedAddress, parsedAddress, null) ?? parsedAddress;
+        }
+    }
 
     public IPrecompile? Precompile { get; }
 
     private readonly JumpDestinationAnalyzer? _analyzer;
-    private InstructionStream? _stream;
-    private int _streamHits;
+    /// <summary>The keccak of the code, stamped when a cache stores this instance.</summary>
+    /// <remarks>An instance that never passed through <c>ICodeCache.Set</c> — a precompile,
+    /// <see cref="Empty"/>, or anything resolved under <c>NoopCodeCache</c> — reports <c>default</c>
+    /// rather than its own hash. See <see cref="StampCodeHash"/> for why it cannot be re-pointed.</remarks>
+    public ValueHash256 CodeHash { get; private set; }
 
-    private const int StreamBuildIdle = 0;
-    private const int StreamBuildScheduled = 1;
-    private const int StreamBuildUnavailable = 2;
-    private int _streamBuildState;
-
-    // Key into the shared InstructionStreamCache (set by the repository), so a built stream
-    // survives this instance's eviction.
-    public ValueHash256 CodeHash { get; set; }
-
-    /// <summary>
-    /// Returns the built stream, or <c>null</c> until ready: past <see cref="StreamInterpreter.BuildThreshold"/>
-    /// the build is scheduled once on the thread pool and callers keep getting <c>null</c> until it publishes,
-    /// so no call blocks. Lock-free via two CASes (schedule, publish).
-    /// </summary>
-    internal InstructionStream? GetOrBuildStream()
+    /// <summary>Stamps the keccak of this instance's code, as an <c>ICodeCache</c> does on insert.</summary>
+    /// <remarks><c>CacheCodeInfoRepository</c>'s last-resolved memo decides which bytecode executes from
+    /// this value alone, so a stamp that is not the keccak of <see cref="CodeSpan"/> would silently serve
+    /// the wrong contract. Re-stamping the same hash is allowed — two threads may race to cache the same
+    /// code — but re-pointing an instance at a different one is not.</remarks>
+    /// <exception cref="InvalidOperationException">The instance already carries a different hash.</exception>
+    internal void StampCodeHash(in ValueHash256 codeHash)
     {
-        InstructionStream? stream = Volatile.Read(ref _stream);
-        if (stream is not null)
-            return stream;
-        if (Volatile.Read(ref _streamBuildState) == StreamBuildUnavailable)
-            return null;
-        if (Interlocked.Increment(ref _streamHits) < StreamInterpreter.BuildThreshold)
-            return null;
+        if (CodeHash != default && CodeHash != codeHash) ThrowRestamped(in codeHash);
+        CodeHash = codeHash;
 
-        if (CodeHash != default && InstructionStreamCache.TryGet(CodeHash, out InstructionStream? cached))
-        {
-            Volatile.Write(ref _stream, cached);
-            return cached;
-        }
-
-        if (Interlocked.CompareExchange(ref _streamBuildState, StreamBuildScheduled, StreamBuildIdle) == StreamBuildIdle)
-            ThreadPool.UnsafeQueueUserWorkItem(new StreamBuilder(this), preferLocal: false);
-
-        return null;
-    }
-
-    private void BuildStream()
-    {
-        InstructionStream? stream = InstructionStream.TryBuild(CodeSpan);
-        if (stream is not null)
-        {
-            if (CodeHash != default)
-                InstructionStreamCache.Set(CodeHash, stream);
-            Interlocked.CompareExchange(ref _stream, stream, null);
-        }
-        else
-        {
-            Volatile.Write(ref _streamBuildState, StreamBuildUnavailable);
-        }
-    }
-
-    private sealed class StreamBuilder(CodeInfo codeInfo) : IThreadPoolWorkItem
-    {
-        public void Execute() => codeInfo.BuildStream();
+        [DoesNotReturn, StackTraceHidden]
+        void ThrowRestamped(in ValueHash256 attempted)
+            => throw new InvalidOperationException($"{nameof(CodeInfo)} carrying {CodeHash} cannot be re-stamped as {attempted}");
     }
 
     /// <summary>
@@ -139,16 +169,16 @@ public class CodeInfo : IThreadPoolWorkItem, IEquatable<CodeInfo>
     public bool ValidateJump(int destination)
         => _analyzer?.ValidateJump(destination) ?? false;
 
-    void IThreadPoolWorkItem.Execute()
-        => _analyzer?.Execute();
-
-    public void AnalyzeInBackgroundIfRequired()
+    /// <summary>The jump-destination bitmap of this code, built on first use.</summary>
+    internal long[] JumpDestinationBitmap
     {
-#if !ZK_EVM
-        if (!ReferenceEquals(_analyzer, _emptyAnalyzer) && (_analyzer?.RequiresAnalysis ?? false))
-            ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
-#endif
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _analyzer?.JumpDestinationBitmap ?? JumpDestinationAnalyzer.EmptyBitmap;
     }
+
+    /// <summary>The EIP-7979 bitmap of <c>JUMPDEST</c> and <c>CALLDEST</c> positions in this code, built on first use.</summary>
+    internal long[] JumpAndCallDestinationBitmap
+        => _analyzer?.JumpAndCallDestinationBitmap ?? JumpDestinationAnalyzer.EmptyBitmap;
 
     public override bool Equals(object? obj)
         => Equals(obj as CodeInfo);

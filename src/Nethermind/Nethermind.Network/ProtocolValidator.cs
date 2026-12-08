@@ -22,18 +22,17 @@ namespace Nethermind.Network
         private static readonly TimeSpan ClientIdMatcherTimeout = TimeSpan.FromMilliseconds(250);
         protected readonly ILogger _logger;
         protected readonly IBlockTree _blockTree;
-        protected virtual bool MustValidateForkId { get; set; } = true;
+        /// <summary>Whether a peer negotiating <paramref name="protocolVersion"/> must present a valid fork ID.</summary>
+        protected virtual bool MustValidateForkId(byte protocolVersion) => true;
 
         private readonly INodeStatsManager _nodeStatsManager;
         private readonly IForkInfo _forkInfo;
         private readonly Regex? _clientIdPattern;
-        private readonly IPeerManager _peerManager;
 
         public ProtocolValidator(
             INodeStatsManager nodeStatsManager,
             IBlockTree blockTree,
             IForkInfo forkInfo,
-            IPeerManager peerManager,
             INetworkConfig networkConfig,
             ILogManager logManager
         )
@@ -46,10 +45,9 @@ namespace Nethermind.Network
             _nodeStatsManager = nodeStatsManager;
             _blockTree = blockTree;
             _forkInfo = forkInfo;
-            _peerManager = peerManager;
         }
 
-        public bool DisconnectOnInvalid(string protocol, ISession session, ProtocolInitializedEventArgs eventArgs) => protocol switch
+        public bool ValidateOrDisconnect(string protocol, ISession session, ProtocolInitializedEventArgs eventArgs) => protocol switch
         {
             Protocol.P2P => ValidateP2PProtocol(session, eventArgs),
             Protocol.Eth => (session.Node.ValidatedProtocol = ValidateEthProtocol(session, eventArgs)).Value,
@@ -61,10 +59,11 @@ namespace Nethermind.Network
             P2PProtocolInitializedEventArgs args = (P2PProtocolInitializedEventArgs)eventArgs;
             bool valid = ValidateP2PVersion(args.P2PVersion) || Disconnect(session, DisconnectReason.IncompatibleP2PVersion, CompatibilityValidationType.P2PVersion, $"p2p.{args.P2PVersion}");
             if (!valid) return false;
+            if (_clientIdPattern is null || session.Node.IsStatic || session.Node.IsTrusted) return true;
 
             try
             {
-                if (_clientIdPattern?.IsMatch(args.ClientId) == false)
+                if (!_clientIdPattern.IsMatch(args.ClientId))
                 {
                     session.InitiateDisconnect(DisconnectReason.ClientFiltered, $"clientId: {args.ClientId}");
                     return false;
@@ -73,12 +72,6 @@ namespace Nethermind.Network
             catch (RegexMatchTimeoutException)
             {
                 session.InitiateDisconnect(DisconnectReason.ClientFiltered, "clientId regex timeout");
-                return false;
-            }
-
-            if (_peerManager.ActivePeersCount > _peerManager.MaxActivePeers)
-            {
-                session.InitiateDisconnect(DisconnectReason.TooManyPeers, $"Too many peer");
                 return false;
             }
 
@@ -94,7 +87,9 @@ namespace Nethermind.Network
             if (!ValidateGenesisHash(session, syncPeerArgs))
                 return false;
 
-            if (!MustValidateForkId)
+            // The negotiated version, not the one the peer put in its status - that field is unvalidated,
+            // so gating on it would let a peer opt out of fork ID validation by claiming an older version.
+            if (!MustValidateForkId(syncPeerArgs.Subprotocol.ProtocolVersion))
                 return true;
 
             if (syncPeerArgs.ForkId is null)
@@ -120,10 +115,10 @@ namespace Nethermind.Network
 
         protected bool Disconnect(ISession session, DisconnectReason reason, CompatibilityValidationType type, string details, string traceDetails = "")
         {
-            if (_logger.IsTrace) _logger.Trace($"Initiating disconnect with peer: {session.RemoteNodeId}, {details}{traceDetails}");
+            if (_logger.IsTrace) _logger.Trace($"Initiating disconnect with peer: {session.RemoteNodeId:hide}, {details:hide}{traceDetails:hide}");
             _nodeStatsManager.ReportFailedValidation(session.Node, type);
             session.InitiateDisconnect(reason, details);
-            if (session.Node.IsStatic && _logger.IsWarn) _logger.Warn($"Disconnected an invalid static node: {session.Node.Host}:{session.Node.Port}, reason: {reason} ({details}).");
+            if (session.Node.IsStatic && _logger.IsWarn) _logger.Warn($"Disconnected an invalid static node: {session.Node.Host:hide}:{session.Node.Port:hide}, reason: {reason} ({details:hide}).");
             return false;
         }
 

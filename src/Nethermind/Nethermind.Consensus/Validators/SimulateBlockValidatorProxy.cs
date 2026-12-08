@@ -8,9 +8,6 @@ namespace Nethermind.Consensus.Validators;
 
 public class SimulateBlockValidatorProxy(IBlockValidator baseBlockValidator) : IBlockValidator
 {
-    public bool ValidateWithdrawals(Block block, out string? error) =>
-        baseBlockValidator.ValidateWithdrawals(block, out error);
-
     public bool ValidateOrphanedBlock(Block block, out string? error) =>
         baseBlockValidator.ValidateOrphanedBlock(block, out error);
 
@@ -25,6 +22,9 @@ public class SimulateBlockValidatorProxy(IBlockValidator baseBlockValidator) : I
 
     public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, out string? error) =>
         baseBlockValidator.Validate(header, parent, isUncle, out error);
+
+    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, out string? error, bool validateHash) =>
+        baseBlockValidator.Validate(header, parent, isUncle, out error, validateHash);
 
     public bool ValidateOrphaned(BlockHeader header, [NotNullWhen(false)] out string? error) =>
         baseBlockValidator.ValidateOrphaned(header, out error);

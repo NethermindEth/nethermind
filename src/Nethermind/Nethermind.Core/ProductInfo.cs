@@ -29,20 +29,13 @@ public static class ProductInfo
         OS = Platform.GetPlatformName();
         OSArchitecture = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
         Runtime = RuntimeInformation.FrameworkDescription;
-        Version = versionAttr.InformationalVersion;
-
-        int index = Version.IndexOf('+', StringComparison.Ordinal);
-
-        if (index != -1)
-        {
-            Commit = Version[(index + 1)..];
-            Version = Version[..Math.Min(index + 9, Version.Length - 1)];
-        }
+        (Version, Commit) = SplitInformationalVersion(versionAttr.InformationalVersion);
 
         ClientIdParts = new()
         {
             { "name", Name },
             { "version", $"v{Version}" },
+            { "versionPostfix", "" },
             { "os", $"{OS.ToLowerInvariant()}-{OSArchitecture}" },
             { "runtime", $"dotnet{Runtime[5..]}" }
         };
@@ -52,6 +45,19 @@ public static class ProductInfo
     }
 
     public static DateTimeOffset SourceDate { get; }
+
+    private const int ShortCommitLength = 8;
+
+    /// <summary>Splits an informational version <c>V+S</c> into the version, with at most the first 8 characters of <c>S</c>, and the whole <c>S</c> as the commit.</summary>
+    internal static (string Version, string Commit) SplitInformationalVersion(string informationalVersion)
+    {
+        int index = informationalVersion.IndexOf('+', StringComparison.Ordinal);
+        if (index == -1) return (informationalVersion, string.Empty);
+
+        string commit = informationalVersion[(index + 1)..];
+        int end = commit.Length == 0 ? index : index + 1 + Math.Min(ShortCommitLength, commit.Length);
+        return (informationalVersion[..end], commit);
+    }
 
     private static string FormatClientId(string formatString)
     {
@@ -85,6 +91,19 @@ public static class ProductInfo
 
     public static string Version { get; }
 
+    /// <summary>
+    /// Suffix appended to the version segment of the public client ID (e.g. <c>-hp</c>, <c>-f</c>) to
+    /// advertise the state DB layout.
+    /// </summary>
+    /// <remarks>
+    /// Assigned during network initialization from the resolved DB layout, before the public client ID is rendered.
+    /// </remarks>
+    public static string VersionPostfix
+    {
+        get => ClientIdParts["versionPostfix"];
+        set => ClientIdParts["versionPostfix"] = value;
+    }
+
     public static string Network { get; set; } = string.Empty;
 
     public static string Instance { get; set; } = string.Empty;
@@ -97,7 +116,7 @@ public static class ProductInfo
 
     public static string PublicClientId { get; private set; }
 
-    public const string DefaultPublicClientIdFormat = "{name}/{version}/{os}/{runtime}";
+    public const string DefaultPublicClientIdFormat = "{name}/{version}{versionPostfix}/{os}/{runtime}";
 
     public static void InitializePublicClientId(string formatString) =>
         PublicClientId = FormatClientId(formatString);

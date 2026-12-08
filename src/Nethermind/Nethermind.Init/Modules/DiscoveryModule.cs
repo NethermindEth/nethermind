@@ -24,6 +24,11 @@ namespace Nethermind.Init.Modules;
 
 public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfig) : Module
 {
+    /// <summary>
+    /// The public key that signs the ethdisco.net node lists, as published by the Ethereum Foundation and used by geth.
+    /// </summary>
+    private const string EthDiscoTreeSigner = "AKA3AM6LPBYEUDMVNU3BSVQJ5AD45Y7YPOHJLEF6W26QOE4VTUDPE";
+
     protected override void Load(ContainerBuilder builder)
     {
         builder.Register(static context => new NodesLoaderOptions(
@@ -37,13 +42,8 @@ public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfi
 
         builder
             // Enr discovery uses DNS to get some bootnodes.
-            .AddSingleton<EnrDiscovery, IEthereumEcdsa, ILogManager>((ethereumEcdsa, logManager) =>
-            {
-                // I do not use the key here -> API is broken - no sense to use the node signer here
-                NodeRecordSigner nodeRecordSigner = new(ethereumEcdsa, new PrivateKeyGenerator().Generate());
-                EnrRecordParser enrRecordParser = new(nodeRecordSigner);
-                return new EnrDiscovery(enrRecordParser, networkConfig, logManager); // initialize with a proper network
-            })
+            .AddSingleton<EnrDiscovery, IEthereumEcdsa, IForkInfo, ILogManager>((ethereumEcdsa, forkInfo, logManager) =>
+                CreateEnrDiscovery(ethereumEcdsa, forkInfo, logManager))
 
             // Allow feeding discovery app bootnodes from enr. Need `Run` to be called.
             .AddSingleton<NodeSourceToDiscV4Feeder>()
@@ -72,12 +72,18 @@ public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfi
             .AddDecorator<INetworkConfig>((ctx, networkConfig) =>
             {
                 ChainSpec chainSpec = ctx.Resolve<ChainSpec>();
-                IDiscoveryConfig discoveryConfig = ctx.Resolve<IDiscoveryConfig>();
 
                 if (networkConfig.DiscoveryDns == null)
                 {
                     string chainName = BlockchainIds.GetBlockchainName(chainSpec!.NetworkId).ToLowerInvariant();
-                    networkConfig.DiscoveryDns = $"all.{chainName}.ethdisco.net";
+                    networkConfig.DiscoveryDns = $"enrtree://{EthDiscoTreeSigner}@all.{chainName}.ethdisco.net";
+                }
+
+                IDiscoveryConfig discoveryConfig = ctx.Resolve<IDiscoveryConfig>();
+                if (discoveryConfig.Bootnodes.Length > 0)
+                {
+                    ILogger logger = ctx.Resolve<ILogManager>().GetClassLogger<DiscoveryModule>();
+                    if (logger.IsWarn) logger.Warn($"Discovery.{nameof(IDiscoveryConfig.Bootnodes)} is deprecated and will be removed. Use Network.{nameof(INetworkConfig.Bootnodes)} instead.");
                 }
 
                 networkConfig.Bootnodes = [.. networkConfig.Bootnodes, .. discoveryConfig.Bootnodes, .. chainSpec.Bootnodes];
@@ -104,12 +110,15 @@ public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfi
         // Needed regardless if used or not because of StopAsync in runner.
         // The DiscV4/5 is in CompositeDiscoveryApp.
         if (!initConfig.DiscoveryEnabled)
-            builder.AddSingleton<IDiscoveryApp, NullDiscoveryApp>();
+            builder
+                .AddSingleton<IDiscoveryApp, NullDiscoveryApp>()
+                .AddSingleton<INodeRecordProvider>(NullNodeRecordProvider.Instance);
         else
         {
             builder
                 .AddSingleton<IDiscoveryApp, CompositeDiscoveryApp>()
                 .AddSingleton<INodeRecordProvider, NodeRecordProvider>()
+                .AddSingleton<SnapEnrAdvertisement>()
 
                 .AddNetworkStorage(DbNames.DiscoveryNodes, DbNames.DiscoveryNodes)
                 .AddNetworkStorage(DbNames.DiscoveryV5Nodes, DbNames.DiscoveryV5Nodes)
@@ -130,5 +139,12 @@ public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfi
             builder.Bind<INodeSource, IDiscoveryApp>();
             if (networkConfig.EnableEnrDiscovery) builder.Bind<INodeSource, EnrDiscovery>();
         }
+    }
+
+    private EnrDiscovery CreateEnrDiscovery(IEthereumEcdsa ethereumEcdsa, IForkInfo forkInfo, ILogManager logManager)
+    {
+        NodeRecordSigner nodeRecordSigner = new(ethereumEcdsa, new PrivateKeyGenerator().Generate());
+        EnrRecordParser enrRecordParser = new(nodeRecordSigner);
+        return new EnrDiscovery(enrRecordParser, networkConfig, forkInfo, logManager);
     }
 }

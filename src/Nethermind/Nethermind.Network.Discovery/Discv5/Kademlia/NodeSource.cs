@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics.CodeAnalysis;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Nethermind.Core.Crypto;
@@ -18,6 +19,7 @@ public sealed class NodeSource(
     IDiscoveryConfig discoveryConfig,
     KademliaConfig<Node> kademliaConfig,
     IDiscv5RecordFilter recordFilter,
+    IForkInfo forkInfo,
     ILogManager logManager)
     : IKademliaNodeSource
 {
@@ -25,7 +27,7 @@ public sealed class NodeSource(
 
     private readonly ILogger _logger = logManager.GetClassLogger<NodeSource>();
     private readonly Hash256 _currentNodeHash = kademliaConfig.CurrentNodeId.IdHash;
-    private readonly int _recentNodeLimit = RecentNodeFilter.GetLimit(kademliaConfig.KSize, Hash256KademliaDistance.Instance.MaxDistance, ChannelCapacity);
+    private readonly int _recentNodeLimit = RecentNodeFilter.GetLimit(kademliaConfig.KSize, ValueHash256KademliaDistance.Instance.MaxDistance, ChannelCapacity);
 
     public async IAsyncEnumerable<Node> DiscoverNodes([EnumeratorCancellation] CancellationToken token)
     {
@@ -113,15 +115,19 @@ public sealed class NodeSource(
 
             if (channel.Writer.TryWrite(peerCandidate))
             {
-                if (_logger.IsDebug) _logger.Debug($"Discv5 node source queued discovered node {peerCandidate:s}.");
+                if (_logger.IsTrace) TraceQueuedDiscoveredNode(peerCandidate);
                 return;
             }
 
             recentlyWrittenNodes.Release(peerCandidate.IdHash);
             if (_logger.IsTrace)
             {
-                _logger.Trace($"Discv5 node source queue is full, dropping discovered node {node:s}.");
+                _logger.Trace($"Discv5 node source queue is full, dropping discovered node {node.ToString("s"):hide}.");
             }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void TraceQueuedDiscoveredNode(Node candidate) =>
+                _logger.Trace($"Discv5 node source queued discovered node {candidate.ToString("s"):hide}.");
         }
 
         bool TryReservePeerCandidate(Node node, [NotNullWhen(true)] out Node? peerCandidate)
@@ -151,16 +157,43 @@ public sealed class NodeSource(
 
         try
         {
+            if (record.EnrSequence < discoveryNode.HighestObservedEnrSequence)
+            {
+                if (_logger.IsTrace) _logger.Trace($"Skipping stale discv5 ENR peer candidate for {discoveryNode.ToString("s"):hide}.");
+                return false;
+            }
+
             if (recordFilter.Excludes(record))
             {
                 return false;
             }
 
-            return Node.TryFromEnr(record, out peerCandidate);
+            if (!forkInfo.IsNodeRecordForkCompatible(record))
+            {
+                if (_logger.IsTrace) _logger.Trace($"Skipping discv5 discovered node {discoveryNode.ToString("s"):hide} with incompatible fork ID.");
+                return false;
+            }
+
+            AddressFamily addressFamily = DiscoveryAddressSupport.GetFamily(discoveryNode.DiscoveryAddress.Address);
+            // EIP-778 endpoints are independent: prefer the proven discovery family without
+            // discarding a record whose only usable RLPx endpoint belongs to the other family.
+            if (!Node.TryFromEnr(record, addressFamily, out peerCandidate) &&
+                !Node.TryFromEnr(record, out peerCandidate))
+            {
+                return false;
+            }
+
+            if (discoveryNode.IsVerifiedEnr(record))
+            {
+                peerCandidate.SetVerifiedEnr(record);
+            }
+
+            peerCandidate.ObserveEnrSequence(discoveryNode.HighestObservedEnrSequence);
+            return true;
         }
         catch (Exception e)
         {
-            if (_logger.IsTrace) _logger.Trace($"Unable to parse discv5 discovered ENR for {discoveryNode}: {e}");
+            if (_logger.IsTrace) _logger.Trace($"Unable to parse discv5 discovered ENR for {discoveryNode:hide}: {e:hide}");
             return false;
         }
     }

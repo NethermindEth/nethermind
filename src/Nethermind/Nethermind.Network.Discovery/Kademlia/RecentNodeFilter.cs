@@ -14,10 +14,15 @@ internal static class RecentNodeFilter
 internal sealed class RecentNodeFilter<TKey>(int maxCount)
     where TKey : notnull
 {
-    private readonly Dictionary<TKey, long> _nodes = new(maxCount);
+    private readonly Dictionary<TKey, long> _nodes = [with(maxCount)];
     private readonly Lock _lock = new();
     private Queue<(TKey NodeId, long Generation)> _recentNodes = new(maxCount);
     private long _generation;
+
+    public bool Contains(TKey nodeId)
+    {
+        lock (_lock) return _nodes.ContainsKey(nodeId);
+    }
 
     public bool TryReserve(TKey nodeId)
     {

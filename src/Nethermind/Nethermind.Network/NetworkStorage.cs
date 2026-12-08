@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Nethermind.Config;
@@ -86,9 +88,13 @@ namespace Nethermind.Network
                 }
                 catch (Exception e)
                 {
-                    if (_logger.IsDebug) _logger.Debug($"Failed to add one of the persisted nodes (with RLP {nodeRlp.ToHexString()}), {e.Message}");
+                    if (_logger.IsTrace) TracePersistedNodeFailure(nodeRlp, e);
                 }
             }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void TracePersistedNodeFailure(byte[] nodeRlp, Exception exception) =>
+                _logger.Trace($"Failed to add one of the persisted nodes (with RLP {(SensitiveLogMasking.Enabled ? "[redacted]" : nodeRlp.ToHexString()):hide}), {exception.Message:hide}");
         }
 
         public void UpdateNode(NetworkNode node)
@@ -104,19 +110,13 @@ namespace Nethermind.Network
         {
             EnsureLoadedFromDbNoLock();
 
-            (_currentBatch ?? (IWriteOnlyKeyValueStore)_fullDb).PutSpan(node.NodeId.Bytes, rlp);
+            PublicKey nodeId = node.NodeId;
+            (_currentBatch ?? (IWriteOnlyKeyValueStore)_fullDb).PutSpan(nodeId.Bytes, rlp);
             _updateCounter++;
 
-            if (!_nodesDict.ContainsKey(node.NodeId))
-            {
-                _nodesDict[node.NodeId] = node;
-                // New node, clear the cache
-                _nodes = null;
-            }
-            else
-            {
-                _nodesDict[node.NodeId] = node;
-            }
+            ref NetworkNode? storedNode = ref CollectionsMarshal.GetValueRefOrAddDefault(_nodesDict, nodeId, out _);
+            storedNode = node;
+            _nodes = null;
         }
 
         public void UpdateNodes(IEnumerable<NetworkNode> nodes)
@@ -180,7 +180,7 @@ namespace Nethermind.Network
             IWriteBatch? currentBatch;
             lock (_lock)
             {
-                if (_logger.IsTrace) _logger.Trace($"[{_fullDb.Name}] Committing nodes, updates: {_updateCounter}, removes: {_removeCounter}");
+                if (_logger.IsTrace) _logger.Trace($"[{_fullDb.Name:hide}] Committing nodes, updates: {_updateCounter}, removes: {_removeCounter}");
                 currentBatch = _currentBatch;
                 _currentBatch = null;
                 _updateCounter = 0;
@@ -251,7 +251,7 @@ namespace Nethermind.Network
                 sb.AppendLine($"{node.NodeId}@{node.Host}:{node.Port}, Rep: {node.Reputation}");
             }
 
-            _logger.Trace(sb.ToString());
+            _logger.Trace($"{sb.ToString():hide}");
         }
     }
 }

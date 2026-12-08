@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
@@ -11,9 +12,8 @@ namespace Nethermind.Core.Test.Encoding;
 
 public class BlockInfoDecoderTests
 {
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Can_do_roundtrip(bool valueDecode) => Roundtrip(valueDecode);
+    [Test]
+    public void Can_do_roundtrip([Values] bool valueDecode) => Roundtrip(valueDecode);
 
     [TestCase(true, true, true)]
     [TestCase(true, true, false)]
@@ -28,10 +28,10 @@ public class BlockInfoDecoderTests
     [Test]
     public void Can_handle_nulls()
     {
-        Rlp rlp = Rlp.Encode((BlockInfo)null!);
+        byte[] rlp = Rlp.Encode((BlockInfo)null!);
         Assert.That(rlp.Length, Is.EqualTo(1));
 
-        BlockInfo decoded = Rlp.Decode<BlockInfo>(rlp);
+        BlockInfo? decoded = Rlp.Decode<BlockInfo>(rlp);
         Assert.That(decoded, Is.Null);
     }
 
@@ -42,8 +42,8 @@ public class BlockInfoDecoderTests
         blockInfo.IsFinalized = true;
         blockInfo.Metadata |= BlockMetadata.Invalid;
 
-        Rlp rlp = Rlp.Encode(blockInfo);
-        BlockInfo decoded = valueDecode ? Rlp.Decode<BlockInfo>(rlp.Bytes.AsSpan()) : Rlp.Decode<BlockInfo>(rlp);
+        byte[] rlp = Rlp.Encode(blockInfo);
+        BlockInfo decoded = (valueDecode ? Rlp.Decode<BlockInfo>(rlp.AsSpan()) : Rlp.Decode<BlockInfo>(rlp))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -61,8 +61,8 @@ public class BlockInfoDecoderTests
         blockInfo.WasProcessed = true;
         blockInfo.IsFinalized = isFinalized;
 
-        Rlp rlp = BlockInfoEncodeDeprecated(blockInfo, chainWithFinalization);
-        BlockInfo decoded = valueDecode ? Rlp.Decode<BlockInfo>(rlp.Bytes.AsSpan()) : Rlp.Decode<BlockInfo>(rlp);
+        byte[] rlp = BlockInfoEncodeDeprecated(blockInfo, chainWithFinalization);
+        BlockInfo decoded = (valueDecode ? Rlp.Decode<BlockInfo>(rlp.AsSpan()) : Rlp.Decode<BlockInfo>(rlp))!;
 
         using (Assert.EnterMultipleScope())
         {
@@ -73,11 +73,11 @@ public class BlockInfoDecoderTests
         }
     }
 
-    public static Rlp BlockInfoEncodeDeprecated(BlockInfo? item, bool chainWithFinalization)
+    public static byte[] BlockInfoEncodeDeprecated(BlockInfo? item, bool chainWithFinalization)
     {
         if (item is null)
         {
-            return Rlp.OfEmptyList;
+            return RlpTestHelper.OfEmptyList;
         }
 
         int contentLength = 0;
@@ -90,7 +90,7 @@ public class BlockInfoDecoderTests
         }
 
         byte[] bytes = new byte[Rlp.LengthOfSequence(contentLength)];
-        RlpWriter writer = new(bytes);
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
         writer.StartSequence(contentLength);
         writer.Encode(item.BlockHash);
         writer.Encode(item.WasProcessed);
@@ -101,6 +101,6 @@ public class BlockInfoDecoderTests
             writer.Encode(item.IsFinalized);
         }
 
-        return new Rlp(bytes);
+        return bytes;
     }
 }

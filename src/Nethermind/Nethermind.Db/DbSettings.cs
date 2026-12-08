@@ -7,6 +7,8 @@ namespace Nethermind.Db
 {
     public class DbSettings(string name, string path)
     {
+        public const string DeletingMarkerFileName = "deleting.marker";
+
         public string DbName { get; private set; } = name;
         public string DbPath { get; private set; } = path;
 
@@ -14,6 +16,12 @@ namespace Nethermind.Db
         public bool CanDeleteFolder { get; set; } = true;
         /// <summary>When <c>true</c>, this database will not be registered with the metrics tracker.</summary>
         public bool SkipMetricsTracking { get; set; }
+
+        /// <summary>
+        /// When <c>true</c>, a RocksDB repair writes <c>repaired.marker</c> and a later open reports
+        /// <see cref="IDbMeta.WasRepairedOnOpen"/> until <see cref="IDbMeta.AcknowledgeRepair"/>.
+        /// </summary>
+        public bool PersistRepairMarkerUntilAcknowledged { get; set; }
 
         public IMergeOperator? MergeOperator { get; set; }
         public Dictionary<string, IMergeOperator>? ColumnsMergeOperators { get; set; }

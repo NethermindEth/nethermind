@@ -4,10 +4,13 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Specs.Forks;
 using Nethermind.Taiko.TaikoSpec;
 using Nethermind.Taiko.Test.ZkGas;
 using Nethermind.Taiko.ZkGas;
@@ -43,10 +46,13 @@ public class TaikoChainSpecEngineParametersTests
 
         parameters.AddTransitions(blockNumbers, timestamps);
 
-        Assert.That(blockNumbers, Is.Empty,
-            "Ontake/Pacaya at block 0 must be filtered — EIP-2124 skips activations at or before genesis");
-        Assert.That(timestamps, Is.EqualTo(new[] { 0x69df3615ul }),
-            "Shasta=0 must be filtered; Unzen at a future ts must be folded");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockNumbers, Is.Empty,
+                "Ontake/Pacaya at block 0 must be filtered — EIP-2124 skips activations at or before genesis");
+            Assert.That(timestamps, Is.EqualTo(new[] { 0x69df3615ul }),
+                "Shasta=0 must be filtered; Unzen at a future ts must be folded");
+        }
     }
 
     [Test]
@@ -65,8 +71,11 @@ public class TaikoChainSpecEngineParametersTests
 
         parameters.AddTransitions(blockNumbers, timestamps);
 
-        Assert.That(blockNumbers, Is.EqualTo(new[] { 0x836c0UL, 0x11CAB0UL }));
-        Assert.That(timestamps, Is.EqualTo(new[] { 0x69CE6BD4ul }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockNumbers, Is.EqualTo(new[] { 0x836c0UL, 0x11CAB0UL }));
+            Assert.That(timestamps, Is.EqualTo(new[] { 0x69CE6BD4ul }));
+        }
     }
 
     [Test]
@@ -79,8 +88,11 @@ public class TaikoChainSpecEngineParametersTests
 
         parameters.AddTransitions(blockNumbers, timestamps);
 
-        Assert.That(blockNumbers, Is.Empty);
-        Assert.That(timestamps, Is.Empty);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockNumbers, Is.Empty);
+            Assert.That(timestamps, Is.Empty);
+        }
     }
 
     [Test]
@@ -131,12 +143,21 @@ public class TaikoChainSpecEngineParametersTests
     private const ulong HoodiShastaTimestamp = 1_770_296_400;
     private const ulong HoodiUnzenTimestamp = 1_781_787_600;
 
-    [Test]
-    public void Hoodi_chainspec_schedules_Unzen_at_the_upstream_fork_time()
-    {
-        (_, TaikoChainSpecEngineParameters parameters) = LoadHoodiChainSpec();
+    // Mainnet fork schedule mirrored from alethia-reth TAIKO_MAINNET_HARDFORKS: Unzen set to
+    // 2026-08-06 13:00:00 UTC by alethia-reth PR #217.
+    private const ulong MainnetOntakeBlock = 538_304;
+    private const ulong MainnetPacayaBlock = 1_166_000;
+    private const ulong MainnetShastaTimestamp = 1_775_135_700;
+    private const ulong MainnetUnzenTimestamp = 1_786_021_200;
 
-        Assert.That(parameters.UnzenTimestamp, Is.EqualTo(HoodiUnzenTimestamp));
+    [TestCase("taiko-hoodi.json", HoodiUnzenTimestamp, new ulong[0], new[] { HoodiShastaTimestamp, HoodiUnzenTimestamp })]
+    [TestCase("taiko-alethia.json", MainnetUnzenTimestamp, new[] { MainnetOntakeBlock, MainnetPacayaBlock }, new[] { MainnetShastaTimestamp, MainnetUnzenTimestamp })]
+    public void Chainspec_schedules_Unzen_at_the_upstream_fork_time(
+        string chainSpecFileName, ulong unzenTimestamp, ulong[] expectedBlockNumbers, ulong[] expectedTimestamps)
+    {
+        (_, TaikoChainSpecEngineParameters parameters) = LoadChainSpec(chainSpecFileName);
+
+        Assert.That(parameters.UnzenTimestamp, Is.EqualTo(unzenTimestamp));
 
         SortedSet<ulong> blockNumbers = [];
         SortedSet<ulong> timestamps = [];
@@ -144,21 +165,23 @@ public class TaikoChainSpecEngineParametersTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blockNumbers, Is.Empty,
-                "Ontake/Pacaya at genesis must stay out of the fork-id walk");
-            Assert.That(timestamps, Is.EqualTo(new[] { HoodiShastaTimestamp, HoodiUnzenTimestamp }),
-                "fork-id walk must mirror alethia-reth TAIKO_HOODI_HARDFORKS: Shasta, then Unzen");
+            Assert.That(blockNumbers, Is.EqualTo(expectedBlockNumbers),
+                "block-number fork-id walk must mirror the alethia-reth hardfork list (genesis activations are filtered)");
+            Assert.That(timestamps, Is.EqualTo(expectedTimestamps),
+                "timestamp fork-id walk must mirror the alethia-reth hardfork list: Shasta, then Unzen");
         }
     }
 
-    [Test]
-    public void Hoodi_Unzen_flips_osaka_semantics_and_zk_gas_schedule_atomically()
+    [TestCase("taiko-hoodi.json", HoodiUnzenTimestamp, 0UL)]
+    [TestCase("taiko-alethia.json", MainnetUnzenTimestamp, MainnetPacayaBlock)]
+    public void Unzen_flips_osaka_semantics_and_zk_gas_schedule_atomically(
+        string chainSpecFileName, ulong unzenTimestamp, ulong blockNumber)
     {
-        (ChainSpec chainSpec, TaikoChainSpecEngineParameters parameters) = LoadHoodiChainSpec();
+        (ChainSpec chainSpec, TaikoChainSpecEngineParameters parameters) = LoadChainSpec(chainSpecFileName);
         TaikoChainSpecBasedSpecProvider provider = new(chainSpec, parameters, LimboLogs.Instance);
 
-        ITaikoReleaseSpec shasta = (ITaikoReleaseSpec)provider.GetSpec((0, HoodiUnzenTimestamp - 1));
-        ITaikoReleaseSpec unzen = (ITaikoReleaseSpec)provider.GetSpec((0, HoodiUnzenTimestamp));
+        ITaikoReleaseSpec shasta = (ITaikoReleaseSpec)provider.GetSpec(new ForkActivation(blockNumber, unzenTimestamp - 1));
+        ITaikoReleaseSpec unzen = (ITaikoReleaseSpec)provider.GetSpec(new ForkActivation(blockNumber, unzenTimestamp));
 
         // Taiko executes Unzen with Osaka semantics: alethia-reth pins Cancun, Prague, and Osaka
         // to the Unzen activation (extend_with_shared_hardforks), so every flag must flip at the
@@ -213,10 +236,75 @@ public class TaikoChainSpecEngineParametersTests
         }
     }
 
-    private static (ChainSpec ChainSpec, TaikoChainSpecEngineParameters Parameters) LoadHoodiChainSpec()
+    /// <summary>
+    /// alethia-reth pins Cancun, Prague, and Osaka to the Unzen activation
+    /// (<c>extend_with_shared_hardforks</c>), so the Taiko spec at Unzen must agree with L1 Osaka
+    /// on every shared EIP flag. Reflection over the full flag set (instead of a hand-written
+    /// list) guards against an EIP key missing from both the chainspec and the curated list in
+    /// <see cref="Unzen_flips_osaka_semantics_and_zk_gas_schedule_atomically"/> — the exact miss
+    /// that shipped Hoodi Unzen without EIP-7594 (#11982).
+    /// </summary>
+    [TestCase("taiko-hoodi.json", HoodiUnzenTimestamp, 0UL)]
+    [TestCase("taiko-alethia.json", MainnetUnzenTimestamp, MainnetPacayaBlock)]
+    public void Unzen_spec_agrees_with_L1_Osaka_on_every_shared_EIP_flag(
+        string chainSpecFileName, ulong unzenTimestamp, ulong blockNumber)
+    {
+        (ChainSpec chainSpec, TaikoChainSpecEngineParameters parameters) = LoadChainSpec(chainSpecFileName);
+        TaikoChainSpecBasedSpecProvider provider = new(chainSpec, parameters, LimboLogs.Instance);
+        IReleaseSpec unzen = provider.GetSpec(new ForkActivation(blockNumber, unzenTimestamp));
+        IReleaseSpec osaka = Osaka.Instance;
+
+        Dictionary<string, PropertyInfo> osakaFlags = GetEipFlags(osaka);
+        int sharedFlagCount = 0;
+        List<string> diffs = [];
+        foreach ((string name, PropertyInfo unzenProperty) in GetEipFlags(unzen))
+        {
+            if (!osakaFlags.TryGetValue(name, out PropertyInfo? osakaProperty)) continue;
+            sharedFlagCount++;
+            bool unzenValue = (bool)unzenProperty.GetValue(unzen)!;
+            bool osakaValue = (bool)osakaProperty.GetValue(osaka)!;
+            if (unzenValue != osakaValue) diffs.Add($"{name}: taiko@unzen={unzenValue}, osaka={osakaValue}");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sharedFlagCount, Is.GreaterThanOrEqualTo(70),
+                "sanity: reflection must keep seeing the shared L1 flag set");
+            Assert.That(diffs, Is.Empty,
+                "Taiko executes Unzen with Osaka semantics; every shared EIP flag must match L1 Osaka");
+        }
+    }
+
+    [TestCase("surge-hoodi.json", ExpectedResult = true)]
+    [TestCase("taiko-hoodi.json", ExpectedResult = false)]
+    [TestCase("taiko-alethia.json", ExpectedResult = false)]
+    public bool Chainspec_enables_anchor_v4_with_signal_slots_only_on_Surge(string chainSpecFileName)
+    {
+        (ChainSpec chainSpec, TaikoChainSpecEngineParameters parameters) = LoadChainSpec(chainSpecFileName);
+        TaikoChainSpecBasedSpecProvider provider = new(chainSpec, parameters, LimboLogs.Instance);
+        return ((ITaikoReleaseSpec)provider.GetFinalSpec()).IsAnchorV4WithSignalSlotsEnabled;
+    }
+
+    private static Dictionary<string, PropertyInfo> GetEipFlags(IReleaseSpec spec)
+    {
+        Dictionary<string, PropertyInfo> flags = [];
+        foreach (PropertyInfo property in spec.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (property.PropertyType == typeof(bool)
+                && property.Name.StartsWith("Is", StringComparison.Ordinal)
+                && property.Name.EndsWith("Enabled", StringComparison.Ordinal)
+                && property.GetMethod is not null)
+            {
+                flags[property.Name] = property;
+            }
+        }
+        return flags;
+    }
+
+    private static (ChainSpec ChainSpec, TaikoChainSpecEngineParameters Parameters) LoadChainSpec(string chainSpecFileName)
     {
         ChainSpecFileLoader loader = new(new EthereumJsonSerializer(), LimboLogs.Instance);
-        string path = Path.Combine(TestContext.CurrentContext.WorkDirectory, "../../../../Chains/taiko-hoodi.json");
+        string path = Path.Combine(TestContext.CurrentContext.WorkDirectory, "../../../../Chains", chainSpecFileName);
         ChainSpec chainSpec = loader.LoadEmbeddedOrFromFile(path);
         TaikoChainSpecEngineParameters parameters =
             chainSpec.EngineChainSpecParametersProvider.GetChainSpecParameters<TaikoChainSpecEngineParameters>();
@@ -245,17 +333,20 @@ public class TaikoChainSpecEngineParametersTests
         }";
 
         TaikoChainSpecEngineParameters parameters =
-            new EthereumJsonSerializer().Deserialize<TaikoChainSpecEngineParameters>(json);
+            new EthereumJsonSerializer().Deserialize<TaikoChainSpecEngineParameters>(json)!;
 
         Assert.That(parameters.UnzenZkGasSchedules, Is.Not.Null);
         Assert.That(parameters.UnzenZkGasSchedules!, Has.Count.EqualTo(1));
 
         TaikoUnzenZkGasSchedule schedule = parameters.UnzenZkGasSchedules[0];
-        Assert.That(schedule.Timestamp, Is.EqualTo(0x100ul));
-        Assert.That(schedule.OpcodeMultipliers![0x20], Is.EqualTo(85L), "hex opcode value parses");
-        Assert.That(schedule.OpcodeMultipliers[0xf1], Is.EqualTo(25L), "decimal opcode value parses");
-        Assert.That(schedule.PrecompileMultipliers!["0x0000000000000000000000000000000000000005"], Is.EqualTo(1363L));
-        Assert.That(schedule.PrecompileMultipliers["0x0000000000000000000000000000000000010001"], Is.EqualTo(200L),
-            "Taiko-extended precompile address coexists with canonical low-byte EVM precompiles");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(schedule.Timestamp, Is.EqualTo(0x100ul));
+            Assert.That(schedule.OpcodeMultipliers![0x20], Is.EqualTo(85L), "hex opcode value parses");
+            Assert.That(schedule.OpcodeMultipliers[0xf1], Is.EqualTo(25L), "decimal opcode value parses");
+            Assert.That(schedule.PrecompileMultipliers!["0x0000000000000000000000000000000000000005"], Is.EqualTo(1363L));
+            Assert.That(schedule.PrecompileMultipliers["0x0000000000000000000000000000000000010001"], Is.EqualTo(200L),
+                "Taiko-extended precompile address coexists with canonical low-byte EVM precompiles");
+        }
     }
 }

@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -12,6 +13,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Taiko;
@@ -28,7 +30,7 @@ public class TaikoPayloadAttributes : PayloadAttributes
 
     private string? _taikoPayloadId;
 
-    public override ulong? GetGasLimit() => BlockMetadata!.GasLimit;
+    public override ulong GetGasLimit(BlockHeader parent, IGasLimitCalculator gasLimitCalculator) => BlockMetadata!.GasLimit;
 
     /// <summary>
     /// Computes the Taiko-canonical payload id so it matches the <c>buildPayloadArgsId</c> stored
@@ -91,12 +93,13 @@ public class TaikoPayloadAttributes : PayloadAttributes
         }
 
         using ArrayPoolSpan<byte> bytes = new(Rlp.LengthOfSequence(contentLength));
-        RlpWriter writer = new(bytes);
-        writer.StartSequence(contentLength);
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
+        RlpSequence sequence = writer.StartSequence(contentLength);
         foreach (Withdrawal withdrawal in withdrawals)
         {
             codec.Encode(ref writer, withdrawal);
         }
+        writer.EndSequence(sequence);
 
         hasher.AppendData(bytes);
     }

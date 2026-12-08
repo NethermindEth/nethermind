@@ -12,6 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm;
 using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 
 namespace Nethermind.JsonRpc.Benchmark;
@@ -37,7 +38,7 @@ public class DebugTraceStreamingBenchmarks
     [Benchmark(Baseline = true, Description = "Throughput: buffered — accumulate N entries, then serialize the full envelope")]
     public int Throughput_Buffered()
     {
-        List<GethTxTraceEntry> entries = new(OpcodeCount);
+        List<GethTxTraceEntry> entries = [with(OpcodeCount)];
         for (int i = 0; i < OpcodeCount; i++) entries.Add(BuildEntry(i));
 
         GethLikeTxTrace trace = new() { Entries = entries, Gas = 21000, ReturnValue = [] };
@@ -65,10 +66,10 @@ public class DebugTraceStreamingBenchmarks
         GC.WaitForPendingFinalizers();
         long baseline = GC.GetTotalMemory(true);
 
-        List<GethLikeTxTrace> live = new(Concurrency);
+        List<GethLikeTxTrace> live = [with(Concurrency)];
         for (int n = 0; n < Concurrency; n++)
         {
-            List<GethTxTraceEntry> entries = new(OpcodeCount);
+            List<GethTxTraceEntry> entries = [with(OpcodeCount)];
             for (int i = 0; i < OpcodeCount; i++) entries.Add(BuildEntry(i));
             GethLikeTxTrace trace = new() { Entries = entries, Gas = 21000, ReturnValue = [] };
 
@@ -92,7 +93,7 @@ public class DebugTraceStreamingBenchmarks
         GC.WaitForPendingFinalizers();
         long baseline = GC.GetTotalMemory(true);
 
-        List<DiscardingBufferWriter> live = new(Concurrency);
+        List<DiscardingBufferWriter> live = [with(Concurrency)];
         for (int n = 0; n < Concurrency; n++)
         {
             DiscardingBufferWriter sink = new();
@@ -114,7 +115,7 @@ public class DebugTraceStreamingBenchmarks
         GC.WaitForPendingFinalizers();
         long baseline = GC.GetTotalMemory(true);
 
-        List<GethLikeTxMemoryTracer> live = new(Concurrency);
+        List<GethLikeTxMemoryTracer> live = [with(Concurrency)];
         for (int n = 0; n < Concurrency; n++)
         {
             GethLikeTxMemoryTracer tracer = new(_tx, GethTraceOptions.Default);
@@ -138,9 +139,9 @@ public class DebugTraceStreamingBenchmarks
         GC.WaitForPendingFinalizers();
         long baseline = GC.GetTotalMemory(true);
 
-        List<GethLikeTxDirectStreamingTracer> live = new(Concurrency);
-        List<DiscardingBufferWriter> sinks = new(Concurrency);
-        List<Utf8JsonWriter> writers = new(Concurrency);
+        List<GethLikeTxDirectStreamingTracer> live = [with(Concurrency)];
+        List<DiscardingBufferWriter> sinks = [with(Concurrency)];
+        List<Utf8JsonWriter> writers = [with(Concurrency)];
         for (int n = 0; n < Concurrency; n++)
         {
             DiscardingBufferWriter sink = new();
@@ -227,11 +228,19 @@ public class DebugTraceStreamingBenchmarks
         Depth = 1,
         Gas = (ulong)(1_000_000 - pc),
         GasCost = 3,
-        Memory = ["0x0000000000000000000000000000000000000000000000000000000000000000"],
-        Stack = ["0x1", "0x2"],
+        Memory = new byte[EvmPooledMemory.WordSize],
+        Stack = BuildStackBytes(),
         Error = null,
-        Storage = [],
+        Storage = new Dictionary<UInt256, UInt256>(),
     };
+
+    private static byte[] BuildStackBytes()
+    {
+        byte[] bytes = new byte[EvmStack.WordSize * 2];
+        bytes[EvmStack.WordSize - 1] = 1;
+        bytes[^1] = 2;
+        return bytes;
+    }
 
     [Params(50, 500, 5000)]
     public int TxCountPerBlock { get; set; }

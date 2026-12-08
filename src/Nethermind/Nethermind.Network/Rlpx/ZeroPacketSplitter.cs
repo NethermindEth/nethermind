@@ -4,94 +4,76 @@
 using DotNetty.Buffers;
 using DotNetty.Codecs;
 using DotNetty.Transport.Channels;
-using Nethermind.Core.Attributes;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Logging;
 using System;
-using System.Threading;
+using System.Buffers;
 
 namespace Nethermind.Network.Rlpx
 {
-    public class ZeroPacketSplitter() : MessageToByteEncoder<IByteBuffer>, IFramingAware
+    public class ZeroPacketSplitter : MessageToByteEncoder<IByteBuffer>
     {
-        public void DisableFraming() => MaxFrameSize = int.MaxValue;
+        private readonly FrameEncoder _encoder;
+        private int _pendingInputLength;
 
-        public int MaxFrameSize { get; private set; } = Frame.DefaultMaxFrameSize;
+        public ZeroPacketSplitter() : this(new FrameEncoder(null, null))
+        {
+        }
 
-        private int _contextId;
+        internal ZeroPacketSplitter(IFrameCipher cipher, IFrameMacProcessor macProcessor) : this(new FrameEncoder(cipher, macProcessor))
+        {
+        }
 
-        [Todo(Improve.Refactor, "We can remove MAC space from here later and move it to encoder")]
+        private ZeroPacketSplitter(FrameEncoder encoder) => _encoder = encoder;
+
+        /// <remarks>Unframed encoding is retained for wire-equivalence tests and outbound benchmarks.</remarks>
+        internal void DisableFraming() => _encoder.DisableFraming();
+
+        internal void EnableSnappy(ILogManager logManager) => _encoder.EnableSnappy(logManager.GetClassLogger<ZeroSnappyEncoder>());
+
+        public override bool AcceptOutboundMessage(object message)
+        {
+            if (message is not IByteBuffer input)
+            {
+                return false;
+            }
+
+            // The base encoder calls AllocateBuffer right after this on the same event loop thread,
+            // so the input length is recorded here to size the output buffer once.
+            _pendingInputLength = input.ReadableBytes;
+            return true;
+        }
+
+        protected override IByteBuffer AllocateBuffer(IChannelHandlerContext context) =>
+            context.Allocator.Buffer(_encoder.GetMaxEncodedLength(_pendingInputLength, _encoder.Mode));
+
         protected override void Encode(IChannelHandlerContext context, IByteBuffer input, IByteBuffer output)
         {
-            Interlocked.Increment(ref _contextId);
+            FrameEncoder.EncodingMode mode = _encoder.Mode;
+            int length = input.ReadableBytes;
+            // Grows the output only if Snappy was enabled after it was sized, or when it was not sized for this packet.
+            output.EnsureWritable(_encoder.GetMaxEncodedLength(length, mode));
+            Span<byte> destination = output.Array.AsSpan(output.ArrayOffset + output.WriterIndex, output.WritableBytes);
+            int written = input.HasArray
+                ? _encoder.Encode(input.AsSpan(), destination, mode)
+                : EncodeCopy(input, destination, mode);
+            input.SkipBytes(length);
+            output.SetWriterIndex(output.WriterIndex + written);
+        }
 
-            int totalPayloadSize = input.ReadableBytes;
-
-            int framesCount = (totalPayloadSize - 1) / MaxFrameSize + 1;
-            for (int i = 0; i < framesCount; i++)
+        /// <summary>Encodes a packet spread over buffer components from a contiguous copy.</summary>
+        private int EncodeCopy(IByteBuffer input, Span<byte> destination, FrameEncoder.EncodingMode mode)
+        {
+            int length = input.ReadableBytes;
+            byte[] packet = ArrayPool<byte>.Shared.Rent(length);
+            try
             {
-                int totalPayloadOffset = MaxFrameSize * i;
-                int framePayloadSize = Math.Min(MaxFrameSize, totalPayloadSize - totalPayloadOffset);
-                int paddingSize = i == framesCount - 1 ? Frame.CalculatePadding(totalPayloadSize) : 0;
-                output.EnsureWritable(Frame.HeaderSize + framePayloadSize + paddingSize);
-
-                // 000 - 016 | header
-                // 016 - 01x | packet type
-                // 01x - frm | payload
-                // frm - %16 | padding to 16
-
-                // here we encode payload size as an RLP encoded long value without leading zeros
-                /*0*/
-                output.WriteByte((byte)(framePayloadSize >> 16));
-                /*1*/
-                output.WriteByte((byte)(framePayloadSize >> 8));
-                /*2*/
-                output.WriteByte((byte)framePayloadSize);
-
-                if (framesCount == 1)
-                {
-                    // // commented out after Trinity reported #2052
-                    // // not 100% sure they are right but they may be
-                    // // 193|128 is an RLP encoded array with one element that is zero
-                    // /*3*/
-                    // output.WriteByte(193);
-                    // /*4*/
-                    // output.WriteByte(128);
-                    // /*5-16*/
-                    // output.WriteZero(11);
-
-                    // 194|128 is an RLP encoded array with two elements that are zero
-                    /*3*/
-                    output.WriteByte(194);
-                    /*4*/
-                    output.WriteByte(128);
-                    /*5*/
-                    output.WriteByte(128);
-                    /*6-16*/
-                    output.WriteZero(10);
-                }
-                else
-                {
-                    int contentLength = Rlp.LengthOf(_contextId) + Rlp.LengthOf(0);
-                    if (i == 0)
-                    {
-                        contentLength += Rlp.LengthOf(totalPayloadSize);
-                    }
-                    output.EnsureWritable(Rlp.LengthOfSequence(contentLength));
-                    ByteBufferRlpWriter writer = new(output);
-                    writer.StartSequence(contentLength);
-                    writer.Encode(0);
-                    writer.Encode(_contextId);
-                    if (i == 0)
-                    {
-                        writer.Encode(totalPayloadSize);
-                    }
-                    output.WriteZero(Frame.HeaderSize - Rlp.LengthOfSequence(contentLength) - 3);
-                }
-
-                /*message*/
-                input.ReadBytes(output, framePayloadSize);
-                /*padding to 16*/
-                output.WriteZero(paddingSize);
+                input.GetBytes(input.ReaderIndex, packet, 0, length);
+                return _encoder.Encode(packet.AsSpan(0, length), destination, mode);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(packet);
             }
         }
     }

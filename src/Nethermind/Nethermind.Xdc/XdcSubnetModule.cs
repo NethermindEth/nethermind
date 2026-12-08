@@ -6,7 +6,6 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Xdc.RLP;
 using Nethermind.Xdc.Spec;
@@ -24,8 +23,7 @@ public class XdcSubnetModule : XdcModule
             .Add<StartXdcSubnetBlockProducer>()
             .AddSingleton<XdcSubnetBlockProducerFactory>()
             .Bind<IBlockProducerFactory, XdcSubnetBlockProducerFactory>() // overrides the base producer binding; runner stays XdcBlockProducerFactory
-            .AddSingleton<IHeaderDecoder, XdcSubnetHeaderDecoder>()
-            .AddSingleton(new BlockDecoder(new XdcSubnetHeaderDecoder()))
+            .AddModule(new XdcHeaderModule(new XdcSubnetHeaderDecoder())) // overrides the mainnet decoders registered by XdcModule.Load above
             .AddSingleton<IEpochSwitchManager, SubnetEpochSwitchManager>()
             .AddSingleton<ISubnetMasternodesCalculator, SubnetMasternodesCalculator>()
             .Bind<IMasternodesCalculator, ISubnetMasternodesCalculator>()
@@ -38,6 +36,6 @@ public class XdcSubnetModule : XdcModule
 
     protected override XdcChainSpecLoader CreateChainSpecLoader() => new XdcSubnetChainSpecLoader();
 
-    protected override void RegisterRewardCalculatorSource(ContainerBuilder builder) =>
-        builder.AddDecorator<IRewardCalculatorSource, XdcSubnetRewardCalculatorSource>();
+    protected override void RegisterRewardCalculator(ContainerBuilder builder) =>
+        builder.AddScoped<IRewardCalculator, XdcSubnetRewardCalculator>();
 }

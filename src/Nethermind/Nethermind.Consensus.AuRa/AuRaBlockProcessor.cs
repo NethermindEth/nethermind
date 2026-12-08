@@ -22,7 +22,9 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Specs;
 using Nethermind.TxPool;
 
 namespace Nethermind.Consensus.AuRa
@@ -89,7 +91,7 @@ namespace Nethermind.Consensus.AuRa
             AuRaValidator.OnBlockProcessingStart(block, options);
             TxReceipt[] receipts = base.ProcessBlock(block, blockTracer, options, spec, token);
             AuRaValidator.OnBlockProcessingEnd(block, receipts, options);
-            Metrics.AuRaStep = block.Header?.AuRaStep ?? 0;
+            Metrics.AuRaStep = block.Header.GetAuRaStepOrZero();
             return receipts;
         }
 
@@ -112,8 +114,22 @@ namespace Nethermind.Consensus.AuRa
         protected TxReceipt[] PostMergeProcessBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options, IReleaseSpec spec, CancellationToken token)
         {
             RewriteContracts(block, spec);
-            _balManager.ApplyAuRaPreprocessingChanges(spec, _withdrawalContractAddress);
+            ApplyAuRaPreprocessingChanges(spec);
             return base.ProcessBlock(block, blockTracer, options, spec, token);
+        }
+
+        // BAL-era preprocessing for AuRa+Merge: materialise the system-user and withdrawal-contract
+        // accounts on the raw worldstate so subsequent block processing can see them. Skipped when
+        // BAL is off — pre-EIP-7928 chains continue to rely on the EVM's lazy account creation.
+        // Done BEFORE base.ProcessBlock so the BAL parent-snapshot in parallel mode reflects the
+        // materialised accounts.
+        private void ApplyAuRaPreprocessingChanges(IReleaseSpec spec)
+        {
+            if (!_balManager.Enabled) return;
+
+            _stateProvider.CreateAccountIfNotExists(Address.SystemUser, UInt256.Zero, 0);
+            _stateProvider.CreateAccountIfNotExists(_withdrawalContractAddress, UInt256.Zero, 0);
+            _stateProvider.Commit(spec.ForSystemTransaction(isGenesis: false), commitRoots: false);
         }
 
         // This validations cannot be run in AuraSealValidator because they are dependent on state.
@@ -169,7 +185,8 @@ namespace Nethermind.Consensus.AuRa
                     {
                         if (_logger.IsWarn) _logger.Warn($"Transaction {tx.ToShortString()} in block {args.Block.ToString(Block.Format.FullHashAndNumber)} had recovered sender address on validation.");
                         tx.SenderAddress = txSenderAddress;
-                        return _txFilter.IsAllowed(tx, parentHeader, currentSpec);
+                        TxFilterContext context = new(parentHeader, currentSpec);
+                        return _txFilter.IsAllowed(tx, in context);
                     }
                 }
 
@@ -178,7 +195,8 @@ namespace Nethermind.Consensus.AuRa
 
             IReleaseSpec spec = _specProvider.GetSpec(args.Block.Header);
             BlockHeader parentHeader = GetParentHeader(args.Block);
-            AcceptTxResult isAllowed = _txFilter.IsAllowed(args.Transaction, parentHeader, spec);
+            TxFilterContext context = new(parentHeader, spec);
+            AcceptTxResult isAllowed = _txFilter.IsAllowed(args.Transaction, in context);
             if (!isAllowed)
             {
                 isAllowed = TryRecoverSenderAddress(args.Transaction, parentHeader, spec) ?? isAllowed;

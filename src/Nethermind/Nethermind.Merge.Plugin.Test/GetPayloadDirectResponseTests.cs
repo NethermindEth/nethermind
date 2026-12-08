@@ -4,19 +4,22 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipelines;
 using System.Reflection;
-using System.Text;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using CkzgLib;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
-using Nethermind.Core.Buffers;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
@@ -93,6 +96,132 @@ public class GetPayloadDirectResponseTests
         byte[] actual = await WriteStreamableAsync(direct);
 
         Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)), Is.True);
+    }
+
+    [Test]
+    public async Task Block_bundle_preserves_cell_proofs_in_json_and_ssz([Values] bool accessPublicProofs)
+    {
+        BlockToProduce block = CreateBlockWithBlobs(2, out ShardBlobNetworkWrapper wrapper);
+        BlobsBundleV2 bundle = new(block);
+        byte[][] expected = new byte[2 * Ckzg.CellsPerExtBlob][];
+        for (int i = 0; i < expected.Length; i++) expected[i] = wrapper.GetProofs(i).ToArray();
+        Array.Clear(wrapper.Proofs);
+
+        if (accessPublicProofs)
+        {
+            byte[][] materialized = bundle.Proofs;
+            materialized[^1][0] ^= 0xff;
+            expected[^1][0] ^= 0xff;
+            Assert.That(bundle.Proofs, Is.SameAs(materialized));
+        }
+
+        BlobsBundleV2 reference = new(bundle.Commitments, bundle.Blobs, expected);
+        GetPayloadV5DirectResponse actual = new(block, UInt256.Zero, bundle, [], false);
+        GetPayloadV5DirectResponse original = new(block, UInt256.Zero, reference, [], false);
+        Assert.That(await WriteStreamableAsync(actual), Is.EqualTo(await WriteStreamableAsync(original)));
+
+        ArrayBufferWriter<byte> actualSsz = new();
+        ArrayBufferWriter<byte> expectedSsz = new();
+        SszCodec.EncodeGetPayloadV5Response(actual, actualSsz);
+        SszCodec.EncodeGetPayloadV5Response(original, expectedSsz);
+        Assert.That(actualSsz.WrittenSpan, Is.SequenceEqualTo(expectedSsz.WrittenSpan));
+    }
+
+    [Test]
+    public void Concurrent_proof_readers_share_one_expansion_and_release_the_packed_groups()
+    {
+        Block block = CreateBlockWithBlobs(6, out _);
+        BlobsBundleV2 singleReader = new(block);
+        long before = System.GC.GetAllocatedBytesForCurrentThread();
+        _ = singleReader.Proofs;
+        long singleBytes = System.GC.GetAllocatedBytesForCurrentThread() - before;
+
+        BlobsBundleV2 bundle = new(block);
+        WeakReference retained = ObservePackedGroups(bundle);
+        using Barrier start = new(2);
+        (byte[][] Proofs, long Bytes) Read()
+        {
+            start.SignalAndWait();
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
+            byte[][] proofs = bundle.Proofs;
+            return (proofs, System.GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        Task<(byte[][] Proofs, long Bytes)> other = Task.Factory.StartNew(Read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        (byte[][] first, long firstBytes) = Read();
+        (byte[][] second, long secondBytes) = other.GetAwaiter().GetResult();
+        long totalBytes = firstBytes + secondBytes;
+        System.GC.Collect();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retained.IsAlive, Is.False);
+            Assert.That(first, Is.SameAs(second));
+            Assert.That(totalBytes, Is.LessThan(singleBytes + 1024));
+        }
+        TestContext.Out.WriteLine($"Six blobs: {singleBytes} B for one reader, {totalBytes} B for two readers.");
+        System.GC.KeepAlive(bundle);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference ObservePackedGroups(BlobsBundleV2 bundle) => new(bundle.PackedProofs!);
+    }
+
+    [Test, NonParallelizable, Explicit("Measures capture and serialization of a produced blob bundle")]
+    public void Measure_block_bundle_response([Values(0, 1, 6)] int blobCount, [Values] bool ssz)
+    {
+        Block block = CreateBlockWithBlobs(blobCount, out _);
+        PipeWriter sink = PipeWriter.Create(Stream.Null);
+        ArrayBufferWriter<byte> buffer = new();
+        const int warmups = 30, samples = 40, repetitions = 32;
+        double[] times = new double[samples];
+        long bytes = 0;
+        try
+        {
+            for (int round = -warmups; round < samples; round++)
+            {
+                if (round == 0) Thread.Sleep(TimeSpan.FromSeconds(1));
+                long allocated = System.GC.GetAllocatedBytesForCurrentThread();
+                long start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < repetitions; i++)
+                {
+                    GetPayloadV5DirectResponse response = new(block, 0, new BlobsBundleV2(block), [], false);
+                    if (ssz)
+                    {
+                        buffer.ResetWrittenCount();
+                        SszCodec.EncodeGetPayloadV5Response(response, buffer);
+                    }
+                    else
+                    {
+                        response.WriteToAsync(sink, default).GetAwaiter().GetResult();
+                        sink.FlushAsync().GetAwaiter().GetResult();
+                    }
+                }
+                if (round >= 0)
+                {
+                    times[round] = Stopwatch.GetElapsedTime(start).TotalMicroseconds / repetitions;
+                    bytes += System.GC.GetAllocatedBytesForCurrentThread() - allocated;
+                }
+            }
+        }
+        finally
+        {
+            sink.Complete();
+        }
+
+        Array.Sort(times);
+        TestContext.Out.WriteLine($"{blobCount} blobs, {(ssz ? "SSZ" : "JSON")}: {(times[19] + times[20]) / 2:F3} µs, {bytes / (samples * repetitions)} B per response");
+    }
+
+    private static BlockToProduce CreateBlockWithBlobs(int count, out ShardBlobNetworkWrapper wrapper)
+    {
+        Block block = CreateBlock([], [], [], BalKind.None, null);
+        byte[] proofs = new byte[count * Ckzg.CellsPerExtBlob * ShardBlobNetworkWrapper.BytesPerProof];
+        new Random(42).NextBytes(proofs);
+        wrapper = new(CreateByteArrays(count, Ckzg.BytesPerBlob, 1), CreateByteArrays(count, 48, 2), proofs, ProofVersion.V1);
+        Transaction transaction = Build.A.Transaction.WithType(TxType.Blob).TestObject;
+        transaction.BlobVersionedHashes = CreateByteArrays(count, 32, 3);
+        transaction.MaxFeePerBlobGas = 1;
+        MempoolTransaction[] transactions = count == 0 ? [] : [new(transaction, wrapper)];
+        return new(block.Header, transactions, [], []);
     }
 
     public static IEnumerable<TestCaseData> PayloadBodiesJsonParityCases()
@@ -173,7 +302,7 @@ public class GetPayloadDirectResponseTests
         ];
         Withdrawal[]? withdrawals = withdrawalCount < 0 ? null : CreateWithdrawals(withdrawalCount);
         Block block = CreateBlock(transactions, withdrawals, requests: null, BalKind.None, slotNumber: null);
-        byte[] blockRlp = Rlp.Encode(block).Bytes;
+        byte[] blockRlp = Rlp.Encode(block);
 
         if (version == 1)
         {
@@ -196,7 +325,7 @@ public class GetPayloadDirectResponseTests
             SszCodec.EncodePayloadBodiesV1Response(expected, expectedSsz);
             SszCodec.EncodePayloadBodiesV1Response(direct, actualSsz);
 
-            Assert.That(actualSsz.WrittenSpan.ToArray(), Is.EqualTo(expectedSsz.WrittenSpan.ToArray()));
+            Assert.That(actualSsz.WrittenSpan, Is.SequenceEqualTo(expectedSsz.WrittenSpan));
             return;
         }
 
@@ -208,7 +337,7 @@ public class GetPayloadDirectResponseTests
         ];
         PayloadBodiesV2DirectResponse.PayloadBody?[] itemsV2 =
         [
-            PayloadBodiesV2DirectResponse.CreatePayloadBody(blockRlp, ArrayMemoryManager.From(blockAccessListBytes)),
+            new PayloadBodiesV2DirectResponse.PayloadBody(blockRlp, blockAccessListBytes is null ? default(ReadOnlyMemory<byte>?) : blockAccessListBytes),
             null
         ];
 
@@ -220,7 +349,7 @@ public class GetPayloadDirectResponseTests
         SszCodec.EncodePayloadBodiesV2Response(expectedV2, expectedV2Ssz);
         SszCodec.EncodePayloadBodiesV2Response(directV2, actualV2Ssz);
 
-        Assert.That(actualV2Ssz.WrittenSpan.ToArray(), Is.EqualTo(expectedV2Ssz.WrittenSpan.ToArray()));
+        Assert.That(actualV2Ssz.WrittenSpan, Is.SequenceEqualTo(expectedV2Ssz.WrittenSpan));
     }
 
     [Test]
@@ -232,9 +361,8 @@ public class GetPayloadDirectResponseTests
         Assert.That(() => { ExecutionPayloadBodyV1Result? _ = direct[direct.Count]; }, Throws.TypeOf<ArgumentOutOfRangeException>());
     }
 
-    [TestCase(5)]
-    [TestCase(6)]
-    public async Task Json_rpc_envelope_matches_plain_dto_semantically(int version)
+    [Test]
+    public async Task Json_rpc_envelope_matches_plain_dto_semantically([Values(5, 6)] int version)
     {
         (Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) = CreatePayloadInputs(1, 1, withdrawals: true, requests: true, BalKind.Encoded, slotNumber: 42);
         byte[] expected = version == 5
@@ -264,9 +392,7 @@ public class GetPayloadDirectResponseTests
             Assert.That(async () => await act(), Throws.TypeOf<OperationCanceledException>());
             await writer.FlushAsync(CancellationToken.None);
 
-            string partialResponse = Encoding.UTF8.GetString(stream.ToArray());
-            Assert.That(partialResponse, Does.Contain("\"result\":"));
-            Assert.That(partialResponse, Does.Not.Contain(",\"id\":"));
+            Assert.That(stream.Length, Is.Zero);
         }
         finally
         {
@@ -280,9 +406,8 @@ public class GetPayloadDirectResponseTests
     public void CanBeStreamable_is_true(Type type, bool expected) =>
         Assert.That(GetCanBeStreamable(type), Is.EqualTo(expected));
 
-    [TestCase(5)]
-    [TestCase(6)]
-    public void Direct_response_ssz_matches_plain_dto(int version)
+    [Test]
+    public void Direct_response_ssz_matches_plain_dto([Values(5, 6)] int version)
     {
         (Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) = CreatePayloadInputs(2, 0, withdrawals: true, requests: true, BalKind.Encoded, slotNumber: 42);
         ArrayBufferWriter<byte> expected = new();
@@ -299,12 +424,11 @@ public class GetPayloadDirectResponseTests
             SszCodec.EncodeGetPayloadV6Response((GetPayloadV6Result)CreateDirectResult(version, block, blobsBundle, executionRequests), actual);
         }
 
-        Assert.That(actual.WrittenSpan.ToArray(), Is.EqualTo(expected.WrittenSpan.ToArray()));
+        Assert.That(actual.WrittenSpan, Is.SequenceEqualTo(expected.WrittenSpan));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task ExecutionPayload_materialization_depends_on_path(bool sszPath)
+    [Test]
+    public async Task ExecutionPayload_materialization_depends_on_path([Values] bool sszPath)
     {
         (Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) = CreatePayloadInputs(1, 0, withdrawals: false, requests: true, BalKind.None, slotNumber: null);
         CountingGetPayloadV5DirectResponse response = new(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: false);
@@ -339,14 +463,13 @@ public class GetPayloadDirectResponseTests
         GetPayloadV5DirectResponse direct = new(block, UInt256.Zero, blobsBundle, executionRequests: [], shouldOverrideBuilder: false);
         byte[] actualJson = await WriteStreamableAsync(direct);
         JsonNode transactionNode = JsonNode.Parse(actualJson)!["executionPayload"]!["transactions"]![0]!;
-        byte[] expectedRlp = Rlp.Encode(transaction, RlpBehaviors.SkipTypedWrapping).Bytes;
+        byte[] expectedRlp = Rlp.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
 
         Assert.That(transactionNode.GetValue<string>(), Is.EqualTo(expectedRlp.ToHexString(true)));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task Encoded_transactions_fast_path_matches_reencoding_path(bool includeV6Fields)
+    [Test]
+    public async Task Encoded_transactions_fast_path_matches_reencoding_path([Values] bool includeV6Fields)
     {
         Transaction[] transactions =
         [
@@ -359,7 +482,7 @@ public class GetPayloadDirectResponseTests
         byte[][] executionRequests = [];
         int version = includeV6Fields ? 6 : 5;
 
-        block.EncodedTransactions = Array.ConvertAll(transactions, static tx => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping).Bytes);
+        block.EncodedTransactions = Array.ConvertAll(transactions, static tx => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping));
         byte[] fastPathJson = await WriteStreamableAsync(CreateDirectResult(version, block, blobsBundle, executionRequests));
 
         block.EncodedTransactions = null;
@@ -454,7 +577,7 @@ public class GetPayloadDirectResponseTests
             ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithPrecompileChanges(block.ParentHash!, block.Timestamp).TestObject;
             if (balKind == BalKind.Encoded)
             {
-                block.EncodedBlockAccessList = Rlp.Encode(bal).Bytes;
+                block.EncodedBlockAccessList = Rlp.Encode(bal);
             }
             else
             {
@@ -556,8 +679,8 @@ public class GetPayloadDirectResponseTests
         byte[]? blockAccessList,
         bool includeNull) =>
         includeNull
-            ? [PayloadBodiesV2DirectResponse.CreatePayloadBody(transactions, withdrawals, ArrayMemoryManager.From(blockAccessList)), null, PayloadBodiesV2DirectResponse.CreatePayloadBody([], null, null)]
-            : [PayloadBodiesV2DirectResponse.CreatePayloadBody(transactions, withdrawals, ArrayMemoryManager.From(blockAccessList))];
+            ? [new PayloadBodiesV2DirectResponse.PayloadBody(transactions, withdrawals, blockAccessList is null ? default(ReadOnlyMemory<byte>?) : blockAccessList), null, new PayloadBodiesV2DirectResponse.PayloadBody([], null, null)]
+            : [new PayloadBodiesV2DirectResponse.PayloadBody(transactions, withdrawals, blockAccessList is null ? default(ReadOnlyMemory<byte>?) : blockAccessList)];
 
     private static bool GetCanBeStreamable(Type type)
     {

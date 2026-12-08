@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Find
@@ -27,10 +28,85 @@ namespace Nethermind.Blockchain.Find
 
         bool HasBlock(ulong blockNumber, Hash256 blockHash);
 
+        /// <summary>Gets the stored block metadata and chain level, if available.</summary>
+        (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash);
+
         /// Find a header. blockNumber is optional, but specifying it can improve performance.
         BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null);
 
         BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options);
+
+        /// <summary>
+        /// Finds the canonical header at <paramref name="blockNumber"/> if <paramref name="bloomMatches"/> accepts its
+        /// logs bloom, which is empty for a zero-length (EIP-7668) bloom.
+        /// </summary>
+        /// <param name="blockNumber">The number of the block.</param>
+        /// <param name="bloomMatches">Tells whether the bloom is a match.</param>
+        /// <param name="found">Whether a canonical header is stored at <paramref name="blockNumber"/>, whether or not its bloom is a match.</param>
+        /// <remarks>The bloom may be tested on the stored encoding, so a header it rejects need not be decoded.</remarks>
+        BlockHeader? FindCanonicalHeaderIfBloomMatches(ulong blockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, out bool found)
+        {
+            BlockHeader? header = FindHeader(blockNumber, BlockTreeLookupOptions.RequireCanonical);
+            found = header is not null;
+            return found && bloomMatches(header!.Bloom!.Bytes) ? header : null;
+        }
+
+        /// <summary>
+        /// Finds the canonical headers of consecutive blocks from <paramref name="firstBlockNumber"/>, one per element of
+        /// <paramref name="headers"/>, as <see cref="FindCanonicalHeaderIfBloomMatches"/> does each one.
+        /// </summary>
+        /// <param name="firstBlockNumber">The number of the first block.</param>
+        /// <param name="bloomMatches">Tells whether a bloom is a match.</param>
+        /// <param name="headers">Receives each header whose bloom is a match, else <see langword="null"/>.</param>
+        /// <param name="found">Receives whether a canonical header is stored at each number, whether or not its bloom is a match.</param>
+        /// <remarks>
+        /// Defaults to <see cref="FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory{ulong}, Func{ReadOnlySpan{byte}, bool}, Memory{BlockHeader}, Memory{bool})"/>
+        /// so an implementation can read the levels and the headers in batches by overriding that overload.
+        /// </remarks>
+        void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found) =>
+            FindConsecutiveCanonicalHeadersIfBloomMatches(this, firstBlockNumber, bloomMatches, headers, found);
+
+        /// <summary>
+        /// Finds the canonical headers of <paramref name="blockNumbers"/>, one per element, as
+        /// <see cref="FindCanonicalHeaderIfBloomMatches"/> does each one.
+        /// </summary>
+        /// <param name="blockNumbers">The numbers of the blocks.</param>
+        /// <param name="bloomMatches">Tells whether a bloom is a match.</param>
+        /// <param name="headers">Receives each header whose bloom is a match, else <see langword="null"/>.</param>
+        /// <param name="found">Receives whether a canonical header is stored at each number, whether or not its bloom is a match.</param>
+        /// <remarks>An implementation can read the levels and the headers in batches.</remarks>
+        void FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory<ulong> blockNumbers, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
+        {
+            ReadOnlySpan<ulong> numbers = blockNumbers.Span;
+            Span<BlockHeader?> headerSpan = headers.Span;
+            Span<bool> foundSpan = found.Span;
+            ArgumentOutOfRangeException.ThrowIfNotEqual(headerSpan.Length, numbers.Length);
+            ArgumentOutOfRangeException.ThrowIfNotEqual(foundSpan.Length, numbers.Length);
+
+            for (int i = 0; i < numbers.Length; i++)
+            {
+                headerSpan[i] = FindCanonicalHeaderIfBloomMatches(numbers[i], bloomMatches, out foundSpan[i]);
+            }
+        }
+
+        internal static void FindConsecutiveCanonicalHeadersIfBloomMatches(
+            IBlockFinder finder,
+            ulong firstBlockNumber,
+            Func<ReadOnlySpan<byte>, bool> bloomMatches,
+            Memory<BlockHeader?> headers,
+            Memory<bool> found)
+        {
+            ArgumentOutOfRangeException.ThrowIfNotEqual(found.Length, headers.Length);
+
+            using ArrayPoolSpan<ulong> blockNumbers = new(headers.Length);
+            Span<ulong> numbers = blockNumbers;
+            for (int i = 0; i < numbers.Length; i++)
+            {
+                numbers[i] = firstBlockNumber + (ulong)i;
+            }
+
+            finder.FindCanonicalHeadersIfBloomMatches(blockNumbers.AsReadOnlyMemory(), bloomMatches, headers, found);
+        }
 
         Hash256? FindBlockHash(ulong blockNumber);
 
@@ -57,7 +133,12 @@ namespace Nethermind.Blockchain.Find
 
         public Block? FindHeadBlock() => Head;
 
-        public Block? FindEarliestBlock() => FindGenesisBlock();
+        /// <summary>Finds the lowest block this node serves, which the <c>earliest</c> block tag resolves to.</summary>
+        public Block? FindEarliestBlock() => EarliestBlockNumber switch
+        {
+            0 => FindGenesisBlock(),
+            var number => FindBlock(number, BlockTreeLookupOptions.RequireCanonical)
+        };
 
         public Block? FindLatestBlock() => FindHeadBlock();
 
@@ -73,7 +154,15 @@ namespace Nethermind.Blockchain.Find
 
         public BlockHeader FindGenesisHeader() => FindHeader(GenesisHash, BlockTreeLookupOptions.RequireCanonical) ?? throw new Exception("Genesis header could not be found");
 
-        public BlockHeader FindEarliestHeader() => FindGenesisHeader();
+        /// <summary>Finds the header of <see cref="FindEarliestBlock"/>, or <c>null</c> while it is not stored yet.</summary>
+        public BlockHeader? FindEarliestHeader() => EarliestBlockNumber switch
+        {
+            0 => FindGenesisHeader(),
+            var number => FindHeader(number, BlockTreeLookupOptions.RequireCanonical)
+        };
+
+        /// <remarks>The served floor is clamped to at least 1 because genesis is never synced, so a floor of 1 means no history is pruned.</remarks>
+        private ulong EarliestBlockNumber => LowestServedBlock is > 1 and var lowest ? lowest : 0;
 
         public BlockHeader? FindLatestHeader() => Head?.Header;
 
@@ -105,8 +194,9 @@ namespace Nethermind.Blockchain.Find
                         blockParameter.RequireCanonical
                             ? BlockTreeLookupOptions.RequireCanonical
                             : BlockTreeLookupOptions.None),
-                BlockParameterType.BlockHash => blockParameter.BlockHash! == HeadHash
-                    ? FindLatestBlock()
+                // Head is read once, so a head change cannot answer for another block.
+                BlockParameterType.BlockHash => Head is { } head && head.Hash == blockParameter.BlockHash
+                    ? head
                     : FindBlock(blockParameter.BlockHash!, blockParameter.RequireCanonical
                         ? BlockTreeLookupOptions.RequireCanonical
                         : BlockTreeLookupOptions.None),
@@ -144,9 +234,8 @@ namespace Nethermind.Blockchain.Find
 
         public ulong GetLowestBlock();
 
-        /// <summary>
-        /// Highest state persisted
-        /// </summary>
-        ulong? BestPersistedState { get; set; }
+        /// <summary>The oldest block this node can actually serve - the published boundary floored by the
+        /// download frontier while a backfill is still descending. What eth/69 advertises as earliest.</summary>
+        public ulong LowestServedBlock => GetLowestBlock();
     }
 }

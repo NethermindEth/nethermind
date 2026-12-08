@@ -3,6 +3,7 @@
 
 using System;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Core.ServiceStopper;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
@@ -26,11 +27,14 @@ public interface IMainProcessingContext : IStoppableService
     IWorldState WorldState { get; }
     IGenesisLoader GenesisLoader { get; }
 
+    /// <summary>The scope the pipeline's components live in, which a graph that shares its registrations is built from.</summary>
+    ILifetimeScope LifetimeScope { get; }
+
     /// <summary>
     /// Fired after a transaction has been processed (even if inside the block).
     /// </summary>
     event EventHandler<TxProcessedEventArgs> TransactionProcessed;
 
-    Task IStoppableService.StopAsync() => BlockchainProcessor.StopAsync();
+    Task IStoppableService.StopAsync() => BlockProcessingQueue.StopAsync();
     string IStoppableService.Description => "blockchain processor";
 }

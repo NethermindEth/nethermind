@@ -18,6 +18,20 @@ internal static class DiscoveryKademliaConfigFactory
             LookupFindNeighbourHardTimeout = TimeSpan.FromMilliseconds(discoveryConfig.PingTimeout + discoveryConfig.BondWaitTime + (2L * discoveryConfig.SendNodeTimeout)),
             RefreshPingTimeout = TimeSpan.FromMilliseconds(discoveryConfig.PingTimeout),
             RefreshInterval = TimeSpan.FromMilliseconds(discoveryConfig.DiscoveryInterval),
-            BootNodes = bootNodes
+            BootNodes = bootNodes,
+            MergeOnRefresh = static (incoming, existing) =>
+            {
+                if (!ReferenceEquals(incoming, existing))
+                {
+                    incoming.MergeEnrStateFrom(existing);
+                    // The flag records a PING answered at this endpoint; a node that moved must be checked again.
+                    if (incoming.DiscoveryAddress.Equals(existing.DiscoveryAddress))
+                    {
+                        incoming.ValidatedProtocol ??= existing.ValidatedProtocol;
+                    }
+                }
+
+                return incoming;
+            }
         };
 }

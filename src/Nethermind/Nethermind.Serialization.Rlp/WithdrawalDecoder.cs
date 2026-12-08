@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Serialization.FluentRlp;
 using System.Diagnostics.CodeAnalysis;
 
 namespace Nethermind.Serialization.Rlp;
@@ -9,34 +10,27 @@ namespace Nethermind.Serialization.Rlp;
 [method: DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(WithdrawalDecoder))]
 public sealed class WithdrawalDecoder() : RlpDecoder<Withdrawal>
 {
-    protected override Withdrawal? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    protected override Withdrawal? DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        => rlpBehaviors.IsTrustedInput() ? Decode<OffFlag>(ref reader, rlpBehaviors) : Decode<OnFlag>(ref reader, rlpBehaviors);
+
+    internal static Withdrawal? Decode<TCanonicalChecks>(ref RlpReader reader, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
     {
-        if (decoderContext.IsNextItemEmptyList())
-        {
-            decoderContext.ReadByte();
-            return null;
-        }
+        if (reader.TryReadEmptySequence()) return null;
 
-        int sequenceLength = decoderContext.ReadSequenceLength();
-        int checkPosition = decoderContext.Position + sequenceLength;
-
+        RlpReader fields = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
         Withdrawal withdrawal = new()
         {
-            Index = decoderContext.DecodeULong(),
-            ValidatorIndex = decoderContext.DecodeULong(),
-            Address = decoderContext.DecodeAddress(),
-            AmountInGwei = decoderContext.DecodeULong()
+            Index = fields.DecodeULong<TCanonicalChecks>(),
+            ValidatorIndex = fields.DecodeULong<TCanonicalChecks>(),
+            Address = fields.DecodeAddress(),
+            AmountInGwei = fields.DecodeULong<TCanonicalChecks>()
         };
-
-        if ((rlpBehaviors & RlpBehaviors.AllowExtraBytes) == 0)
-        {
-            decoderContext.Check(checkPosition);
-        }
+        reader.ExitSequence(in fields, itemLength, rlpBehaviors);
 
         return withdrawal;
     }
 
-    public override void Encode<TWriter>(ref TWriter writer, Withdrawal? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    public override void Encode(ref RlpWriter writer, Withdrawal? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (item is null)
         {
@@ -46,19 +40,12 @@ public sealed class WithdrawalDecoder() : RlpDecoder<Withdrawal>
 
         int contentLength = GetContentLength(item);
 
-        writer.StartSequence(contentLength);
+        RlpSequence sequence = writer.StartSequence(contentLength);
         writer.Encode(item.Index);
         writer.Encode(item.ValidatorIndex);
         writer.Encode(item.Address);
         writer.Encode(item.AmountInGwei);
-    }
-
-    public override Rlp Encode(Withdrawal? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
-    {
-        byte[] bytes = new byte[GetLength(item, rlpBehaviors)];
-        RlpWriter writer = new(bytes);
-        Encode(ref writer, item, rlpBehaviors);
-        return new(bytes);
+        writer.EndSequence(sequence);
     }
 
     private static int GetContentLength(Withdrawal item) =>
@@ -67,5 +54,6 @@ public sealed class WithdrawalDecoder() : RlpDecoder<Withdrawal>
         Rlp.LengthOfAddressRlp +
         Rlp.LengthOf(item.AmountInGwei);
 
-    public override int GetLength(Withdrawal item, RlpBehaviors _) => Rlp.LengthOfSequence(GetContentLength(item));
+    public override int GetLength(Withdrawal? item, RlpBehaviors _)
+        => item is null ? Rlp.LengthOfNull : Rlp.LengthOfSequence(GetContentLength(item));
 }

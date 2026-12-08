@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,11 +16,13 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
+using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -55,22 +59,20 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
         public async Task Can_request_and_handle_receipts()
         {
             const int count = NethermindSyncLimits.MaxReceiptFetch;
-            TxReceipt[][]? receipts = Enumerable.Repeat(
-                Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, 100).ToArray(),
-                count).ToArray(); // TxReceipt[1000][100]
-
-            using ReceiptsMessage receiptsMsg = new(receipts.ToPooledList());
-            Packet receiptsPacket =
-                new("eth", Eth63MessageCode.Receipts, _ctx._receiptMessageSerializer.Serialize(receiptsMsg));
+            GetReceiptsMessage? request = null;
+            _ctx.Session
+                .When(session => session.DeliverMessage(Arg.Any<GetReceiptsMessage>()))
+                .Do(info => request = (GetReceiptsMessage)info[0]);
 
             Task<IOwnedReadOnlyList<TxReceipt[]>> task = _ctx.ProtocolHandler.GetReceipts(
                 Enumerable.Repeat(Keccak.Zero, count).ToArray(),
                 CancellationToken.None);
 
-            _ctx.ProtocolHandler.HandleMessage(receiptsPacket);
+            int requested = request!.Hashes.Count;
+            _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(requested, 100));
 
             using IOwnedReadOnlyList<TxReceipt[]> result = await task;
-            Assert.That(result, Has.Count.EqualTo(count));
+            Assert.That(result, Has.Count.EqualTo(requested));
         }
 
         [Test]
@@ -78,15 +80,9 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
         {
             const int count = NethermindSyncLimits.MaxReceiptFetch;
 
-            TxReceipt[] oneBlockReceipt = Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, 100).ToArray();
-            Packet smallReceiptsPacket =
-                new("eth", Eth63MessageCode.Receipts, _ctx._receiptMessageSerializer.Serialize(
-                    new(RepeatPooled(oneBlockReceipt, 10))
-                ));
-            Packet largeReceiptsPacket =
-                new("eth", Eth63MessageCode.Receipts, _ctx._receiptMessageSerializer.Serialize(
-                    new(RepeatPooled(oneBlockReceipt, count))
-                ));
+            // Peers answer with at most the requested blocks, so the large response grows by receipts per block.
+            const int smallBlockReceipts = 100;
+            const int largeBlockReceipts = 2_000;
 
             GetReceiptsMessage? receiptsMessage = null;
 
@@ -98,7 +94,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
                 .GetReceipts(RepeatPooled(Keccak.Zero, count), CancellationToken.None)
                 .AddResultTo(_disposables);
 
-            _ctx.ProtocolHandler.HandleMessage(smallReceiptsPacket);
+            _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(receiptsMessage!.Hashes.Count, smallBlockReceipts));
             await receiptsTask;
 
             Assert.That(receiptsMessage?.Hashes?.Count, Is.EqualTo(8));
@@ -107,7 +103,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
                 .GetReceipts(RepeatPooled(Keccak.Zero, count), CancellationToken.None)
                 .AddResultTo(_disposables);
 
-            _ctx.ProtocolHandler.HandleMessage(largeReceiptsPacket);
+            _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(receiptsMessage!.Hashes.Count, largeBlockReceipts));
             await receiptsTask;
 
             Assert.That(receiptsMessage?.Hashes?.Count, Is.EqualTo(12));
@@ -117,30 +113,139 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
                 .GetReceipts(RepeatPooled(Keccak.Zero, count), CancellationToken.None)
                 .AddResultTo(_disposables);
 
-            _ctx.ProtocolHandler.HandleMessage(smallReceiptsPacket);
+            _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(receiptsMessage!.Hashes.Count, smallBlockReceipts));
             await receiptsTask;
 
             Assert.That(receiptsMessage?.Hashes?.Count, Is.EqualTo(8));
             receiptsMessage.Dispose();
         }
 
+        [Test]
+        public async Task Receipts_response_is_checked_against_expected_receipt_counts(
+            [Values] bool exceedsCount, [Values] bool bounded)
+        {
+            const int count = 3;
+            Task<IOwnedReadOnlyList<TxReceipt[]>> task = _ctx.ProtocolHandler.GetReceipts([Keccak.Zero], new[] { bounded ? count : -1 }, CancellationToken.None);
+
+            if (exceedsCount && bounded)
+            {
+                UndecodableResponse.AssertReceiptsRejectedBeforeDecoding(_ctx.ProtocolHandler.HandleMessage, UndecodableResponse.CreateReceipts(null, count + 1), Eth63MessageCode.Receipts);
+                return;
+            }
+
+            int delivered = count + (exceedsCount ? 1 : 0);
+            _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(1, delivered));
+
+            using IOwnedReadOnlyList<TxReceipt[]> result = await task;
+            Assert.That(result[0], Has.Length.EqualTo(delivered));
+        }
+
         private ArrayPoolList<T> RepeatPooled<T>(T txReceipts, int count) =>
             Enumerable.Repeat(txReceipts, count).ToPooledList(count).AddTo(_disposables);
+
+        private Packet ReceiptsPacket(int blocks, int receiptsPerBlock) =>
+            new("eth", Eth63MessageCode.Receipts, _ctx._receiptMessageSerializer.SerializeToArray(
+                new(RepeatPooled(Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, receiptsPerBlock).ToArray(), blocks))));
 
         [Test]
         public void Should_not_exceed_soft_message_size_limit_for_receipts()
         {
             TxReceipt[] receipts = Enumerable.Repeat(Build.A.Receipt.WithAllFieldsFilled.TestObject, 512).ToArray();
-            int expectedCount = SoftLimitTestHelper.CountReceiptBlocksWithinSoftLimit(receipts, 512);
+            int expectedCount = SoftLimitTestHelper.CountReceiptBlocksWithinSoftLimit(
+                ReceiptsServingTestHelper.Encode(receipts, Rlp.GetDecoderOrThrow<TxReceipt>(), MainnetSpecProvider.Instance).Length, 512);
             _ctx.SyncServer.GetReceipts(Arg.Any<Hash256>()).Returns(receipts);
 
             using GetReceiptsMessage getReceiptsMessage = new(
                 RepeatPooled(Keccak.Zero, 512));
             Packet getReceiptsPacket =
-                new("eth", Eth63MessageCode.GetReceipts, _ctx._getReceiptMessageSerializer.Serialize(getReceiptsMessage));
+                new("eth", Eth63MessageCode.GetReceipts, _ctx._getReceiptMessageSerializer.SerializeToArray(getReceiptsMessage));
 
             _ctx.ProtocolHandler.HandleMessage(getReceiptsPacket);
             _ctx.Session.Received().DeliverMessage(Arg.Is<ReceiptsMessage>(r => r.TxReceipts.Count == expectedCount));
+        }
+
+        [Test]
+        public void Should_not_exceed_message_size_limits_for_receipts_with_sparse_logs()
+        {
+            // Logs without topics or data are the cheapest way to build a receipt whose encoded size is
+            // dominated by bytes a per-field heuristic does not see.
+            LogEntry[] logs = new LogEntry[512];
+            for (int i = 0; i < logs.Length; i++)
+            {
+                logs[i] = new LogEntry(TestItem.AddressA, [], []);
+            }
+
+            ReceiptsMessage response = ServeReceipts([Build.A.Receipt.WithLogs(logs).TestObject]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(response.TxReceipts, Is.Not.Empty);
+                Assert.That(_ctx._receiptMessageSerializer.GetLength(response),
+                    Is.LessThanOrEqualTo((int)SyncPeerProtocolHandlerBase.HardOutgoingReceiptsMessageSizeLimit));
+            }
+        }
+
+        [Test]
+        public void Should_serve_nothing_when_a_single_block_exceeds_hard_message_size_limit()
+        {
+            // eth/63-69 cannot page a block's receipts, so one above the hard limit is unservable.
+            byte[] logData = new byte[1.KiB];
+            LogEntry[] logs = new LogEntry[11 * 1024];
+            for (int i = 0; i < logs.Length; i++)
+            {
+                logs[i] = new LogEntry(TestItem.AddressA, logData, []);
+            }
+
+            TxReceipt[] receipts = [Build.A.Receipt.WithLogs(logs).TestObject];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((ulong)ReceiptsServingTestHelper.Encode(receipts, Rlp.GetDecoderOrThrow<TxReceipt>(), MainnetSpecProvider.Instance).Length,
+                    Is.GreaterThan(SyncPeerProtocolHandlerBase.HardOutgoingReceiptsMessageSizeLimit));
+
+                Assert.That(ServeReceipts(receipts).TxReceipts, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void Should_bound_receipt_lookups_for_blocks_without_transactions()
+        {
+            // A block with no transactions has no receipts, and an empty receipt list adds one byte
+            // to the message size, so the soft size limit alone never ends the loop.
+            ServeReceipts([]);
+
+            _ctx.SyncServer.Received(2 * NethermindSyncLimits.MaxReceiptFetch)
+                .TryAppendReceipts(Arg.Any<Hash256>(), Arg.Any<IRlpDecoder<TxReceipt>>(), Arg.Any<bool>(), Arg.Any<ArrayPoolList<byte>>());
+        }
+
+        [Test]
+        public void Should_prefetch_receipt_lookups_a_window_at_a_time()
+        {
+            ServeReceipts([]);
+
+            const int lookups = 2 * NethermindSyncLimits.MaxReceiptFetch;
+            _ctx.SyncServer.ReceivedWithAnyArgs((lookups + 15) / 16).PrefetchReceipts(null!, 0, 0);
+            for (int start = 0; start < lookups; start += 16)
+            {
+                _ctx.SyncServer.Received(1).PrefetchReceipts(Arg.Any<IReadOnlyList<Hash256>>(), start, Math.Min(16, lookups - start));
+            }
+        }
+
+        private ReceiptsMessage ServeReceipts(TxReceipt[] receipts)
+        {
+            _ctx.SyncServer.GetReceipts(Arg.Any<Hash256>()).Returns(receipts);
+
+            ReceiptsMessage? response = null;
+            _ctx.Session.When(s => s.DeliverMessage(Arg.Any<ReceiptsMessage>())).Do(c => response = (ReceiptsMessage)c[0]);
+
+            using GetReceiptsMessage getReceiptsMessage = new(
+                RepeatPooled(Keccak.Zero, NethermindSyncLimits.MaxHashesFetch));
+            Packet getReceiptsPacket =
+                new("eth", Eth63MessageCode.GetReceipts, _ctx._getReceiptMessageSerializer.SerializeToArray(getReceiptsMessage));
+
+            _ctx.ProtocolHandler.HandleMessage(getReceiptsPacket);
+
+            Assert.That(response, Is.Not.Null);
+            return response;
         }
 
         private class Context
@@ -153,7 +258,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
             public ISession Session { get; }
 
             private ISyncServer? _syncServer;
-            public ISyncServer SyncServer => _syncServer ??= Substitute.For<ISyncServer>();
+            public ISyncServer SyncServer => _syncServer ??= CreateSyncServer();
+
+            private static ISyncServer CreateSyncServer()
+            {
+                ISyncServer syncServer = Substitute.For<ISyncServer>();
+                syncServer.ServeReceipts(MainnetSpecProvider.Instance);
+                return syncServer;
+            }
 
             private Eth63ProtocolHandler? _protocolHandler;
             public Eth63ProtocolHandler ProtocolHandler
@@ -180,9 +292,13 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
                         Substitute.For<IGossipPolicy>(),
                         LimboLogs.Instance);
 
-                    StatusMessage statusMessage = new();
+                    StatusMessage statusMessage = new()
+                    {
+                        BestHash = Keccak.Zero,
+                        GenesisHash = Keccak.Zero
+                    };
                     Packet statusPacket =
-                        new("eth", Eth62MessageCode.Status, _statusMessageSerializer.Serialize(statusMessage));
+                        new("eth", Eth62MessageCode.Status, _statusMessageSerializer.SerializeToArray(statusMessage));
                     _protocolHandler.HandleMessage(statusPacket);
 
                     return _protocolHandler;

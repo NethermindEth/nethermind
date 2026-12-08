@@ -92,8 +92,6 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
 
         if (committed)
         {
-            _logger.Info($"Committed new block {grandParent!.ToString(BlockHeader.Format.Short)} round={grandParent.ExtraConsensusData!.BlockRound}");
-
             XdcBlockHeader parent = (XdcBlockHeader)_blockTree.FindHeader(proposedBlockHeader.ParentHash!)!;
             _ = _forensicsProcessor.ForensicsMonitoring([parent, proposedBlockHeader], qc);
 
@@ -252,12 +250,8 @@ internal class QuorumCertificateManager : IQuorumCertificateManager, IDisposable
         return true;
     }
 
-    private static ValueHash256 VoteHash(BlockRoundInfo proposedBlockInfo, ulong gapNumber)
-    {
-        KeccakRlpWriter writer = new();
-        _voteDecoder.Encode(ref writer, new Vote(proposedBlockInfo, gapNumber), RlpBehaviors.ForSealing);
-        return writer.GetValueHash();
-    }
+    private static ValueHash256 VoteHash(BlockRoundInfo proposedBlockInfo, ulong gapNumber) =>
+        _voteDecoder.ComputeValueHash(new Vote(proposedBlockInfo, gapNumber), RlpBehaviors.ForSealing);
 
     public void Initialize(XdcBlockHeader current)
     {

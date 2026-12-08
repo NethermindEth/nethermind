@@ -36,6 +36,55 @@ public class LogIndexFilterVisitorTests
         public virtual void Dispose() => _enumerator.Dispose();
     }
 
+    private sealed class SeekableEnumeratorWrapper(int[] array) : ISeekableIntEnumerator
+    {
+        private int _index = -1;
+        private bool _completed;
+
+        public int MoveNextCalls { get; private set; }
+        public int SkipToCalls { get; private set; }
+
+        public bool MoveNext()
+        {
+            MoveNextCalls++;
+            if (_completed) return false;
+            _index++;
+            if (_index >= array.Length)
+            {
+                _completed = true;
+                return false;
+            }
+            return true;
+        }
+
+        public bool SkipTo(int target)
+        {
+            SkipToCalls++;
+            if (_completed) return false;
+            if (_index >= 0 && array[_index] >= target) return true;
+
+            int start = _index + 1;
+            int found = Array.BinarySearch(array, start, array.Length - start, target);
+            _index = found >= 0 ? found : ~found;
+            if (_index >= array.Length)
+            {
+                _completed = true;
+                return false;
+            }
+            return true;
+        }
+
+        public void Reset()
+        {
+            _index = -1;
+            _completed = false;
+        }
+
+        public int Current => _index >= 0 && _index < array.Length ? array[_index] : default;
+        object IEnumerator.Current => Current;
+        public void Dispose() => _completed = true;
+    }
+
     [TestCase(
         new[] { 1, 3, 5, 7, 9, },
         new[] { 0, 2, 4, 6, 8 },
@@ -143,6 +192,179 @@ public class LogIndexFilterVisitorTests
         VerifyEnumerator<LogIndexFilterVisitor.UnionEnumerator>(s2, s1, expected);
     }
 
+    [TestCase(3, 0)]
+    [TestCase(3, 1)]
+    [TestCase(3, 50)]
+    [TestCase(10, 1)]
+    [TestCase(10, 50)]
+    [TestCase(100, 20)]
+    [TestCase(1000, 50)]
+    public void KWayUnionEnumerator_MatchesReferenceAndBinaryChain(int count, int maxLength)
+    {
+        Random random = new(42);
+        int[][] sequences = new int[count][];
+        for (int i = 0; i < sequences.Length; i++)
+            sequences[i] = RandomAscending(random, random.Next(maxLength + 1), random.Next(1, 20));
+
+        int[] expected = sequences.SelectMany(static s => s).Distinct().Order().ToArray();
+
+        using LogIndexFilterVisitor.KWayUnionEnumerator enumerator = new(ToEnumerators(sequences));
+        Assert.That(EnumerateOnce(enumerator), Is.EqualTo(expected));
+
+        enumerator.Reset();
+        Assert.That(EnumerateOnce(enumerator), Is.EqualTo(expected));
+
+        enumerator.Reset();
+        for (int i = 0; i < expected.Length / 2; i++)
+            enumerator.MoveNext();
+
+        enumerator.Reset();
+        Assert.That(EnumerateOnce(enumerator), Is.EqualTo(expected));
+
+        List<IEnumerator<int>> chainEnumerators = ToEnumerators(sequences);
+        IEnumerator<int> chain = chainEnumerators[0];
+        for (int i = 1; i < chainEnumerators.Count; i++)
+            chain = new LogIndexFilterVisitor.UnionEnumerator(chain, chainEnumerators[i]);
+
+        using (chain)
+            Assert.That(EnumerateOnce(chain), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void KWayUnionEnumerator_Dispose([Values(3, 10)] int count)
+    {
+        List<IEnumerator<int>> enumerators = [];
+        for (int i = 0; i < count; i++)
+            enumerators.Add(Substitute.ForPartsOf<EnumeratorWrapper>(new[] { i, i + 1 }));
+
+        using (LogIndexFilterVisitor.KWayUnionEnumerator enumerator = new(enumerators))
+            Assert.That(EnumerateOnce(enumerator), Is.EqualTo(Enumerable.Range(0, count + 1)));
+
+        enumerators.ForEach(static enumerator => enumerator.Received(1).Dispose());
+    }
+
+    [Test]
+    public void IntersectEnumerator_Skewed_UsesLeapfrogSkipTo([Values] bool sparseFirst)
+    {
+        int[] dense = Enumerable.Range(0, 100_000).ToArray();
+        int[] sparse = [500, 25_000, 75_000, 99_999];
+
+        using SeekableEnumeratorWrapper denseEnum = new(dense);
+        using SeekableEnumeratorWrapper sparseEnum = new(sparse);
+        using LogIndexFilterVisitor.IntersectEnumerator intersect = sparseFirst
+            ? new(sparseEnum, denseEnum)
+            : new(denseEnum, sparseEnum);
+
+        int[] actual = EnumerateOnce(intersect).ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(sparse));
+            Assert.That(denseEnum.MoveNextCalls, Is.LessThanOrEqualTo(sparse.Length + 1));
+            Assert.That(denseEnum.SkipToCalls, Is.LessThanOrEqualTo(sparse.Length * 2 + 1));
+        }
+    }
+
+    [Test]
+    public void IntersectEnumerator_NestedCompoundTrees_PropagateSkipTo([Values("intersect", "union2", "unionK")] string denseTreeKind)
+    {
+        int[] denseA = Enumerable.Range(0, 50_000).Select(static i => i * 2).ToArray();
+        int[] denseB = Enumerable.Range(0, 50_000).Select(static i => i * 2 + (i % 5 == 0 ? 0 : 1)).ToArray();
+        int[] denseC = Enumerable.Range(0, 50_000).Select(static i => i * 2 + 1).ToArray();
+        int[] sparse = [0, 10_000, 40_000, 99_990];
+
+        SeekableEnumeratorWrapper eA = new(denseA);
+        SeekableEnumeratorWrapper eB = new(denseB);
+        SeekableEnumeratorWrapper eC = new(denseC);
+        SeekableEnumeratorWrapper eSparse = new(sparse);
+
+        IEnumerator<int> denseTree = denseTreeKind switch
+        {
+            "intersect" => new LogIndexFilterVisitor.IntersectEnumerator(eA, eB),
+            "union2" => new LogIndexFilterVisitor.UnionEnumerator(eA, eC),
+            _ => new LogIndexFilterVisitor.KWayUnionEnumerator([eA, eB, eC])
+        };
+
+        int[] expected = denseTreeKind switch
+        {
+            "intersect" => sparse.Intersect(denseA.Intersect(denseB)).Order().ToArray(),
+            "union2" => sparse.Intersect(denseA.Union(denseC)).Order().ToArray(),
+            _ => sparse.Intersect(denseA.Union(denseB).Union(denseC)).Order().ToArray()
+        };
+
+        using LogIndexFilterVisitor.IntersectEnumerator root = new(eSparse, denseTree);
+        int[] actual = EnumerateOnce(root).ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected));
+            Assert.That(eA.MoveNextCalls, Is.EqualTo(0), "dense stream A should advance via SkipTo, not linear MoveNext");
+            Assert.That(eA.SkipToCalls, Is.LessThanOrEqualTo(sparse.Length * 2 + 2));
+        }
+    }
+
+    [Test]
+    public void CompositeEnumerators_SkipTo_MatchesReference(
+        [Values("intersect", "union2", "unionK")] string kind,
+        [Values] bool seekableInner)
+    {
+        int[] s1 = [1, 3, 5, 10, 20, 30, 50, 100];
+        int[] s2 = [2, 3, 6, 10, 25, 30, 60, 100];
+        int[] s3 = [3, 4, 10, 15, 30, 75, 100];
+
+        int[] expected = kind switch
+        {
+            "intersect" => s1.Intersect(s2).Order().ToArray(),
+            "union2" => s1.Union(s2).Order().ToArray(),
+            _ => s1.Union(s2).Union(s3).Order().ToArray()
+        };
+
+        IEnumerator<int> Wrap(int[] values) => seekableInner
+            ? new SeekableEnumeratorWrapper(values)
+            : values.Cast<int>().GetEnumerator();
+
+        ISeekableIntEnumerator Create() => kind switch
+        {
+            "intersect" => new LogIndexFilterVisitor.IntersectEnumerator(Wrap(s1), Wrap(s2)),
+            "union2" => new LogIndexFilterVisitor.UnionEnumerator(Wrap(s1), Wrap(s2)),
+            _ => new LogIndexFilterVisitor.KWayUnionEnumerator([Wrap(s1), Wrap(s2), Wrap(s3)])
+        };
+
+        // SkipTo before first MoveNext, idempotent SkipTo, interleaved MoveNext, Reset, and past-end SkipTo.
+        foreach (int startTarget in new[] { -5, 0, 3, 11, 30, 99, 100, 101 })
+        {
+            using ISeekableIntEnumerator enumerator = Create();
+            List<int> actual = [];
+            if (enumerator.SkipTo(startTarget))
+            {
+                int first = enumerator.Current;
+                actual.Add(first);
+                bool sameTarget = enumerator.SkipTo(first);
+                bool lowerTarget = enumerator.SkipTo(first - 1);
+                int currentAfterIdempotent = enumerator.Current;
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(sameTarget, Is.True);
+                    Assert.That(lowerTarget, Is.True);
+                    Assert.That(currentAfterIdempotent, Is.EqualTo(first));
+                }
+
+                while (enumerator.MoveNext())
+                    actual.Add(enumerator.Current);
+            }
+
+            bool afterEnd = enumerator.SkipTo(0);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual, Is.EqualTo(expected.Where(x => x >= startTarget).ToArray()));
+                Assert.That(afterEnd, Is.False);
+            }
+
+            enumerator.Reset();
+            Assert.That(EnumerateOnce(enumerator), Is.EqualTo(expected));
+        }
+    }
+
     [TestCaseSource(nameof(FilterTestData))]
     public void FilterEnumerator(string name, LogFilter filter, List<int> expected)
     {
@@ -184,7 +406,7 @@ public class LogIndexFilterVisitorTests
 
         storage.EnumerateBlockNumbersFor(filter, FromBlock, ToBlock).ForEach(_ => { });
 
-        enumerators.ForEach(enumerator => enumerator.Received().Dispose());
+        enumerators.ForEach(static enumerator => enumerator.Received(1).Dispose());
 
         IEnumerator<int> MockEnumerator()
         {
@@ -230,6 +452,29 @@ public class LogIndexFilterVisitorTests
             );
 
             yield return new TestCaseData(
+                "AddressA or AddressB or AddressC",
+
+                BuildFilter()
+                    .WithAddresses(TestItem.AddressA, TestItem.AddressB, TestItem.AddressC)
+                    .Build(),
+
+                LogIndexRanges[TestItem.AddressA].Union(LogIndexRanges[TestItem.AddressB]).Union(LogIndexRanges[TestItem.AddressC])
+                    .Distinct().Order().ToList()
+            );
+
+            yield return new TestCaseData(
+                "AddressA or AddressB or AddressC or AddressD or AddressE",
+
+                BuildFilter()
+                    .WithAddresses(TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD, TestItem.AddressE)
+                    .Build(),
+
+                LogIndexRanges[TestItem.AddressA].Union(LogIndexRanges[TestItem.AddressB]).Union(LogIndexRanges[TestItem.AddressC])
+                    .Union(LogIndexRanges[TestItem.AddressD]).Union(LogIndexRanges[TestItem.AddressE])
+                    .Distinct().Order().ToList()
+            );
+
+            yield return new TestCaseData(
                 "TopicA",
 
                 BuildFilter()
@@ -260,6 +505,18 @@ public class LogIndexFilterVisitorTests
                     ).Build(),
 
                 LogIndexRanges[0, TestItem.KeccakA].Union(LogIndexRanges[0, TestItem.KeccakB])
+                    .Distinct().Order().ToList()
+            );
+
+            yield return new TestCaseData(
+                "TopicA or TopicB or TopicC",
+
+                BuildFilter()
+                    .WithTopicExpressions(
+                        TestTopicExpressions.Or(TestItem.KeccakA, TestItem.KeccakB, TestItem.KeccakC)
+                    ).Build(),
+
+                LogIndexRanges[0, TestItem.KeccakA].Union(LogIndexRanges[0, TestItem.KeccakB]).Union(LogIndexRanges[0, TestItem.KeccakC])
                     .Distinct().Order().ToList()
             );
 
@@ -356,16 +613,29 @@ public class LogIndexFilterVisitorTests
         return result;
     }
 
+    private static List<IEnumerator<int>> ToEnumerators(int[][] sequences) =>
+        sequences.Select(static s => (IEnumerator<int>)s.ToList().GetEnumerator()).ToList();
+
     private static void VerifyEnumerator<T>(int[] s1, int[] s2, int[] ex)
         where T : IEnumerator<int>
     {
-        using T enumerator = (T)Activator.CreateInstance(
+        using T plain = (T)Activator.CreateInstance(
             typeof(T),
             s1.Cast<int>().GetEnumerator(),
             s2.Cast<int>().GetEnumerator()
         )!;
 
-        Assert.That(EnumerateOnce(enumerator), Is.EqualTo(ex));
+        using T seekable = (T)Activator.CreateInstance(
+            typeof(T),
+            new SeekableEnumeratorWrapper(s1),
+            new SeekableEnumeratorWrapper(s2)
+        )!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(EnumerateOnce(plain), Is.EqualTo(ex));
+            Assert.That(EnumerateOnce(seekable), Is.EqualTo(ex));
+        }
     }
 
     private static IEnumerable<int> EnumerateOnce(IEnumerator<int> enumerator)

@@ -1,162 +1,147 @@
-// SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using CkzgLib;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
+using Nethermind.Core.Collections;
+using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp.TxDecoders;
 
-public sealed class BlobTxDecoder<T>(Func<T>? transactionFactory = null)
-    : BaseEIP1559TxDecoder<T>(TxType.Blob, transactionFactory) where T : Transaction, new()
+public sealed class BlobTxDecoder(Func<Transaction>? transactionFactory = null)
+    : BaseEIP1559TxDecoder(TxType.Blob, transactionFactory)
 {
-    private const int BlobCountLimit = 128;
-    private const int BlobCellProofsCountLimit = BlobCountLimit * Ckzg.CellsPerExtBlob;
+    public static readonly RlpLimit BlobVersionedHashesCountLimit = RlpLimit.For<Transaction>(ShardBlobNetworkWrapperRlp.BlobCountLimit, nameof(Transaction.BlobVersionedHashes));
 
-    public static readonly RlpLimit BlobVersionedHashesCountLimit = RlpLimit.For<Transaction>(BlobCountLimit, nameof(Transaction.BlobVersionedHashes));
+    public override void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
+        ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
+        DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors);
 
-    private static readonly RlpLimit NetworkWrapperBlobsCountLimit = RlpLimit.For<ShardBlobNetworkWrapper>(BlobCountLimit, nameof(ShardBlobNetworkWrapper.Blobs));
-    private static readonly RlpLimit NetworkWrapperCommitmentsCountLimit = RlpLimit.For<ShardBlobNetworkWrapper>(BlobCountLimit, nameof(ShardBlobNetworkWrapper.Commitments));
-    private static readonly RlpLimit NetworkWrapperProofsCountLimit = RlpLimit.For<ShardBlobNetworkWrapper>(BlobCountLimit, $"{nameof(ShardBlobNetworkWrapper.Proofs)} {ProofVersion.V0}");
-    private static readonly RlpLimit NetworkWrapperCellProofsCountLimit = RlpLimit.For<ShardBlobNetworkWrapper>(BlobCellProofsCountLimit, $"{nameof(ShardBlobNetworkWrapper.Proofs)} {ProofVersion.V1}");
-
-    public override void Decode(ref Transaction? transaction, int txSequenceStart, ReadOnlySpan<byte> transactionSequence,
-        ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    /// <summary>Writes the network form of a type-3 transaction from its stored record, without decoding it.</summary>
+    /// <param name="record">
+    /// The record that <see cref="MempoolTxDecoder"/> encodes with <see cref="RlpBehaviors.Storage"/>.
+    /// </param>
+    /// <param name="networkForm">
+    /// The <see cref="MempoolTxDecoder"/> encoding with <see cref="RlpBehaviors.SkipTypedWrapping"/>.
+    /// The caller disposes it.
+    /// </param>
+    /// <returns>
+    /// <see langword="false"/> when the record is empty, is not a type-3 transaction, does not hold every blob, or is
+    /// not written again byte for byte.
+    /// </returns>
+    /// <remarks>
+    /// The transaction and sidecar items are copied as they are and the storage-only items after them are dropped, so
+    /// only the type byte and the sequence prefix are written again.
+    /// </remarks>
+    public static bool TryGetNetworkForm(ReadOnlySpan<byte> record, [NotNullWhen(true)] out IOwnedReadOnlyList<byte>? networkForm)
     {
-        int networkWrapperCheck = 0;
-        if (rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm))
-        {
-            int networkWrapperLength = decoderContext.ReadSequenceLength();
-            networkWrapperCheck = decoderContext.Position + networkWrapperLength;
-            int rlpLength = decoderContext.PeekNextRlpLength();
-            txSequenceStart = decoderContext.Position;
-            transactionSequence = decoderContext.Peek(rlpLength);
-        }
+        networkForm = null;
+        if (record.IsEmpty) return false;
 
-        base.Decode(ref transaction, txSequenceStart, transactionSequence, ref decoderContext, rlpBehaviors | RlpBehaviors.ExcludeHashes);
+        ReadOnlySpan<byte> typedTx = new RlpReader(record).ReadBytes();
+        if (typedTx.IsEmpty || typedTx[0] != (byte)TxType.Blob) return false;
 
-        if (transaction is not null)
-        {
-            if (rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm))
-            {
-                DecodeShardBlobNetworkWrapper(transaction, ref decoderContext);
+        RlpReader items = new RlpReader(typedTx[1..]).EnterSequence(out _);
+        RlpReader all = items;
+        ReadOnlySpan<byte> storedItems = all.ReadRaw(all.Remaining);
+        items.SkipItem();
+        if (!ShardBlobNetworkWrapperRlp.TrySkipNetworkItems(ref items)) return false;
 
-                if ((rlpBehaviors & RlpBehaviors.AllowExtraBytes) == 0)
-                {
-                    decoderContext.Check(networkWrapperCheck);
-                }
-
-                if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-                {
-                    transaction.Hash = CalculateHashForNetworkPayloadForm(transactionSequence);
-                }
-            }
-            else if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-            {
-                CalculateHash(transaction, txSequenceStart, transactionSequence, ref decoderContext);
-            }
-        }
+        ReadOnlySpan<byte> networkItems = storedItems[..items.BytesRead];
+        int length = 1 + Rlp.LengthOfSequence(networkItems.Length);
+        ArrayPoolList<byte> encoded = new(SafeArrayPool<byte>.Shared, length, length, clearFirst: false);
+        RlpWriter writer = RlpWriter.ContentWriter(encoded.AsSpan());
+        writer.WriteByte((byte)TxType.Blob);
+        RlpSequence sequence = writer.StartSequence(networkItems.Length);
+        writer.WriteEncoded(networkItems);
+        writer.EndSequence(sequence);
+        networkForm = encoded;
+        return true;
     }
 
-    protected override void EncodeTypedWrapped<TWriter>(Transaction transaction, ref TWriter writer, RlpBehaviors rlpBehaviors, bool forSigning, int contentLength)
+    public override void Encode(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None,
+        bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
+        EncodeTransaction(transaction, ref writer, rlpBehaviors, forSigning);
+
+    public override int GetLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
+        GetTransactionLength(transaction, rlpBehaviors, forSigning);
+
+    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning)
     {
-        if (rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm))
+        int contentLength = GetContentLength(transaction, forSigning);
+        StartTypedTransaction(ref writer, TxType.Blob, Rlp.LengthOfSequence(contentLength), rlpBehaviors);
+        RlpSequence sequence = writer.StartSequence(contentLength);
+        EncodePayload(transaction, ref writer, rlpBehaviors, forSigning);
+        writer.EndSequence(sequence);
+    }
+
+    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning) =>
+        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction, forSigning)), rlpBehaviors);
+
+    /// <summary>Writes the payload fields, without their sequence prefix.</summary>
+    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning)
+    {
+        EncodeEip1559Fields(transaction, ref writer, rlpBehaviors);
+        writer.Encode(GetMaxFeePerBlobGas(transaction));
+        EncodeBlobVersionedHashes(ref writer, GetBlobVersionedHashes(transaction));
+        EncodeTypedSignature(transaction.Signature, forSigning, ref writer);
+    }
+
+    internal static int GetContentLength(Transaction transaction, bool forSigning) =>
+        GetEip1559FieldsLength(transaction)
+        + Rlp.LengthOf(GetMaxFeePerBlobGas(transaction))
+        + GetBlobVersionedHashesLength(GetBlobVersionedHashes(transaction))
+        + GetTypedSignatureLength(transaction.Signature, forSigning);
+
+    private static UInt256 GetMaxFeePerBlobGas(Transaction transaction) =>
+        transaction.MaxFeePerBlobGas
+        ?? throw new RlpReaderException($"{nameof(Transaction.MaxFeePerBlobGas)} is required for blob transaction RLP.");
+
+    private static byte[]?[] GetBlobVersionedHashes(Transaction transaction) =>
+        transaction.BlobVersionedHashes
+        ?? throw new RlpReaderException($"{nameof(Transaction.BlobVersionedHashes)} is required for blob transaction RLP.");
+
+    private static int GetBlobVersionedHashesLength(byte[]?[] blobVersionedHashes) =>
+        Rlp.LengthOfSequence(GetBlobVersionedHashesContentLength(blobVersionedHashes));
+
+    private static int GetBlobVersionedHashesContentLength(byte[]?[] blobVersionedHashes)
+    {
+        int contentLength = 0;
+        for (int i = 0; i < blobVersionedHashes.Length; i++)
         {
-            writer.StartSequence(contentLength);
-            // if the transaction is in mempool form, we started the mempool form sequence
-            // and now we want to encode the non-mempool form contents, so we need to adjust the content length for that encoding
-            contentLength = GetContentLength(transaction, rlpBehaviors & ~RlpBehaviors.InMempoolForm, forSigning);
+            byte[] hash = blobVersionedHashes[i]
+                ?? throw new RlpReaderException($"{nameof(Transaction.BlobVersionedHashes)} contains a null versioned hash.");
+            contentLength += Rlp.LengthOf(hash);
         }
 
-        // this always encodes in non-mempool form
-        base.EncodeTypedWrapped(transaction, ref writer, rlpBehaviors, forSigning, contentLength);
+        return contentLength;
+    }
 
-        // we encode additional mempool form contents if needed
-        if (rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm))
+    private static void EncodeBlobVersionedHashes(ref RlpWriter writer, byte[]?[] blobVersionedHashes)
+    {
+        RlpSequence sequence = writer.StartSequence(GetBlobVersionedHashesContentLength(blobVersionedHashes));
+        for (int i = 0; i < blobVersionedHashes.Length; i++)
         {
-            EncodeShardBlobNetworkWrapper(transaction, ref writer);
+            writer.Encode(blobVersionedHashes[i]);
         }
 
-        static void EncodeShardBlobNetworkWrapper(Transaction transaction, ref TWriter writer)
+        writer.EndSequence(sequence);
+    }
+
+    private readonly struct Payload : ITxPayloadDecoder
+    {
+        public static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+            where TCanonicalChecks : struct, IFlag
         {
-            ShardBlobNetworkWrapper networkWrapper = (ShardBlobNetworkWrapper)transaction.NetworkWrapper!;
-            if (networkWrapper.Version > ProofVersion.V0)
-            {
-                writer.Encode((byte)networkWrapper.Version);
-            }
-
-            writer.Encode(networkWrapper.Blobs);
-            writer.Encode(networkWrapper.Commitments);
-            writer.Encode(networkWrapper.Proofs);
-        }
-    }
-
-    protected override void DecodePayload(Transaction transaction, ref RlpReader decoderContext,
-        RlpBehaviors rlpBehaviors = RlpBehaviors.None)
-    {
-        base.DecodePayload(transaction, ref decoderContext, rlpBehaviors);
-        transaction.MaxFeePerBlobGas = decoderContext.DecodeUInt256();
-        transaction.BlobVersionedHashes = decoderContext.DecodeByteArrays(BlobVersionedHashesCountLimit, innerSize: Hash256.Size);
-    }
-
-    protected override void EncodePayload<TWriter>(Transaction transaction, ref TWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
-    {
-        base.EncodePayload(transaction, ref writer, rlpBehaviors);
-        writer.Encode(transaction.MaxFeePerBlobGas!.Value);
-        writer.Encode(transaction.BlobVersionedHashes!);
-    }
-
-    private static void DecodeShardBlobNetworkWrapper(Transaction transaction, ref RlpReader decoderContext)
-    {
-        ProofVersion version = ProofVersion.V0;
-        if (!decoderContext.IsSequenceNext())
-        {
-            version = (ProofVersion)decoderContext.ReadByte();
-            if (version > ProofVersion.V1)
-            {
-                throw new RlpException($"Unknown version of {nameof(ShardBlobNetworkWrapper)}. Expected no more than {(int)ProofVersion.V1} and is {version}");
-            }
+            DecodeEip1559Fields<TCanonicalChecks>(transaction, ref reader, source, rlpBehaviors);
+            transaction.MaxFeePerBlobGas = reader.DecodeUInt256<TCanonicalChecks>();
+            transaction.BlobVersionedHashes = DecodeVersionedHashes<TCanonicalChecks>(ref reader, BlobVersionedHashesCountLimit);
         }
 
-        byte[][] blobs = decoderContext.DecodeByteArrays(NetworkWrapperBlobsCountLimit);
-        byte[][] commitments = decoderContext.DecodeByteArrays(NetworkWrapperCommitmentsCountLimit);
-        RlpLimit proofsCountLimit = version is ProofVersion.V1 ? NetworkWrapperCellProofsCountLimit : NetworkWrapperProofsCountLimit;
-        byte[][] proofs = decoderContext.DecodeByteArrays(proofsCountLimit);
-
-        transaction.NetworkWrapper = new ShardBlobNetworkWrapper(blobs, commitments, proofs, version);
+        public static void DecodeTrailing<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, RlpBehaviors rlpBehaviors)
+            where TCanonicalChecks : struct, IFlag =>
+            DecodeTypedSignature<TCanonicalChecks>(transaction, ref reader, rlpBehaviors);
     }
-
-    private static Hash256 CalculateHashForNetworkPayloadForm(ReadOnlySpan<byte> transactionSequence)
-    {
-        KeccakHash hash = KeccakHash.Create();
-        Span<byte> txType = [(byte)TxType.Blob];
-        hash.Update(txType);
-        hash.Update(transactionSequence);
-        return new Hash256(hash.GenerateValueHash());
-    }
-
-    protected override int GetContentLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning,
-        bool isEip155Enabled = false, ulong chainId = 0)
-    {
-        int contentLength = base.GetContentLength(transaction, rlpBehaviors, forSigning, isEip155Enabled, chainId);
-        return rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm)
-            ? GetShardBlobNetworkWrapperLength(transaction, contentLength)
-            : contentLength;
-
-        static int GetShardBlobNetworkWrapperLength(Transaction transaction, int txContentLength)
-        {
-            ShardBlobNetworkWrapper networkWrapper = (ShardBlobNetworkWrapper)transaction.NetworkWrapper!;
-            return Rlp.LengthOfSequence(txContentLength)
-                   + networkWrapper.Version switch { ProofVersion.V0 => 0, ProofVersion.V1 => 1, _ => throw new RlpException($"Unknown version of {nameof(ShardBlobNetworkWrapper)}: {networkWrapper.Version}") }
-                   + Rlp.LengthOf(networkWrapper.Blobs)
-                   + Rlp.LengthOf(networkWrapper.Commitments)
-                   + Rlp.LengthOf(networkWrapper.Proofs);
-        }
-    }
-
-    protected override int GetPayloadLength(Transaction transaction) =>
-        base.GetPayloadLength(transaction)
-        + Rlp.LengthOf(transaction.MaxFeePerBlobGas)
-        + Rlp.LengthOf(transaction.BlobVersionedHashes);
 }

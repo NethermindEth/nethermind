@@ -9,12 +9,14 @@ namespace Nethermind.Evm.Precompiles;
 
 /// <summary>
 /// Base class for precompile decorators. Every member forwards to <paramref name="inner"/>; override
-/// only what changes. Useful when a chain-specific layer (e.g. an OP-Stack input-size cap) needs to
-/// wrap an existing precompile without re-implementing the unchanged surface.
+/// only what changes. Useful when a chain-specific layer needs to wrap an existing precompile without
+/// re-implementing the unchanged surface.
 /// </summary>
 public abstract class PrecompileDecorator(IPrecompile inner) : IPrecompile
 {
     protected IPrecompile Inner { get; } = inner;
+
+    public virtual string Name => Inner.Name;
 
     public virtual bool SupportsCaching => Inner.SupportsCaching;
 

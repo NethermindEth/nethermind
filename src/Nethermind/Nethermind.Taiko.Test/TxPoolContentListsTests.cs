@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain.Find;
@@ -11,6 +11,7 @@ using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core;
 using System.Collections.Generic;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Core.Crypto;
@@ -31,7 +32,7 @@ public class TxPoolContentListsTests
 {
     [TestCaseSource(nameof(FinalizingTests))]
     public int[][] Test_TxLists_AreConstructed(
-        Dictionary<AddressAsKey, Transaction[]> transactions,
+        Dictionary<AddressAsKey, MempoolTransaction[]> transactions,
         Address[]? localAccounts,
         ulong blockGasLimit,
         ulong maxBytesPerTxList,
@@ -67,7 +68,7 @@ public class TxPoolContentListsTests
         scope.TransactionProcessor.Returns(transactionProcessor);
 
         IShareableTxProcessorSource shareableTxProcessor = Substitute.For<IShareableTxProcessorSource>();
-        shareableTxProcessor.Build(Arg.Any<BlockHeader?>()).Returns(scope);
+        shareableTxProcessor.TryBuild(Arg.Any<BlockHeader?>(), out Arg.Any<IReadOnlyTxProcessingScope?>()).Returns(call => call.Succeed(1, scope));
 
         TaikoEngineRpcModule taikoAuthRpcModule = CreateRpcModule(txPool, blockFinder, shareableTxProcessor);
 
@@ -79,8 +80,11 @@ public class TxPoolContentListsTests
             localAccounts,
             maxTransactionsLists);
 
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Is.Not.Null);
+        }
 
         return result.Data!.Select(static list => list.TxList.OfType<EIP1559TransactionForRpc>().Select(static tx => (int)tx.Input![0]).ToArray()).ToArray();
     }
@@ -94,7 +98,7 @@ public class TxPoolContentListsTests
                     txs.ToDictionary(
                         static kv => (AddressAsKey)Build.An.Address.FromNumber(kv.Key).TestObject,
                         static kv => kv.Value.Select(static txId =>
-                            Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(7).WithNonce(1).WithValue(1).WithGasPrice(20).WithData([(byte)txId]).SignedAndResolved().TestObject
+                            (MempoolTransaction)Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(7).WithNonce(1).WithValue(1).WithGasPrice(20).WithData([(byte)txId]).SignedAndResolved().TestObject
                         ).ToArray()),
                     localAccounts.Select(static a => Build.An.Address.FromNumber(a).TestObject).ToArray(),
                     blockGasLimit,
@@ -144,7 +148,7 @@ public class TxPoolContentListsTests
             .TestObject;
 
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>
+        txPool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]>
         {
             { tx.SenderAddress!, [tx] }
         });
@@ -165,7 +169,7 @@ public class TxPoolContentListsTests
         scope.TransactionProcessor.Returns(transactionProcessor);
 
         IShareableTxProcessorSource shareableTxProcessor = Substitute.For<IShareableTxProcessorSource>();
-        shareableTxProcessor.Build(Arg.Any<BlockHeader?>()).Returns(scope);
+        shareableTxProcessor.TryBuild(Arg.Any<BlockHeader?>(), out Arg.Any<IReadOnlyTxProcessingScope?>()).Returns(call => call.Succeed(1, scope));
 
         TaikoEngineRpcModule rpcModule = CreateRpcModule(txPool, blockFinder, shareableTxProcessor,
             new Config.SurgeConfig { MaxGasLimitRatio = maxGasLimitRatio });
@@ -195,7 +199,7 @@ public class TxPoolContentListsTests
             .SignedAndResolved(TestItem.PrivateKeyB).TestObject;
 
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.GetPendingTransactionsBySender().ReturnsForAnyArgs(new Dictionary<AddressAsKey, Transaction[]>
+        txPool.GetPendingTransactionsBySender().ReturnsForAnyArgs(new Dictionary<AddressAsKey, MempoolTransaction[]>
         {
             { tx1.SenderAddress!, [tx1] },
             { tx2.SenderAddress!, [tx2] },
@@ -224,7 +228,7 @@ public class TxPoolContentListsTests
         scope.TransactionProcessor.Returns(transactionProcessor);
 
         IShareableTxProcessorSource shareableTxProcessor = Substitute.For<IShareableTxProcessorSource>();
-        shareableTxProcessor.Build(Arg.Any<BlockHeader?>()).Returns(scope);
+        shareableTxProcessor.TryBuild(Arg.Any<BlockHeader?>(), out Arg.Any<IReadOnlyTxProcessingScope?>()).Returns(call => call.Succeed(1, scope));
 
         TaikoEngineRpcModule rpcModule = CreateRpcModule(txPool, blockFinder, shareableTxProcessor,
             new Config.SurgeConfig { MaxGasLimitRatio = surgeMaxGasLimitRatio });
@@ -232,8 +236,11 @@ public class TxPoolContentListsTests
         ResultWrapper<PreBuiltTxList[]?> result = rpcModule.taikoAuth_txPoolContent(
             Address.Zero, 1, 30_000_000, (ulong)maxBytesPerTxList, null, 10);
 
-        Assert.That(result.Result, Is.EqualTo(Result.Success));
-        Assert.That(result.Data, Has.Length.EqualTo(expectedBatchCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, Has.Length.EqualTo(expectedBatchCount));
+        }
         Assert.That(result.Data![0].EstimatedGasUsed, Is.EqualTo((ulong)Transaction.BaseTxGasCost));
     }
 
@@ -253,18 +260,27 @@ public class TxPoolContentListsTests
             Substitute.For<IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>>>(),
             Substitute.For<IGetPayloadBodiesByRangeV1Handler>(),
             Substitute.For<IHandler<TransitionConfigurationV1, TransitionConfigurationV1>>(),
-            Substitute.For<IHandler<IEnumerable<string>, IReadOnlyList<string>>>(),
+            Substitute.For<IHandler<HashSet<string>, IReadOnlyList<string>>>(),
             Substitute.For<IAsyncHandler<byte[][], IReadOnlyList<BlobAndProofV1?>>>(),
             Substitute.For<IAsyncHandler<GetBlobsHandlerV2Request, IReadOnlyList<BlobAndProofV2?>?>>(),
             Substitute.For<IAsyncHandler<GetBlobsHandlerV4Request, IReadOnlyList<BlobCellsAndProofs?>?>>(),
             Substitute.For<IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV2Result?>>>(),
             Substitute.For<IGetPayloadBodiesByRangeV2Handler>(),
+            Substitute.For<IHandler<Hash256?, InclusionListBytes>>(),
+            Substitute.For<Nethermind.Consensus.Transactions.IInclusionListTxSource>(),
+            Substitute.For<IInclusionListComplianceEvaluator>(),
+            Substitute.For<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result>>(),
+            Substitute.For<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result>>(),
+            Substitute.For<IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result>>(),
             Substitute.For<IEngineRequestsTracker>(),
+            Substitute.For<IBlobCustodyTracker>(),
             Substitute.For<ISpecProvider>(),
             null!,
+            Substitute.For<Nethermind.Consensus.Processing.IBlockProcessingQueue>(),
             Substitute.For<ILogManager>(),
             txPool,
             blockFinder,
+            Substitute.For<IBlockTree>(),
             shareableTxProcessor,
             TxDecoder.Instance,
             Substitute.For<IL1OriginStore>(),

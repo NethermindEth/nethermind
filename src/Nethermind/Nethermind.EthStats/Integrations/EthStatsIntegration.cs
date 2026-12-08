@@ -106,8 +106,13 @@ namespace Nethermind.EthStats.Integrations
 
             _websocketClient.DisconnectionHappened.Subscribe(reason =>
             {
-                _connected = false;
-                if (_logger.IsInfo) _logger.Info($"ETH Stats disconnected, reason: {reason}");
+                // Failed reconnect attempts raise a disconnection each time, so only the first one after a connection is logged at Info.
+                if (_connected)
+                {
+                    _connected = false;
+                    if (_logger.IsInfo) _logger.Info($"ETH Stats disconnected, reason: {reason}");
+                }
+                else if (_logger.IsDebug) _logger.Debug($"ETH Stats disconnected, reason: {reason}");
             });
 
             _messageSubscription = _websocketClient.MessageReceived.Subscribe(message => _ = HandleIncomingMessageAsync(message.Text));
@@ -195,13 +200,9 @@ namespace Nethermind.EthStats.Integrations
 
         private Task SendHistoryAsync(EthStatsHistoryRequest request)
         {
-            if (!TryNormalizeHistoryRange(request, out ulong min, out ulong max))
-            {
-                if (_logger.IsDebug) _logger.Debug($"Ignoring invalid ETH Stats history range {request.Min}-{request.Max}.");
-                return Task.CompletedTask;
-            }
+            NormalizeHistoryRange(request, out ulong min, out ulong max);
 
-            List<EthStatsBlock> history = new((int)(max - min + 1));
+            List<EthStatsBlock> history = [with((int)(max - min + 1))];
             for (ulong blockNumber = min; blockNumber <= max; blockNumber++)
             {
                 CoreBlock? block = _blockTree.FindBlock(blockNumber, BlockTreeLookupOptions.RequireCanonical);
@@ -300,37 +301,26 @@ namespace Nethermind.EthStats.Integrations
             return Task.CompletedTask;
         }
 
-        internal static bool TryNormalizeHistoryRange(EthStatsHistoryRequest request, out ulong min, out ulong max)
+        internal static void NormalizeHistoryRange(EthStatsHistoryRequest request, out ulong min, out ulong max)
         {
             min = Math.Min(request.Min, request.Max);
             max = Math.Max(request.Min, request.Max);
-
-            if (max < 0)
-            {
-                min = 0;
-                max = 0;
-                return false;
-            }
-
-            min = Math.Max(0, min);
 
             if (max - min >= MaxHistoryBlocks)
             {
                 min = max - MaxHistoryBlocks + 1;
             }
-
-            return true;
         }
 
         private static EthStatsBlock CreateBlockModel(CoreBlock block)
         {
-            List<EthStatsTransaction> transactions = new(block.Transactions.Length);
+            List<EthStatsTransaction> transactions = [with(block.Transactions.Length)];
             foreach (CoreTransaction transaction in block.Transactions)
             {
                 transactions.Add(new EthStatsTransaction((transaction.Hash ?? Keccak.Zero).ToString()));
             }
 
-            List<Uncle> uncles = new(block.Uncles.Length);
+            List<Uncle> uncles = [with(block.Uncles.Length)];
             foreach (BlockHeader _ in block.Uncles)
             {
                 uncles.Add(new Uncle());

@@ -6,6 +6,7 @@ using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Evm;
+using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 
@@ -49,8 +50,7 @@ public class SingleCallWitnessCollector(
         // Uses blockHeader (not parentHeader) intentionally: for a single call we want the
         // post-state of the target block. Block-level witness uses parentHeader because it
         // needs the pre-state to re-execute the block's transactions.
-        using IDisposable? scope = worldState.BeginScope(blockHeader);
-
+        using IDisposable _ = worldState.BeginScope(blockHeader);
         // Mirror BlockchainBridge.CallAndRestore: ignore the caller-supplied nonce and resolve it
         // from the scoped state. Without this, a proof_call request that includes `from` but omits
         // `nonce` fails pre-VM validation (e.g. TransactionNonceTooHigh) before the EVM runs, and
@@ -58,10 +58,12 @@ public class SingleCallWitnessCollector(
         transaction.Nonce = worldState.GetNonce(transaction.SenderAddress!);
 
         // Even on revert, the witness captures all accessed state and the tracer records the revert
-        // payload via MarkAsFailed. WithCancellation aborts a run that outlives the caller's deadline:
+        // payload via MarkAsFailed. The cancellation tracer aborts a run that outlives the caller's deadline:
         // the EVM throws OperationCanceledException, surfaced by JsonRpcService as a Timeout error.
+        // A restore run pays fees only when a tracer sees them. Tracing fees keeps the fee accounts in the
+        // witness, because a stateless re-execution of the call pays the fees.
         CallOutputTracer tracer = new();
-        TransactionResult txResult = transactionProcessor.CallAndRestore(transaction, blockHeader, tracer.WithCancellation(cancellationToken));
+        TransactionResult txResult = transactionProcessor.CallAndRestore(transaction, blockHeader, new CancellationTxTracer(tracer, cancellationToken) { IsTracingFees = true });
 
         return new SingleCallWitnessResult(
             Output: tracer.ReturnValue,

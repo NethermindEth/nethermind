@@ -34,6 +34,7 @@ namespace Nethermind.Core.Test.Builders
         private Hash256? _stateRoot;
         private Func<Block, Hash256>? _stateRootGen;
         private Func<Block, Transaction, IEnumerable<LogEntry>>? _logCreationFunction;
+        private ILogManager _logManager = LimboLogs.Instance;
 
         private bool _onlyHeaders;
         private bool _noHead = false;
@@ -62,7 +63,7 @@ namespace Nethermind.Core.Test.Builders
                     if (!_noHead)
                     {
                         // so we automatically include in all tests my questionable decision of storing Head block header at 00...
-                        BlocksDb.Set(Keccak.Zero, Rlp.Encode(Build.A.BlockHeader.TestObject).Bytes);
+                        BlocksDb.Set(Keccak.Zero, Rlp.Encode(Build.A.BlockHeader.TestObject));
                     }
 
                     _blockTree = new BlockTree(
@@ -75,7 +76,9 @@ namespace Nethermind.Core.Test.Builders
                         ChainLevelInfoRepository,
                         _specProvider,
                         SyncConfig,
-                        LimboLogs.Instance);
+                        StateBoundary,
+                        _logManager,
+                        new BlockTreeMutationLock());
                 }
 
                 return _blockTree;
@@ -90,6 +93,8 @@ namespace Nethermind.Core.Test.Builders
         }
 
         public ISyncConfig SyncConfig { get; set; } = new SyncConfig();
+
+        public TestStateBoundary StateBoundary { get; set; } = new();
 
         public IDb BlocksDb { get; set; } = new TestMemDb();
         public IDb BadBlocksDb { get; set; } = new TestMemDb();
@@ -317,13 +322,13 @@ namespace Nethermind.Core.Test.Builders
                 [
                     Build.A.Transaction
                         .WithValue(1)
-                        .WithData(Rlp.Encode(blockIndex).Bytes)
+                        .WithData(Rlp.Encode(blockIndex))
                         .WithGasLimit(GasCostOf.Transaction * 2)
                         .Signed(_ecdsa!, TestItem.PrivateKeyA, _specProvider.GetSpec((ulong)(blockIndex + 1), null).IsEip155Enabled)
                         .TestObject,
                     Build.A.Transaction
                         .WithValue(2)
-                        .WithData(Rlp.Encode(blockIndex + 1).Bytes)
+                        .WithData(Rlp.Encode(blockIndex + 1))
                         .WithGasLimit(GasCostOf.Transaction * 2)
                         .Signed(_ecdsa!, TestItem.PrivateKeyA, _specProvider.GetSpec((ulong)(blockIndex + 1), null).IsEip155Enabled)
                         .TestObject
@@ -373,7 +378,6 @@ namespace Nethermind.Core.Test.Builders
             {
                 currentBlock.Header.StateRoot = _stateRootGen(currentBlock);
             }
-            currentBlock.Header.AuRaStep = (ulong)blockIndex;
 
             return currentBlock;
         }
@@ -460,7 +464,21 @@ namespace Nethermind.Core.Test.Builders
             HeaderStore = otherBuilder.HeaderStore;
             BlockInfoDb = otherBuilder.BlockInfoDb;
             MetadataDb = otherBuilder.MetadataDb;
+            StateBoundary = otherBuilder.StateBoundary;
 
+            return this;
+        }
+
+        public BlockTreeBuilder WithBestPersistedState(ulong? bestPersistedState)
+        {
+            StateBoundary.BestPersistedState = bestPersistedState;
+            return this;
+        }
+
+        public BlockTreeBuilder WithLogManager(ILogManager logManager)
+        {
+            ArgumentNullException.ThrowIfNull(logManager);
+            _logManager = logManager;
             return this;
         }
 

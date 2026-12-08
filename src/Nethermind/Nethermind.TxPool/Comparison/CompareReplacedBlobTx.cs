@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Int256;
 
 namespace Nethermind.TxPool.Comparison;
 
@@ -24,16 +25,17 @@ public class CompareReplacedBlobTx : IComparer<Transaction?>
         if (newTx is null) return TxComparisonResult.TakeNew;
 
         // always allow to replace blob tx by the one with network wrapper in higher version
-        if (newTx.NetworkWrapper is ShardBlobNetworkWrapper newWrapper
-            && oldTx.NetworkWrapper is ShardBlobNetworkWrapper oldWrapper
-            && newWrapper.Version > oldWrapper.Version)
+        if (newTx is LightTransaction { ProofVersion: ProofVersion newVersion }
+            && oldTx is LightTransaction { ProofVersion: ProofVersion oldVersion }
+            && newVersion > oldVersion)
             return TxComparisonResult.TakeNew;
 
         // do not allow to replace blob tx by the one with lower number of blobs
         if (oldTx.BlobVersionedHashes is null || newTx.BlobVersionedHashes is null) return TxComparisonResult.KeepOld;
         if (oldTx.BlobVersionedHashes.Length > newTx.BlobVersionedHashes.Length) return TxComparisonResult.KeepOld;
 
-        if (oldTx.MaxFeePerGas * 2 > newTx.MaxFeePerGas) return TxComparisonResult.KeepOld;
+        (UInt256 oldFeeCap, UInt256 newFeeCap) = CompareReplacedTxByFee.GetFeeCaps(newTx, oldTx);
+        if (oldFeeCap * 2 > newFeeCap) return TxComparisonResult.KeepOld;
         if (oldTx.MaxPriorityFeePerGas * 2 > newTx.MaxPriorityFeePerGas) return TxComparisonResult.KeepOld;
         if (oldTx.MaxFeePerBlobGas * 2 > newTx.MaxFeePerBlobGas) return TxComparisonResult.KeepOld;
 

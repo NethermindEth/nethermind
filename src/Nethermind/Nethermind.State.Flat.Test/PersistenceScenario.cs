@@ -16,6 +16,7 @@ using Nethermind.Db;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Flat.Persistence;
@@ -35,10 +36,10 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
     // Helper method to convert TryGetSlot to GetSlot-like behavior
     private static byte[]? GetSlot(IPersistence.IPersistenceReader reader, Address address, in UInt256 slot)
     {
-        SlotValue slotValue = default;
+        UInt256 slotValue = default;
         if (reader.TryGetSlot(address, in slot, ref slotValue))
         {
-            return slotValue.ToEvmBytes();
+            return slotValue.ToMinimalBigEndian();
         }
         return null;
     }
@@ -50,21 +51,47 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
 
     public static IEnumerable<TestConfiguration> TestConfigs()
     {
-        yield return new TestConfiguration(new FlatDbConfig()
+        foreach (FlatLayout layout in Enum.GetValues<FlatLayout>())
         {
-            Enabled = true,
-            Layout = FlatLayout.Flat
-        }, "Flat");
-        yield return new TestConfiguration(new FlatDbConfig()
-        {
-            Enabled = true,
-            Layout = FlatLayout.FlatInTrie
-        }, "FlatInTrie");
-        yield return new TestConfiguration(new FlatDbConfig()
-        {
-            Enabled = true,
-            Layout = FlatLayout.PreimageFlat
-        }, "PreimageFlat");
+            // Resolves to Flat or FlatInTrie by the machine's memory.
+            if (layout == FlatLayout.Auto) continue;
+
+            yield return new TestConfiguration(new FlatDbConfig()
+            {
+                Enabled = true,
+                Layout = layout
+            }, layout.ToString());
+
+            // A generation small enough that the scenarios roll and merge generations while readers are open.
+            yield return new TestConfiguration(new FlatDbConfig()
+            {
+                Enabled = true,
+                Layout = layout,
+                TrieNodeLogEnabled = true,
+                TrieNodeLogStateBytes = 8192,
+                TrieNodeLogStorageBytes = 8192,
+                TrieNodeLogSecondLevelMergeLag = -1,
+            }, $"{layout}+TrieNodeLog");
+
+            yield return new TestConfiguration(new FlatDbConfig()
+            {
+                Enabled = true,
+                Layout = layout,
+                TrieNodeLogEnabled = true,
+                TrieNodeLogStateBytes = 8192,
+                TrieNodeLogStorageBytes = 8192,
+            }, $"{layout}+TrieNodeLogSecondLevel");
+        }
+    }
+
+    private static bool IsPreimage(FlatLayout layout) => layout is FlatLayout.PreimageFlatV1 or FlatLayout.PreimageFlat;
+
+    // Range deletes and self-destructs scan the RocksDB snapshot, so nodes still held only by the trie node log
+    // are not found; sync batches, which issue the range deletes, bypass the log for this reason.
+    private void IgnoreScanDeletesOverTrieNodeLog()
+    {
+        if (configuration.FlatDbConfig.TrieNodeLogEnabled)
+            Assert.Ignore("Scan-based trie node deletes do not see nodes held by the trie node log");
     }
 
     [SetUp]
@@ -96,10 +123,12 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
     }
 
     [Test]
-    public void TestCanWriteAccount()
+    public void TestCanWriteAccount([Values] bool asSlimRlp)
     {
         Account acc = TestItem.GenerateIndexedAccount(0);
         Address address = TestItem.AddressA;
+        Account contract = new(1, 2, TestItem.KeccakA, TestItem.KeccakB);
+        Address contractAddress = TestItem.AddressB;
 
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         {
@@ -108,12 +137,23 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
 
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
-            writer.SetAccount(address, acc);
+            if (asSlimRlp)
+            {
+                writer.SetSlimAccount(address, AccountDecoder.Slim.Encode(acc));
+                writer.SetSlimAccount(contractAddress, AccountDecoder.Slim.Encode(contract));
+            }
+            else
+            {
+                writer.SetAccount(address, acc);
+                writer.SetAccount(contractAddress, contract);
+            }
         }
 
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(reader.GetAccount(address), Is.EqualTo(acc));
+            Assert.That(reader.GetAccount(contractAddress), Is.EqualTo(contract));
         }
     }
 
@@ -162,14 +202,14 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             writer.SetAccount(address, acc);
-            writer.SetStorage(address, UInt256.MinValue, SlotValue.FromSpanWithoutLeadingZero([1]));
-            writer.SetStorage(address, 123, SlotValue.FromSpanWithoutLeadingZero([2]));
-            writer.SetStorage(address, UInt256.MaxValue, SlotValue.FromSpanWithoutLeadingZero([3]));
+            writer.SetStorage(address, UInt256.MinValue, BaseFlatPersistence.DecodeSlotValue([1]));
+            writer.SetStorage(address, 123, BaseFlatPersistence.DecodeSlotValue([2]));
+            writer.SetStorage(address, UInt256.MaxValue, BaseFlatPersistence.DecodeSlotValue([3]));
 
             writer.SetAccount(address2, acc2);
-            writer.SetStorage(address2, UInt256.MinValue, SlotValue.FromSpanWithoutLeadingZero([1]));
-            writer.SetStorage(address2, 123, SlotValue.FromSpanWithoutLeadingZero([2]));
-            writer.SetStorage(address2, UInt256.MaxValue, SlotValue.FromSpanWithoutLeadingZero([3]));
+            writer.SetStorage(address2, UInt256.MinValue, BaseFlatPersistence.DecodeSlotValue([1]));
+            writer.SetStorage(address2, 123, BaseFlatPersistence.DecodeSlotValue([2]));
+            writer.SetStorage(address2, UInt256.MaxValue, BaseFlatPersistence.DecodeSlotValue([3]));
         }
 
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
@@ -220,10 +260,10 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         // Write various storage slots
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
-            writer.SetStorage(address, UInt256.MinValue, SlotValue.FromSpanWithoutLeadingZero([1, 2, 3]));
-            writer.SetStorage(address, 42, SlotValue.FromSpanWithoutLeadingZero([0x42]));
-            writer.SetStorage(address, 12345, SlotValue.FromSpanWithoutLeadingZero([0x10, 0x20, 0x30, 0x40]));
-            writer.SetStorage(address, UInt256.MaxValue, SlotValue.FromSpanWithoutLeadingZero([0xff, 0xfe, 0xfd]));
+            writer.SetStorage(address, UInt256.MinValue, BaseFlatPersistence.DecodeSlotValue([1, 2, 3]));
+            writer.SetStorage(address, 42, BaseFlatPersistence.DecodeSlotValue([0x42]));
+            writer.SetStorage(address, 12345, BaseFlatPersistence.DecodeSlotValue([0x10, 0x20, 0x30, 0x40]));
+            writer.SetStorage(address, UInt256.MaxValue, BaseFlatPersistence.DecodeSlotValue([0xff, 0xfe, 0xfd]));
         }
 
         // Verify all slots can be read back
@@ -247,21 +287,21 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             writer.SetAccount(address, acc);
-            writer.SetStorage(address, slot, SlotValue.FromSpanWithoutLeadingZero([1]));
+            writer.SetStorage(address, slot, BaseFlatPersistence.DecodeSlotValue([1]));
         }
 
         using IPersistence.IPersistenceReader reader1 = _persistence.CreateReader();
 
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
-            writer.SetStorage(address, slot, SlotValue.FromSpanWithoutLeadingZero([2]));
+            writer.SetStorage(address, slot, BaseFlatPersistence.DecodeSlotValue([2]));
         }
 
         using IPersistence.IPersistenceReader reader2 = _persistence.CreateReader();
 
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
-            writer.SetStorage(address, slot, SlotValue.FromSpanWithoutLeadingZero([3]));
+            writer.SetStorage(address, slot, BaseFlatPersistence.DecodeSlotValue([3]));
         }
 
         using IPersistence.IPersistenceReader reader3 = _persistence.CreateReader();
@@ -283,15 +323,18 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             writer.SetAccount(address, acc);
-            writer.SetStorage(address, 1, SlotValue.FromSpanWithoutLeadingZero([0x01]));
-            writer.SetStorage(address, 2, SlotValue.FromSpanWithoutLeadingZero([0x02]));
+            writer.SetStorage(address, 1, BaseFlatPersistence.DecodeSlotValue([0x01]));
+            writer.SetStorage(address, 2, BaseFlatPersistence.DecodeSlotValue([0x02]));
         }
 
         // Verify account and storage exist
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         {
-            Assert.That(reader.GetAccount(address), Is.EqualTo(acc));
-            Assert.That(GetSlot(reader, address, 1), Is.EqualTo([0x01]));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reader.GetAccount(address), Is.EqualTo(acc));
+                Assert.That(GetSlot(reader, address, 1), Is.EqualTo([0x01]));
+            }
         }
 
         // Remove account
@@ -310,7 +353,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
     [Test]
     public void TestRawOperations()
     {
-        if (configuration.FlatDbConfig.Layout == FlatLayout.PreimageFlat) Assert.Ignore("Preimage mode does not support raw operation");
+        if (IsPreimage(configuration.FlatDbConfig.Layout)) Assert.Ignore("Preimage mode does not support raw operation");
 
         Account acc = TestItem.GenerateIndexedAccount(0);
         Hash256 addrHash = new(TestItem.AddressA.ToAccountPath.Bytes);
@@ -319,7 +362,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         // Test raw account operations
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
-            writer.SetAccountRaw(addrHash, acc);
+            writer.SetAccountRaw(addrHash, acc.ToStruct());
         }
 
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
@@ -329,7 +372,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
 
             // Decode and verify
             RlpReader ctx = new(rawAccount);
-            Assert.That(AccountDecoder.Instance.Decode(ref ctx), Is.EqualTo(acc));
+            Assert.That(AccountDecoder.Slim.Decode(ref ctx), Is.EqualTo(acc));
         }
 
         // Test raw storage operations
@@ -338,16 +381,16 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             ReadOnlySpan<byte> stripped = ((ReadOnlySpan<byte>)storageValue).WithoutLeadingZeros();
-            writer.SetStorageRawEncoded(addrHash, slotHash, Rlp.Encode(stripped).Bytes);
+            writer.SetStorageRawEncoded(addrHash, slotHash, Rlp.Encode(stripped));
         }
 
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         {
-            SlotValue rawValue = default;
+            UInt256 rawValue = default;
             Assert.That(reader.TryGetStorageRaw(addrHash, slotHash, ref rawValue), Is.EqualTo(storageValue is not null));
             if (storageValue is not null)
             {
-                Assert.That(rawValue.ToEvmBytes(), Is.EqualTo(storageValue.WithoutLeadingZeros().ToArray()));
+                Assert.That(rawValue.ToMinimalBigEndian(), Is.EqualTo(storageValue.WithoutLeadingZeros().ToArray()));
             }
         }
     }
@@ -364,8 +407,8 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             writer.SetAccount(address, acc);
-            writer.SetStorage(address, slot1, SlotValue.FromSpanWithoutLeadingZero([1]));
-            writer.SetStorage(address, slot2, SlotValue.FromSpanWithoutLeadingZero([10]));
+            writer.SetStorage(address, slot1, BaseFlatPersistence.DecodeSlotValue([1]));
+            writer.SetStorage(address, slot2, BaseFlatPersistence.DecodeSlotValue([10]));
         }
 
         using IPersistence.IPersistenceReader reader1 = _persistence.CreateReader();
@@ -374,7 +417,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             writer.SetAccount(address, TestItem.GenerateIndexedAccount(1));
-            writer.SetStorage(address, slot1, SlotValue.FromSpanWithoutLeadingZero([2]));
+            writer.SetStorage(address, slot1, BaseFlatPersistence.DecodeSlotValue([2]));
         }
 
         using IPersistence.IPersistenceReader reader2 = _persistence.CreateReader();
@@ -382,7 +425,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         // Modify slot2
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
-            writer.SetStorage(address, slot2, SlotValue.FromSpanWithoutLeadingZero([20]));
+            writer.SetStorage(address, slot2, BaseFlatPersistence.DecodeSlotValue([20]));
         }
 
         using IPersistence.IPersistenceReader reader3 = _persistence.CreateReader();
@@ -421,9 +464,9 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
             writer.SetAccount(addr2, TestItem.GenerateIndexedAccount(1));
             writer.SetAccount(addr3, TestItem.GenerateIndexedAccount(2));
 
-            writer.SetStorage(addr1, slot, SlotValue.FromSpanWithoutLeadingZero([0x11]));
-            writer.SetStorage(addr2, slot, SlotValue.FromSpanWithoutLeadingZero([0x22]));
-            writer.SetStorage(addr3, slot, SlotValue.FromSpanWithoutLeadingZero([0x33]));
+            writer.SetStorage(addr1, slot, BaseFlatPersistence.DecodeSlotValue([0x11]));
+            writer.SetStorage(addr2, slot, BaseFlatPersistence.DecodeSlotValue([0x22]));
+            writer.SetStorage(addr3, slot, BaseFlatPersistence.DecodeSlotValue([0x33]));
         }
 
         // Verify each account has its own isolated storage
@@ -438,7 +481,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         // Modify storage for addr2 only
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
-            writer.SetStorage(addr2, slot, SlotValue.FromSpanWithoutLeadingZero([0xff]));
+            writer.SetStorage(addr2, slot, BaseFlatPersistence.DecodeSlotValue([0xff]));
         }
 
         // Verify only addr2's storage changed
@@ -492,17 +535,91 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (Assert.EnterMultipleScope())
         {
             // State trie nodes
-            Assert.That(reader.TryLoadStateRlp(in stateShortPath, ReadFlags.None), Is.EqualTo(stateShortRlp));
-            Assert.That(reader.TryLoadStateRlp(in stateMediumPath, ReadFlags.None), Is.EqualTo(stateMediumRlp));
-            Assert.That(reader.TryLoadStateRlp(in stateLongPath, ReadFlags.None), Is.EqualTo(stateLongRlp));
+            Assert.That(reader.LoadStateRlp(in stateShortPath, ReadFlags.None), Is.EqualTo(stateShortRlp));
+            Assert.That(reader.LoadStateRlp(in stateMediumPath, ReadFlags.None), Is.EqualTo(stateMediumRlp));
+            Assert.That(reader.LoadStateRlp(in stateLongPath, ReadFlags.None), Is.EqualTo(stateLongRlp));
 
             // Storage trie nodes - verify account isolation
-            Assert.That(reader.TryLoadStorageRlp(account1, in storageShortPath, ReadFlags.None), Is.EqualTo(storage1ShortRlp));
-            Assert.That(reader.TryLoadStorageRlp(account1, in storageLongPath, ReadFlags.None), Is.EqualTo(storage1LongRlp));
-            Assert.That(reader.TryLoadStorageRlp(account2, in storageShortPath, ReadFlags.None), Is.EqualTo(storage2ShortRlp));
+            Assert.That(reader.LoadStorageRlp(account1, in storageShortPath, ReadFlags.None), Is.EqualTo(storage1ShortRlp));
+            Assert.That(reader.LoadStorageRlp(account1, in storageLongPath, ReadFlags.None), Is.EqualTo(storage1LongRlp));
+            Assert.That(reader.LoadStorageRlp(account2, in storageShortPath, ReadFlags.None), Is.EqualTo(storage2ShortRlp));
 
             // State and storage at same path are separate
-            Assert.That(reader.TryLoadStateRlp(in storageShortPath, ReadFlags.None), Is.Null);
+            Assert.That(reader.LoadStateRlp(in storageShortPath, ReadFlags.None), Is.Null);
+        }
+    }
+
+    [Test]
+    public void TestAbortedBatch_CommitsNothingAndTheNextBatchCommits()
+    {
+        StateId s1 = new(1, ValueKeccak.Compute("s1"));
+        StateId s2 = new(2, ValueKeccak.Compute("s2"));
+        Address address = TestItem.AddressA;
+        Address newAddress = TestItem.AddressB;
+        UInt256 slot = 7;
+        TreePath topPath = TreePath.FromHexString("12345");
+        TreePath deepPath = TreePath.FromHexString("123456789abc");
+        Hash256 storageAccount = TestItem.KeccakA;
+        TreePath storagePath = TreePath.FromHexString("abcd");
+        byte[] oldRlp = [0xc1, 0x01];
+        byte[] newRlp = [0xc1, 0x02];
+
+        using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, s1, WriteFlags.None))
+            Write(writer, TestItem.GenerateIndexedAccount(0), [1], oldRlp);
+
+        // Fills the reader caches at s1.
+        using (IPersistence.IPersistenceReader cached = _persistence.CreateReader())
+            AssertState(cached, s1, TestItem.GenerateIndexedAccount(0), [1], oldRlp, newAccount: null);
+
+        using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(s1, s2, WriteFlags.None))
+        {
+            Write(writer, TestItem.GenerateIndexedAccount(1), [2], newRlp);
+            writer.SetAccount(newAddress, TestItem.GenerateIndexedAccount(2));
+            writer.Abort();
+            writer.Abort();
+        }
+
+        using (IPersistence.IPersistenceReader cached = _persistence.CreateReader())
+        using (IPersistence.IPersistenceReader direct = _persistence.CreateReader(ReaderFlags.Sync))
+        {
+            foreach (IPersistence.IPersistenceReader reader in new[] { cached, direct })
+                AssertState(reader, s1, TestItem.GenerateIndexedAccount(0), [1], oldRlp, newAccount: null);
+        }
+
+        using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(s1, s2, WriteFlags.None))
+        {
+            Write(writer, TestItem.GenerateIndexedAccount(1), [2], newRlp);
+            writer.SetAccount(newAddress, TestItem.GenerateIndexedAccount(2));
+        }
+
+        using (IPersistence.IPersistenceReader cached = _persistence.CreateReader())
+        using (IPersistence.IPersistenceReader direct = _persistence.CreateReader(ReaderFlags.Sync))
+        {
+            foreach (IPersistence.IPersistenceReader reader in new[] { cached, direct })
+                AssertState(reader, s2, TestItem.GenerateIndexedAccount(1), [2], newRlp, TestItem.GenerateIndexedAccount(2));
+        }
+
+        void Write(IPersistence.IWriteBatch writer, Account account, byte[] slotValue, byte[] rlp)
+        {
+            writer.SetAccount(address, account);
+            writer.SetStorage(address, slot, BaseFlatPersistence.DecodeSlotValue(slotValue));
+            writer.SetStateTrieNode(in topPath, rlp);
+            writer.SetStateTrieNode(in deepPath, rlp);
+            writer.SetStorageTrieNode(storageAccount, in storagePath, rlp);
+        }
+
+        void AssertState(IPersistence.IPersistenceReader reader, StateId state, Account account, byte[] slotValue, byte[] rlp, Account? newAccount)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reader.CurrentState, Is.EqualTo(state));
+                Assert.That(reader.GetAccount(address), Is.EqualTo(account));
+                Assert.That(reader.GetAccount(newAddress), Is.EqualTo(newAccount));
+                Assert.That(GetSlot(reader, address, slot), Is.EqualTo(slotValue));
+                Assert.That(reader.LoadStateRlp(in topPath, ReadFlags.None), Is.EqualTo(rlp));
+                Assert.That(reader.LoadStateRlp(in deepPath, ReadFlags.None), Is.EqualTo(rlp));
+                Assert.That(reader.LoadStorageRlp(storageAccount, in storagePath, ReadFlags.None), Is.EqualTo(rlp));
+            }
         }
     }
 
@@ -535,9 +652,9 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reader1.TryLoadStateRlp(in path, ReadFlags.None), Is.EqualTo(rlpData1));
-            Assert.That(reader2.TryLoadStateRlp(in path, ReadFlags.None), Is.EqualTo(rlpData2));
-            Assert.That(reader3.TryLoadStateRlp(in path, ReadFlags.None), Is.EqualTo(rlpData3));
+            Assert.That(reader1.LoadStateRlp(in path, ReadFlags.None), Is.EqualTo(rlpData1));
+            Assert.That(reader2.LoadStateRlp(in path, ReadFlags.None), Is.EqualTo(rlpData2));
+            Assert.That(reader3.LoadStateRlp(in path, ReadFlags.None), Is.EqualTo(rlpData3));
         }
     }
 
@@ -579,18 +696,19 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reader.TryLoadStateRlp(in statePath5, ReadFlags.None), Is.EqualTo(rlp5));
-            Assert.That(reader.TryLoadStateRlp(in statePath6, ReadFlags.None), Is.EqualTo(rlp6));
-            Assert.That(reader.TryLoadStateRlp(in statePath15, ReadFlags.None), Is.EqualTo(rlp15));
-            Assert.That(reader.TryLoadStateRlp(in statePath16, ReadFlags.None), Is.EqualTo(rlp16));
-            Assert.That(reader.TryLoadStorageRlp(account, in storagePath15, ReadFlags.None), Is.EqualTo(storageRlp15));
-            Assert.That(reader.TryLoadStorageRlp(account, in storagePath16, ReadFlags.None), Is.EqualTo(storageRlp16));
+            Assert.That(reader.LoadStateRlp(in statePath5, ReadFlags.None), Is.EqualTo(rlp5));
+            Assert.That(reader.LoadStateRlp(in statePath6, ReadFlags.None), Is.EqualTo(rlp6));
+            Assert.That(reader.LoadStateRlp(in statePath15, ReadFlags.None), Is.EqualTo(rlp15));
+            Assert.That(reader.LoadStateRlp(in statePath16, ReadFlags.None), Is.EqualTo(rlp16));
+            Assert.That(reader.LoadStorageRlp(account, in storagePath15, ReadFlags.None), Is.EqualTo(storageRlp15));
+            Assert.That(reader.LoadStorageRlp(account, in storagePath16, ReadFlags.None), Is.EqualTo(storageRlp16));
         }
     }
 
     [Test]
     public void TestSelfDestructTrieNodes()
     {
+        IgnoreScanDeletesOverTrieNodeLog();
         // Test that SelfDestruct removes storage trie nodes for an account
         // This tests both shortened storage nodes (path ≤15) and fallback storage nodes (path >15)
 
@@ -627,12 +745,12 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlpShort));
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in mediumPath, ReadFlags.None), Is.EqualTo(rlpMedium));
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in longPath, ReadFlags.None), Is.EqualTo(rlpLong));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlpShort));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in mediumPath, ReadFlags.None), Is.EqualTo(rlpMedium));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in longPath, ReadFlags.None), Is.EqualTo(rlpLong));
+            Assert.That(reader.LoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlpShort));
+            Assert.That(reader.LoadStorageRlp(account1Hash, in mediumPath, ReadFlags.None), Is.EqualTo(rlpMedium));
+            Assert.That(reader.LoadStorageRlp(account1Hash, in longPath, ReadFlags.None), Is.EqualTo(rlpLong));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlpShort));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in mediumPath, ReadFlags.None), Is.EqualTo(rlpMedium));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in longPath, ReadFlags.None), Is.EqualTo(rlpLong));
         }
 
         // SelfDestruct account1 (uses Address, internally converts to hash)
@@ -646,20 +764,21 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (Assert.EnterMultipleScope())
         {
             // Account 1 nodes should be gone
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.Null);
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in mediumPath, ReadFlags.None), Is.Null);
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in longPath, ReadFlags.None), Is.Null);
+            Assert.That(reader.LoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.Null);
+            Assert.That(reader.LoadStorageRlp(account1Hash, in mediumPath, ReadFlags.None), Is.Null);
+            Assert.That(reader.LoadStorageRlp(account1Hash, in longPath, ReadFlags.None), Is.Null);
 
             // Account 2 nodes should still exist
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlpShort));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in mediumPath, ReadFlags.None), Is.EqualTo(rlpMedium));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in longPath, ReadFlags.None), Is.EqualTo(rlpLong));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlpShort));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in mediumPath, ReadFlags.None), Is.EqualTo(rlpMedium));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in longPath, ReadFlags.None), Is.EqualTo(rlpLong));
         }
     }
 
     [Test]
     public void TestSelfDestructTrieNodesWithSimilarAddressHashPrefix()
     {
+        IgnoreScanDeletesOverTrieNodeLog();
         // Test that SelfDestruct correctly differentiates accounts even when their hashes
         // might share the first 4 bytes (the prefix used in storage key encoding).
         // The storage key uses first 4 bytes of hash as prefix, remaining 16 bytes at end.
@@ -698,10 +817,10 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp1));
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in longPath, ReadFlags.None), Is.EqualTo(rlp1));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp2));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in longPath, ReadFlags.None), Is.EqualTo(rlp2));
+            Assert.That(reader.LoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp1));
+            Assert.That(reader.LoadStorageRlp(account1Hash, in longPath, ReadFlags.None), Is.EqualTo(rlp1));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp2));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in longPath, ReadFlags.None), Is.EqualTo(rlp2));
         }
 
         // SelfDestruct account1 using an address that hashes to account1Hash
@@ -727,12 +846,103 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reader.TryLoadStorageRlp(address1Hash, in shortPath, ReadFlags.None), Is.Null);
-            Assert.That(reader.TryLoadStorageRlp(address1Hash, in longPath, ReadFlags.None), Is.Null);
+            Assert.That(reader.LoadStorageRlp(address1Hash, in shortPath, ReadFlags.None), Is.Null);
+            Assert.That(reader.LoadStorageRlp(address1Hash, in longPath, ReadFlags.None), Is.Null);
 
             // The manually created hashes should still exist (they weren't self-destructed)
-            Assert.That(reader.TryLoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp1));
-            Assert.That(reader.TryLoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp2));
+            Assert.That(reader.LoadStorageRlp(account1Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp1));
+            Assert.That(reader.LoadStorageRlp(account2Hash, in shortPath, ReadFlags.None), Is.EqualTo(rlp2));
+        }
+    }
+
+    // Each case: the value range [from, to] (the subtree of some root path) and nodes spread across all columns
+    // (top 0-5 / shortened 6-15 / fallback 16+), tagged with whether their whole subtree is contained in the range.
+    private static IEnumerable<TestCaseData> SubtreeDeleteCases()
+    {
+        // Shallow "ab" subtree: everything under ab is fully contained; aa/ac neighbours are not.
+        yield return Case("ab", new (string, bool)[]
+        {
+            ("ab00", true), ("abffff", true), ("ab00000000", true), ("abffffffffffff", true),
+            ("ab".PadRight(32, '0'), true), ("ab".PadRight(32, 'f'), true),
+            ("ab".PadRight(64, '0'), true), ("ab".PadRight(64, 'f'), true),
+            ("aa00", false), ("ac00", false), ("aa".PadRight(64, '0'), false), ("ac".PadRight(64, '0'), false),
+        });
+
+        // Deep subtree (depth 20): ancestors on the zero tail (depths 2/10/16/18) only partially overlap the range
+        // (their subtree overflows `to`), so they are preserved; the root (depth 20) and its descendants are removed.
+        yield return Case("ab".PadRight(20, '0'), new (string, bool)[]
+        {
+            ("ab", false), ("ab".PadRight(10, '0'), false), ("ab".PadRight(16, '0'), false), ("ab".PadRight(18, '0'), false),
+            ("ab".PadRight(20, '0'), true), ("ab".PadRight(20, '0') + "cccc", true), ("ab".PadRight(32, '0'), true), ("ab".PadRight(64, '0'), true),
+            ("aa".PadRight(20, '0'), false), ("ac".PadRight(20, '0'), false), ("aa".PadRight(64, '0'), false), ("ac".PadRight(64, '0'), false),
+        });
+
+        // Shortened-depth subtree (depth 10): top ancestor (depth 2) and shortened ancestors (depths 6/8) preserved;
+        // root (depth 10) and descendants removed.
+        yield return Case("ab".PadRight(10, '0'), new (string, bool)[]
+        {
+            ("ab", false), ("ab".PadRight(6, '0'), false), ("ab".PadRight(8, '0'), false),
+            ("ab".PadRight(10, '0'), true), ("ab".PadRight(12, '0'), true), ("ab".PadRight(32, '0'), true), ("ab".PadRight(64, '0'), true),
+            ("aa".PadRight(64, '0'), false), ("ac".PadRight(64, '0'), false),
+        });
+
+        // Whole trie: [Zero, MaxValue] contains every node.
+        yield return new TestCaseData(ValueKeccak.Zero, ValueKeccak.MaxValue, new (string, bool)[]
+        {
+            ("ab", true), ("ab".PadRight(10, '0'), true), ("ab".PadRight(64, '0'), true), ("cd".PadRight(64, 'f'), true),
+        }).SetName("Whole trie");
+
+        static TestCaseData Case(string rootHex, (string, bool)[] nodes)
+        {
+            TreePath root = TreePath.FromHexString(rootHex);
+            return new TestCaseData(root.ToLowerBoundPath(), root.ToUpperBoundPath(), nodes).SetName($"Subtree depth {rootHex.Length}");
+        }
+    }
+
+    [TestCaseSource(nameof(SubtreeDeleteCases))]
+    public void TestDeleteStateTrieNodeRange(ValueHash256 from, ValueHash256 to, (string Path, bool Deleted)[] nodes)
+    {
+        IgnoreScanDeletesOverTrieNodeLog();
+        byte[] rlp = [0xc1, 0x11];
+
+        using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis))
+            foreach ((string p, _) in nodes) writer.SetStateTrieNode(TreePath.FromHexString(p), rlp);
+
+        using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis))
+            writer.DeleteStateTrieNodeRange(from, to);
+
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((string p, bool del) in nodes)
+            {
+                byte[]? node = reader.LoadStateRlp(TreePath.FromHexString(p), ReadFlags.None);
+                Assert.That(node, del ? Is.Null : Is.EqualTo(rlp), p);
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(SubtreeDeleteCases))]
+    public void TestDeleteStorageTrieNodeRange(ValueHash256 from, ValueHash256 to, (string Path, bool Deleted)[] nodes)
+    {
+        IgnoreScanDeletesOverTrieNodeLog();
+        Hash256 account = TestItem.KeccakA;
+        byte[] rlp = [0xc1, 0x11];
+
+        using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis))
+            foreach ((string p, _) in nodes) writer.SetStorageTrieNode(account, TreePath.FromHexString(p), rlp);
+
+        using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis))
+            writer.DeleteStorageTrieNodeRange(new ValueHash256(account.Bytes), from, to);
+
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+        using (Assert.EnterMultipleScope())
+        {
+            foreach ((string p, bool del) in nodes)
+            {
+                byte[]? node = reader.LoadStorageRlp(account, TreePath.FromHexString(p), ReadFlags.None);
+                Assert.That(node, del ? Is.Null : Is.EqualTo(rlp), p);
+            }
         }
     }
 
@@ -787,8 +997,8 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
     [Test]
     public void TestStorageIterator_EnumeratesAccountStorage()
     {
-        // PreimageFlat uses raw address, others use hashed address paths
-        if (configuration.FlatDbConfig.Layout == FlatLayout.PreimageFlat)
+        // Preimage layouts use raw address, others use hashed address paths
+        if (IsPreimage(configuration.FlatDbConfig.Layout))
             Assert.Ignore("Preimage mode uses raw address format which differs from hashed mode");
 
         // Write account with storage
@@ -798,9 +1008,9 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             writer.SetAccount(addr, acc);
-            writer.SetStorage(addr, 1, SlotValue.FromSpanWithoutLeadingZero([0x11]));
-            writer.SetStorage(addr, 42, SlotValue.FromSpanWithoutLeadingZero([0x42]));
-            writer.SetStorage(addr, 100, SlotValue.FromSpanWithoutLeadingZero([0x64]));
+            writer.SetStorage(addr, 1, BaseFlatPersistence.DecodeSlotValue([0x11]));
+            writer.SetStorage(addr, 42, BaseFlatPersistence.DecodeSlotValue([0x42]));
+            writer.SetStorage(addr, 100, BaseFlatPersistence.DecodeSlotValue([0x64]));
         }
 
         // Use iterator to enumerate storage
@@ -824,7 +1034,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
     [Test]
     public void TestStorageIterator_NoStorage_ReturnsEmpty()
     {
-        if (configuration.FlatDbConfig.Layout == FlatLayout.PreimageFlat)
+        if (IsPreimage(configuration.FlatDbConfig.Layout))
             Assert.Ignore("Preimage mode uses raw address format which differs from hashed mode");
 
         // Write account without storage
@@ -854,7 +1064,7 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
     [Test]
     public void TestStorageIterator_IsolatesAccountStorage()
     {
-        if (configuration.FlatDbConfig.Layout == FlatLayout.PreimageFlat)
+        if (IsPreimage(configuration.FlatDbConfig.Layout))
             Assert.Ignore("Preimage mode uses raw address format which differs from hashed mode");
 
         // Write storage for two accounts
@@ -864,13 +1074,13 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         using (IPersistence.IWriteBatch writer = _persistence.CreateWriteBatch(StateId.PreGenesis, StateId.PreGenesis, WriteFlags.None))
         {
             writer.SetAccount(addr1, TestItem.GenerateIndexedAccount(0));
-            writer.SetStorage(addr1, 1, SlotValue.FromSpanWithoutLeadingZero([0x11]));
-            writer.SetStorage(addr1, 2, SlotValue.FromSpanWithoutLeadingZero([0x22]));
+            writer.SetStorage(addr1, 1, BaseFlatPersistence.DecodeSlotValue([0x11]));
+            writer.SetStorage(addr1, 2, BaseFlatPersistence.DecodeSlotValue([0x22]));
 
             writer.SetAccount(addr2, TestItem.GenerateIndexedAccount(1));
-            writer.SetStorage(addr2, 10, SlotValue.FromSpanWithoutLeadingZero([0xaa]));
-            writer.SetStorage(addr2, 20, SlotValue.FromSpanWithoutLeadingZero([0xbb]));
-            writer.SetStorage(addr2, 30, SlotValue.FromSpanWithoutLeadingZero([0xcc]));
+            writer.SetStorage(addr2, 10, BaseFlatPersistence.DecodeSlotValue([0xaa]));
+            writer.SetStorage(addr2, 20, BaseFlatPersistence.DecodeSlotValue([0xbb]));
+            writer.SetStorage(addr2, 30, BaseFlatPersistence.DecodeSlotValue([0xcc]));
         }
 
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
@@ -887,8 +1097,11 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
         int count2 = 0;
         while (iterator2.MoveNext()) count2++;
 
-        Assert.That(count1, Is.EqualTo(2));
-        Assert.That(count2, Is.EqualTo(3));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(count1, Is.EqualTo(2));
+            Assert.That(count2, Is.EqualTo(3));
+        }
     }
 
     [Test]
@@ -896,8 +1109,17 @@ public class PersistenceScenario(PersistenceScenario.TestConfiguration configura
     {
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
 
-        // PreimageFlat layout should return true, others false
-        bool expected = configuration.FlatDbConfig.Layout == FlatLayout.PreimageFlat;
+        // Preimage layouts should return true, others false
+        bool expected = IsPreimage(configuration.FlatDbConfig.Layout);
         Assert.That(reader.IsPreimageMode, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void SupportsPrefetch_IsFalseOnlyForPreimageLayouts()
+    {
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+
+        // Preimage keys are not hashed, so the hashed prefetch does not apply to them.
+        Assert.That(reader is IPersistence.IPrefetchingReader { SupportsPrefetch: true }, Is.EqualTo(!IsPreimage(configuration.FlatDbConfig.Layout)));
     }
 }

@@ -12,6 +12,7 @@ using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Core.Timers;
@@ -39,7 +40,6 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
 
     // by default we will cleanup the old payload once per six slot. There is no need to fire it more often
     public const int SlotsPerOldPayloadCleanup = 6;
-    public static readonly TimeSpan GetPayloadWaitForNonEmptyBlockMillisecondsDelay = TimeSpan.FromMilliseconds(50);
 
     /// <summary>
     /// Delay between block improvements
@@ -51,6 +51,15 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
 
     // first ExecutionPayloadV1 is empty (without txs), second one is the ideal one
     protected readonly ConcurrentDictionary<string, IBlockImprovementContext> _payloadStorage = new();
+    private readonly ConcurrentDictionary<string, EmptyBlockPreparation> _emptyBlockPreparations = new();
+    private Hash256? _txPoolHead;
+    private volatile RetrievedTransactions? _lastRetrieved;
+
+    internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
+        _lastRetrieved is { } retrieved && retrieved.Hash == hash && retrieved.Transactions.TryGetTarget(out PayloadTransactions? transactions)
+            ? transactions : null;
+
+    private sealed record RetrievedTransactions(ValueHash256 Hash, WeakReference<PayloadTransactions> Transactions);
 
     public PayloadPreparationService(
         IBlockProducer blockProducer,
@@ -88,6 +97,7 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
         _timer = timerFactory.CreateTimer(slotsPerOldPayloadCleanup * timeout);
         _timer.Elapsed += CleanupOldPayloads;
         _timer.Start();
+        _txPool.TxPoolHeadChanged += OnTxPoolHeadChanged;
 
         _logger = logManager.GetClassLogger<PayloadPreparationService>();
     }
@@ -95,15 +105,25 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
     public string StartPreparingPayload(BlockHeader parentHeader, PayloadAttributes payloadAttributes)
     {
         string payloadId = payloadAttributes.GetPayloadId(parentHeader);
-        if (!_payloadStorage.ContainsKey(payloadId))
+        EmptyBlockPreparation preparation = new(new SharedCancellationTokenSource(CreateShutdownLinkedSource()));
+        if (_emptyBlockPreparations.TryAdd(payloadId, preparation))
         {
-            if (_logger.IsInfo) _logger.Info($" Production Request  {parentHeader.Number + 1} PayloadId: {payloadId}");
-            long startTimestamp = Stopwatch.GetTimestamp();
-            Block emptyBlock = ProduceEmptyBlock(payloadId, parentHeader, payloadAttributes);
-            if (_logger.IsInfo) _logger.Info($" Produced (Empty)    {emptyBlock.ToString(emptyBlock.Difficulty != 0 ? Block.Format.HashNumberDiffAndTx : Block.Format.HashNumberMGasAndTx)} | {Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,8:N2} ms");
-            ImproveBlock(payloadId, parentHeader, payloadAttributes, emptyBlock, DateTimeOffset.UtcNow, default, new SharedCancellationTokenSource(CancellationTokenSource.CreateLinkedTokenSource(_shutdown?.Token ?? CancellationTokenExtensions.AlreadyCancelledToken)));
+            // A preparation that finished before the add published its payload first.
+            if (!_payloadStorage.ContainsKey(payloadId))
+            {
+                if (_logger.IsInfo) _logger.Info($" Production Request  {parentHeader.Number + 1} PayloadId: {payloadId}");
+                // The empty block executes the inclusion list (EIP-7805) and waits for the producer, so the payload id must not wait for it.
+                _ = Task.Run(() => PrepareEmptyBlockAndImprove(payloadId, parentHeader, payloadAttributes, preparation));
+                return payloadId;
+            }
+
+            preparation.Prepared.SetResult();
+            _emptyBlockPreparations.TryRemove(new KeyValuePair<string, EmptyBlockPreparation>(payloadId, preparation));
         }
-        else if (_logger.IsInfo)
+
+        preparation.Cts.CancelAndDispose();
+
+        if (_logger.IsInfo)
         {
             // Shouldn't really happen so move string construction code out of hot method
             LogMultiStartRequest(payloadId, parentHeader.Number + 1);
@@ -115,12 +135,65 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
         void LogMultiStartRequest(string payloadId, ulong number) => _logger.Info($"Payload for block {number} with same parameters has already started. PayloadId: {payloadId}");
     }
 
-    protected virtual Block ProduceEmptyBlock(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes)
+    private CancellationTokenSource CreateShutdownLinkedSource()
+    {
+        CancellationTokenSource? shutdown = Volatile.Read(ref _shutdown);
+        if (shutdown is not null)
+        {
+            try
+            {
+                return CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Dispose ran after the read, so the build starts cancelled like any build after shutdown.
+                if (_logger.IsTrace) _logger.Trace("Shutdown source disposed while linking a payload build; starting it cancelled");
+            }
+        }
+
+        return CancellationTokenSource.CreateLinkedTokenSource(CancellationTokenExtensions.AlreadyCancelledToken);
+    }
+
+    private async Task PrepareEmptyBlockAndImprove(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes, EmptyBlockPreparation preparation)
+    {
+        try
+        {
+            long startTimestamp = Stopwatch.GetTimestamp();
+            Block? emptyBlock = null;
+            try
+            {
+                emptyBlock = await ProduceEmptyBlock(payloadId, parentHeader, payloadAttributes, preparation.Cts.Token);
+            }
+            catch (OperationCanceledException) when (preparation.Cts.Token.IsCancellationRequested)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Empty block for payload {payloadId} cancelled");
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsError) _logger.Error($"Empty block for payload {payloadId} failed", e);
+            }
+
+            if (_logger.IsInfo && emptyBlock is not null) _logger.Info($" Produced (Empty)    {emptyBlock.ToString(emptyBlock.Difficulty != 0 ? Block.Format.HashNumberDiffAndTx : Block.Format.HashNumberMGasAndTx)} | {Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,8:N2} ms");
+            ImproveBlock(payloadId, parentHeader, payloadAttributes, emptyBlock, DateTimeOffset.UtcNow, default, preparation.Cts);
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error($"Block improvement for payload {payloadId} failed", e);
+        }
+        finally
+        {
+            // Removed after publishing, so getPayload finds either the preparation or the payload.
+            _emptyBlockPreparations.TryRemove(new KeyValuePair<string, EmptyBlockPreparation>(payloadId, preparation));
+            preparation.Prepared.SetResult();
+        }
+    }
+
+    protected virtual async Task<Block?> ProduceEmptyBlock(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes, CancellationToken token)
     {
         bool isTrace = _logger.IsTrace;
         if (isTrace) TraceBefore(payloadId, parentHeader);
 
-        Block emptyBlock = _blockProducer.BuildBlock(parentHeader, payloadAttributes: payloadAttributes, flags: IBlockProducer.Flags.PrepareEmptyBlock).Result!;
+        Block? emptyBlock = await _blockProducer.BuildBlock(parentHeader, payloadAttributes: payloadAttributes, flags: IBlockProducer.Flags.PrepareEmptyBlock, cancellationToken: token);
 
         if (isTrace) TraceAfter(payloadId, emptyBlock);
         return emptyBlock;
@@ -131,99 +204,153 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
             => _logger.Trace($"Preparing empty block from payload {payloadId} with parent {parentHeader}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void TraceAfter(string payloadId, Block emptyBlock)
+        void TraceAfter(string payloadId, Block? emptyBlock)
             => _logger.Trace($"Prepared empty block from payload {payloadId} block: {emptyBlock}");
     }
 
-    protected virtual void ImproveBlock(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes, Block currentBestBlock, DateTimeOffset startDateTime, UInt256 currentBlockFees, SharedCancellationTokenSource cts) =>
-        _payloadStorage.AddOrUpdate(payloadId,
-            id => CreateBlockImprovementContext(id, parentHeader, payloadAttributes, currentBestBlock, startDateTime, currentBlockFees, cts),
-            (id, currentContext) =>
+    /// <remarks>
+    /// Publishes with an explicit compare-and-swap rather than <c>AddOrUpdate</c>: creating a context starts
+    /// a build and allocates cancellation sources, and <c>AddOrUpdate</c> may run its factories repeatedly
+    /// under contention, leaving all but the last created context referenced by nobody. The candidate here is
+    /// created at most once and re-offered until it is either published or disposed.
+    /// </remarks>
+    protected virtual void ImproveBlock(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes, Block? currentBestBlock, DateTimeOffset startDateTime, UInt256 currentBlockFees, SharedCancellationTokenSource cts)
+    {
+        IBlockImprovementContext? candidate = null;
+        try
+        {
+            while (true)
             {
                 if (cts.IsCancellationRequested)
                 {
-                    // If cancelled, return previous
+                    // If cancelled, keep whatever is stored: a build started here belongs to a round nobody
+                    // will collect from, and publishing it re-adds an id that shutdown or cleanup has removed.
                     if (_logger.IsTrace) _logger.Trace($"Block for payload {payloadId} with parent {parentHeader.ToString(BlockHeader.Format.FullHashAndNumber)} won't be improved, improvement has been cancelled");
-                    return currentContext;
-                }
-                if (!currentContext.ImprovementTask.IsCompleted)
-                {
-                    // If there is payload improvement and its not yet finished leave it be
-                    if (_logger.IsTrace) _logger.Trace($"Block for payload {payloadId} with parent {parentHeader.ToString(BlockHeader.Format.FullHashAndNumber)} won't be improved, previous improvement hasn't finished");
-                    return currentContext;
+                    return;
                 }
 
-                IBlockImprovementContext newContext = CreateBlockImprovementContext(id, parentHeader, payloadAttributes, currentBestBlock, startDateTime, currentContext.BlockFees, cts);
-                if (!cts.IsCancellationRequested)
+                if (_payloadStorage.TryGetValue(payloadId, out IBlockImprovementContext? currentContext))
                 {
+                    if (!currentContext.ImprovementTask.IsCompleted)
+                    {
+                        // If there is payload improvement and its not yet finished leave it be
+                        if (_logger.IsTrace) _logger.Trace($"Block for payload {payloadId} with parent {parentHeader.ToString(BlockHeader.Format.FullHashAndNumber)} won't be improved, previous improvement hasn't finished");
+                        return;
+                    }
+
+                    candidate ??= CreateBlockImprovementContext(payloadId, parentHeader, payloadAttributes, currentBestBlock, startDateTime, currentBlockFees, cts);
                     currentContext.Dispose();
-                    return newContext;
+                    // The entry moved on under us: re-read and offer the same candidate again.
+                    if (!_payloadStorage.TryUpdate(payloadId, candidate, currentContext)) continue;
                 }
                 else
                 {
-                    newContext.Dispose();
-                    return currentContext;
+                    candidate ??= CreateBlockImprovementContext(payloadId, parentHeader, payloadAttributes, currentBestBlock, startDateTime, currentBlockFees, cts);
+                    if (!_payloadStorage.TryAdd(payloadId, candidate)) continue;
                 }
-            });
 
+                IBlockImprovementContext published = candidate;
+                candidate = null;
 
-    private IBlockImprovementContext CreateBlockImprovementContext(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes, Block currentBestBlock, DateTimeOffset startDateTime, UInt256 currentBlockFees, SharedCancellationTokenSource cts)
+                // Only the context this call published may be cancelled here: an entry kept by another
+                // round belongs to that round, whose `cts` is still live.
+                if (cts.IsCancellationRequested)
+                {
+                    published.DisposeAndCancelOngoingImprovements();
+                    // Dispose clears _shutdown before it empties the storage, so a publish it missed is removed here.
+                    if (Volatile.Read(ref _shutdown) is null) _payloadStorage.TryRemove(new KeyValuePair<string, IBlockImprovementContext>(payloadId, published));
+                }
+
+                return;
+            }
+        }
+        finally
+        {
+            // A candidate created but never published is referenced by nobody. Plain `Dispose`, as
+            // cancelling would stop the round shared with whichever context is stored.
+            candidate?.Dispose();
+        }
+    }
+
+    private IBlockImprovementContext CreateBlockImprovementContext(string payloadId, BlockHeader parentHeader, PayloadAttributes payloadAttributes, Block? currentBestBlock, DateTimeOffset startDateTime, UInt256 currentBlockFees, SharedCancellationTokenSource cts)
     {
         if (_logger.IsTrace) _logger.Trace($"Start improving block from payload {payloadId} with parent {parentHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
 
         long startTimestamp = Stopwatch.GetTimestamp();
         CancellationToken token = cts.Token;
-        long added = _txPool.PendingTransactionsAdded;
-        IBlockImprovementContext blockImprovementContext = _blockImprovementContextFactory.StartBlockImprovementContext(currentBestBlock, parentHeader, payloadAttributes, startDateTime, currentBlockFees, cts);
+        PoolChanges changes = new(this, parentHeader.Hash);
+        IBlockImprovementContext blockImprovementContext;
+        try
+        {
+            blockImprovementContext = _blockImprovementContextFactory.StartBlockImprovementContext(currentBestBlock, parentHeader, payloadAttributes, startDateTime, currentBlockFees, cts);
+        }
+        catch
+        {
+            changes.Dispose();
+            throw;
+        }
         blockImprovementContext.ImprovementTask.ContinueWith(
             b =>
             {
                 if (!token.IsCancellationRequested)
                 {
-                    LogProductionResult(b, currentBestBlock, blockImprovementContext.BlockFees, Stopwatch.GetElapsedTime(startTimestamp));
+                    LogProductionResult(b, currentBestBlock, blockImprovementContext.Best.BlockFees, Stopwatch.GetElapsedTime(startTimestamp));
                 }
             },
             TaskContinuationOptions.RunContinuationsAsynchronously);
 
-        blockImprovementContext.ImprovementTask.ContinueWith(async _ =>
-        {
-            do
-            {
-                if (token.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                TimeSpan dynamicDelay = CalculateImprovementDelay(startDateTime, startTimestamp);
-                if (dynamicDelay == Timeout.InfiniteTimeSpan)
-                {
-                    // If we can't finish before that cutoff, skip the improvement
-                    if (_logger.IsTrace) _logger.Trace($"Block for payload {payloadId} with parent {parentHeader.ToString(BlockHeader.Format.FullHashAndNumber)} won't be improved, no more time in slot");
-                    return;
-                }
-
-                // If we reach here, we still have time for an improvement build (which still responds to cancellation)
-                await Core.Extensions.TaskExtensions.DelaySafe(dynamicDelay, token);
-
-                // Loop the delay if no new txs have been added, and while not cancelled.
-                // Is no point in rebuilding an identical block.
-            } while (added == _txPool.PendingTransactionsAdded);
-
-            if (!token.IsCancellationRequested || !blockImprovementContext.Disposed) // if GetPayload wasn't called for this item or it wasn't cleared
-            {
-                Block newBestBlock = blockImprovementContext.CurrentBestBlock ?? currentBestBlock;
-                ImproveBlock(payloadId, parentHeader, payloadAttributes, newBestBlock, startDateTime, blockImprovementContext.BlockFees, cts);
-            }
-            else
-            {
-                if (_logger.IsTrace) _logger.Trace($"Block for payload {payloadId} with parent {parentHeader.ToString(BlockHeader.Format.FullHashAndNumber)} won't be improved, it was retrieved");
-            }
-        });
-
+        _ = ScheduleNextBuild();
         return blockImprovementContext;
+
+        async Task ScheduleNextBuild()
+        {
+            try
+            {
+                DateTimeOffset deadline = startDateTime + _timePerSlot * 1.3;
+                TimeSpan remaining = deadline - DateTimeOffset.UtcNow;
+                if (remaining <= TimeSpan.Zero) return;
+                await ((Task)blockImprovementContext.ImprovementTask).WaitAsync(remaining, token)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ForceYielding);
+                if (token.IsCancellationRequested || !blockImprovementContext.ImprovementTask.IsCompleted) return;
+                TimeSpan buildTime = Stopwatch.GetElapsedTime(startTimestamp);
+                TimeSpan dynamicDelay = CalculateImprovementDelay(startDateTime, buildTime);
+                if (dynamicDelay == Timeout.InfiniteTimeSpan) return;
+
+                BlockProductionSnapshot best = blockImprovementContext.Best;
+                changes.SetWatermark((blockImprovementContext as BlockImprovementContext)?.ArrivalWatermark);
+                if (!changes.ParentReady.Task.IsCompleted)
+                    await changes.ParentReady.Task.WaitAsync(dynamicDelay, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (token.IsCancellationRequested) return;
+
+                remaining = deadline - buildTime - DateTimeOffset.UtcNow;
+                if (remaining <= TimeSpan.Zero) return;
+                try
+                {
+                    await changes.Changed.Task.WaitAsync(remaining, token);
+                }
+                catch (TimeoutException)
+                {
+                    if (_logger.IsTrace) _logger.Trace($"No further improvement fits in the slot for payload {payloadId}");
+                    return;
+                }
+                ImproveBlock(payloadId, parentHeader, payloadAttributes, best.CurrentBestBlock ?? currentBestBlock, startDateTime, best.BlockFees, cts);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                if (_logger.IsTrace) _logger.Trace($"Stopped waiting for transactions for payload {payloadId}");
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsError) _logger.Error($"Block improvement for payload {payloadId} failed", e);
+            }
+            finally
+            {
+                changes.Dispose();
+            }
+        }
     }
 
-    private TimeSpan CalculateImprovementDelay(DateTimeOffset startDateTime, long startTimestamp)
+    private TimeSpan CalculateImprovementDelay(DateTimeOffset startDateTime, TimeSpan lastBuildTime)
     {
         // We want to keep building better blocks throughout this slot so that when
         // the consensus client requests the block, we have the best version ready.
@@ -296,7 +423,6 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
             dynamicDelay = _improvementDelay.Value;
         }
 
-        TimeSpan lastBuildTime = Stopwatch.GetElapsedTime(startTimestamp);
         DateTimeOffset whenWeCouldFinishNextProduction = DateTimeOffset.UtcNow + dynamicDelay + lastBuildTime;
         // We don't want to keep improving a block too far beyond the slot duration.
         // Specifically, we allow ourselves at most 30% extra of the nominal slot time.
@@ -311,6 +437,9 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
         return dynamicDelay;
     }
 
+    private void OnTxPoolHeadChanged(object? sender, Block block) =>
+        Volatile.Write(ref _txPoolHead, block.Hash);
+
     private void CleanupOldPayloads(object? sender, EventArgs e)
     {
         try
@@ -321,12 +450,12 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
                 DateTimeOffset now = DateTimeOffset.UtcNow;
                 if (payload.Value.StartDateTime + _cleanupOldPayloadDelay <= now)
                 {
-                    if (_logger.IsDebug) _logger.Info($"A new payload to remove: {payload.Key}, Current time {now:t}, Payload timestamp: {payload.Value.CurrentBestBlock?.Timestamp}");
+                    if (_logger.IsDebug) _logger.Debug($"A new payload to remove: {payload.Key}, Current time {now:t}, Payload timestamp: {payload.Value.Best.CurrentBestBlock?.Timestamp}");
 
                     if (_payloadStorage.TryRemove(payload.Key, out IBlockImprovementContext? context))
                     {
                         context.DisposeAndCancelOngoingImprovements();
-                        if (_logger.IsDebug) _logger.Info($"Cleaned up payload with id={payload.Key} as it was not requested");
+                        if (_logger.IsDebug) _logger.Debug($"Cleaned up payload with id={payload.Key} as it was not requested");
                     }
                 }
             }
@@ -340,7 +469,7 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
 
     }
 
-    private void LogProductionResult(Task<Block?> t, Block currentBestBlock, UInt256 blockFees, TimeSpan time)
+    private void LogProductionResult(Task<Block?> t, Block? currentBestBlock, UInt256 blockFees, TimeSpan time)
     {
         const long weiToEth = 1_000_000_000_000_000_000;
         const long weiToGwei = 1_000_000_000;
@@ -383,47 +512,70 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
 
     public async ValueTask<IBlockProductionContext?> GetPayload(string payloadId, bool skipCancel = false)
     {
+        await WaitForPreparation(payloadId);
+
         if (_payloadStorage.TryGetValue(payloadId, out IBlockImprovementContext? blockContext))
         {
+            // No payload has been handed out yet; leave the build available for a later request.
+            if (!skipCancel && blockContext.Best.CurrentBestBlock is null) return null;
+
             try
             {
-                bool currentBestBlockIsEmpty = blockContext.CurrentBestBlock?.Transactions.Length == 0;
-                if (currentBestBlockIsEmpty && !blockContext.ImprovementTask.IsCompleted)
+                if (skipCancel && blockContext.Best.CurrentBestBlock is null or { Transactions.Length: 0 })
                 {
-                    // Inform current improvement that we need results now
-                    if (!skipCancel)
-                    {
-                        blockContext.CancelOngoingImprovements();
-
-                        using CancellationTokenSource cts = new();
-                        Task timeout = Task.Delay(GetPayloadWaitForNonEmptyBlockMillisecondsDelay, cts.Token);
-                        Task completedTask = await Task.WhenAny(blockContext.ImprovementTask, timeout);
-                        if (completedTask != timeout)
-                        {
-                            await cts.CancelAsync();
-                        }
-                    }
-                    else
-                    {
-                        await blockContext.ImprovementTask;
-                    }
+                    await blockContext.ImprovementTask;
                 }
 
-                return blockContext;
+                // Stopped before reading, so a build finishing later cannot change what this and later calls return.
+                blockContext.DisposeAndCancelOngoingImprovements();
+                BlockProductionSnapshot best = blockContext.Best;
+                _lastRetrieved = best.CurrentBestBlock is BlockToProduce { Hash: { } hash, CommittedTransactions: { } transactions }
+                    ? new(hash, new(transactions)) : null;
+                return best;
             }
             finally
             {
-                // Stop any on-going improvements as they won't be used
+                // Also stops the context when retrieval throws or is cancelled
                 blockContext.DisposeAndCancelOngoingImprovements();
+                RetainRetrievedContext(payloadId, blockContext);
             }
         }
 
         return null;
     }
 
+    internal Task WaitForPreparation(string payloadId) =>
+        _emptyBlockPreparations.TryGetValue(payloadId, out EmptyBlockPreparation? preparation) ? preparation.Prepared.Task : Task.CompletedTask;
+
+    /// <summary>
+    /// Keeps the retrieved context as the stored one, disposing a replacement published while it was being retrieved.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ImproveBlock"/> publishes a replacement before it re-reads the round's shared cancellation
+    /// source, so a replacement published before that cancellation is only seen from this side. A context
+    /// belonging to a later round is left alone: all contexts of one round share
+    /// <see cref="IBlockImprovementContext.StartDateTime"/> — it is threaded unchanged through the improvement
+    /// chain — so a differing one owns a cancellation source that is still live. The swap comes before the
+    /// disposal and is retried, so a context is only ever disposed once it has actually been replaced.
+    /// </remarks>
+    private void RetainRetrievedContext(string payloadId, IBlockImprovementContext retrieved)
+    {
+        while (_payloadStorage.TryGetValue(payloadId, out IBlockImprovementContext? stored)
+               && !ReferenceEquals(stored, retrieved)
+               && stored.StartDateTime == retrieved.StartDateTime)
+        {
+            if (_payloadStorage.TryUpdate(payloadId, retrieved, stored))
+            {
+                stored.DisposeAndCancelOngoingImprovements();
+                return;
+            }
+        }
+    }
+
     public void Dispose()
     {
         _timer.Stop();
+        _txPool.TxPoolHeadChanged -= OnTxPoolHeadChanged;
         CancellationTokenExtensions.CancelDisposeAndClear(ref _shutdown);
 
         foreach (KeyValuePair<string, IBlockImprovementContext> payload in _payloadStorage)
@@ -435,7 +587,105 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
         }
     }
 
-    public void CancelBlockProduction(string payloadId) =>
-        // GetPayload cancels the request
-        _ = GetPayload(payloadId);
+    /// <inheritdoc/>
+    public void CancelBlockProduction(string payloadId)
+    {
+        // Stops a build whose empty block is still pending, so its improvements never start.
+        if (_emptyBlockPreparations.TryGetValue(payloadId, out EmptyBlockPreparation? preparation)) preparation.Cts.CancelAndDispose();
+
+        if (_payloadStorage.TryGetValue(payloadId, out IBlockImprovementContext? blockContext))
+        {
+            blockContext.DisposeAndCancelOngoingImprovements();
+            RetainRetrievedContext(payloadId, blockContext);
+        }
+    }
+
+    private sealed class EmptyBlockPreparation(SharedCancellationTokenSource cts)
+    {
+        public TaskCompletionSource Prepared { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public SharedCancellationTokenSource Cts { get; } = cts;
+    }
+
+    private sealed class PoolChanges : IDisposable
+    {
+        private readonly ITxPool _pool;
+        private readonly Hash256? _parent;
+        private readonly Lock _lock = new();
+        private BlockMarginalWatermark? _watermark;
+        private bool _hasBuildResult;
+        private List<(Transaction Tx, bool ChangesOnlySenderTail, bool Removed)>? _duringBuild;
+        internal TaskCompletionSource Changed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ParentReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal PoolChanges(PayloadPreparationService service, Hash256? parent)
+        {
+            _pool = service._txPool;
+            _parent = parent;
+            _pool.NewPending += OnAdded;
+            _pool.BlobDataReady += OnAdded;
+            _pool.RemovedPending += OnRemoved;
+            _pool.EvictedPending += OnRemoved;
+            if (Volatile.Read(ref service._txPoolHead) != parent)
+            {
+                _pool.TxPoolHeadChanged += OnHead;
+                if (Volatile.Read(ref service._txPoolHead) == parent) MarkParentReady();
+            }
+        }
+
+        internal void SetWatermark(BlockMarginalWatermark? watermark)
+        {
+            lock (_lock)
+            {
+                _watermark = watermark;
+                Volatile.Write(ref _hasBuildResult, true);
+                if (_duringBuild is null) return;
+                foreach ((Transaction tx, bool extendsSenderQueue, bool removed) in _duringBuild)
+                {
+                    if (SignalIfRelevant(tx, extendsSenderQueue, removed)) break;
+                }
+                _duringBuild = null;
+            }
+        }
+
+        private void OnAdded(object? sender, TxEventArgs args) => Record(args.Transaction, args.ChangesOnlySenderTail, false);
+        private void OnRemoved(object? sender, TxEventArgs args) => Record(args.Transaction, args.ChangesOnlySenderTail, true);
+        private void OnHead(object? sender, Block block)
+        {
+            if (block.Hash == _parent) MarkParentReady();
+        }
+
+        private void MarkParentReady()
+        {
+            ParentReady.TrySetResult();
+            Changed.TrySetResult();
+        }
+
+        private void Record(Transaction tx, bool extendsSenderQueue, bool removed)
+        {
+            if (Changed.Task.IsCompleted) return;
+            if (Volatile.Read(ref _hasBuildResult))
+            {
+                SignalIfRelevant(tx, extendsSenderQueue, removed);
+                return;
+            }
+            lock (_lock)
+            {
+                if (_hasBuildResult) SignalIfRelevant(tx, extendsSenderQueue, removed);
+                else if (_duringBuild is { Count: >= 64 }) Changed.TrySetResult();
+                else (_duringBuild ??= []).Add((tx, extendsSenderQueue, removed));
+            }
+        }
+
+        private bool SignalIfRelevant(Transaction tx, bool extendsSenderQueue, bool removed) =>
+            (_watermark is null || !extendsSenderQueue || (removed ? _watermark.Includes(tx) : _watermark.MayImprove(tx, extendsSenderQueue))) && Changed.TrySetResult();
+
+        public void Dispose()
+        {
+            _pool.NewPending -= OnAdded;
+            _pool.BlobDataReady -= OnAdded;
+            _pool.RemovedPending -= OnRemoved;
+            _pool.EvictedPending -= OnRemoved;
+            _pool.TxPoolHeadChanged -= OnHead;
+        }
+    }
 }

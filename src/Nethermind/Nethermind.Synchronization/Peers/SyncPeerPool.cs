@@ -60,6 +60,7 @@ namespace Nethermind.Synchronization.Peers
         private Task? _refreshLoopTask;
 
         private volatile TaskCompletionSource _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Action _signalPeersChanged;
         private readonly TimeSpan _timeBeforeWakingShallowSleepingPeerUp = TimeSpan.FromMilliseconds(DefaultUpgradeIntervalInMs);
         private Timer? _upgradeTimer;
 
@@ -69,7 +70,7 @@ namespace Nethermind.Synchronization.Peers
             INetworkConfig networkConfig,
             ISyncConfig syncConfig,
             ILogManager logManager)
-        : this(blockTree, nodeStatsManager, betterPeerStrategy, logManager, networkConfig.ActivePeersMaxCount, networkConfig.PriorityPeersMaxCount, syncConfig.AllocationSlots)
+        : this(blockTree, nodeStatsManager, betterPeerStrategy, logManager, networkConfig.MaxActivePeers, networkConfig.PriorityPeersMaxCount, syncConfig.AllocationSlots)
         {
 
         }
@@ -93,12 +94,13 @@ namespace Nethermind.Synchronization.Peers
             PriorityPeerMaxCount = priorityPeerMaxCount;
             _allocationsUpgradeIntervalInMs = allocationsUpgradeIntervalInMsInMs;
             _logger = logManager.GetClassLogger<SyncPeerPool>();
+            _signalPeersChanged = SignalPeersChanged;
 
             // The packed AllocationAllowances representation reserves 1 byte (8 bits) per context but only honours
             // values up to MaxAllocationSlots; anything higher is clamped at registration time.
             byte slots = (byte)Math.Clamp(allocationSlots, 1, MaxAllocationSlots);
             // Headers reliably hang when given a high allowance, so they remain pinned at 1
-            _allocationAllowances = new AllocationAllowances(headers: 1, bodies: slots, receipts: slots, state: slots, snap: slots, forwardHeader: slots);
+            _allocationAllowances = new AllocationAllowances(headers: 1, bodies: slots, receipts: slots, state: slots, snap: slots, forwardHeader: slots, blockAccessLists: slots);
 
             if (_logger.IsDebug) _logger.Debug($"PeerMaxCount: {PeerMaxCount}, PriorityPeerMaxCount: {PriorityPeerMaxCount}, AllocationSlots: {slots}");
         }
@@ -137,13 +139,11 @@ namespace Nethermind.Synchronization.Peers
 
         public async Task<int?> EstimateRequestLimit(RequestType requestType, IPeerAllocationStrategy allocationStrategy, AllocationContexts context, CancellationToken token)
         {
-            // So, to know which peer is next, we just try to allocate it, and then free it back.
-            SyncPeerAllocation syncPeerAllocation = await Allocate(allocationStrategy, context, 1000, token);
+            // So, to know which peer is next, we just try to allocate it, and then dispose it.
+            using SyncPeerAllocation syncPeerAllocation = await Allocate(allocationStrategy, context, 1000, token);
             if (!syncPeerAllocation.HasPeer) return null;
 
-            int requestSize = _stats.GetOrAdd(syncPeerAllocation.Current!.SyncPeer.Node).GetCurrentRequestLimit(requestType);
-            Free(syncPeerAllocation);
-            return requestSize;
+            return _stats.GetOrAdd(syncPeerAllocation.Current!.SyncPeer.Node).GetCurrentRequestLimit(requestType);
         }
 
         public void Start()
@@ -193,13 +193,18 @@ namespace Nethermind.Synchronization.Peers
             }
         }
 
-        public IEnumerable<PeerInfo> NonStaticPeers
+        /// <summary>
+        /// Peers eligible for worst-peer eviction. Static and trusted peers are excluded: they are
+        /// operator-configured must-keep peers (static is actively redialed by the peer manager, trusted
+        /// bypasses the peer limit), so evicting them here only causes disconnect/redial churn.
+        /// </summary>
+        public IEnumerable<PeerInfo> DroppablePeers
         {
             get
             {
                 foreach ((_, PeerInfo peerInfo) in _peers)
                 {
-                    if (!peerInfo.SyncPeer.Node.IsStatic)
+                    if (!peerInfo.SyncPeer.Node.IsStatic && !peerInfo.SyncPeer.Node.IsTrusted)
                     {
                         yield return peerInfo;
                     }
@@ -224,7 +229,9 @@ namespace Nethermind.Synchronization.Peers
         }
 
         public int PeerCount => _peers.Count;
-        public int PriorityPeerCount;
+        private readonly ConcurrentDictionary<PeerInfo, byte> _priorityPeers = new();
+        private int _priorityPeerCount;
+        internal int PriorityPeerCount => Volatile.Read(ref _priorityPeerCount);
         public int InitializedPeersCount => InitializedPeers.Count();
         public int PeerMaxCount { get; }
         private int PriorityPeerMaxCount { get; }
@@ -237,33 +244,25 @@ namespace Nethermind.Synchronization.Peers
 
         public void AddPeer(ISyncPeer syncPeer)
         {
-            if (_logger.IsDebug) _logger.Debug($"Adding sync peer {syncPeer.Node:c}");
+            if (_logger.IsTrace) TraceAddingPeer(syncPeer);
             if (!_isStarted)
             {
-                if (_logger.IsDebug) _logger.Debug($"Sync peer pool not started yet - adding peer is blocked: {syncPeer.Node:s}");
+                if (_logger.IsDebug) _logger.Debug($"Sync peer pool not started yet - adding peer is blocked: {syncPeer.Node.ToString("s"):hide}");
                 return;
             }
 
             if (_peers.ContainsKey(syncPeer.Node.Id))
             {
-                if (_logger.IsDebug) _logger.Debug($"Sync peer {syncPeer.Node:c} already in peers collection.");
+                if (_logger.IsDebug) _logger.Debug($"Sync peer {syncPeer.Node?.ToString("c"):hide} already in peers collection.");
                 return;
             }
 
             PeerInfo peerInfo = new(syncPeer, _allocationAllowances);
-            if (!_peers.TryAdd(syncPeer.Node.Id, peerInfo))
-            {
-                return;
-            }
+            if (!_peers.TryAdd(syncPeer.Node.Id, peerInfo)) return;
+            if (syncPeer.IsPriority) TrackPriorityPeer(syncPeer.Node.Id, peerInfo);
 
             UpdatePeerCountMetric(peerInfo.PeerClientType, 1);
-
-            if (syncPeer.IsPriority)
-            {
-                Interlocked.Increment(ref PriorityPeerCount);
-                Metrics.PriorityPeers = PriorityPeerCount;
-            }
-            if (_logger.IsDebug) _logger.Debug($"PeerCount: {PeerCount}, PriorityPeerCount: {PriorityPeerCount}");
+            if (_logger.IsTrace) TracePeerCount();
 
             BlockHeader? header = _blockTree.FindHeader(syncPeer.HeadHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
             if (header is not null)
@@ -273,7 +272,7 @@ namespace Nethermind.Synchronization.Peers
             }
             else
             {
-                if (_logger.IsDebug) _logger.Debug($"Adding {syncPeer.Node:c} to refresh queue");
+                if (_logger.IsTrace) TraceAddingToRefreshQueue(syncPeer);
                 if (NetworkDiagTracer.IsEnabled) NetworkDiagTracer.ReportInterestingEvent(syncPeer.Node.Address, "adding node to refresh queue");
                 _peerRefreshQueue.Writer.TryWrite(new RefreshTotalDiffTask(syncPeer));
             }
@@ -281,11 +280,11 @@ namespace Nethermind.Synchronization.Peers
 
         public void RemovePeer(ISyncPeer syncPeer)
         {
-            if (_logger.IsDebug) _logger.Debug($"Removing sync peer {syncPeer.Node:c}");
+            if (_logger.IsTrace) TraceRemovingPeer(syncPeer);
 
             if (!_isStarted)
             {
-                if (_logger.IsDebug) _logger.Debug($"Sync peer pool not started yet - removing {syncPeer.Node:c} is blocked.");
+                if (_logger.IsDebug) _logger.Debug($"Sync peer pool not started yet - removing {syncPeer.Node?.ToString("c"):hide} is blocked.");
                 return;
             }
 
@@ -296,35 +295,70 @@ namespace Nethermind.Synchronization.Peers
                 return;
             }
 
-            if (!_peers.TryRemove(id, out _))
+            // Overlapping sessions can advertise the same node ID. Only the registered session owns the entry.
+            if (!_peers.TryGetValue(id, out PeerInfo peerInfo)
+                || !ReferenceEquals(peerInfo.SyncPeer, syncPeer)
+                || !_peers.TryRemove(KeyValuePair.Create(id, peerInfo)))
             {
-                // possible if sync failed - we remove peer and eventually initiate disconnect, which calls remove peer again
                 return;
             }
 
+            UntrackPriorityPeer(peerInfo);
             UpdatePeerCountMetric(syncPeer.ClientType, -1);
-
-            if (syncPeer.IsPriority)
-            {
-                Interlocked.Decrement(ref PriorityPeerCount);
-                Metrics.PriorityPeers = PriorityPeerCount;
-            }
-            if (_logger.IsDebug) _logger.Debug($"PeerCount: {PeerCount}, PriorityPeerCount: {PriorityPeerCount}");
+            if (_logger.IsTrace) TracePeerCount();
 
             if (_refreshCancelTokens.TryGetValue(id, out CancellationTokenSource? initCancelTokenSource))
             {
-                initCancelTokenSource?.Cancel();
+                try
+                {
+                    initCancelTokenSource?.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The refresh continuation disposed the source between the lookup and the cancel.
+                    if (_logger.IsTrace) _logger.Trace($"Refresh of {syncPeer.Node?.ToString("c"):hide} completed while the peer was being removed.");
+                }
             }
         }
 
+        // Replaces only the dictionary target; the refresh continuation retains ownership of the
+        // original source and disposes it. Used to reproduce the cancel-versus-dispose race.
+        internal bool TryReplaceRefreshCancellation(PublicKey id, CancellationTokenSource replacement)
+        {
+            if (!_refreshCancelTokens.TryGetValue(id, out CancellationTokenSource? current)) return false;
+            return _refreshCancelTokens.TryUpdate(id, replacement, current);
+        }
+
+        internal bool RefreshCancellationIs(PublicKey id, CancellationTokenSource expected) =>
+            _refreshCancelTokens.TryGetValue(id, out CancellationTokenSource? current) && ReferenceEquals(current, expected);
+
         public void SetPeerPriority(PublicKey id)
         {
-            if (_peers.TryGetValue(id, out PeerInfo peerInfo) && !peerInfo.SyncPeer.IsPriority)
-            {
-                peerInfo.SyncPeer.IsPriority = true;
-                Interlocked.Increment(ref PriorityPeerCount);
-            }
+            if (!_peers.TryGetValue(id, out PeerInfo peerInfo)) return;
+            peerInfo.SyncPeer.IsPriority = true;
+            TrackPriorityPeer(id, peerInfo);
         }
+
+        private void TrackPriorityPeer(PublicKey id, PeerInfo peerInfo)
+        {
+            if (!_priorityPeers.TryAdd(peerInfo, 0)) return;
+            Metrics.PriorityPeers = Interlocked.Increment(ref _priorityPeerCount);
+
+            // A concurrent RemovePeer can untrack before the add above, so re-check membership after it.
+            if (!_peers.TryGetValue(id, out PeerInfo? current) || !ReferenceEquals(current, peerInfo)) UntrackPriorityPeer(peerInfo);
+        }
+
+        private void UntrackPriorityPeer(PeerInfo peerInfo)
+        {
+            if (_priorityPeers.TryRemove(peerInfo, out _)) Metrics.PriorityPeers = Interlocked.Decrement(ref _priorityPeerCount);
+        }
+
+        // Cap for the allocation retry backoff. A shallow-sleep wake-up is time-based and never fires
+        // _signal, so this retry delay is the only path that notices it, and AllocateAndRun passes an
+        // unbounded budget that would otherwise let the backoff grow without limit.
+        private const int MaxAllocationWaitTimeMs = 1000;
+
+        internal static int GetAllocationWaitTime(int tryCount) => (int)Math.Min(10L * tryCount, MaxAllocationWaitTimeMs);
 
         public async Task<SyncPeerAllocation> Allocate(
             IPeerAllocationStrategy peerAllocationStrategy,
@@ -332,45 +366,54 @@ namespace Nethermind.Synchronization.Peers
             int timeoutMilliseconds = 0,
             CancellationToken cancellationToken = default)
         {
+            SyncPeerAllocation allocation = new(allocationContexts, _isAllocatedChecks, _signalPeersChanged);
             if (cancellationToken.IsCancellationRequested)
             {
-                return SyncPeerAllocation.FailedAllocation;
+                return allocation;
             }
 
             int tryCount = 1;
             long timeStamp = Stopwatch.GetTimestamp();
 
-            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _refreshLoopCancellation.Token);
-
-            SyncPeerAllocation allocation = new(allocationContexts, _isAllocatedChecks);
-            while (true)
+            CancellationToken refreshLoopToken = _refreshLoopCancellation.Token;
+            // Most allocations succeed on the first try, so the linked source is created only when a wait is needed.
+            CancellationTokenSource? cts = null;
+            try
             {
-                // Snapshot the signal task before attempting allocation so that any
-                // signal fired during or after TryAllocateOnce is already on this task.
-                Task signal = _signal.Task;
-
-                if (TryAllocateOnce(peerAllocationStrategy, allocationContexts, allocation))
+                while (true)
                 {
-                    return allocation;
-                }
+                    // Snapshot the signal task before attempting allocation so that any
+                    // signal fired during or after TryAllocateOnce is already on this task.
+                    Task signal = _signal.Task;
 
-                long elapsedMilliseconds = (long)Stopwatch.GetElapsedTime(timeStamp).TotalMilliseconds;
-                bool timeoutReached = timeoutMilliseconds == 0
-                                      || elapsedMilliseconds < 0
-                                      || elapsedMilliseconds > timeoutMilliseconds;
-                if (timeoutReached) return SyncPeerAllocation.FailedAllocation;
-
-                int waitTime = 10 * tryCount++;
-                waitTime = Math.Min(waitTime, timeoutMilliseconds - (int)elapsedMilliseconds);
-
-                if (waitTime > 0)
-                {
-                    await Task.WhenAny(signal, Task.Delay(waitTime, cts.Token));
-                    if (cts.IsCancellationRequested)
+                    if (TryAllocateOnce(peerAllocationStrategy, allocationContexts, allocation))
                     {
-                        return SyncPeerAllocation.FailedAllocation;
+                        return allocation;
+                    }
+
+                    long elapsedMilliseconds = (long)Stopwatch.GetElapsedTime(timeStamp).TotalMilliseconds;
+                    bool timeoutReached = timeoutMilliseconds == 0
+                                          || elapsedMilliseconds < 0
+                                          || elapsedMilliseconds > timeoutMilliseconds;
+                    if (timeoutReached) return allocation;
+
+                    int waitTime = GetAllocationWaitTime(tryCount++);
+                    waitTime = Math.Min(waitTime, timeoutMilliseconds - (int)elapsedMilliseconds);
+
+                    if (waitTime > 0)
+                    {
+                        cts ??= CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, refreshLoopToken);
+                        await Task.WhenAny(signal, Task.Delay(waitTime, cts.Token));
+                        if (cts.IsCancellationRequested)
+                        {
+                            return allocation;
+                        }
                     }
                 }
+            }
+            finally
+            {
+                cts?.Dispose();
             }
         }
 
@@ -379,7 +422,7 @@ namespace Nethermind.Synchronization.Peers
             lock (_isAllocatedChecks)
             {
                 PeerInfo? selected = peerAllocationStrategy
-                    .Allocate(allocation.Current, InitializedPeers.Where(p => p.CanBeAllocated(allocationContexts)),
+                    .Allocate(allocation.Current, GetAllocatablePeers(allocationContexts),
                     _stats,
                     _blockTree);
 
@@ -388,17 +431,15 @@ namespace Nethermind.Synchronization.Peers
             }
         }
 
-        /// <summary>
-        ///     Frees the allocation space borrowed earlier for some sync consumer.
-        /// </summary>
-        /// <param name="syncPeerAllocation">Allocation to free</param>
-        public void Free(SyncPeerAllocation syncPeerAllocation)
+        private IEnumerable<PeerInfo> GetAllocatablePeers(AllocationContexts allocationContexts)
         {
-            if (_logger.IsTrace) _logger.Trace($"Returning {syncPeerAllocation}");
-
-            syncPeerAllocation.Cancel();
-
-            SignalPeersChanged();
+            foreach ((_, PeerInfo peerInfo) in _peers)
+            {
+                if (peerInfo.SyncPeer.IsInitialized && peerInfo.CanBeAllocated(allocationContexts))
+                {
+                    yield return peerInfo;
+                }
+            }
         }
 
         private async Task RunRefreshPeerLoop()
@@ -406,7 +447,7 @@ namespace Nethermind.Synchronization.Peers
             await foreach (RefreshTotalDiffTask refreshTask in _peerRefreshQueue.Reader.ReadAllAsync(_refreshLoopCancellation.Token))
             {
                 ISyncPeer syncPeer = refreshTask.SyncPeer;
-                if (_logger.IsTrace) _logger.Trace($"Refreshing info for {syncPeer}.");
+                if (_logger.IsTrace) _logger.Trace($"Refreshing info for {syncPeer:hide}.");
                 CancellationTokenSource initCancelSource = _refreshCancelTokens[syncPeer.Node.Id] = new CancellationTokenSource();
                 CancellationTokenSource linkedSource = CancellationTokenSource.CreateLinkedTokenSource(initCancelSource.Token, _refreshLoopCancellation.Token);
 
@@ -414,39 +455,40 @@ namespace Nethermind.Synchronization.Peers
                 ExecuteRefreshTask(refreshTask, linkedSource.Token).ContinueWith(t =>
 #pragma warning restore 4014
                 {
-                    _refreshCancelTokens.TryRemove(syncPeer.Node.Id, out _);
+                    // A newer refresh of the same peer may have replaced this entry; remove it only if it is still ours.
+                    _refreshCancelTokens.TryRemove(KeyValuePair.Create(syncPeer.Node.Id, initCancelSource));
                     if (t.IsFaulted)
                     {
                         if (t.HasTimeoutException())
                         {
-                            if (_logger.IsTrace) _logger.Trace($"Refreshing info for {syncPeer} failed due to timeout: {t.Exception.Message}");
+                            if (_logger.IsTrace) _logger.Trace($"Refreshing info for {syncPeer:hide} failed due to timeout: {t.Exception.Message:hide}");
                         }
                         else if (_logger.IsDebug)
                         {
-                            _logger.Debug($"Refreshing info for {syncPeer} failed {t.Exception}");
+                            _logger.Debug($"Refreshing info for {syncPeer:hide} failed {t.Exception:hide}");
                         }
                     }
                     else if (t.IsCanceled)
                     {
-                        if (_logger.IsTrace) _logger.Trace($"Refresh peer info canceled: {syncPeer.Node:s}");
+                        if (_logger.IsTrace) _logger.Trace($"Refresh peer info canceled: {syncPeer.Node.ToString("s"):hide}");
                     }
                     else
                     {
                         UpgradeAllocations();
                         // cases when we want other nodes to resolve the impasse (check Goerli discussion on 5 out of 9 validators)
-                        if (syncPeer.TotalDifficulty is { } syncPeerTD && syncPeerTD == _blockTree.BestSuggestedHeader?.TotalDifficulty &&
-                            syncPeer.HeadHash != _blockTree.BestSuggestedHeader?.Hash)
+                        if (NotifyPeerBlock is { } notifyPeerBlock && syncPeer.TotalDifficulty is { } syncPeerTD &&
+                            _blockTree.BestSuggestedHeader is { } best && syncPeerTD == best.TotalDifficulty && syncPeer.HeadHash != best.Hash)
                         {
-                            Block block = _blockTree.FindBlock(_blockTree.BestSuggestedHeader.Hash!, BlockTreeLookupOptions.None);
+                            Block block = _blockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None);
                             if (block is not null) // can be null if fast syncing headers only
                             {
-                                if (_logger.IsDebug) _logger.Debug($"Sending my best block {block} to {syncPeer}");
-                                NotifyPeerBlock?.Invoke(this, new PeerBlockNotificationEventArgs(syncPeer, block));
+                                if (_logger.IsDebug) _logger.Debug($"Sending my best block {block} to {syncPeer:hide}");
+                                notifyPeerBlock(this, new PeerBlockNotificationEventArgs(syncPeer, block));
                             }
                         }
                     }
 
-                    if (_logger.IsDebug) _logger.Debug($"Refreshed peer info for {syncPeer}.");
+                    if (_logger.IsTrace) TraceRefreshedPeerInfo(syncPeer);
 
                     initCancelSource.Dispose();
                     linkedSource.Dispose();
@@ -492,13 +534,37 @@ namespace Nethermind.Synchronization.Peers
             int peersDropped = 0;
             _lastUselessPeersDropTime = DateTime.UtcNow;
 
-            if (PeerCount == PeerMaxCount)
+            if (PeerCount >= PeerMaxCount)
             {
                 peersDropped += DropWorstPeer();
             }
 
-            if (_logger.IsDebug) _logger.Debug($"Dropped {peersDropped} useless peers");
+            if (peersDropped > 0 && _logger.IsTrace) TraceDroppedUselessPeers(peersDropped);
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceAddingPeer(ISyncPeer syncPeer) =>
+            _logger.Trace($"Adding sync peer {syncPeer.Node?.ToString("c"):hide}");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceRemovingPeer(ISyncPeer syncPeer) =>
+            _logger.Trace($"Removing sync peer {syncPeer.Node?.ToString("c"):hide}");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TracePeerCount() =>
+            _logger.Trace($"PeerCount: {PeerCount}, PriorityPeerCount: {PriorityPeerCount}");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceAddingToRefreshQueue(ISyncPeer syncPeer) =>
+            _logger.Trace($"Adding {syncPeer.Node?.ToString("c"):hide} to refresh queue");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceRefreshedPeerInfo(ISyncPeer syncPeer) =>
+            _logger.Trace($"Refreshed peer info for {syncPeer:hide}.");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceDroppedUselessPeers(int peersDropped) =>
+            _logger.Trace($"Dropped {peersDropped} useless peers");
 
         private int DropWorstPeer()
         {
@@ -530,7 +596,7 @@ namespace Nethermind.Synchronization.Peers
             PeerInfo? worstPeer = null;
             string? worstReason = "DEFAULT";
 
-            foreach (PeerInfo peerInfo in NonStaticPeers)
+            foreach (PeerInfo peerInfo in DroppablePeers)
             {
                 if (peerInfo.SyncPeer.IsPriority && !canDropPriorityPeer)
                 {
@@ -562,63 +628,52 @@ namespace Nethermind.Synchronization.Peers
         private async Task ExecuteRefreshTask(RefreshTotalDiffTask refreshTotalDiffTask, CancellationToken token)
         {
             ISyncPeer syncPeer = refreshTotalDiffTask.SyncPeer;
-            if (_logger.IsTrace) _logger.Trace($"Requesting head block info from {syncPeer.Node:s}");
+            if (_logger.IsTrace) _logger.Trace($"Requesting head block info from {syncPeer.Node.ToString("s"):hide}");
 
             Task<BlockHeader?> getHeadHeaderTask = syncPeer.GetHeadBlockHeader(refreshTotalDiffTask.BlockHash ?? syncPeer.HeadHash, token);
-            CancellationTokenSource delaySource = new();
-            CancellationTokenSource linkedSource = CancellationTokenSource.CreateLinkedTokenSource(delaySource.Token, token);
-            Task delayTask = Task.Delay(Timeouts.Eth, linkedSource.Token);
+            using CancellationTokenSource delaySource = CancellationTokenSource.CreateLinkedTokenSource(token);
+            Task delayTask = Task.Delay(Timeouts.Eth, delaySource.Token);
             Task firstToComplete = await Task.WhenAny(getHeadHeaderTask, delayTask);
-            await firstToComplete.ContinueWith(
-                t =>
+            delaySource.Cancel();
+            token.ThrowIfCancellationRequested();
+
+            if (firstToComplete == delayTask)
+            {
+                ReportRefreshFailed(syncPeer, "timeout", new TimeoutException());
+            }
+            else if (firstToComplete.IsFaulted)
+            {
+                ReportRefreshFailed(syncPeer, "faulted", firstToComplete.Exception);
+            }
+            else if (firstToComplete.IsCanceled)
+            {
+                _stats.ReportSyncEvent(syncPeer.Node, syncPeer.IsInitialized ? NodeStatsEventType.SyncCancelled : NodeStatsEventType.SyncInitCancelled);
+                token.ThrowIfCancellationRequested();
+            }
+            else
+            {
+                BlockHeader? header = getHeadHeaderTask.Result;
+                if (header is null)
                 {
-                    try
-                    {
-                        if (firstToComplete == delayTask)
-                        {
-                            ReportRefreshFailed(syncPeer, "timeout", new TimeoutException());
-                        }
-                        else if (firstToComplete.IsFaulted)
-                        {
-                            ReportRefreshFailed(syncPeer, "faulted", t.Exception);
-                        }
-                        else if (firstToComplete.IsCanceled)
-                        {
-                            _stats.ReportSyncEvent(syncPeer.Node, syncPeer.IsInitialized ? NodeStatsEventType.SyncCancelled : NodeStatsEventType.SyncInitCancelled);
-                            token.ThrowIfCancellationRequested();
-                        }
-                        else
-                        {
-                            delaySource.Cancel();
-                            BlockHeader? header = getHeadHeaderTask.Result;
-                            if (header is null)
-                            {
-                                ReportRefreshFailed(syncPeer, "null response");
-                                return;
-                            }
+                    ReportRefreshFailed(syncPeer, "null response");
+                    return;
+                }
 
-                            if (!HeaderValidator.ValidateHash(header))
-                            {
-                                ReportRefreshFailed(syncPeer, "invalid header hash");
-                                return;
-                            }
+                if (!HeaderValidator.ValidateHash(header))
+                {
+                    ReportRefreshFailed(syncPeer, "invalid header hash");
+                    return;
+                }
 
-                            if (_logger.IsTrace) _logger.Trace($"Received head block info from {syncPeer.Node:c} with head block {header.ToString(BlockHeader.Format.Short)}, total difficulty {header.TotalDifficulty}");
-                            if (!syncPeer.IsInitialized) _stats.ReportSyncEvent(syncPeer.Node, NodeStatsEventType.SyncInitCompleted);
+                if (_logger.IsTrace) _logger.Trace($"Received head block info from {syncPeer.Node?.ToString("c"):hide} with head block {header.ToString(BlockHeader.Format.Short)}, total difficulty {header.TotalDifficulty}");
+                if (!syncPeer.IsInitialized) _stats.ReportSyncEvent(syncPeer.Node, NodeStatsEventType.SyncInitCompleted);
 
-                            if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer} from {syncPeer.HeadNumber} to {header.Number}");
+                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number}");
 
-                            UpdateSyncPeerHeadIfHeaderIsBetter(syncPeer, header);
+                UpdateSyncPeerHeadIfHeaderIsBetter(syncPeer, header);
 
-                            SignalPeersChanged();
-                        }
-                    }
-                    finally
-                    {
-                        linkedSource.Dispose();
-                        delaySource.Dispose();
-                    }
-                }, token);
+                SignalPeersChanged();
+            }
         }
 
         /// <summary>
@@ -645,14 +700,16 @@ namespace Nethermind.Synchronization.Peers
 
         public void UpdateSyncPeerHeadIfHeaderIsBetter(ISyncPeer syncPeer, BlockHeader header)
         {
-            if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer} from {syncPeer.HeadNumber} to {header.Number}");
+            if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number}");
             BlockHeader? parent = _blockTree.FindParentHeader(header, BlockTreeLookupOptions.None);
             if (parent is not null && (parent.TotalDifficulty ?? 0) != 0)
             {
                 UInt256 newTotalDifficulty = (parent.TotalDifficulty ?? UInt256.Zero) + header.Difficulty;
-                bool newValueIsNotWorseThanPeer = _betterPeerStrategy.Compare((newTotalDifficulty, header.Number), syncPeer) >= 0;
-                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer} from {syncPeer.HeadNumber} to {header.Number} based on totalDifficulty, newValueIsNotWorseThanPeer {newValueIsNotWorseThanPeer}, newTotalDifficulty: {newTotalDifficulty}, header.Difficulty: {header.Difficulty}, Parent total difficulty: {parent.TotalDifficulty}");
-                if (newValueIsNotWorseThanPeer)
+                // For the peer's own head, the total difficulty derived from the locally known parent replaces the claimed one.
+                bool shouldUpdatePeer = header.Hash == syncPeer.HeadHash
+                    || _betterPeerStrategy.Compare((newTotalDifficulty, header.Number), syncPeer) >= 0;
+                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number} based on totalDifficulty, shouldUpdatePeer {shouldUpdatePeer}, newTotalDifficulty: {newTotalDifficulty}, header.Difficulty: {header.Difficulty}, Parent total difficulty: {parent.TotalDifficulty}");
+                if (shouldUpdatePeer)
                 {
                     syncPeer.TotalDifficulty = newTotalDifficulty;
                     syncPeer.HeadNumber = header.Number;
@@ -660,9 +717,14 @@ namespace Nethermind.Synchronization.Peers
                     PeerRefreshed?.Invoke(this, new PeerHeadRefreshedEventArgs(syncPeer, header));
                 }
             }
+            else if (header.Hash == _blockTree.Genesis?.Hash && header.Hash == syncPeer.HeadHash)
+            {
+                syncPeer.TotalDifficulty = header.Difficulty;
+                PeerRefreshed?.Invoke(this, new PeerHeadRefreshedEventArgs(syncPeer, header));
+            }
             else if (header.Number > syncPeer.HeadNumber)
             {
-                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer} from {syncPeer.HeadNumber} to {header.Number} based on headNumber");
+                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number} based on headNumber");
                 syncPeer.HeadNumber = header.Number;
                 syncPeer.HeadHash = header.Hash!;
             }
@@ -671,10 +733,12 @@ namespace Nethermind.Synchronization.Peers
 
         public void ReportRefreshFailed(ISyncPeer syncPeer, string reason, Exception? exception = null)
         {
-            if (_logger.IsTrace) _logger.Trace($"Refresh failed reported: {syncPeer.Node:c}, {reason}, {exception}");
+            if (_logger.IsTrace) _logger.Trace($"Refresh failed reported: {syncPeer.Node?.ToString("c"):hide}, {reason:hide}, {exception:hide}");
             _stats.ReportSyncEvent(syncPeer.Node, syncPeer.IsInitialized ? NodeStatsEventType.SyncFailed : NodeStatsEventType.SyncInitFailed);
 
-            if (exception is OperationCanceledException or TimeoutException)
+            // A faulted task hands over its failure wrapped in an AggregateException, so classify what it wraps.
+            Exception? cause = exception is AggregateException aggregate ? aggregate.GetBaseException() : exception;
+            if (cause is OperationCanceledException or TimeoutException)
             {
                 // We don't want to disconnect on timeout. It could be that we are downloading from the peer, or we have some connection issue.
                 if (_peers.TryGetValue(syncPeer.Node.Id, out PeerInfo? existing))

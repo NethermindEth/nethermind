@@ -3,11 +3,13 @@
   "Init": {
     "ChainSpecPath": "chainspec/xdc-testnet.json",
     "BaseDbPath": "nethermind_db/xdc-testnet",
-    "LogFileName": "xdc-testnet.log"
+    "LogFileName": "xdc-testnet.log",
+    "StateDbKeyScheme": "Hash"
   },
   "Network": {
     "FilterDiscoveryNodesByRecentIp": false,
-    "EnableEnrDiscovery": false
+    "EnableEnrDiscovery": false,
+    "DisableDiscV4DnsFeeder": true
   },
   "Discovery": {
     "DiscoveryVersion": "V4"
@@ -15,8 +17,12 @@
   "Pruning": {
     "PruningBoundary": 4096
   },
+  "FlatDb": {
+    "Enabled": false
+  },
   "Blocks": {
-    "TargetBlockGasLimit": 420000000
+    "TargetBlockGasLimit": 420000000,
+    "MinGasPrice": 0
   },
   "TxPool": {
     "BlobsSupport": "Disabled"
@@ -24,10 +30,9 @@
   "Sync": {
     "FastSync": true,
     "SnapSync": false,
-    "NeedToWaitForHeader": true,
-    "PivotNumber": 83580000,
-    "PivotHash": "0x7bf549604a630f536811ca051753cd9df9b5d5cd261ce19494804a2b2196714a",
-    "PivotTotalDifficulty": "339917235",
+    "PivotNumber": 85970000,
+    "PivotHash": "0xc179bcad661e6ca9356eae94b1aaea2f5d380446b285af028b00aa6a63441d62",
+    "PivotTotalDifficulty": "342307235",
     "AncientReceiptsBarrier": 56828700,
     "AncientBodiesBarrier": 56828700
   },

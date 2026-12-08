@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+
 namespace Nethermind.Core.Messages;
 
 public static class TxErrorMessages
@@ -13,6 +15,8 @@ public static class TxErrorMessages
         "gas below floor data cost";
     public const string InsufficientFundsForTransfer =
         "insufficient funds for transfer";
+    public const string TipAboveFeeCap =
+        "max priority fee per gas higher than max fee per gas";
     public const string InsufficientFundsForGas =
         "insufficient funds for gas * price + value";
     public const string TxMissingTo =
@@ -62,14 +66,17 @@ public static class TxErrorMessages
     public const string InvalidBlobVersionedHashVersion =
         "InvalidBlobVersionedHashVersion: Blob version not supported.";
 
-    public static readonly string InvalidBlobDataSize =
-        $"InvalidBlobDataSize: Blob data fields are of incorrect size.";
+    public const string InvalidBlobDataSize =
+        "InvalidBlobDataSize: Blob data fields are of incorrect size.";
 
     public const string InvalidBlobHashes =
         "InvalidBlobProof: Hashes do not match the blobs.";
 
     public const string InvalidBlobProofs =
         "InvalidBlobProof: Proofs do not match the blobs.";
+
+    public const string IncompleteBlobData =
+        "IncompleteBlobData: Blob transaction sidecar data is incomplete.";
 
     public const string InvalidProofVersion =
         "InvalidTxProofVersion: Version of network wrapper is not supported.";
@@ -88,9 +95,17 @@ public static class TxErrorMessages
     public static string TxGasLimitCapExceeded(ulong gasLimit, ulong gasLimitCap)
         => $"TxGasLimitCapExceeded: Gas limit {gasLimit} exceeded cap of {gasLimitCap}.";
 
-    public static string TxIntrinsicGasExceedsCap(ulong intrinsicRegularGas, ulong intrinsicFloorGas, ulong gasLimitCap)
-        => $"{IntrinsicGasTooLow}: Intrinsic gas (regular {intrinsicRegularGas}, floor {intrinsicFloorGas}) exceeded cap of {gasLimitCap}.";
+    public static string TxIntrinsicGasExceedsCap(ulong intrinsicExecutionGas, ulong intrinsicFloorGas, ulong gasLimitCap)
+        => $"{IntrinsicGasTooLow}: Intrinsic gas (execution {intrinsicExecutionGas}, floor {intrinsicFloorGas}) exceeded cap of {gasLimitCap}.";
 
     public const string NonceTooHigh = "NonceTooHigh: Nonce exceeds max nonce";
 
+    /// <summary>Whether <paramref name="error"/> comes from intrinsic gas validation.</summary>
+    /// <remarks>Both <see cref="IntrinsicGasTooLow"/> and <see cref="TxIntrinsicGasExceedsCap"/> start with the geth-compatible <see cref="IntrinsicGasTooLow"/> text.</remarks>
+    public static bool IsIntrinsicGasError(string? error) =>
+        error?.StartsWith(IntrinsicGasTooLow, StringComparison.Ordinal) == true;
+
+    /// <summary>Whether <paramref name="error"/> is about the blob sidecar only, which the transaction hash does not cover.</summary>
+    public static bool IsBlobSidecarError(string? error) =>
+        error is InvalidBlobDataSize or InvalidBlobHashes or InvalidProofVersion;
 }

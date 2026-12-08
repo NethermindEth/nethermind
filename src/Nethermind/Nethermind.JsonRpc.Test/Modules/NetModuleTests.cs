@@ -5,6 +5,8 @@ using System.Net;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -17,6 +19,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.History;
 using Nethermind.JsonRpc.Modules.Net;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.ParallelSync;
@@ -35,7 +38,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             Enode enode = new(TestItem.PublicKeyA, IPAddress.Loopback, 30303);
             NetBridge netBridge = new(enode, Substitute.For<ISyncServer>());
-            NetRpcModule rpcModule = new(LimboLogs.Instance, netBridge);
+            NetRpcModule rpcModule = new(netBridge);
             string response = await RpcTest.TestSerializedRequest<INetRpcModule>(rpcModule, "net_peerCount");
             Assert.That(response, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":\"0x0\",\"id\":67}"));
         }
@@ -53,6 +56,9 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IWorldStateManager>(),
                 Substitute.For<IReadOnlyKeyValueStore>(),
                 blockTree,
+                Substitute.For<IBlockStore>(),
+                Substitute.For<IHeaderStore>(),
+                new HeaderDecoder(),
                 Substitute.For<IReceiptFinder>(),
                 Substitute.For<IBlockAccessListStore>(),
                 Substitute.For<IBlockValidator>(),
@@ -65,7 +71,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<ISpecProvider>(),
                 Substitute.For<ILogManager>());
             NetBridge netBridge = new(enode, syncServer);
-            NetRpcModule rpcModule = new(LimboLogs.Instance, netBridge);
+            NetRpcModule rpcModule = new(netBridge);
             string response = await RpcTest.TestSerializedRequest<INetRpcModule>(rpcModule, "net_version");
             Assert.That(response, Is.EqualTo($"{{\"jsonrpc\":\"2.0\",\"result\":\"{TestBlockchainIds.NetworkId}\",\"id\":67}}"));
 
@@ -78,7 +84,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             Enode enode = new(TestItem.PublicKeyA, IPAddress.Loopback, 30303);
             NetBridge netBridge = new(enode, Substitute.For<ISyncServer>());
-            NetRpcModule rpcModule = new(LimboLogs.Instance, netBridge);
+            NetRpcModule rpcModule = new(netBridge);
             string response = await RpcTest.TestSerializedRequest<INetRpcModule>(rpcModule, "net_listening");
             Assert.That(response, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":true,\"id\":67}"));
         }

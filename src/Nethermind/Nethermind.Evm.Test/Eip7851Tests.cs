@@ -95,7 +95,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(returnValue, Is.EqualTo(UInt256.One.ToBigEndian()), "must push 1 on success");
-            Assert.That(TestState.GetCode(Eoa), Is.EqualTo(Designator(Eip7851Constants.DelegationHeader, NewDelegate)));
+            Assert.That(TestState.GetCode(Eoa).ToArray(), Is.EqualTo(Designator(Eip7851Constants.DelegationHeader, NewDelegate)));
         }
     }
 
@@ -110,7 +110,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(returnValue, Is.EqualTo(UInt256.One.ToBigEndian()));
-            Assert.That(TestState.GetCode(Eoa), Is.EqualTo(Designator(Eip7851Constants.DelegationHeader, NewDelegate)));
+            Assert.That(TestState.GetCode(Eoa).ToArray(), Is.EqualTo(Designator(Eip7851Constants.DelegationHeader, NewDelegate)));
         }
     }
 
@@ -126,7 +126,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(returnValue, Is.EqualTo(UInt256.Zero.ToBigEndian()), "must push 0 for zero delegate");
-            Assert.That(TestState.GetCode(Eoa), Is.EqualTo(designator), "state must not change");
+            Assert.That(TestState.GetCode(Eoa).ToArray(), Is.EqualTo(designator), "state must not change");
         }
     }
 
@@ -146,7 +146,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-            Assert.That(TestState.GetCode(Wallet), Is.EqualTo(walletCode), "wallet code must not change");
+            Assert.That(TestState.GetCode(Wallet).ToArray(), Is.EqualTo(walletCode), "wallet code must not change");
         }
     }
 
@@ -175,7 +175,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.ReturnValue, Is.EqualTo(UInt256.Zero.ToBigEndian()), "STATICCALL must report failure");
-            Assert.That(TestState.GetCode(Eoa), Is.EqualTo(designator), "state must not change");
+            Assert.That(TestState.GetCode(Eoa).ToArray(), Is.EqualTo(designator), "state must not change");
         }
     }
 
@@ -221,7 +221,7 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(TestState.GetCode(Eoa), Is.EqualTo(designator), "authorization from an ECDSA-disabled account must not change its delegation");
+            Assert.That(TestState.GetCode(Eoa).ToArray(), Is.EqualTo(designator), "authorization from an ECDSA-disabled account must not change its delegation");
         }
     }
 }

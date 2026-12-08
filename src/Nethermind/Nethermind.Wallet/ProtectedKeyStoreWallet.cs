@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Security;
@@ -23,17 +24,33 @@ namespace Nethermind.Wallet
         private readonly ITimestamper _timestamper = timestamper ?? Timestamper.Default;
         private readonly ILogger _logger = logManager?.GetClassLogger<ProtectedKeyStoreWallet>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        private readonly LruCache<String, ProtectedPrivateKey> _unlockedAccounts = new(100, nameof(ProtectedKeyStoreWallet));
+        private readonly LruCache<Address, ProtectedPrivateKey> _unlockedAccounts = new(100, nameof(ProtectedKeyStoreWallet));
         public event EventHandler<AccountLockedEventArgs> AccountLocked;
         public event EventHandler<AccountUnlockedEventArgs> AccountUnlocked;
 
         public void Import(byte[] keyData, SecureString passphrase) => _keyStore.StoreKey(new PrivateKey(keyData), passphrase);
 
-        public Address[] GetAccounts() => _keyStore.GetKeyAddresses().Addresses.ToArray();
+        public Address[] GetAccounts()
+        {
+            (IReadOnlyCollection<Address> addresses, Result result) = _keyStore.GetKeyAddresses();
+            if (result.ResultType != ResultType.Success || addresses is null)
+            {
+                throw new InvalidOperationException(result.Error ?? "Key address enumeration failed.");
+            }
+
+            return addresses.ToArray();
+        }
+
+        public bool HasKey(Address address) => IsUnlocked(address) || _keyStore.HasKey(address);
 
         public Address NewAccount(SecureString passphrase)
         {
-            (PrivateKey privateKey, _) = _keyStore.GenerateKey(passphrase);
+            (PrivateKey privateKey, Result result) = _keyStore.GenerateKey(passphrase);
+            if (result.ResultType != ResultType.Success || privateKey is null)
+            {
+                throw new InvalidOperationException(result.Error ?? "Key generation failed.");
+            }
+
             return privateKey.Address;
         }
 
@@ -50,10 +67,10 @@ namespace Nethermind.Wallet
             else
             {
                 (PrivateKey key, Result result) = _keyStore.GetKey(address, passphrase);
-                if (result.ResultType == ResultType.Success)
+                if (result.ResultType == ResultType.Success && key is not null)
                 {
                     if (_logger.IsInfo) _logger.Info($"Unlocking account: {address}");
-                    _unlockedAccounts.Set(key.Address.ToString(), _protectedPrivateKeyFactory.Create(key));
+                    _unlockedAccounts.Set(key.Address, _protectedPrivateKeyFactory.Create(key));
                     AccountUnlocked?.Invoke(this, new AccountUnlockedEventArgs(address));
                     return true;
                 }
@@ -66,15 +83,15 @@ namespace Nethermind.Wallet
         public bool LockAccount(Address address)
         {
             AccountLocked?.Invoke(this, new AccountLockedEventArgs(address));
-            _unlockedAccounts.Delete(address.ToString());
+            _unlockedAccounts.Delete(address);
             return true;
         }
 
-        public bool IsUnlocked(Address address) => _unlockedAccounts.Contains(address.ToString());
+        public bool IsUnlocked(Address address) => _unlockedAccounts.Contains(address);
 
         public bool TrySign(in ValueHash256 message, Address address, [NotNullWhen(true)] out Signature signature)
         {
-            ProtectedPrivateKey protectedPrivateKey = (ProtectedPrivateKey)_unlockedAccounts.Get(address.ToString());
+            ProtectedPrivateKey protectedPrivateKey = _unlockedAccounts.Get(address);
             if (protectedPrivateKey is null)
             {
                 signature = null;

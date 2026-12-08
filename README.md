@@ -4,7 +4,6 @@
 [![Follow us on X](https://img.shields.io/twitter/follow/nethermind?style=social&label=Follow%20us)](https://x.com/nethermind)
 [![Chat on Discord](https://img.shields.io/discord/629004402170134531?style=social&logo=discord)][discord]
 [![GitHub Discussions](https://img.shields.io/github/discussions/nethermindeth/nethermind?style=social)][discussions]
-[![GitPOAPs](https://public-api.gitpoap.io/v1/repo/NethermindEth/nethermind/badge)](https://www.gitpoap.io/gh/NethermindEth/nethermind)
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/7c077f6c-4a62-42e2-9ef1-abc580bb2413" alt="Nethermind client" width="100%">
@@ -18,7 +17,7 @@ Runs on Linux, Windows, and macOS.
 
 ### Supported networks
 
-**Ethereum** · **Gnosis** · **Optimism** · **Taiko** · **World Chain** · **Linea** · **Energy Web**
+**Ethereum** · **Gnosis** · **Taiko** · **Linea** · **Energy Web**
 
 ### Documentation
 
@@ -34,7 +33,7 @@ Nethermind connects operators to the Ethereum network via JSON-RPC over HTTP, We
 
 - **Client diversity:** The Ethereum protocol becomes more resilient when no single node implementation dominates. A bug in any one implementation cannot cause the network to finalize a bad block if multiple independent clients are running.
 
-- **L2 and rollup native:** Each supported L2 network is implemented as a plugin, so the core stays untouched. For OP Stack operators, a rollup node is built directly into the client, fully replacing the separate `op-node` and cutting services from two down to one.
+- **L2 and rollup native:** Each supported L2 network is implemented as a plugin, so the core stays untouched.
 
 - **ZK-readiness:** ZK proving is being built directly into the production execution client. Execution witness capture, stateless block replay, and a minimal EVM binary are complete. See the [ZK roadmap](https://www.nethermind.io/blog/road-to-zk-implementation-nethermind-clients-path-to-proofs) for current status.
 
@@ -63,7 +62,7 @@ Migrating from Geth? Nethermind supports the same JSON-RPC API. See the [migrati
   On Windows, Nethermind can be installed via Windows Package Manager:
 
   ```powershell
-  winget install --id Nethermind.Nethermind
+  winget install --id Nethermind.Nethermind -e
   ```
 
 - **macOS**
@@ -110,7 +109,7 @@ For more info, see [Building Docker image](https://docs.nethermind.io/developers
 
 **Prerequisites**
 
-Install [.NET SDK](https://aka.ms/dotnet/download) 10 or later.
+Install [.NET SDK](https://get.dot.net) 11 or later.
 
 **Clone the repository**
 
@@ -141,7 +140,7 @@ For more info, see [Building standalone binaries](https://docs.nethermind.io/dev
 
 ## Plugin development
 
-Nethermind's plugin system lets teams extend the client without touching the core. This is the same system used internally for L2 network support, health checks, Shutter, and more. Plugins are loaded on startup and can provide:
+Nethermind's plugin system lets teams extend the client without touching the core. This is the same system used internally for L2 network support, health checks, and more. Plugins are loaded on startup and can provide:
 
 - New consensus engines
 - Custom transaction types and RLP decoders
@@ -149,6 +148,10 @@ Nethermind's plugin system lets teams extend the client without touching the cor
 - Additional JSON-RPC namespaces
 
 See the [plugin development guide](https://docs.nethermind.io/developers/plugins) for a full lifecycle walkthrough, configuration auto-mapping, and working examples. Join the [plugin development channel](https://discord.gg/K8MdZT3keK) on Discord.
+
+### Gas policy at exceptional exits
+
+`EthereumGasPolicy.UnspentGasBeforeHalt` records the execution gas remaining immediately before an exceptional halt. Traced and untraced execution must preserve the same value on the frame's policy. Fixed-gas dispatch bodies use a temporary policy for their fast path; on failure they copy the recorded halt gas back before returning. Plugins consuming child-frame completion therefore observe the same halt accounting with instruction tracing enabled or disabled.
 
 ## Getting help
 

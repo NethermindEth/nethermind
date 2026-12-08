@@ -1,16 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Nullable>annotations</Nullable>
+    <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Nethermind.Blockchain" />
     <InternalsVisibleTo Include="Nethermind.Core.Test" />
+    <InternalsVisibleTo Include="Nethermind.State" />
+    <InternalsVisibleTo Include="Nethermind.Trie" />
+    <InternalsVisibleTo Include="Nethermind.Merge.Plugin" />
+    <InternalsVisibleTo Include="Nethermind.Stateless.Executor" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Nethermind.Core\Nethermind.Core.csproj" />
+    <ProjectReference Include="..\Nethermind.Serialization.FluentRlp\Nethermind.Serialization.FluentRlp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -4,9 +4,12 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
@@ -14,20 +17,27 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.IO;
+using Nethermind.Core.Test.Modules;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.Config;
+using Nethermind.Network.Discovery;
+using Nethermind.Network.Enr;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.Json;
+using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Stats.Model;
 using Nethermind.TxPool;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.EventArg;
@@ -64,11 +74,12 @@ public class AdminModuleTests
         _logManager = Substitute.For<ILogManager>();
         _txPool = Substitute.For<ITxPool>();
         _receiptStorage = Substitute.For<IReceiptStorage>();
-        _receiptCanonicalityMonitor = new ReceiptCanonicalityMonitor(_receiptStorage, _logManager);
         _jsonRpcDuplexClient = Substitute.For<IJsonRpcDuplexClient>();
         _blockTree = Build.A.BlockTree().OfChainLength(5).TestObject;
+        _receiptCanonicalityMonitor = new ReceiptCanonicalityMonitor(_receiptStorage, _blockTree, _logManager, MainnetSpecProvider.Instance);
         _stateReader = Substitute.For<IStateReader>();
-        _networkConfig = new NetworkConfig();
+        // Distinct ports, so a result that swaps them shows.
+        _networkConfig = new NetworkConfig { DiscoveryPort = 30301 };
 
         IPeerPool peerPool = Substitute.For<IPeerPool>();
         ConcurrentDictionary<PublicKeyAsKey, Peer> dict = new();
@@ -88,7 +99,7 @@ public class AdminModuleTests
 
         SubscriptionFactory subscriptionFactory = new();
         subscriptionFactory.RegisterPeerEventsSubscription(_logManager, _peerPool, _rlpxPeer);
-        _subscriptionManager = new SubscriptionManager(subscriptionFactory, _logManager);
+        _subscriptionManager = new SubscriptionManager(subscriptionFactory, new JsonRpcConfig(), _logManager);
 
         _adminRpcModule = new AdminRpcModule(
             _blockTree,
@@ -102,7 +113,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             _subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
         _adminRpcModule.Context = new JsonRpcContext(RpcEndpoint.Ws, _jsonRpcDuplexClient);
 
         _serializer = new EthereumJsonSerializer();
@@ -122,7 +134,7 @@ public class AdminModuleTests
     {
         string serialized = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_peers");
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         List<PeerInfo> peerInfoList = ((JsonElement)response.Result!).Deserialize<List<PeerInfo>>(EthereumJsonSerializer.JsonOptions)!;
         Assert.That(peerInfoList.Count, Is.EqualTo(1), "the setup wires exactly one validated active peer");
 
@@ -141,7 +153,7 @@ public class AdminModuleTests
     {
         string serialized = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_nodeInfo");
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         NodeInfo nodeInfo = ((JsonElement)response.Result!).Deserialize<NodeInfo>(EthereumJsonSerializer.JsonOptions)!;
 
         using (Assert.EnterMultipleScope())
@@ -163,13 +175,77 @@ public class AdminModuleTests
         }
     }
 
+    [TestCase("127.0.0.1", "127.0.0.1:30303")]
+    [TestCase("[::1]", "[::1]:30303")]
+    public async Task AdminNodeInfo_SerializesGethKeyNames(string enodeHost, string expectedListenAddr)
+    {
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(enode: _enodeString.Replace("127.0.0.1", enodeHost));
+
+        string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_nodeInfo");
+
+        using JsonDocument document = JsonDocument.Parse(serialized);
+        JsonElement result = document.RootElement.GetProperty("result");
+        JsonElement eth = result.GetProperty("protocols").GetProperty("eth");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TryGetProperty("listenAddr", out JsonElement listenAddr) ? listenAddr.GetString() : null, Is.EqualTo(expectedListenAddr));
+            Assert.That(eth.TryGetProperty("genesis", out JsonElement genesis) ? genesis.GetString() : null, Is.EqualTo(_blockTree.GenesisHash!.ToString()));
+            Assert.That(eth.TryGetProperty("head", out JsonElement head) ? head.GetString() : null, Is.EqualTo(_blockTree.HeadHash!.ToString()));
+            Assert.That(eth.TryGetProperty("network", out JsonElement network) ? network.GetString() : null, Is.EqualTo("0x" + _blockTree.NetworkId.ToString("x")));
+        }
+    }
+
     [Test]
     public async Task AdminDataDir_OnDefaultModule_ReturnsConfiguredPath()
     {
         string serialized = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_dataDir");
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         Assert.That(response.Result!.ToString(), Is.EqualTo(_exampleDataDir), "admin_dataDir reflects the path passed at module construction");
+    }
+
+    [TestCase("admin-datadir-test/node", TestName = "AdminDataDir_ResolvedThroughDiWiring_WhenDataDirRelative_ReturnsDataDirUnderExecutingDirectory")]
+    [TestCase("/admin-datadir-test/node", TestName = "AdminDataDir_ResolvedThroughDiWiring_WhenDataDirRooted_ReturnsDataDir")]
+    [TestCase(null, TestName = "AdminDataDir_ResolvedThroughDiWiring_WhenDataDirNull_ReturnsExecutingDirectory")]
+    [TestCase("", TestName = "AdminDataDir_ResolvedThroughDiWiring_WhenDataDirEmpty_ReturnsExecutingDirectory")]
+    [NonParallelizable]
+    public async Task AdminDataDir_ResolvedThroughDiWiring_ReturnsAbsoluteDataDir(string? dataDir)
+    {
+        const string baseDbPath = "nethermind_db/mainnet";
+        using TempPath workingDirectory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(workingDirectory.Path);
+        string originalDirectory = Directory.GetCurrentDirectory();
+
+        string expected;
+        string? result;
+        Directory.SetCurrentDirectory(workingDirectory.Path);
+        try
+        {
+            expected = Path.GetFullPath(Path.Combine(PathUtils.ExecutingDirectory, dataDir ?? string.Empty));
+            result = await ResolveAdminDataDir(new InitConfig { BaseDbPath = baseDbPath, DataDir = dataDir });
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalDirectory);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.Not.EqualTo(baseDbPath), "the DB subdirectory is not the data directory");
+            Assert.That(result, Is.EqualTo(expected), "the node stores its data relative to the executable directory, not the working directory");
+        }
+    }
+
+    private async Task<string?> ResolveAdminDataDir(InitConfig initConfig)
+    {
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new PseudoNethermindModule(new ChainSpec(), new ConfigProvider(initConfig), LimboLogs.Instance))
+            .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, nameof(AdminModuleTests)))
+            .Build();
+
+        IAdminRpcModule adminModule = container.Resolve<IAdminRpcModule>();
+        string serialized = await RpcTest.TestSerializedRequest(adminModule, "admin_dataDir");
+        return _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!.Result?.ToString();
     }
 
     [TestCase(false, TestName = "AdminIsStateRootAvailable_WhenStateMissing_ReturnsFalse")]
@@ -183,45 +259,33 @@ public class AdminModuleTests
         Assert.That(serialized, Does.Contain(stateAvailable ? "true" : "false"), "admin_isStateRootAvailable mirrors the state reader's HasStateForBlock answer");
     }
 
-    [TestCase(false, false, TestName = "AdminAddTrustedPeer_WhenPersistentFalse_KeepsAsInMemoryTrustedPeer")]
-    [TestCase(true, true, TestName = "AdminAddTrustedPeer_WhenPersistentTrue_AlsoWritesToTrustedNodesFile")]
-    public async Task AdminAddTrustedPeer_WithValidEnode_AddsAsTrustedPeerAndReturnsTrue(bool persistent, bool expectedUpdateFile)
+    [TestCase(false, false, false, TestName = "AdminAddTrustedPeer_WhenPersistentFalse_KeepsAsInMemoryTrustedPeer")]
+    [TestCase(true, true, false, TestName = "AdminAddTrustedPeer_WhenPersistentTrue_AlsoWritesToTrustedNodesFile")]
+    [TestCase(true, true, true, TestName = "AdminAddTrustedPeer_WhenAlreadyTrustedAndPersistent_StillRequestsFileUpdate")]
+    public async Task AdminAddTrustedPeer_WithValidEnode_AddsAsTrustedPeerAndReturnsTrue(bool persistent, bool expectedUpdateFile, bool alreadyTrusted)
     {
         ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();
-        trustedNodesManager.AddAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(true));
+        trustedNodesManager.AddAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(!alreadyTrusted));
         IPeerPool peerPool = Substitute.For<IPeerPool>();
         IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(peerPool: peerPool, trustedNodesManager: trustedNodesManager);
 
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_addTrustedPeer", _enodeString, persistent);
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
-        Assert.That(result, Is.True, "a valid enode is added to the trusted peer set and the call must report success as a boolean");
+        Assert.That(result, Is.True, "addTrustedPeer is idempotent: adding a new or already-trusted peer must report success as a boolean, matching geth's Server.AddTrustedPeer semantics");
         await trustedNodesManager.Received(1).AddAsync(Arg.Any<Enode>(), expectedUpdateFile, Arg.Any<CancellationToken>());
         peerPool.Received(1).GetOrAdd(Arg.Any<NetworkNode>());
-    }
-
-    [Test]
-    public async Task AdminAddTrustedPeer_WhenAlreadyTrusted_SkipsAddAsyncAndPoolInsert()
-    {
-        ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();
-        trustedNodesManager.IsTrusted(Arg.Any<Enode>()).Returns(true);
-        IPeerPool peerPool = Substitute.For<IPeerPool>();
-        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(trustedNodesManager: trustedNodesManager, peerPool: peerPool);
-
-        string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_addTrustedPeer", _enodeString);
-
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
-        bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
-        Assert.That(result, Is.True, "addTrustedPeer is idempotent: trusting an already-trusted peer is success, matching geth's Server.AddTrustedPeer semantics");
-        await trustedNodesManager.DidNotReceive().AddAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
-        peerPool.DidNotReceive().GetOrAdd(Arg.Any<NetworkNode>());
     }
 
     [TestCase("admin_addPeer", "not-an-enode", TestName = "AdminAddPeer_WhenEnodeSchemeInvalid_ReturnsInvalidParamsError")]
     [TestCase("admin_addPeer", "enode://badhex@127.0.0.1:30303", TestName = "AdminAddPeer_WhenEnodePublicKeyInvalid_ReturnsInvalidParamsError")]
     [TestCase("admin_removePeer", "not-an-enode", TestName = "AdminRemovePeer_WhenEnodeSchemeInvalid_ReturnsInvalidParamsError")]
     [TestCase("admin_removePeer", "enode://badhex@127.0.0.1:30303", TestName = "AdminRemovePeer_WhenEnodePublicKeyInvalid_ReturnsInvalidParamsError")]
+    [TestCase("admin_addPeer", "enr:-A", TestName = "AdminAddPeer_WhenEnrIsTruncatedListPrefix_ReturnsInvalidParamsError")]
+    [TestCase("admin_addPeer", "enr:wA", TestName = "AdminAddPeer_WhenEnrIsEmptyList_ReturnsInvalidParamsError")]
+    [TestCase("admin_removePeer", "enr:-A", TestName = "AdminRemovePeer_WhenEnrIsTruncatedListPrefix_ReturnsInvalidParamsError")]
+    [TestCase("admin_removePeer", "enr:wA", TestName = "AdminRemovePeer_WhenEnrIsEmptyList_ReturnsInvalidParamsError")]
     [TestCase("admin_addTrustedPeer", "not-an-enode", TestName = "AdminAddTrustedPeer_WhenEnodeSchemeInvalid_ReturnsInvalidParamsError")]
     [TestCase("admin_addTrustedPeer", "enode://badhex@127.0.0.1:30303", TestName = "AdminAddTrustedPeer_WhenEnodePublicKeyInvalid_ReturnsInvalidParamsError")]
     [TestCase("admin_removeTrustedPeer", "not-an-enode", TestName = "AdminRemoveTrustedPeer_WhenEnodeSchemeInvalid_ReturnsInvalidParamsError")]
@@ -247,7 +311,7 @@ public class AdminModuleTests
 
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_removeTrustedPeer", _enodeString, persistent);
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
         Assert.That(result, Is.True, "a valid enode is removed from the trusted set, reported as a boolean");
         await trustedNodesManager.Received(1).RemoveAsync(Arg.Any<Enode>(), expectedUpdateFile, Arg.Any<CancellationToken>());
@@ -262,7 +326,7 @@ public class AdminModuleTests
 
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_removeTrustedPeer", _enodeString);
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
         Assert.That(result, Is.True, "removeTrustedPeer is idempotent: untrusting an unknown peer is success, matching geth's Server.RemoveTrustedPeer semantics");
     }
@@ -281,7 +345,7 @@ public class AdminModuleTests
 
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_addPeer", _enodeString, persistent);
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
         Assert.That(result, Is.True, "a valid enode is added to the static peer set and the call must report success as a boolean");
         await staticNodesManager.Received(1).AddAsync(Arg.Is<NetworkNode>(n => n.Enode!.Info == _enodeString), expectedUpdateFile, Arg.Any<CancellationToken>());
@@ -298,11 +362,11 @@ public class AdminModuleTests
 
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_removePeer", _enodeString, persistent);
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
         Assert.That(result, Is.True, "a valid enode is removed from the static peer set and active session, reported as a boolean");
         await staticNodesManager.Received(1).RemoveAsync(Arg.Is<NetworkNode>(n => n.Enode!.Info == _enodeString), expectedUpdateFile, Arg.Any<CancellationToken>());
-        peerPool.Received(1).TryRemove(Arg.Any<PublicKey>(), out Arg.Any<Peer>());
+        peerPool.Received(1).TryRemove(Arg.Any<PublicKey>(), out Arg.Any<Peer?>());
     }
 
     [Test]
@@ -311,14 +375,54 @@ public class AdminModuleTests
         IStaticNodesManager staticNodesManager = Substitute.For<IStaticNodesManager>();
         staticNodesManager.RemoveAsync(Arg.Any<NetworkNode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(false));
         IPeerPool peerPool = Substitute.For<IPeerPool>();
-        peerPool.TryRemove(Arg.Any<PublicKey>(), out Arg.Any<Peer>()).Returns(false);
+        peerPool.TryRemove(Arg.Any<PublicKey>(), out Arg.Any<Peer?>()).Returns(false);
         IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(staticNodesManager: staticNodesManager, peerPool: peerPool);
 
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_removePeer", _enodeString);
 
-        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized);
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
         Assert.That(result, Is.True, "removePeer is idempotent: removing an unknown peer is success, matching geth's Server.RemovePeer semantics");
+    }
+
+    [Test]
+    public async Task AdminPeerMethods_ReturnTimeoutSourceToPool(
+        [Values("admin_addPeer", "admin_removePeer", "admin_addTrustedPeer", "admin_removeTrustedPeer")] string method)
+    {
+        TaskCompletionSource<bool> write = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IStaticNodesManager staticNodesManager = Substitute.For<IStaticNodesManager>();
+        staticNodesManager.AddAsync(Arg.Any<NetworkNode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        staticNodesManager.RemoveAsync(Arg.Any<NetworkNode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();
+        trustedNodesManager.AddAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        trustedNodesManager.RemoveAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(staticNodesManager, trustedNodesManager);
+
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+        try
+        {
+            Task<ResultWrapper<bool>> call = method switch
+            {
+                "admin_addPeer" => adminRpcModule.admin_addPeer(_enodeString),
+                "admin_removePeer" => adminRpcModule.admin_removePeer(_enodeString),
+                "admin_addTrustedPeer" => adminRpcModule.admin_addTrustedPeer(_enodeString),
+                _ => adminRpcModule.admin_removeTrustedPeer(_enodeString),
+            };
+
+            Assert.That(TimeoutTestHelper.WasReturned(timeout), Is.False, "the pending write still holds the token");
+            write.SetResult(true);
+            await call;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(timeout.DisposeCount, Is.Zero);
+                Assert.That(TimeoutTestHelper.WasReturned(timeout), Is.True);
+            }
+        }
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
     }
 
     [Test]
@@ -344,17 +448,66 @@ public class AdminModuleTests
     }
 
     [Test]
+    public async Task AdminSubscribe_WithUnknownName_ReturnsMethodNotFound()
+    {
+        string serialized = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_subscribe", "bogusType");
+
+        string expectedResult = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"no \\\"bogusType\\\" subscription in admin namespace\"},\"id\":67}";
+        Assert.That(serialized, Is.EqualTo(expectedResult));
+    }
+
+    [Test]
+    public async Task AdminSubscribe_WithArgumentException_ReturnsInvalidParamsWithReason()
+    {
+        _subscriptionManager = Substitute.For<ISubscriptionManager>();
+        _subscriptionManager.AddSubscription(Arg.Any<IJsonRpcDuplexClient>(), Arg.Any<string>(), Arg.Any<string?>())
+            .Throws(new ArgumentException("bad subscription argument"));
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith();
+        adminRpcModule.Context = new JsonRpcContext(RpcEndpoint.Ws, _jsonRpcDuplexClient);
+
+        string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_subscribe", "peerEvents");
+
+        Assert.That(serialized, Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":-32602,"message":"bad subscription argument"},"id":67}"""));
+    }
+
+    [Test]
+    public void AdminSubscribe_AboveTheConnectionLimit_ReturnsLimitExceeded()
+    {
+        SubscriptionFactory subscriptionFactory = new();
+        subscriptionFactory.RegisterPeerEventsSubscription(_logManager, _peerPool, _rlpxPeer);
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new JsonRpcConfig { MaxSubscriptionsPerConnection = 1 }))
+            .AddSingleton<ISubscriptionFactory>(subscriptionFactory)
+            .Build();
+        using ILifetimeScope scope = container.BeginLifetimeScope();
+        _subscriptionManager = scope.Resolve<ISubscriptionManager>();
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith();
+        adminRpcModule.Context = new JsonRpcContext(RpcEndpoint.Ws, _jsonRpcDuplexClient);
+
+        ResultWrapper<string> first = adminRpcModule.admin_subscribe("peerEvents");
+        ResultWrapper<string> refused = adminRpcModule.admin_subscribe("peerEvents");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(refused.ErrorCode, Is.EqualTo(ErrorCodes.LimitExceeded));
+            Assert.That(refused.Result.Error, Is.EqualTo("Too many subscriptions. The connection limit is 1."));
+            Assert.That(refused.IsTemporary, Is.True);
+        }
+    }
+
+    [Test]
     public async Task AdminSubscribe_WithTooLongStringArgs_ReturnsInvalidParams()
     {
         string args = new('a', 1_000_001);
         string serialized = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_subscribe", "peerEvents", args);
 
-        string expectedResult = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32602,\"message\":\"Invalid params\",\"data\":\"subscription args string length 1000001 exceeds maximum allowed length of 1000000\"},\"id\":67}";
+        string expectedResult = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32602,\"message\":\"subscription args string length 1000001 exceeds maximum allowed length of 1000000\"},\"id\":67}";
         Assert.That(expectedResult, Is.EqualTo(serialized), "oversized string args should be rejected before subscription creation");
     }
 
     [Test]
-    public async Task AdminUnsubscribe_AfterClientCloses_ReturnsFailure()
+    public async Task AdminUnsubscribe_AfterClientCloses_ReturnsNotFoundError()
     {
         string serializedPeerEvents = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_subscribe", "peerEvents");
         string peerEventsId = serializedPeerEvents.Substring(serializedPeerEvents.Length - 44, 34);
@@ -364,10 +517,8 @@ public class AdminModuleTests
         _jsonRpcDuplexClient.Closed += Raise.Event();
 
         string serializedPeerEventsUnsub = await RpcTest.TestSerializedRequest(_adminRpcModule, "admin_unsubscribe", peerEventsId);
-        string expectedPeerEventsUnsub = string.Concat(
-            "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32603,\"message\":\"Failed to unsubscribe: ",
-            peerEventsId, ".\"},\"id\":67}");
-        Assert.That(expectedPeerEventsUnsub, Is.EqualTo(serializedPeerEventsUnsub), "after the client closes, the subscription is removed and unsubscribe fails");
+        string expectedPeerEventsUnsub = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"subscription not found\"},\"id\":67}";
+        Assert.That(serializedPeerEventsUnsub, Is.EqualTo(expectedPeerEventsUnsub), "after the client closes, the subscription is removed and unsubscribe reports subscription not found");
     }
 
     [Test]
@@ -419,6 +570,21 @@ public class AdminModuleTests
         Assert.That(expectedResult, Is.EqualTo(serialized), $"a {expectedType} event must serialize with type '{expectedType}'");
     }
 
+    // An inbound session raises its message events with its node only once something has read it.
+    [TestCase(true, TestName = "PeerEvents_OnMsgReceivedWithoutNode_SendsNothing")]
+    [TestCase(false, TestName = "PeerEvents_OnMsgDeliveredWithoutNode_SendsNothing")]
+    public void PeerEventsSubscription_OnMessageEventWithoutNode_DoesNotThrowAndSendsNothing(bool isReceived)
+    {
+        PeerEventArgs peerEventArgs = new(null!, "BitTorrent", 1, 2);
+        ISession session = _existingSession1;
+        Action raise = isReceived
+            ? () => session.MsgReceived += Raise.EventWith(new object(), peerEventArgs)
+            : () => session.MsgDelivered += Raise.EventWith(new object(), peerEventArgs);
+
+        RaisePeerEventAndCapture(() => Assert.That(() => raise(), Throws.Nothing, "the handler runs on the p2p path"), out _,
+            disposeSubscription: true, shouldReceive: false);
+    }
+
     [TestCase(true, "msgrecv", TestName = "PeerEvents_OnMsgReceivedAcrossExistingSessions_NotifiesEach")]
     [TestCase(false, "msgsend", TestName = "PeerEvents_OnMsgDeliveredAcrossExistingSessions_NotifiesEach")]
     public void PeerEventsSubscription_OnMessageEventAcrossMultipleSessions_NotifiesEach(bool isReceived, string expectedType)
@@ -433,7 +599,9 @@ public class AdminModuleTests
                 : () => _existingSession1.MsgDelivered += Raise.EventWith(new object(), peerEventArgs),
             out string firstSubscriptionId,
             disposeSubscription: true);
+#pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
         Assert.That(firstResult.Response, Is.Not.Null, "the subscription must notify on the first existing session");
+#pragma warning restore NUnit2045
         Assert.That(
             BuildExpectedMessageNotification(firstSubscriptionId, expectedType, peerHash),
             Is.EqualTo(RpcTest.SerializeResponse(firstResult.Response)),
@@ -445,7 +613,9 @@ public class AdminModuleTests
                 : () => _existingSession2.MsgDelivered += Raise.EventWith(new object(), peerEventArgs),
             out string secondSubscriptionId,
             disposeSubscription: true);
+#pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
         Assert.That(secondResult.Response, Is.Not.Null, "the subscription must also notify on the second existing session");
+#pragma warning restore NUnit2045
         Assert.That(
             BuildExpectedMessageNotification(secondSubscriptionId, expectedType, peerHash),
             Is.EqualTo(RpcTest.SerializeResponse(secondResult.Response)),
@@ -500,6 +670,77 @@ public class AdminModuleTests
         _existingSession1.MsgDelivered += Raise.EventWith(new object(), peerEventArgs);
 
         Assert.That(manualResetEvent.WaitOne(TimeSpan.FromMilliseconds(1000)), Is.False, "after disconnect the session is unhooked and must not raise further notifications");
+    }
+
+    [Test]
+    public async Task PeerEventsSubscription_OnEveryEventTypeBehindAPendingSend_SendsAndTracesThemInOrder()
+    {
+        Node node = new(TestItem.PublicKeyA, "192.168.1.18", 8000, false);
+        PeerEventArgs peerEventArgs = new(new Peer(node));
+        PeerEventArgs messageEventArgs = new(node, "BitTorrent", 1, 2);
+        TimeSpan timeout = TimeSpan.FromSeconds(30);
+        ConcurrentQueue<string> sent = new();
+        ConcurrentQueue<string> traces = new();
+        int tracedWhilePending = 0;
+        TaskCompletionSource firstSendStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<int> firstSendGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource allTraced = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _jsonRpcDuplexClient.SendJsonRpcResult(Arg.Any<JsonRpcResult>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            sent.Enqueue(RpcTest.SerializeResponse(call.Arg<JsonRpcResult>().Response));
+            if (sent.Count > 1) return Task.FromResult(0);
+            firstSendStarted.TrySetResult();
+            return firstSendGate.Task;
+        });
+        InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+        logger.IsTrace.Returns(true);
+        PeerEventsSubscription subscription = new(_jsonRpcDuplexClient, new OneLoggerLogManager(new ILogger(logger)), _peerPool, _rlpxPeer);
+        // Recorded from here on, past the constructor's own trace line.
+        logger.When(l => l.Trace(Arg.Any<string>())).Do(call =>
+        {
+            if (!firstSendGate.Task.IsCompleted) Interlocked.Increment(ref tracedWhilePending);
+            traces.Enqueue(call.Arg<string>());
+            if (traces.Count == 4) allTraced.TrySetResult();
+        });
+
+        try
+        {
+            _peerPool.PeerAdded += Raise.EventWith(new object(), peerEventArgs);
+            await firstSendStarted.Task.WaitAsync(timeout);
+            _existingSession1.MsgReceived += Raise.EventWith(new object(), messageEventArgs);
+            _existingSession1.MsgDelivered += Raise.EventWith(new object(), messageEventArgs);
+            _peerPool.PeerRemoved += Raise.EventWith(new object(), peerEventArgs);
+            int sentWhileHeld = sent.Count;
+            firstSendGate.TrySetResult(0);
+            await allTraced.Task.WaitAsync(timeout);
+
+            string id = subscription.Id;
+            string peerHash = TestItem.PublicKeyA.Hash.ToString(false);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(sentWhileHeld, Is.EqualTo(1), "the events raised during a pending send wait in the queue behind it");
+                Assert.That(tracedWhilePending, Is.Zero, "a send is traced only after it completes");
+                Assert.That(sent, Is.EqualTo(new[]
+                {
+                    BuildExpectedPeerLifecycleNotification(id, "add", peerHash),
+                    BuildExpectedMessageNotification(id, "msgrecv", peerHash),
+                    BuildExpectedMessageNotification(id, "msgsend", peerHash),
+                    BuildExpectedPeerLifecycleNotification(id, "drop", peerHash),
+                }), "each event is sent once, in the order raised");
+                Assert.That(traces, Is.EqualTo(new[]
+                {
+                    $"admin_subscription {id} printed new peer.",
+                    $"admin_subscription {id} printed message received.",
+                    $"admin_subscription {id} printed message sent.",
+                    $"admin_subscription {id} printed dropped peer.",
+                }), "each event type keeps its own trace text");
+            }
+        }
+        finally
+        {
+            firstSendGate.TrySetResult(0);
+            subscription.Dispose();
+        }
     }
 
     [Test]
@@ -567,6 +808,35 @@ public class AdminModuleTests
         }
     }
 
+    [Test]
+    public void AdminPeers_ReportsThisNodeEndpointAsLocalAddress([Values] bool isInbound)
+    {
+        int remotePort = isInbound ? 45678 : 30303;
+        Peer peer = new(new Node(TestItem.PublicKeyA, "94.237.54.114", 30303));
+        ISession session = Substitute.For<ISession>();
+        session.RemoteHost.Returns("94.237.54.114");
+        session.RemotePort.Returns(remotePort);
+        session.LocalPort.Returns(30304);
+        session.IsNetworkIdMatched.Returns(true);
+        if (isInbound)
+        {
+            peer.InSession = session;
+        }
+        else
+        {
+            peer.OutSession = session;
+        }
+        AdminRpcModule module = CreateMinimalAdminModule(CreatePeerPool(peer));
+
+        NetworkInfo network = module.admin_peers().Data[0].Network;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(network.LocalAddress, Is.EqualTo("127.0.0.1:30304"), "local address is this node's enode IP with the session's local port");
+            Assert.That(network.RemoteAddress, Is.EqualTo($"94.237.54.114:{remotePort}"));
+        }
+    }
+
     [TestCase(68, "Nethermind/v1.25.4+2bf8a789/linux-x64/dotnet8.0.8", TestName = "AdminPeers_WithEthOnlyV68Peer_DoesNotIncludeSnap")]
     [TestCase(66, "Geth/v1.10.0-stable/linux-amd64/go1.16.15", TestName = "AdminPeers_WithLegacyEthV66Peer_DoesNotIncludeSnap")]
     public void AdminPeers_WithEthOnlyPeer_DoesNotIncludeSnapProtocol(int ethVersion, string clientId)
@@ -583,6 +853,40 @@ public class AdminModuleTests
             Assert.That(peerInfo.Caps, Is.EqualTo(capabilities), "only the advertised eth capability must surface");
             Assert.That(peerInfo.Protocols, Does.ContainKey("eth"), "the eth protocol entry must be present");
             Assert.That(peerInfo.Protocols, Does.Not.ContainKey("snap"), "snap was not advertised by this peer");
+        }
+    }
+
+    [Test]
+    public void AdminPeers_WithoutEthHandler_UsesHighestAdvertisedEthCapabilityForProtocolInfo()
+    {
+        Capability[] capabilities = [new Capability("eth", 67), new Capability("eth", 68), new Capability("snap", 1)];
+        Peer peer = CreateTestPeer("erigon/v3.0.12", capabilities);
+        AdminRpcModule module = CreateMinimalAdminModule(CreatePeerPool(peer));
+
+        ResultWrapper<PeerInfo[]> result = module.admin_peers();
+
+        PeerInfo peerInfo = result.Data[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peerInfo.Protocols, Does.ContainKey("eth").And.ContainKey("snap"), "both protocols are advertised");
+            Assert.That(GetProtocolVersion(peerInfo.Protocols["eth"]), Is.EqualTo(68), "fallback protocol info should use the highest advertised eth capability");
+        }
+    }
+
+    [Test]
+    public void AdminPeers_WithNegotiatedEthHandler_UsesNegotiatedEthVersionForProtocolInfo()
+    {
+        Capability[] capabilities = [new Capability("eth", 68), new Capability("eth", 72), new Capability("snap", 1)];
+        Peer peer = CreateTestPeer("Nethermind/v1.38.0", capabilities, ethProtocolVersion: 72);
+        AdminRpcModule module = CreateMinimalAdminModule(CreatePeerPool(peer));
+
+        ResultWrapper<PeerInfo[]> result = module.admin_peers();
+
+        PeerInfo peerInfo = result.Data[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peerInfo.Protocols, Does.ContainKey("eth").And.ContainKey("snap"), "both protocols are advertised");
+            Assert.That(GetProtocolVersion(peerInfo.Protocols["eth"]), Is.EqualTo(72), "an active eth handler exposes the negotiated protocol version");
         }
     }
 
@@ -605,11 +909,11 @@ public class AdminModuleTests
             """;
         EthereumJsonSerializer serializer = new();
 
-        PeerInfo peerInfo = serializer.Deserialize<PeerInfo>(json);
+        PeerInfo peerInfo = serializer.Deserialize<PeerInfo>(json)!;
 
         Assert.That(peerInfo.Id, Is.Not.Null, "a hashed-id PeerInfo JSON must still produce a non-null id");
         Assert.That(peerInfo.Id.Bytes.Length, Is.EqualTo(64), "the public key payload retains its 64-byte length even when the JSON only carried the 32-byte hash");
-        Assert.That(peerInfo.Id.Bytes.AsSpan(32, 32).ToArray(), Is.EqualTo(expectedHashBytes), "the hash bytes from the JSON must occupy the last 32 bytes of the public key payload");
+        Assert.That(peerInfo.Id.Bytes.AsSpan(32, 32), Is.SequenceEqualTo(expectedHashBytes), "the hash bytes from the JSON must occupy the last 32 bytes of the public key payload");
     }
 
     [TestCase(true, TestName = "pause delegates to Pause")]
@@ -658,26 +962,104 @@ public class AdminModuleTests
         }
     }
 
+    [Test]
+    public async Task AdminNodeInfo_WithNodeRecordProvider_ReturnsEnr()
+    {
+        const string enrString = "enr:-Iu4QExs-VuocNcT-C-bs0EP4h7MGinmnKQHu7OSoHu_wG95TjjU61ifQ_q51GGjsy-1dcvqffYeLuRtV0jfBYJZGoSAgmlkgnY0gmlwhJ_fdDyJc2VjcDI1NmsxoQIsggF1NrG3S2KqKoF2n0oSE6ye3Tod9Dr1_QCPMwXpK4N0Y3CCdl-DdWRwgnZf";
+        INodeRecordProvider nodeRecordProvider = Substitute.For<INodeRecordProvider>();
+        nodeRecordProvider.GetCurrentAsync(Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<NodeRecord>(NodeRecord.FromEnrString(enrString)));
+
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(nodeRecordProvider: nodeRecordProvider);
+        string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_nodeInfo");
+
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)
+            ?? throw new InvalidOperationException("JSON-RPC response deserialization returned null.");
+        NodeInfo nodeInfo = ((JsonElement)response.Result!).Deserialize<NodeInfo>(EthereumJsonSerializer.JsonOptions)!;
+
+        Assert.That(nodeInfo.Enr, Is.EqualTo(enrString), "admin_nodeInfo surfaces the signed local ENR");
+    }
+
+    [Test]
+    public async Task AdminNodeInfo_WithNullNodeRecordProvider_OmitsEnr()
+    {
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith();
+        string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_nodeInfo");
+
+        JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)
+            ?? throw new InvalidOperationException("JSON-RPC response deserialization returned null.");
+        NodeInfo nodeInfo = ((JsonElement)response.Result!).Deserialize<NodeInfo>(EthereumJsonSerializer.JsonOptions)!;
+
+        Assert.That(nodeInfo.Enr, Is.Null, "the ENR is unavailable when discovery is disabled");
+    }
+
+    // Calls run concurrently and each response is serialized after its call returns, so no call may change another's result.
+    [Test]
+    public async Task AdminNodeInfo_EachCall_ReturnsAResultOfItsOwn()
+    {
+        Block firstHead = _blockTree.Head!;
+        NodeInfo first = (await _adminRpcModule.admin_nodeInfo()).Data;
+        string firstSerialized = _serializer.Serialize(first);
+        Block next = Build.A.Block.WithParent(firstHead).TestObject;
+        _blockTree.SuggestBlock(next);
+        _blockTree.TryUpdateMainChain(next.Header, wereProcessed: true, forceUpdateHeadBlock: true, next);
+
+        NodeInfo second = (await _adminRpcModule.admin_nodeInfo()).Data;
+
+        Assert.That(second.Protocols["eth"].HeadHash, Is.EqualTo(next.Hash), "precondition: the second call sees the new head");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.Protocols["eth"].HeadHash, Is.EqualTo(firstHead.Hash), "the first result keeps its head");
+            Assert.That(_serializer.Serialize(first), Is.EqualTo(firstSerialized), "the first result serializes as it did");
+            Assert.That(second, Is.Not.SameAs(first));
+            Assert.That(second.Ports, Is.Not.SameAs(first.Ports));
+            Assert.That(second.Protocols, Is.Not.SameAs(first.Protocols));
+            Assert.That(second.Protocols["eth"], Is.Not.SameAs(first.Protocols["eth"]));
+        }
+    }
+
+    // One read of the head gives both its hash and its total difficulty: a second read could see another head.
+    [Test]
+    public async Task AdminNodeInfo_PairsTheHeadHashWithItsTotalDifficulty()
+    {
+        Block head = Build.A.Block.WithNumber(7).WithDifficulty(5).WithTotalDifficulty(42L).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.Head.Returns(head);
+        blockTree.HeadHash.Returns(TestItem.KeccakA);
+
+        NodeInfo nodeInfo = (await BuildAdminRpcModuleWith(blockTree: blockTree).admin_nodeInfo()).Data;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nodeInfo.Protocols["eth"].HeadHash, Is.EqualTo(head.Hash), "the hash of the head read");
+            Assert.That(nodeInfo.Protocols["eth"].Difficulty, Is.EqualTo(head.TotalDifficulty), "that head's total difficulty");
+        }
+    }
+
     private IAdminRpcModule BuildAdminRpcModuleWith(
         IStaticNodesManager? staticNodesManager = null,
         ITrustedNodesManager? trustedNodesManager = null,
         IPeerPool? peerPool = null,
-        IBlockProcessingPauseControl? blockProcessingPauseControl = null)
+        IBlockProcessingPauseControl? blockProcessingPauseControl = null,
+        INodeRecordProvider? nodeRecordProvider = null,
+        string enode = _enodeString,
+        IBlockTree? blockTree = null)
     {
         ChainSpec chainSpec = new() { Parameters = new ChainParameters() };
         return new AdminRpcModule(
-            _blockTree,
+            blockTree ?? _blockTree,
             _networkConfig,
             peerPool ?? Substitute.For<IPeerPool>(),
             staticNodesManager ?? Substitute.For<IStaticNodesManager>(),
             Substitute.For<IStateReader>(),
-            new Enode(_enodeString),
+            new Enode(enode),
             _exampleDataDir,
             chainSpec.Parameters,
             trustedNodesManager ?? Substitute.For<ITrustedNodesManager>(),
             _subscriptionManager,
             new JsonRpcConfig(),
-            blockProcessingPauseControl ?? Substitute.For<IBlockProcessingPauseControl>());
+            blockProcessingPauseControl ?? Substitute.For<IBlockProcessingPauseControl>(),
+            nodeRecordProvider ?? NullNodeRecordProvider.Instance);
     }
 
     private JsonRpcResult RaisePeerEventAndCapture(Action raiseEvent, out string subscriptionId, bool disposeSubscription = false, bool shouldReceive = true)
@@ -742,7 +1124,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
     }
 
     private static IPeerPool CreatePeerPool(Peer peer)
@@ -754,7 +1137,15 @@ public class AdminModuleTests
         return peerPool;
     }
 
-    private static Peer CreateTestPeer(string clientId, Capability[] capabilities, bool isStatic = false, bool isInbound = false)
+    private static int GetProtocolVersion(object protocolInfo)
+        => (int)protocolInfo.GetType().GetProperty("Version")!.GetValue(protocolInfo)!;
+
+    private static Peer CreateTestPeer(
+        string clientId,
+        Capability[] capabilities,
+        bool isStatic = false,
+        bool isInbound = false,
+        byte? ethProtocolVersion = null)
     {
         Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303, isStatic) { ClientId = clientId };
         Peer peer = new(node);
@@ -768,12 +1159,20 @@ public class AdminModuleTests
         {
             IP2PProtocolHandler protocolHandler = Substitute.For<IP2PProtocolHandler>();
             protocolHandler.GetCapabilities().Returns(capabilities);
-            session.TryGetProtocolHandler("p2p", out Arg.Any<IProtocolHandler>())
+            session.TryGetProtocolHandler("p2p", out Arg.Any<IProtocolHandler?>())
                 .Returns(x => { x[1] = protocolHandler; return true; });
         }
         else
         {
-            session.TryGetProtocolHandler("p2p", out Arg.Any<IProtocolHandler>()).Returns(false);
+            session.TryGetProtocolHandler("p2p", out Arg.Any<IProtocolHandler?>()).Returns(false);
+        }
+
+        if (ethProtocolVersion.HasValue)
+        {
+            IProtocolHandler ethHandler = Substitute.For<IProtocolHandler>();
+            ethHandler.ProtocolVersion.Returns(ethProtocolVersion.Value);
+            session.TryGetProtocolHandler("eth", out Arg.Any<IProtocolHandler>())
+                .Returns(x => { x[1] = ethHandler; return true; });
         }
 
         if (isInbound)

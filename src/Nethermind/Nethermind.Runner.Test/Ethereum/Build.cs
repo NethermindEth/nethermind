@@ -11,16 +11,12 @@ using Autofac.Core.Lifetime;
 using Autofac.Core.Registration;
 using Nethermind.Api;
 using Nethermind.Config;
-using Nethermind.Consensus;
-using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
-using Nethermind.KeyStore;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.TxPool;
-using Nethermind.Wallet;
 using Nethermind.Specs;
 using NSubstitute;
 using Nethermind.Core;
@@ -45,9 +41,7 @@ namespace Nethermind.Runner.Test.Ethereum
                     .Build()
             );
 
-            NethermindApi api = new(apiDependencies);
-            MockOutNethermindApi(api);
-            return api;
+            return new NethermindApi(apiDependencies);
         }
 
         private class NSubstituteRegistrationSource : IRegistrationSource
@@ -83,18 +77,6 @@ namespace Nethermind.Runner.Test.Ethereum
             }
 
             public bool IsAdapterForIndividualComponents => false;
-        }
-
-        public static void MockOutNethermindApi(NethermindApi api)
-        {
-            api.TxPool = Substitute.For<ITxPool>();
-            api.Wallet = Substitute.For<IWallet>();
-            api.BlockProducer = Substitute.For<IBlockProducer>();
-            api.EngineSigner = Substitute.For<ISigner>();
-            api.KeyStore = Substitute.For<IKeyStore>();
-            api.TxSender = Substitute.For<ITxSender>();
-            api.EngineSignerStore = Substitute.For<ISignerStore>();
-            api.TransactionComparerProvider = Substitute.For<ITransactionComparerProvider>();
         }
     }
 }

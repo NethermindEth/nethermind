@@ -3,8 +3,11 @@
 
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 
 namespace Nethermind.Serialization.Rlp
@@ -12,85 +15,119 @@ namespace Nethermind.Serialization.Rlp
     public interface IHeaderDecoder : IBlockHeaderDecoder<BlockHeader> { }
     public interface IBlockHeaderDecoder<T> : IRlpDecoder<T> where T : BlockHeader { }
 
-    [method: DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(HeaderDecoder))]
-    public sealed class HeaderDecoder() : RlpDecoder<BlockHeader>, IHeaderDecoder
+    /// <remarks>
+    /// Without a spec provider a zero-length logs bloom is rejected; with one it is accepted only where EIP-7668 is
+    /// active, which needs the header's number and timestamp, so that check follows them.
+    /// </remarks>
+    public class HeaderDecoder : RlpDecoder<BlockHeader>, IHeaderDecoder
     {
         public const int NonceLength = 8;
 
-        protected override BlockHeader? DecodeInternal(ref RlpReader decoderContext,
-            RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        private readonly ISpecProvider? _specProvider;
+
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(HeaderDecoder))]
+        public HeaderDecoder() { }
+
+        /// <param name="specProvider">Resolves EIP-7668 activation, which allows a zero-length logs bloom.</param>
+        public HeaderDecoder(ISpecProvider? specProvider) => _specProvider = specProvider;
+
+        protected override BlockHeader? DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+            => rlpBehaviors.IsTrustedInput() ? Decode<OffFlag>(ref reader, rlpBehaviors) : Decode<OnFlag>(ref reader, rlpBehaviors);
+
+        private BlockHeader? Decode<TCanonicalChecks>(ref RlpReader reader, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
         {
-            if (decoderContext.IsNextItemEmptyList())
+            if (reader.TryReadEmptySequence()) return null;
+
+            RlpReader fields = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
+            RlpReader item = reader;
+            ReadOnlySpan<byte> headerRlp = item.ReadRaw(itemLength);
+
+            Hash256 parentHash = fields.DecodeKeccak();
+            Hash256 unclesHash = fields.DecodeKeccak();
+            Address beneficiary = fields.DecodeAddress();
+            Hash256 stateRoot = fields.DecodeKeccak();
+            Hash256 transactionsRoot = fields.DecodeKeccak();
+            Hash256 receiptsRoot = fields.DecodeKeccak();
+            Bloom bloom = _specProvider is null ? fields.DecodeBloom() : fields.DecodeBloomOrZeroLength();
+            UInt256 difficulty = fields.DecodeUInt256<TCanonicalChecks>();
+            ulong number = fields.DecodeULong<TCanonicalChecks>();
+            ulong gasLimit = fields.DecodeULong<TCanonicalChecks>();
+            ulong gasUsed = fields.DecodeULong<TCanonicalChecks>();
+            ulong timestamp = fields.DecodeULong<TCanonicalChecks>();
+            if (bloom.IsZeroLength && !_specProvider!.GetSpec(new ForkActivation(number, timestamp)).IsEip7668Enabled)
             {
-                decoderContext.ReadByte();
-                return null;
+                // The same exception DecodeBloom throws for a zero-length bloom.
+                throw new RlpReaderException($"Expected collection count of {Bloom.ByteLength}, got 0");
             }
 
-            ReadOnlySpan<byte> headerRlp = decoderContext.PeekNextItem();
-            int headerSequenceLength = decoderContext.ReadSequenceLength();
-            int headerCheck = decoderContext.Position + headerSequenceLength;
+            byte[] extraData = fields.DecodeByteArray<TCanonicalChecks>();
 
-            Hash256? parentHash = decoderContext.DecodeKeccak();
-            Hash256? unclesHash = decoderContext.DecodeKeccak();
-            Address? beneficiary = decoderContext.DecodeAddress();
-            Hash256? stateRoot = decoderContext.DecodeKeccak();
-            Hash256? transactionsRoot = decoderContext.DecodeKeccak();
-            Hash256? receiptsRoot = decoderContext.DecodeKeccak();
-            Bloom? bloom = decoderContext.DecodeBloom();
-            UInt256 difficulty = decoderContext.DecodeUInt256();
-            ulong number = decoderContext.DecodeULong();
-            ulong gasLimit = decoderContext.DecodeULong();
-            ulong gasUsed = decoderContext.DecodeULong();
-            ulong timestamp = decoderContext.DecodeULong();
-            byte[]? extraData = decoderContext.DecodeByteArray();
+            BlockHeader blockHeader = DecodeSealAndCreateHeader(
+                ref fields, parentHash, unclesHash, beneficiary, in difficulty, number, gasLimit, timestamp, extraData);
+            blockHeader.StateRoot = stateRoot;
+            blockHeader.TxRoot = transactionsRoot;
+            blockHeader.ReceiptsRoot = receiptsRoot;
+            blockHeader.Bloom = bloom;
+            blockHeader.GasUsed = gasUsed;
+            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) blockHeader.Hash = Keccak.Compute(headerRlp);
 
-            BlockHeader blockHeader = new(
-                parentHash,
-                unclesHash,
-                beneficiary,
-                difficulty,
-                number,
-                gasLimit,
-                timestamp,
-                extraData)
-            {
-                StateRoot = stateRoot,
-                TxRoot = transactionsRoot,
-                ReceiptsRoot = receiptsRoot,
-                Bloom = bloom,
-                GasUsed = gasUsed,
-                Hash = Keccak.Compute(headerRlp)
-            };
+            if (fields.HasNext) blockHeader.BaseFeePerGas = fields.DecodeUInt256<TCanonicalChecks>();
+            if (fields.HasNext) blockHeader.WithdrawalsRoot = fields.DecodeKeccak();
+            if (fields.HasNext) blockHeader.BlobGasUsed = fields.DecodeULong<TCanonicalChecks>();
+            if (fields.HasNext) blockHeader.ExcessBlobGas = fields.DecodeULong<TCanonicalChecks>();
+            if (fields.HasNext) blockHeader.ParentBeaconBlockRoot = fields.DecodeKeccakOrNull();
+            if (fields.HasNext) blockHeader.RequestsHash = fields.DecodeKeccakOrNull();
+            if (fields.HasNext) blockHeader.BlockAccessListHash = fields.DecodeKeccakOrNull();
+            if (fields.HasNext) blockHeader.SlotNumber = fields.DecodeULong<TCanonicalChecks>();
 
-            if (decoderContext.PeekPrefixAndContentLength().ContentLength == Hash256.Size)
-            {
-                blockHeader.MixHash = decoderContext.DecodeKeccak();
-                blockHeader.Nonce = (ulong)decoderContext.DecodeUInt256(NonceLength);
-            }
-            else
-            {
-                blockHeader.AuRaStep = decoderContext.DecodeULong();
-                blockHeader.AuRaSignature = decoderContext.DecodeByteArray();
-            }
-
-            if (decoderContext.Position != headerCheck) blockHeader.BaseFeePerGas = decoderContext.DecodeUInt256();
-            if (decoderContext.Position != headerCheck) blockHeader.WithdrawalsRoot = decoderContext.DecodeKeccak();
-            if (decoderContext.Position != headerCheck) blockHeader.BlobGasUsed = decoderContext.DecodeULong();
-            if (decoderContext.Position != headerCheck) blockHeader.ExcessBlobGas = decoderContext.DecodeULong();
-            if (decoderContext.Position != headerCheck) blockHeader.ParentBeaconBlockRoot = decoderContext.DecodeKeccak();
-            if (decoderContext.Position != headerCheck) blockHeader.RequestsHash = decoderContext.DecodeKeccak();
-            if (decoderContext.Position != headerCheck) blockHeader.BlockAccessListHash = decoderContext.DecodeKeccak();
-            if (decoderContext.Position != headerCheck) blockHeader.SlotNumber = decoderContext.DecodeULong();
-
-            if ((rlpBehaviors & RlpBehaviors.AllowExtraBytes) != RlpBehaviors.AllowExtraBytes)
-            {
-                decoderContext.Check(headerCheck);
-            }
-
+            reader.ExitSequence(in fields, itemLength, rlpBehaviors);
             return blockHeader;
         }
 
-        public override void Encode<TWriter>(ref TWriter writer, BlockHeader? header, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        /// <summary>
+        /// Decodes the seal section of the header and materialises the header instance.
+        /// </summary>
+        /// <remarks>
+        /// The seal is the only header section whose shape depends on the consensus engine, and it also
+        /// dictates the runtime header type, so decoding it and creating the instance is a single hook.
+        /// The base implementation reads the Ethash/PoS <c>mixHash</c> + <c>nonce</c> pair; consensus
+        /// plugins with a different seal shape override this (and <see cref="EncodeSeal"/> +
+        /// <see cref="GetSealLength"/>) and register their decoder for <see cref="BlockHeader"/>.
+        /// </remarks>
+        protected virtual BlockHeader DecodeSealAndCreateHeader(
+            ref RlpReader decoderContext,
+            Hash256 parentHash,
+            Hash256 unclesHash,
+            Address beneficiary,
+            in UInt256 difficulty,
+            ulong number,
+            ulong gasLimit,
+            ulong timestamp,
+            byte[] extraData)
+        {
+            Hash256 mixHash = decoderContext.DecodeKeccak();
+            ulong nonce = BinaryPrimitives.ReadUInt64BigEndian(decoderContext.ReadBytes(NonceLength));
+            return new BlockHeader(parentHash, unclesHash, beneficiary, difficulty, number, gasLimit, timestamp, extraData)
+            {
+                MixHash = mixHash,
+                Nonce = nonce,
+            };
+        }
+
+        /// <summary>Encodes the seal section. The base implementation writes <c>mixHash</c> + <c>nonce</c>.</summary>
+        protected virtual void EncodeSeal(ref RlpWriter writer, BlockHeader header)
+        {
+            writer.Encode(header.MixHash ?? Keccak.Zero);
+            Span<byte> nonce = stackalloc byte[NonceLength];
+            BinaryPrimitives.WriteUInt64BigEndian(nonce, header.Nonce);
+            writer.Write(nonce);
+        }
+
+        /// <summary>RLP length of the seal section written by <see cref="EncodeSeal"/>.</summary>
+        protected virtual int GetSealLength(BlockHeader header) =>
+            Rlp.LengthOf(header.MixHash ?? Keccak.Zero) + Rlp.LengthOfNonce(header.Nonce);
+
+        public override void Encode(ref RlpWriter writer, BlockHeader? header, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         {
             if (header is null)
             {
@@ -99,142 +136,90 @@ namespace Nethermind.Serialization.Rlp
             }
 
             bool notForSealing = (rlpBehaviors & RlpBehaviors.ForSealing) != RlpBehaviors.ForSealing;
-            writer.StartSequence(GetContentLength(header, rlpBehaviors));
-            writer.Encode(header.ParentHash);
-            writer.Encode(header.UnclesHash);
-            writer.Encode(header.Beneficiary);
-            writer.Encode(header.StateRoot);
-            writer.Encode(header.TxRoot);
-            writer.Encode(header.ReceiptsRoot);
-            writer.Encode(header.Bloom);
+            int optionalFields = GetOptionalFieldCount(header, rlpBehaviors);
+            RlpSequence sequence = writer.StartSequence(GetContentLength(header, notForSealing, optionalFields));
+            writer.Encode(header.ParentHash ?? Keccak.Zero);
+            writer.Encode(header.UnclesHash ?? Keccak.OfAnEmptySequenceRlp);
+            writer.Encode(header.Beneficiary ?? Address.Zero);
+            writer.Encode(header.StateRoot ?? Keccak.EmptyTreeHash);
+            writer.Encode(header.TxRoot ?? Keccak.EmptyTreeHash);
+            writer.Encode(header.ReceiptsRoot ?? Keccak.EmptyTreeHash);
+            writer.Encode(header.Bloom ?? Bloom.Empty);
             writer.Encode(header.Difficulty);
             writer.Encode(header.Number);
             writer.Encode(header.GasLimit);
             writer.Encode(header.GasUsed);
             writer.Encode(header.Timestamp);
-            writer.Encode(header.ExtraData);
+            writer.Encode(header.ExtraData ?? []);
 
             if (notForSealing)
             {
-                bool isAuRa = header.AuRaSignature is not null;
-                if (isAuRa)
-                {
-                    writer.Encode(header.AuRaStep!.Value);
-                    writer.Encode(header.AuRaSignature);
-                }
-                else
-                {
-                    writer.Encode(header.MixHash);
-                    writer.Encode(header.Nonce, NonceLength);
-                }
+                EncodeSeal(ref writer, header);
             }
 
-            Span<bool> requiredItems = stackalloc bool[8];
-            requiredItems[0] = !header.BaseFeePerGas.IsZero;
-            requiredItems[1] = header.WithdrawalsRoot is not null;
-            requiredItems[2] = header.BlobGasUsed is not null;
-            requiredItems[3] = header.BlobGasUsed is not null || header.ExcessBlobGas is not null; // EIP-4844: BlobGasUsed, ExcessBlobGas always encoded as a pair
-            requiredItems[4] = header.ParentBeaconBlockRoot is not null;
-            requiredItems[5] = header.RequestsHash is not null;
-            requiredItems[6] = header.BlockAccessListHash is not null;
-            requiredItems[7] = header.SlotNumber is not null;
-
-            for (int i = 6; i >= 0; i--)
-            {
-                requiredItems[i] |= requiredItems[i + 1];
-            }
-
-            if (requiredItems[0]) writer.Encode(header.BaseFeePerGas);
-            if (requiredItems[1]) writer.Encode(header.WithdrawalsRoot ?? Keccak.Zero);
-            if (requiredItems[2]) writer.Encode(header.BlobGasUsed.GetValueOrDefault());
-            if (requiredItems[3]) writer.Encode(header.ExcessBlobGas.GetValueOrDefault());
-            if (requiredItems[4]) writer.Encode(header.ParentBeaconBlockRoot);
-            if (requiredItems[5]) writer.Encode(header.RequestsHash);
-            if (requiredItems[6]) writer.Encode(header.BlockAccessListHash);
-            if (requiredItems[7]) writer.Encode(header.SlotNumber.GetValueOrDefault());
+            if (optionalFields > 0) writer.Encode(header.BaseFeePerGas);
+            if (optionalFields > 1) writer.Encode(header.WithdrawalsRoot ?? Keccak.Zero);
+            if (optionalFields > 2) writer.Encode(header.BlobGasUsed.GetValueOrDefault());
+            if (optionalFields > 3) writer.Encode(header.ExcessBlobGas.GetValueOrDefault());
+            if (optionalFields > 4) writer.Encode(header.ParentBeaconBlockRoot);
+            if (optionalFields > 5) writer.Encode(header.RequestsHash);
+            if (optionalFields > 6) writer.Encode(header.BlockAccessListHash);
+            if (optionalFields > 7) writer.Encode(header.SlotNumber.GetValueOrDefault());
+            writer.EndSequence(sequence);
         }
 
-        public override Rlp Encode(BlockHeader? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        private int GetContentLength(BlockHeader item, bool notForSealing, int optionalFields)
         {
-            if (item is null)
-            {
-                return Rlp.OfEmptyList;
-            }
-
-            byte[] bytes = new byte[GetLength(item, rlpBehaviors)];
-            RlpWriter writer = new(bytes);
-            Encode(ref writer, item, rlpBehaviors);
-
-            return new Rlp(bytes);
-        }
-
-        private static int GetContentLength(BlockHeader? item, RlpBehaviors rlpBehaviors)
-        {
-            if (item is null)
-            {
-                return 0;
-            }
-
-            bool notForSealing = (rlpBehaviors & RlpBehaviors.ForSealing) != RlpBehaviors.ForSealing;
             int contentLength = 0
-                                + Rlp.LengthOf(item.ParentHash)
-                                + Rlp.LengthOf(item.UnclesHash)
-                                + Rlp.LengthOf(item.Beneficiary)
-                                + Rlp.LengthOf(item.StateRoot)
-                                + Rlp.LengthOf(item.TxRoot)
-                                + Rlp.LengthOf(item.ReceiptsRoot)
-                                + Rlp.LengthOf(item.Bloom)
+                                + Rlp.LengthOf(item.ParentHash ?? Keccak.Zero)
+                                + Rlp.LengthOf(item.UnclesHash ?? Keccak.OfAnEmptySequenceRlp)
+                                + Rlp.LengthOf(item.Beneficiary ?? Address.Zero)
+                                + Rlp.LengthOf(item.StateRoot ?? Keccak.EmptyTreeHash)
+                                + Rlp.LengthOf(item.TxRoot ?? Keccak.EmptyTreeHash)
+                                + Rlp.LengthOf(item.ReceiptsRoot ?? Keccak.EmptyTreeHash)
+                                + Rlp.LengthOf(item.Bloom ?? Bloom.Empty)
                                 + Rlp.LengthOf(item.Difficulty)
                                 + Rlp.LengthOf(item.Number)
                                 + Rlp.LengthOf(item.GasLimit)
                                 + Rlp.LengthOf(item.GasUsed)
                                 + Rlp.LengthOf(item.Timestamp)
-                                + Rlp.LengthOf(item.ExtraData);
+                                + Rlp.LengthOf(item.ExtraData ?? []);
 
             if (notForSealing)
             {
-                bool isAuRa = item.AuRaSignature is not null;
-                if (isAuRa)
-                {
-                    contentLength += Rlp.LengthOf(item.AuRaStep!.Value);
-                    contentLength += Rlp.LengthOf(item.AuRaSignature);
-                }
-                else
-                {
-                    contentLength += Rlp.LengthOf(item.MixHash);
-                    contentLength += Rlp.LengthOfNonce(item.Nonce);
-                }
+                contentLength += GetSealLength(item);
             }
 
-
-            Span<bool> requiredItems = stackalloc bool[8];
-            requiredItems[0] = !item.BaseFeePerGas.IsZero;
-            requiredItems[1] = item.WithdrawalsRoot is not null;
-            requiredItems[2] = item.BlobGasUsed is not null;
-            requiredItems[3] = item.BlobGasUsed is not null || item.ExcessBlobGas is not null; // EIP-4844: BlobGasUsed, ExcessBlobGas always encoded as a pair
-            requiredItems[4] = item.ParentBeaconBlockRoot is not null;
-            requiredItems[5] = item.RequestsHash is not null;
-            requiredItems[6] = item.BlockAccessListHash is not null;
-            requiredItems[7] = item.SlotNumber is not null;
-
-            for (int i = 6; i >= 0; i--)
-            {
-                requiredItems[i] |= requiredItems[i + 1];
-            }
-
-            if (requiredItems[0]) contentLength += Rlp.LengthOf(item.BaseFeePerGas);
-            if (requiredItems[1]) contentLength += Rlp.LengthOf(item.WithdrawalsRoot ?? Keccak.Zero);
-            if (requiredItems[2]) contentLength += Rlp.LengthOf(item.BlobGasUsed.GetValueOrDefault());
-            if (requiredItems[3]) contentLength += Rlp.LengthOf(item.ExcessBlobGas.GetValueOrDefault());
-            if (requiredItems[4]) contentLength += Rlp.LengthOf(item.ParentBeaconBlockRoot);
-            if (requiredItems[5]) contentLength += Rlp.LengthOf(item.RequestsHash);
-            if (requiredItems[6]) contentLength += Rlp.LengthOf(item.BlockAccessListHash);
-            if (requiredItems[7]) contentLength += Rlp.LengthOf(item.SlotNumber.GetValueOrDefault());
+            if (optionalFields > 0) contentLength += Rlp.LengthOf(item.BaseFeePerGas);
+            if (optionalFields > 1) contentLength += Rlp.LengthOf(item.WithdrawalsRoot ?? Keccak.Zero);
+            if (optionalFields > 2) contentLength += Rlp.LengthOf(item.BlobGasUsed.GetValueOrDefault());
+            if (optionalFields > 3) contentLength += Rlp.LengthOf(item.ExcessBlobGas.GetValueOrDefault());
+            if (optionalFields > 4) contentLength += Rlp.LengthOf(item.ParentBeaconBlockRoot);
+            if (optionalFields > 5) contentLength += Rlp.LengthOf(item.RequestsHash);
+            if (optionalFields > 6) contentLength += Rlp.LengthOf(item.BlockAccessListHash);
+            if (optionalFields > 7) contentLength += Rlp.LengthOf(item.SlotNumber.GetValueOrDefault());
 
             return contentLength;
         }
 
+        /// <summary>Gets the number of fields after the seal to encode.</summary>
+        /// <remarks>
+        /// The fields are positional, so a field is encoded when it or a later field is set, and an unset field before
+        /// a set one takes its default value. EIP-4844: BlobGasUsed and ExcessBlobGas are always encoded as a pair.
+        /// </remarks>
+        private static int GetOptionalFieldCount(BlockHeader header, RlpBehaviors rlpBehaviors) =>
+            header.SlotNumber is not null ? 8
+            : header.BlockAccessListHash is not null ? 7
+            : header.RequestsHash is not null ? 6
+            : header.ParentBeaconBlockRoot is not null ? 5
+            : header.BlobGasUsed is not null || header.ExcessBlobGas is not null ? 4
+            : header.WithdrawalsRoot is not null ? 2
+            : !header.BaseFeePerGas.IsZero || (rlpBehaviors & RlpBehaviors.Eip1559Header) == RlpBehaviors.Eip1559Header ? 1
+            : 0;
+
         public override int GetLength(BlockHeader? item, RlpBehaviors rlpBehaviors)
-            => Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
+            => item is null
+                ? Rlp.LengthOfNull
+                : Rlp.LengthOfSequence(GetContentLength(item, (rlpBehaviors & RlpBehaviors.ForSealing) != RlpBehaviors.ForSealing, GetOptionalFieldCount(item, rlpBehaviors)));
     }
 }

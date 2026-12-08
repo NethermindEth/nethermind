@@ -26,7 +26,28 @@ public class ChainSpecParametersProvider : IChainSpecParametersProvider
         _jsonSerializer = jsonSerializer;
 
         InitializeInstances();
+        RejectUnknownEngineParameters();
         SealEngineType = CalculateSealEngineType();
+    }
+
+    private void RejectUnknownEngineParameters()
+    {
+        HashSet<string> knownEngineNames = [with(StringComparer.InvariantCultureIgnoreCase), .. _instances.Values.Select(static parameters => parameters.EngineName)];
+
+        List<string> unknownEngineNames = [];
+        foreach (string engineName in _chainSpecParameters.Keys)
+        {
+            if (!knownEngineNames.Contains(engineName))
+            {
+                unknownEngineNames.Add(engineName);
+            }
+        }
+
+        if (unknownEngineNames.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"No loaded plugin handles the chain spec engine sections {string.Join(", ", unknownEngineNames)}; the plugin for this chain is probably missing.");
+        }
     }
 
     private string CalculateSealEngineType()
@@ -54,9 +75,12 @@ public class ChainSpecParametersProvider : IChainSpecParametersProvider
         foreach (Type type in types)
         {
             IChainSpecEngineParameters instance = (IChainSpecEngineParameters)Activator.CreateInstance(type)!;
-            if (_chainSpecParameters.TryGetValue(instance.EngineName!, out JsonElement json))
+            if (_chainSpecParameters.TryGetValue(instance.EngineName, out JsonElement json))
             {
-                _instances[type] = (IChainSpecEngineParameters)_jsonSerializer.Deserialize(json.ToString(), type);
+                object? instanceFromJson = _jsonSerializer.Deserialize(json.ToString(), type);
+                _instances[type] = instanceFromJson is IChainSpecEngineParameters chainSpecEngineParameters
+                    ? chainSpecEngineParameters
+                    : throw new InvalidOperationException($"Could not deserialize chain spec engine parameters of type {type.Name}");
             }
         }
     }

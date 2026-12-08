@@ -51,7 +51,7 @@ public class VotesManagerTests
 
         // Wrong gap number generates different keys for the vote pool
         PrivateKey[] keysForVotes = keysForMasternodes.Take(14).ToArray();
-        List<Vote> votesWithDiffGap = new(capacity: keysForVotes.Length);
+        List<Vote> votesWithDiffGap = [with(capacity: keysForVotes.Length)];
         for (int i = 0; i < keysForVotes.Length - 3; i++) votesWithDiffGap.Add(XdcTestHelper.BuildSignedVote(info, 450, keysForVotes[i]));
         for (int i = keysForVotes.Length - 3; i < keysForVotes.Length; i++) votesWithDiffGap.Add(XdcTestHelper.BuildSignedVote(info, 451, keysForVotes[i]));
         yield return new TestCaseData(masternodes, header, currentRound, votesWithDiffGap.ToArray(), info, 0)
@@ -96,6 +96,8 @@ public class VotesManagerTests
             await voteManager.HandleVote(v);
 
         quorumCertificateManager.Received(expectedCalls).CommitCertificate(Arg.Any<QuorumCertificate>());
+        if (expectedCalls > 0)
+            Assert.That(voteManager.GetReceivedVotes(), Is.Not.Empty);
     }
 
     [Test]
@@ -204,6 +206,8 @@ public class VotesManagerTests
         IQuorumCertificateManager quorumCertificateManager = Substitute.For<IQuorumCertificateManager>();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         IXdcReleaseSpec xdcReleaseSpec = Substitute.For<IXdcReleaseSpec>();
+        xdcReleaseSpec.EpochLength.Returns(900UL);
+        xdcReleaseSpec.Gap.Returns(450UL);
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
         ISigner signer = Substitute.For<ISigner>();
         IForensicsProcessor forensicsProcessor = Substitute.For<IForensicsProcessor>();
@@ -346,6 +350,17 @@ public class VotesManagerTests
     }
 
     [Test]
+    public void OnNewBlock_HeaderOnlySuggestion_DoesNotThrow()
+    {
+        // IBlockTree.SuggestHeader raises NewSuggestedBlock with a null block, so dereferencing it threw
+        // a NullReferenceException back out through BlockTree.Suggest, failing the suggestion itself.
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        _ = new VoteManagerBuilder { BlockTree = blockTree }.Build();
+
+        Assert.DoesNotThrow(() => blockTree.NewSuggestedBlock += Raise.EventWith(new BlockEventArgs(null!)));
+    }
+
+    [Test]
     public async Task OnNewBlock_QcAlreadyBuiltByHandleVote_DoesNotBuildAgain()
     {
         PrivateKey[] keys = MakeKeys(20);
@@ -415,13 +430,18 @@ public class VotesManagerTests
         quorumCertificateManager.DidNotReceive().CommitCertificate(Arg.Any<QuorumCertificate>());
     }
 
-    // headNumber=100, currentRound=14, _maxBlockDistance=7, _maxRoundDistance=7
+    // headNumber=100, currentRound=14, _maxBlockDistance=7, _maxRoundDistance=7, epoch=900, gap=450
     // Round must be >= currentRound for accepted cases so HandleVote adds to pool
-    [TestCase(107UL, 14UL, 1L, TestName = "BlockDistanceSeven_Accepted")]
-    [TestCase(108UL, 14UL, 0L, TestName = "BlockDistanceEight_Rejected")]
-    [TestCase(100UL, 21UL, 1L, TestName = "RoundDistanceSeven_Accepted")]
-    [TestCase(100UL, 22UL, 0L, TestName = "RoundDistanceEight_Rejected")]
-    public async Task OnReceiveVote_DistanceGuards_AcceptsOrRejectsVote(ulong voteBlockNumber, ulong voteRound, long expectedCount)
+    [TestCase(107UL, 14UL, 450UL, 1L, TestName = "BlockDistanceSeven_Accepted")]
+    [TestCase(108UL, 14UL, 450UL, 0L, TestName = "BlockDistanceEight_Rejected")]
+    [TestCase(100UL, 21UL, 450UL, 1L, TestName = "RoundDistanceSeven_Accepted")]
+    [TestCase(100UL, 22UL, 450UL, 0L, TestName = "RoundDistanceEight_Rejected")]
+    [TestCase(100UL, 14UL + (1UL << 63), 450UL, 0L, TestName = "RoundBeyondLongRange_Rejected")]
+    [TestCase(100UL, 14UL, 0UL, 1L, TestName = "ChainStartGapNumber_Accepted")]
+    [TestCase(100UL, 14UL, 451UL, 0L, TestName = "GapNumberNotAGapBlock_Rejected")]
+    [TestCase(100UL, 14UL, 2250UL, 1L, TestName = "GapNumberWithinThreeEpochs_Accepted")]
+    [TestCase(100UL, 14UL, 3150UL, 0L, TestName = "GapNumberBeyondThreeEpochs_Rejected")]
+    public async Task OnReceiveVote_DistanceGuards_AcceptsOrRejectsVote(ulong voteBlockNumber, ulong voteRound, ulong gapNumber, long expectedCount)
     {
         const ulong currentRound = 14;
         const long headNumber = 100;
@@ -429,7 +449,7 @@ public class VotesManagerTests
         PrivateKey[] keys = MakeKeys(1);
         Address[] masternodes = keys.Select(k => k.Address).ToArray();
         BlockRoundInfo blockInfo = new(Hash256.Zero, voteRound, voteBlockNumber);
-        Vote vote = XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[0]);
+        Vote vote = XdcTestHelper.BuildSignedVote(blockInfo, gapNumber, keys[0]);
 
         XdcConsensusContext context = new();
         context.SetNewRound(currentRound);
@@ -437,7 +457,7 @@ public class VotesManagerTests
         blockTree.Head.Returns(new Block(Build.A.XdcBlockHeader().WithNumber(headNumber).TestObject));
 
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
-        snapshotManager.GetSnapshotByGapNumber(450).Returns(new Snapshot(0, Hash256.Zero, masternodes));
+        snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>()).Returns(new Snapshot(0, Hash256.Zero, masternodes));
 
         VotesManager voteManager = new VoteManagerBuilder
         {
@@ -448,7 +468,12 @@ public class VotesManagerTests
 
         await voteManager.OnReceiveVote(vote);
 
-        Assert.That(voteManager.GetVotesCount(vote), Is.EqualTo(expectedCount));
+        // A discarded vote never reaches the snapshot lookup.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(voteManager.GetVotesCount(vote), Is.EqualTo(expectedCount));
+            snapshotManager.Received((int)expectedCount).GetSnapshotByGapNumber(Arg.Any<ulong>());
+        }
     }
 
     [Test]
@@ -488,6 +513,147 @@ public class VotesManagerTests
         Assert.That(voteManager.GetVotesCount(vote), Is.EqualTo(0L));
     }
 
+    [Test]
+    public async Task OnReceiveVote_RelayedCopies_AreVerifiedOnce()
+    {
+        PrivateKey[] keys = MakeKeys(1);
+        BlockRoundInfo blockInfo = new(Hash256.Zero, ReceiveRound, ReceiveHead);
+        Vote signed = XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[0]);
+        (VotesManager voteManager, ISnapshotManager snapshotManager) = CreateReceiver([keys[0].Address]);
+
+        // Each copy is decoded from a different peer, so it carries the signature but no signer yet.
+        Vote[] copies = new Vote[5];
+        for (int i = 0; i < copies.Length; i++)
+        {
+            copies[i] = new Vote(blockInfo, 450, signed.Signature!);
+            await voteManager.OnReceiveVote(copies[i]);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            snapshotManager.Received(1).GetSnapshotByGapNumber(450);
+            Assert.That(copies.Select(static c => c.Signer), Is.All.EqualTo(keys[0].Address));
+            Assert.That(voteManager.GetVotesCount(signed), Is.EqualTo(1L));
+        }
+    }
+
+    [Test]
+    public async Task OnReceiveVote_DistinctVotes_AreEachVerified()
+    {
+        PrivateKey[] keys = MakeKeys(3);
+        BlockRoundInfo blockInfo = new(Hash256.Zero, ReceiveRound, ReceiveHead);
+        BlockRoundInfo nextRound = new(Hash256.Zero, ReceiveRound + 1, ReceiveHead);
+        (VotesManager voteManager, ISnapshotManager snapshotManager) = CreateReceiver(keys.Select(static k => k.Address).ToArray());
+
+        foreach (PrivateKey key in keys)
+        {
+            await voteManager.OnReceiveVote(XdcTestHelper.BuildSignedVote(blockInfo, 450, key));
+        }
+        await voteManager.OnReceiveVote(XdcTestHelper.BuildSignedVote(nextRound, 450, keys[0]));
+
+        snapshotManager.Received(4).GetSnapshotByGapNumber(450);
+    }
+
+    [Test]
+    public async Task OnReceiveVote_RejectedVote_IsVerifiedAgain()
+    {
+        PrivateKey[] keys = MakeKeys(2);
+        BlockRoundInfo blockInfo = new(Hash256.Zero, ReceiveRound, ReceiveHead);
+        Vote outsider = XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[1]);
+        (VotesManager voteManager, ISnapshotManager snapshotManager) = CreateReceiver([keys[0].Address]);
+
+        await voteManager.OnReceiveVote(new Vote(blockInfo, 450, outsider.Signature!));
+        await voteManager.OnReceiveVote(new Vote(blockInfo, 450, outsider.Signature!));
+
+        using (Assert.EnterMultipleScope())
+        {
+            snapshotManager.Received(2).GetSnapshotByGapNumber(450);
+            Assert.That(voteManager.GetVotesCount(outsider), Is.EqualTo(0L));
+        }
+    }
+
+    [Test]
+    public async Task OnReceiveVote_VoteRejectedForMissingSnapshot_IsAcceptedLater()
+    {
+        PrivateKey[] keys = MakeKeys(1);
+        BlockRoundInfo blockInfo = new(Hash256.Zero, ReceiveRound, ReceiveHead);
+        Vote signed = XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[0]);
+        (VotesManager voteManager, ISnapshotManager snapshotManager) = CreateReceiver([keys[0].Address]);
+        snapshotManager.GetSnapshotByGapNumber(450).Returns(null, new Snapshot(0, Hash256.Zero, [keys[0].Address]));
+
+        await voteManager.OnReceiveVote(new Vote(blockInfo, 450, signed.Signature!));
+        long afterMissingSnapshot = voteManager.GetVotesCount(signed);
+        await voteManager.OnReceiveVote(new Vote(blockInfo, 450, signed.Signature!));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterMissingSnapshot, Is.EqualTo(0L));
+            Assert.That(voteManager.GetVotesCount(signed), Is.EqualTo(1L));
+        }
+    }
+
+    [Test]
+    public async Task OnReceiveVote_VoteWithoutSignature_IsRejected()
+    {
+        PrivateKey[] keys = MakeKeys(1);
+        BlockRoundInfo blockInfo = new(Hash256.Zero, ReceiveRound, ReceiveHead);
+        Vote unsigned = new(blockInfo, 450);
+        (VotesManager voteManager, ISnapshotManager snapshotManager) = CreateReceiver([keys[0].Address]);
+
+        await voteManager.OnReceiveVote(unsigned);
+
+        using (Assert.EnterMultipleScope())
+        {
+            snapshotManager.DidNotReceive().GetSnapshotByGapNumber(Arg.Any<ulong>());
+            Assert.That(voteManager.GetVotesCount(unsigned), Is.EqualTo(0L));
+        }
+    }
+
+    [Test]
+    public async Task OnReceiveVote_SecondVoteOfASignerInARound_IsNotCached()
+    {
+        PrivateKey[] keys = MakeKeys(2);
+        BlockRoundInfo firstBlock = new(Hash256.Zero, ReceiveRound, ReceiveHead);
+        BlockRoundInfo secondBlock = new(TestItem.KeccakA, ReceiveRound, ReceiveHead);
+        Vote first = XdcTestHelper.BuildSignedVote(firstBlock, 450, keys[0]);
+        Vote second = XdcTestHelper.BuildSignedVote(secondBlock, 450, keys[0]);
+        Vote other = XdcTestHelper.BuildSignedVote(firstBlock, 450, keys[1]);
+        (VotesManager voteManager, ISnapshotManager snapshotManager) = CreateReceiver([keys[0].Address, keys[1].Address]);
+
+        // Each copy is decoded from a different peer, so it carries the signature but no signer yet.
+        Task Receive(Vote vote) => voteManager.OnReceiveVote(new Vote(vote.ProposedBlockInfo, vote.GapNumber, vote.Signature!));
+
+        await Receive(first);
+        for (int i = 0; i < 3; i++) await Receive(second);
+        await Receive(first);
+        await Receive(other);
+        await Receive(other);
+
+        // The first vote and the other signer's vote are verified once each; the second vote on every copy.
+        snapshotManager.Received(5).GetSnapshotByGapNumber(450);
+    }
+
+    private const ulong ReceiveRound = 14;
+    private const long ReceiveHead = 100;
+
+    private static (VotesManager VoteManager, ISnapshotManager SnapshotManager) CreateReceiver(Address[] masternodes)
+    {
+        XdcConsensusContext context = new();
+        context.SetNewRound(ReceiveRound);
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.Head.Returns(new Block(Build.A.XdcBlockHeader().WithNumber(ReceiveHead).TestObject));
+        ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
+        snapshotManager.GetSnapshotByGapNumber(450).Returns(new Snapshot(0, Hash256.Zero, masternodes));
+
+        VotesManager voteManager = new VoteManagerBuilder
+        {
+            Context = context,
+            BlockTree = blockTree,
+            SnapshotManager = snapshotManager
+        }.Build();
+        return (voteManager, snapshotManager);
+    }
+
     private static PrivateKey[] MakeKeys(int n)
     {
         PrivateKeyGenerator keyBuilder = new();
@@ -521,7 +687,7 @@ public class VotesManagerTests
         private static ISpecProvider DefaultSpecProvider()
         {
             ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-            specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec { V2Configs = [new V2ConfigParams()] });
+            specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec { EpochLength = 900, Gap = 450, V2Configs = [new V2ConfigParams()] });
             return specProvider;
         }
 
@@ -550,5 +716,23 @@ public class VotesManagerTests
         }
 
         return headers;
+    }
+
+    [Test]
+    public void CountValidSignatures_UnrecoverableSignature_IsReportedNotThrown()
+    {
+        ValueHash256 message = TestItem.KeccakA.ValueHash256;
+        EthereumEcdsa ecdsa = new(0);
+        Signature valid = ecdsa.Sign(TestItem.PrivateKeyA, message);
+        // r = 0 is never a point on the curve, yet it has a low s, so it reaches address recovery.
+        Signature unrecoverable = new(new byte[32], valid.SAsSpan, valid.V);
+
+        int? count = VotesManager.CountValidSignatures([TestItem.AddressA], [valid, unrecoverable], message, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(count, Is.Null);
+            Assert.That(error, Is.EqualTo("Certificate contains an invalid signature"));
+        }
     }
 }

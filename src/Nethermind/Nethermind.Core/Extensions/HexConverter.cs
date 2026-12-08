@@ -90,98 +90,20 @@ namespace Nethermind.Core.Extensions
             buffer[startingIndex] = (char)(packedResult >> 8);
         }
 
-        private static void EncodeToUtf16_Vector128(ReadOnlySpan<byte> bytes, Span<char> chars, Casing casing)
-        {
-            Vector128<byte> shuffleMask = Vector128.Create(
-                0xFF, 0xFF, 0, 0xFF, 0xFF, 0xFF, 1, 0xFF,
-                0xFF, 0xFF, 2, 0xFF, 0xFF, 0xFF, 3, 0xFF);
-
-            Vector128<byte> asciiTable = (casing == Casing.Upper) ?
-                Vector128.Create((byte)'0', (byte)'1', (byte)'2', (byte)'3',
-                                 (byte)'4', (byte)'5', (byte)'6', (byte)'7',
-                                 (byte)'8', (byte)'9', (byte)'A', (byte)'B',
-                                 (byte)'C', (byte)'D', (byte)'E', (byte)'F') :
-                Vector128.Create((byte)'0', (byte)'1', (byte)'2', (byte)'3',
-                                 (byte)'4', (byte)'5', (byte)'6', (byte)'7',
-                                 (byte)'8', (byte)'9', (byte)'a', (byte)'b',
-                                 (byte)'c', (byte)'d', (byte)'e', (byte)'f');
-
-            nuint pos = 0;
-            Debug.Assert(bytes.Length >= 4);
-
-            // it's used to ensure we can process the trailing elements in the same SIMD loop (with possible overlap)
-            // but we won't double compute for any evenly divisible by 4 length since we
-            // compare pos > lengthSubVector128 rather than pos >= lengthSubVector128
-            nuint lengthSubVector128 = (nuint)bytes.Length - (nuint)Vector128<int>.Count;
-            ref byte destRef = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(chars));
-            do
-            {
-                // Read 32bits from "bytes" span at "pos" offset
-                uint block = Unsafe.ReadUnaligned<uint>(
-                    ref Unsafe.Add(ref MemoryMarshal.GetReference(bytes), pos));
-
-                // Calculate nibbles
-                Vector128<byte> lowNibbles = Vector128.Shuffle(
-                    Vector128.CreateScalarUnsafe(block).AsByte(), shuffleMask);
-
-                // ExtractVector128 is not entirely the same as ShiftRightLogical128BitLane, but it works here since
-                // first two bytes in lowNibbles are guaranteed to be zeros
-                Vector128<byte> shifted = Sse2.IsSupported ?
-                    Sse2.ShiftRightLogical128BitLane(lowNibbles, 2) :
-                    AdvSimd.ExtractVector128(lowNibbles, lowNibbles, 2);
-
-                Vector128<byte> highNibbles = Vector128.ShiftRightLogical(shifted.AsInt32(), 4).AsByte();
-
-                // Lookup the hex values at the positions of the indices
-                Vector128<byte> indices = (lowNibbles | highNibbles) & Vector128.Create((byte)0xF);
-                Vector128<byte> hex = Vector128.Shuffle(asciiTable, indices);
-
-                // The high bytes (0x00) of the chars have also been converted
-                // to ascii hex '0', so clear them out.
-                hex &= Vector128.Create((ushort)0xFF).AsByte();
-                hex.StoreUnsafe(ref destRef, pos * 4); // we encode 4 bytes as a single char (0x0-0xF)
-                pos += (nuint)Vector128<int>.Count;
-
-                if (pos == (nuint)bytes.Length)
-                {
-                    return;
-                }
-
-                // Overlap with the current chunk for trailing elements
-                if (pos > lengthSubVector128)
-                {
-                    pos = lengthSubVector128;
-                }
-
-            } while (true);
-        }
-
         public static void EncodeToUtf16(ReadOnlySpan<byte> bytes, Span<char> chars, Casing casing = Casing.Lower)
         {
             Debug.Assert(chars.Length >= bytes.Length * 2);
 
-            if ((AdvSimd.Arm64.IsSupported || Ssse3.IsSupported) && bytes.Length >= 4)
-            {
-                EncodeToUtf16_Vector128(bytes, chars, casing);
-                return;
-            }
-            for (int pos = 0; pos < bytes.Length; pos++)
-            {
-                ToCharsBuffer(bytes[pos], chars, pos * 2, casing);
-            }
+            bool encoded = casing == Casing.Lower
+                ? Convert.TryToHexStringLower(bytes, chars, out _)
+                : Convert.TryToHexString(bytes, chars, out _);
+            Debug.Assert(encoded);
         }
 
-        public static unsafe string ToString(ReadOnlySpan<byte> bytes, Casing casing = Casing.Lower)
-        {
-            fixed (byte* bytesPtr = bytes)
-            {
-                return string.Create(bytes.Length * 2, (Ptr: (IntPtr)bytesPtr, bytes.Length, casing), static (chars, args) =>
-                {
-                    ReadOnlySpan<byte> ros = new((byte*)args.Ptr, args.Length);
-                    EncodeToUtf16(ros, chars, args.casing);
-                });
-            }
-        }
+        public static string ToString(ReadOnlySpan<byte> bytes, Casing casing = Casing.Lower) =>
+            casing == Casing.Lower
+                ? Convert.ToHexStringLower(bytes)
+                : Convert.ToHexString(bytes);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static char ToCharUpper(int value)
@@ -213,27 +135,25 @@ namespace Nethermind.Core.Extensions
 
         public static bool TryDecodeFromUtf8(ReadOnlySpan<byte> hexString, Span<byte> result)
         {
-            int oddMod = hexString.Length % 2;
-            if (oddMod == 0 && BitConverter.IsLittleEndian && (Ssse3.IsSupported || AdvSimd.Arm64.IsSupported) &&
-                hexString.Length >= Vector128<byte>.Count)
+            Debug.Assert((hexString.Length / 2) + (hexString.Length % 2) == result.Length, "Target buffer not right-sized for provided characters");
+            if (hexString.Length % 2 == 0 && hexString.Length >= HexDecoder.MinVectorLength && HexDecoder.IsVectorized)
             {
-                if (Avx512BW.IsSupported && hexString.Length >= Vector512<byte>.Count)
-                {
-                    return TryDecodeFromUtf8_Vector512(hexString, result);
-                }
-                else if (Avx2.IsSupported && hexString.Length >= Vector256<byte>.Count)
-                {
-                    return TryDecodeFromUtf8_Vector256(hexString, result);
-                }
-                else
-                {
-                    return TryDecodeFromUtf8_Vector128(hexString, result);
-                }
+                return HexDecoder.TryDecodeVector(ref MemoryMarshal.GetReference(hexString), (nuint)hexString.Length, ref MemoryMarshal.GetReference(result));
             }
-            else
+
+            if (hexString.Length % 2 != 0 && hexString.Length > HexDecoder.MinVectorLength && HexDecoder.IsVectorized)
             {
-                return TryDecodeFromUtf8_Scalar(hexString, result, oddMod == 1);
+                // Odd length: the first char is a whole byte, the rest is even.
+                int first = CharToHexLookup[hexString[0]];
+                if (first == 0xFF)
+                {
+                    return false;
+                }
+                result[0] = (byte)first;
+                return HexDecoder.TryDecodeVector(ref Unsafe.Add(ref MemoryMarshal.GetReference(hexString), 1), (nuint)hexString.Length - 1, ref Unsafe.Add(ref MemoryMarshal.GetReference(result), 1));
             }
+
+            return TryDecodeFromUtf8_Scalar(hexString, result, hexString.Length % 2 == 1);
         }
 
         /// <summary>
@@ -292,357 +212,6 @@ namespace Nethermind.Core.Extensions
                     return false;
 
                 Unsafe.Add(ref bytesRef, j) = (byte)((n0 << 4) | n1);
-            }
-
-            return true;
-        }
-
-        /// <summary>
-        /// Loops in 16 byte chunks and decodes them into 8 byte chunks.
-        /// Unrolled 2x to process 32 hex bytes per iteration when possible.
-        /// </summary>
-        [SkipLocalsInit]
-        internal static bool TryDecodeFromUtf8_Vector128(ReadOnlySpan<byte> hex, Span<byte> bytes)
-        {
-            Debug.Assert(Ssse3.IsSupported || AdvSimd.Arm64.IsSupported);
-            Debug.Assert((hex.Length / 2) + (hex.Length % 2) == bytes.Length);
-            Debug.Assert(hex.Length >= Vector128<byte>.Count);
-
-            nuint offset = 0;
-            nuint hexLength = (nuint)hex.Length;
-
-            ref byte srcRef = ref MemoryMarshal.GetReference(hex);
-            ref byte destRef = ref MemoryMarshal.GetReference(bytes);
-
-            Vector128<byte> shuf = Vector128.Create((byte)0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0);
-
-            // 2x unrolled loop: process 32 hex bytes -> 16 output bytes per iteration
-            while (offset + (nuint)Vector128<byte>.Count * 2 <= hexLength)
-            {
-                Vector128<byte> vec0 = Vector128.LoadUnsafe(ref srcRef, offset);
-                Vector128<byte> vec1 = Vector128.LoadUnsafe(ref srcRef, offset + (nuint)Vector128<byte>.Count);
-
-                // Process vec0
-                Vector128<byte> t1_0 = vec0 + Vector128.Create((byte)(0xFF - '9'));
-                Vector128<byte> t2_0 = SubtractSaturate(t1_0, Vector128.Create((byte)6));
-                Vector128<byte> t3_0 = (vec0 & Vector128.Create((byte)0xDF)) - Vector128.Create((byte)'A');
-                Vector128<byte> t4_0 = AddSaturate(t3_0, Vector128.Create((byte)10));
-                Vector128<byte> nibbles0 = Vector128.Min(t2_0 - Vector128.Create((byte)0xF0), t4_0);
-
-                // Process vec1
-                Vector128<byte> t1_1 = vec1 + Vector128.Create((byte)(0xFF - '9'));
-                Vector128<byte> t2_1 = SubtractSaturate(t1_1, Vector128.Create((byte)6));
-                Vector128<byte> t3_1 = (vec1 & Vector128.Create((byte)0xDF)) - Vector128.Create((byte)'A');
-                Vector128<byte> t4_1 = AddSaturate(t3_1, Vector128.Create((byte)10));
-                Vector128<byte> nibbles1 = Vector128.Min(t2_1 - Vector128.Create((byte)0xF0), t4_1);
-
-                // Combined validity check
-                Vector128<byte> invalid0 = (vec0 & Vector128.Create((byte)0x80)) | AddSaturate(nibbles0, Vector128.Create((byte)(127 - 15)));
-                Vector128<byte> invalid1 = (vec1 & Vector128.Create((byte)0x80)) | AddSaturate(nibbles1, Vector128.Create((byte)(127 - 15)));
-                if ((invalid0 | invalid1).ExtractMostSignificantBits() != 0)
-                    return false;
-
-                // Convert nibbles to bytes
-                Vector128<byte> output0, output1;
-                if (Ssse3.IsSupported)
-                {
-                    output0 = Ssse3.MultiplyAddAdjacent(nibbles0, Vector128.Create((short)0x0110).AsSByte()).AsByte();
-                    output1 = Ssse3.MultiplyAddAdjacent(nibbles1, Vector128.Create((short)0x0110).AsSByte()).AsByte();
-                }
-                else
-                {
-                    Vector128<short> even0 = AdvSimd.Arm64.TransposeEven(nibbles0, Vector128<byte>.Zero).AsInt16();
-                    Vector128<short> odd0 = AdvSimd.Arm64.TransposeOdd(nibbles0, Vector128<byte>.Zero).AsInt16();
-                    even0 = AdvSimd.ShiftLeftLogical(even0, 4).AsInt16();
-                    output0 = AdvSimd.AddSaturate(even0, odd0).AsByte();
-
-                    Vector128<short> even1 = AdvSimd.Arm64.TransposeEven(nibbles1, Vector128<byte>.Zero).AsInt16();
-                    Vector128<short> odd1 = AdvSimd.Arm64.TransposeOdd(nibbles1, Vector128<byte>.Zero).AsInt16();
-                    even1 = AdvSimd.ShiftLeftLogical(even1, 4).AsInt16();
-                    output1 = AdvSimd.AddSaturate(even1, odd1).AsByte();
-                }
-
-                output0 = Vector128.Shuffle(output0, shuf);
-                output1 = Vector128.Shuffle(output1, shuf);
-
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output0.AsUInt64().ToScalar());
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2 + 8), output1.AsUInt64().ToScalar());
-
-                offset += (nuint)Vector128<byte>.Count * 2;
-            }
-
-            // Remainder: 1x loop for remaining 16-31 bytes
-            while (offset + (nuint)Vector128<byte>.Count <= hexLength)
-            {
-                Vector128<byte> vec = Vector128.LoadUnsafe(ref srcRef, offset);
-
-                Vector128<byte> t1 = vec + Vector128.Create((byte)(0xFF - '9'));
-                Vector128<byte> t2 = SubtractSaturate(t1, Vector128.Create((byte)6));
-                Vector128<byte> t3 = (vec & Vector128.Create((byte)0xDF)) - Vector128.Create((byte)'A');
-                Vector128<byte> t4 = AddSaturate(t3, Vector128.Create((byte)10));
-                Vector128<byte> nibbles = Vector128.Min(t2 - Vector128.Create((byte)0xF0), t4);
-
-                Vector128<byte> invalid = (vec & Vector128.Create((byte)0x80)) | AddSaturate(nibbles, Vector128.Create((byte)(127 - 15)));
-                if (invalid.ExtractMostSignificantBits() != 0)
-                    return false;
-
-                Vector128<byte> output;
-                if (Ssse3.IsSupported)
-                {
-                    output = Ssse3.MultiplyAddAdjacent(nibbles, Vector128.Create((short)0x0110).AsSByte()).AsByte();
-                }
-                else
-                {
-                    Vector128<short> even = AdvSimd.Arm64.TransposeEven(nibbles, Vector128<byte>.Zero).AsInt16();
-                    Vector128<short> odd = AdvSimd.Arm64.TransposeOdd(nibbles, Vector128<byte>.Zero).AsInt16();
-                    even = AdvSimd.ShiftLeftLogical(even, 4).AsInt16();
-                    output = AdvSimd.AddSaturate(even, odd).AsByte();
-                }
-
-                output = Vector128.Shuffle(output, shuf);
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output.AsUInt64().ToScalar());
-
-                offset += (nuint)Vector128<byte>.Count;
-            }
-
-            // Handle trailing < 16 bytes with overlap
-            if (offset < hexLength)
-            {
-                offset = hexLength - (nuint)Vector128<byte>.Count;
-                Vector128<byte> vec = Vector128.LoadUnsafe(ref srcRef, offset);
-
-                Vector128<byte> t1 = vec + Vector128.Create((byte)(0xFF - '9'));
-                Vector128<byte> t2 = SubtractSaturate(t1, Vector128.Create((byte)6));
-                Vector128<byte> t3 = (vec & Vector128.Create((byte)0xDF)) - Vector128.Create((byte)'A');
-                Vector128<byte> t4 = AddSaturate(t3, Vector128.Create((byte)10));
-                Vector128<byte> nibbles = Vector128.Min(t2 - Vector128.Create((byte)0xF0), t4);
-
-                Vector128<byte> invalid = (vec & Vector128.Create((byte)0x80)) | AddSaturate(nibbles, Vector128.Create((byte)(127 - 15)));
-                if (invalid.ExtractMostSignificantBits() != 0)
-                    return false;
-
-                Vector128<byte> output;
-                if (Ssse3.IsSupported)
-                {
-                    output = Ssse3.MultiplyAddAdjacent(nibbles, Vector128.Create((short)0x0110).AsSByte()).AsByte();
-                }
-                else
-                {
-                    Vector128<short> even = AdvSimd.Arm64.TransposeEven(nibbles, Vector128<byte>.Zero).AsInt16();
-                    Vector128<short> odd = AdvSimd.Arm64.TransposeOdd(nibbles, Vector128<byte>.Zero).AsInt16();
-                    even = AdvSimd.ShiftLeftLogical(even, 4).AsInt16();
-                    output = AdvSimd.AddSaturate(even, odd).AsByte();
-                }
-
-                output = Vector128.Shuffle(output, shuf);
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output.AsUInt64().ToScalar());
-            }
-
-            return true;
-        }
-
-        /// <summary>
-        /// Loops in 32 byte chunks and decodes them into 16 byte chunks.
-        /// Unrolled 2x to process 64 hex bytes per iteration when possible.
-        /// </summary>
-        [SkipLocalsInit]
-        internal static bool TryDecodeFromUtf8_Vector256(ReadOnlySpan<byte> hex, Span<byte> bytes)
-        {
-            Debug.Assert(Avx2.IsSupported);
-            Debug.Assert((hex.Length / 2) + (hex.Length % 2) == bytes.Length);
-            Debug.Assert(hex.Length >= Vector256<byte>.Count);
-
-            nuint offset = 0;
-            nuint hexLength = (nuint)hex.Length;
-
-            ref byte srcRef = ref MemoryMarshal.GetReference(hex);
-            ref byte destRef = ref MemoryMarshal.GetReference(bytes);
-
-            // 2x unrolled loop: process 64 hex bytes -> 32 output bytes per iteration
-            // Use addition instead of subtraction to avoid unsigned underflow
-            while (offset + (nuint)Vector256<byte>.Count * 2 <= hexLength)
-            {
-                Vector256<byte> vec0 = Vector256.LoadUnsafe(ref srcRef, offset);
-                Vector256<byte> vec1 = Vector256.LoadUnsafe(ref srcRef, offset + (nuint)Vector256<byte>.Count);
-
-                // Process vec0: hex decode algorithm
-                Vector256<byte> t1_0 = vec0 + Vector256.Create((byte)(0xFF - '9'));
-                Vector256<byte> t2_0 = Avx2.SubtractSaturate(t1_0, Vector256.Create((byte)6));
-                Vector256<byte> t3_0 = (vec0 & Vector256.Create((byte)0xDF)) - Vector256.Create((byte)'A');
-                Vector256<byte> t4_0 = Avx2.AddSaturate(t3_0, Vector256.Create((byte)10));
-                Vector256<byte> nibbles0 = Vector256.Min(t2_0 - Vector256.Create((byte)0xF0), t4_0);
-
-                // Process vec1: hex decode algorithm
-                Vector256<byte> t1_1 = vec1 + Vector256.Create((byte)(0xFF - '9'));
-                Vector256<byte> t2_1 = Avx2.SubtractSaturate(t1_1, Vector256.Create((byte)6));
-                Vector256<byte> t3_1 = (vec1 & Vector256.Create((byte)0xDF)) - Vector256.Create((byte)'A');
-                Vector256<byte> t4_1 = Avx2.AddSaturate(t3_1, Vector256.Create((byte)10));
-                Vector256<byte> nibbles1 = Vector256.Min(t2_1 - Vector256.Create((byte)0xF0), t4_1);
-
-                // Combined validity check for both vectors
-                Vector256<byte> invalid0 = (vec0 & Vector256.Create((byte)0x80)) | Avx2.AddSaturate(nibbles0, Vector256.Create((byte)(127 - 15)));
-                Vector256<byte> invalid1 = (vec1 & Vector256.Create((byte)0x80)) | Avx2.AddSaturate(nibbles1, Vector256.Create((byte)(127 - 15)));
-                if ((invalid0 | invalid1).ExtractMostSignificantBits() != 0)
-                    return false;
-
-                // Convert nibbles to bytes and shuffle
-                Vector256<byte> output0 = Avx2.MultiplyAddAdjacent(nibbles0, Vector256.Create((short)0x0110).AsSByte()).AsByte();
-                Vector256<byte> output1 = Avx2.MultiplyAddAdjacent(nibbles1, Vector256.Create((short)0x0110).AsSByte()).AsByte();
-                Vector256<byte> shuf = Vector256.Create((byte)0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-                output0 = Vector256.Shuffle(output0, shuf);
-                output1 = Vector256.Shuffle(output1, shuf);
-
-                // Store 32 bytes total
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output0.AsUInt64().GetLower());
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2 + 16), output1.AsUInt64().GetLower());
-
-                offset += (nuint)Vector256<byte>.Count * 2;
-            }
-
-            // Remainder: 1x loop for remaining 32-63 bytes
-            while (offset + (nuint)Vector256<byte>.Count <= hexLength)
-            {
-                Vector256<byte> vec = Vector256.LoadUnsafe(ref srcRef, offset);
-
-                Vector256<byte> t1 = vec + Vector256.Create((byte)(0xFF - '9'));
-                Vector256<byte> t2 = Avx2.SubtractSaturate(t1, Vector256.Create((byte)6));
-                Vector256<byte> t3 = (vec & Vector256.Create((byte)0xDF)) - Vector256.Create((byte)'A');
-                Vector256<byte> t4 = Avx2.AddSaturate(t3, Vector256.Create((byte)10));
-                Vector256<byte> nibbles = Vector256.Min(t2 - Vector256.Create((byte)0xF0), t4);
-
-                Vector256<byte> invalid = (vec & Vector256.Create((byte)0x80)) | Avx2.AddSaturate(nibbles, Vector256.Create((byte)(127 - 15)));
-                if (invalid.ExtractMostSignificantBits() != 0)
-                    return false;
-
-                Vector256<byte> output = Avx2.MultiplyAddAdjacent(nibbles, Vector256.Create((short)0x0110).AsSByte()).AsByte();
-                output = Vector256.Shuffle(output, Vector256.Create((byte)0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output.AsUInt64().GetLower());
-
-                offset += (nuint)Vector256<byte>.Count;
-            }
-
-            // Handle trailing < 32 bytes with overlap
-            if (offset < hexLength)
-            {
-                offset = hexLength - (nuint)Vector256<byte>.Count;
-                Vector256<byte> vec = Vector256.LoadUnsafe(ref srcRef, offset);
-
-                Vector256<byte> t1 = vec + Vector256.Create((byte)(0xFF - '9'));
-                Vector256<byte> t2 = Avx2.SubtractSaturate(t1, Vector256.Create((byte)6));
-                Vector256<byte> t3 = (vec & Vector256.Create((byte)0xDF)) - Vector256.Create((byte)'A');
-                Vector256<byte> t4 = Avx2.AddSaturate(t3, Vector256.Create((byte)10));
-                Vector256<byte> nibbles = Vector256.Min(t2 - Vector256.Create((byte)0xF0), t4);
-
-                Vector256<byte> invalid = (vec & Vector256.Create((byte)0x80)) | Avx2.AddSaturate(nibbles, Vector256.Create((byte)(127 - 15)));
-                if (invalid.ExtractMostSignificantBits() != 0)
-                    return false;
-
-                Vector256<byte> output = Avx2.MultiplyAddAdjacent(nibbles, Vector256.Create((short)0x0110).AsSByte()).AsByte();
-                output = Vector256.Shuffle(output, Vector256.Create((byte)0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output.AsUInt64().GetLower());
-            }
-
-            return true;
-        }
-
-        /// <summary>
-        /// Loops in 64 byte chunks and decodes them into 32 byte chunks.
-        /// Unrolled 2x to process 128 hex bytes per iteration when possible.
-        /// </summary>
-        [SkipLocalsInit]
-        internal static bool TryDecodeFromUtf8_Vector512(ReadOnlySpan<byte> hex, Span<byte> bytes)
-        {
-            Debug.Assert(Avx512BW.IsSupported);
-            Debug.Assert((hex.Length / 2) + (hex.Length % 2) == bytes.Length);
-            Debug.Assert(hex.Length >= Vector512<byte>.Count);
-
-            nuint offset = 0;
-            nuint hexLength = (nuint)hex.Length;
-
-            ref byte srcRef = ref MemoryMarshal.GetReference(hex);
-            ref byte destRef = ref MemoryMarshal.GetReference(bytes);
-
-            Vector512<byte> shuf = Vector512.Create((byte)0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-
-            // 2x unrolled loop: process 128 hex bytes -> 64 output bytes per iteration
-            while (offset + (nuint)Vector512<byte>.Count * 2 <= hexLength)
-            {
-                Vector512<byte> vec0 = Vector512.LoadUnsafe(ref srcRef, offset);
-                Vector512<byte> vec1 = Vector512.LoadUnsafe(ref srcRef, offset + (nuint)Vector512<byte>.Count);
-
-                // Process vec0
-                Vector512<byte> t1_0 = vec0 + Vector512.Create((byte)(0xFF - '9'));
-                Vector512<byte> t2_0 = Avx512BW.SubtractSaturate(t1_0, Vector512.Create((byte)6));
-                Vector512<byte> t3_0 = (vec0 & Vector512.Create((byte)0xDF)) - Vector512.Create((byte)'A');
-                Vector512<byte> t4_0 = Avx512BW.AddSaturate(t3_0, Vector512.Create((byte)10));
-                Vector512<byte> nibbles0 = Vector512.Min(t2_0 - Vector512.Create((byte)0xF0), t4_0);
-
-                // Process vec1
-                Vector512<byte> t1_1 = vec1 + Vector512.Create((byte)(0xFF - '9'));
-                Vector512<byte> t2_1 = Avx512BW.SubtractSaturate(t1_1, Vector512.Create((byte)6));
-                Vector512<byte> t3_1 = (vec1 & Vector512.Create((byte)0xDF)) - Vector512.Create((byte)'A');
-                Vector512<byte> t4_1 = Avx512BW.AddSaturate(t3_1, Vector512.Create((byte)10));
-                Vector512<byte> nibbles1 = Vector512.Min(t2_1 - Vector512.Create((byte)0xF0), t4_1);
-
-                // Combined validity check
-                Vector512<byte> invalid0 = (vec0 & Vector512.Create((byte)0x80)) | Avx512BW.AddSaturate(nibbles0, Vector512.Create((byte)(127 - 15)));
-                Vector512<byte> invalid1 = (vec1 & Vector512.Create((byte)0x80)) | Avx512BW.AddSaturate(nibbles1, Vector512.Create((byte)(127 - 15)));
-                if (((invalid0 | invalid1).ExtractMostSignificantBits()) != 0)
-                    return false;
-
-                // Convert and store
-                Vector512<byte> output0 = Avx512BW.MultiplyAddAdjacent(nibbles0, Vector512.Create((short)0x0110).AsSByte()).AsByte();
-                Vector512<byte> output1 = Avx512BW.MultiplyAddAdjacent(nibbles1, Vector512.Create((short)0x0110).AsSByte()).AsByte();
-                output0 = Vector512.Shuffle(output0, shuf);
-                output1 = Vector512.Shuffle(output1, shuf);
-
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output0.AsUInt64().GetLower());
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2 + 32), output1.AsUInt64().GetLower());
-
-                offset += (nuint)Vector512<byte>.Count * 2;
-            }
-
-            // Remainder: 1x loop for remaining 64-127 bytes
-            while (offset + (nuint)Vector512<byte>.Count <= hexLength)
-            {
-                Vector512<byte> vec = Vector512.LoadUnsafe(ref srcRef, offset);
-
-                Vector512<byte> t1 = vec + Vector512.Create((byte)(0xFF - '9'));
-                Vector512<byte> t2 = Avx512BW.SubtractSaturate(t1, Vector512.Create((byte)6));
-                Vector512<byte> t3 = (vec & Vector512.Create((byte)0xDF)) - Vector512.Create((byte)'A');
-                Vector512<byte> t4 = Avx512BW.AddSaturate(t3, Vector512.Create((byte)10));
-                Vector512<byte> nibbles = Vector512.Min(t2 - Vector512.Create((byte)0xF0), t4);
-
-                Vector512<byte> invalid = (vec & Vector512.Create((byte)0x80)) | Avx512BW.AddSaturate(nibbles, Vector512.Create((byte)(127 - 15)));
-                if (invalid.ExtractMostSignificantBits() != 0)
-                    return false;
-
-                Vector512<byte> output = Avx512BW.MultiplyAddAdjacent(nibbles, Vector512.Create((short)0x0110).AsSByte()).AsByte();
-                output = Vector512.Shuffle(output, shuf);
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output.AsUInt64().GetLower());
-
-                offset += (nuint)Vector512<byte>.Count;
-            }
-
-            // Handle trailing < 64 bytes with overlap
-            if (offset < hexLength)
-            {
-                offset = hexLength - (nuint)Vector512<byte>.Count;
-                Vector512<byte> vec = Vector512.LoadUnsafe(ref srcRef, offset);
-
-                Vector512<byte> t1 = vec + Vector512.Create((byte)(0xFF - '9'));
-                Vector512<byte> t2 = Avx512BW.SubtractSaturate(t1, Vector512.Create((byte)6));
-                Vector512<byte> t3 = (vec & Vector512.Create((byte)0xDF)) - Vector512.Create((byte)'A');
-                Vector512<byte> t4 = Avx512BW.AddSaturate(t3, Vector512.Create((byte)10));
-                Vector512<byte> nibbles = Vector512.Min(t2 - Vector512.Create((byte)0xF0), t4);
-
-                Vector512<byte> invalid = (vec & Vector512.Create((byte)0x80)) | Avx512BW.AddSaturate(nibbles, Vector512.Create((byte)(127 - 15)));
-                if (invalid.ExtractMostSignificantBits() != 0)
-                    return false;
-
-                Vector512<byte> output = Avx512BW.MultiplyAddAdjacent(nibbles, Vector512.Create((short)0x0110).AsSByte()).AsByte();
-                output = Vector512.Shuffle(output, shuf);
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destRef, offset / 2), output.AsUInt64().GetLower());
             }
 
             return true;
@@ -947,24 +516,6 @@ namespace Nethermind.Core.Extensions
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool AllCharsInVectorAreAscii(Vector512<ushort> vec) => (vec & Vector512.Create(unchecked((ushort)~0x007F))) == Vector512<ushort>.Zero;
-
-        /// <summary>
-        /// Returns true iff the Vector128 represents 16 ASCII bytes.
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool AllCharsInVectorAreAscii(Vector128<byte> vec) => (vec & Vector128.Create(unchecked((byte)~0x7F))) == Vector128<byte>.Zero;
-
-        /// <summary>
-        /// Returns true iff the Vector256 represents 32 ASCII bytes.
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool AllCharsInVectorAreAscii(Vector256<byte> vec) => (vec & Vector256.Create(unchecked((byte)~0x7F))) == Vector256<byte>.Zero;
-
-        /// <summary>
-        /// Returns true iff the Vector512 represents 64 ASCII bytes.
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool AllCharsInVectorAreAscii(Vector512<byte> vec) => (vec & Vector512.Create(unchecked((byte)~0x7F))) == Vector512<byte>.Zero;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector128<byte> AddSaturate(Vector128<byte> left, Vector128<byte> right)

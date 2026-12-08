@@ -18,10 +18,10 @@ public class TaikoTransactionProcessor(
     ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator,
     ISpecProvider specProvider,
     IWorldState worldState,
-    IVirtualMachine virtualMachine,
+    IVirtualMachine<EthereumGasPolicy> virtualMachine,
     ICodeInfoRepository? codeInfoRepository,
     ILogManager? logManager
-    ) : EthereumTransactionProcessorBase(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager)
+    ) : TransactionProcessorBase<EthereumGasPolicy>(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager)
 {
     protected override TransactionResult ValidateStatic(Transaction tx, BlockHeader header, IReleaseSpec spec, ExecutionOptions opts,
         in IntrinsicGas<EthereumGasPolicy> intrinsicGas)
@@ -43,7 +43,7 @@ public class TaikoTransactionProcessor(
     }
 
     protected override void PayFees(Transaction tx, BlockHeader header, IReleaseSpec spec, ITxTracer tracer,
-        in TransactionSubstate substate, ulong spentGas, in UInt256 premiumPerGas, in UInt256 blobBaseFee, int statusCode)
+        in TransactionSubstate substate, ulong spentGas, in UInt256 premiumPerGas, in UInt256 effectiveGasPrice, in UInt256 blobBaseFee, int statusCode)
     {
         UInt256 tipFees = (UInt256)spentGas * premiumPerGas;
         UInt256 baseFees = (UInt256)spentGas * header.BaseFeePerGas;
@@ -51,8 +51,8 @@ public class TaikoTransactionProcessor(
         // If the account has been destroyed during the execution, the balance is already set
         // as zero. So there is no need to create the account and pay the fees to the beneficiary,
         // except for the case when a restore is required due to a failure.
-        bool gasBeneficiaryNotDestroyed = !substate.DestroyListContains(header.GasBeneficiary);
-        if (statusCode == StatusCode.Failure || gasBeneficiaryNotDestroyed)
+        bool payGasBeneficiary = statusCode == StatusCode.Failure || !substate.DestroyListContains(header.GasBeneficiary);
+        if (payGasBeneficiary)
         {
             WorldState.AddToBalanceAndCreateIfNotExists(header.GasBeneficiary!, tipFees, spec);
         }
@@ -66,7 +66,7 @@ public class TaikoTransactionProcessor(
 
                 UInt256 feeCoinbase = baseFees * basefeeSharingPct / 100;
 
-                if (statusCode == StatusCode.Failure || gasBeneficiaryNotDestroyed)
+                if (payGasBeneficiary)
                 {
                     WorldState.AddToBalanceAndCreateIfNotExists(header.GasBeneficiary!, feeCoinbase, spec);
                 }

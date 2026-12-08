@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 
 namespace Nethermind.Blockchain.Receipts
 {
-    public class NullReceiptStorage : IReceiptMigrationStore
+    public class NullReceiptStorage : IReceiptMigrationStore, IReceiptPruner
     {
         public static NullReceiptStorage Instance { get; } = new();
 
@@ -26,6 +27,7 @@ namespace Nethermind.Blockchain.Receipts
         public void Insert(Block block, TxReceipt[] txReceipts, IReleaseSpec spec, bool ensureCanonical = true, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) { }
         public void Insert(Block block, TxReceipt[] txReceipts, bool ensureCanonical, WriteFlags writeFlags, ulong? lastBlockNumber = null) { }
         public void InsertForMigration(Block block, TxReceipt[] receipts) { }
+        public TxReceipt?[] GetForMigration(ulong blockNumber, Hash256 blockHash) => [];
 
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = false) => [];
         public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
@@ -47,6 +49,20 @@ namespace Nethermind.Blockchain.Receipts
 
         public void RemoveReceipts(Block block)
         {
+        }
+
+        public void RemoveReceipts(ulong blockNumber, Hash256 blockHash)
+        {
+        }
+
+        public void RemoveReceiptsRange(ulong fromInclusive, ulong toExclusive)
+        {
+        }
+
+        public byte[]? SweepTransactionIndex(ulong retainedFromBlock, byte[]? resumeFrom, int maxEntries, Func<ulong, bool>? isHeightRetained, CancellationToken cancellationToken, out int removed)
+        {
+            removed = 0;
+            return null;
         }
     }
 }

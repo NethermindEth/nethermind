@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -64,6 +65,19 @@ namespace Nethermind.Consensus.Ethash
             uint cacheItems = FindLargestPrime(upperBound);
             return cacheItems * HashBytes;
         }
+
+        /// <summary>
+        /// The largest epoch for which <see cref="GetCacheSize"/>'s growth term stays within <see cref="uint"/>;
+        /// one epoch higher it wraps to zero and no cache size can be derived at all.
+        /// </summary>
+        /// <remarks>
+        /// A sanity ceiling on a caller-supplied epoch, not a bound on cache size: the final
+        /// <c>cacheItems * HashBytes</c> multiplication is also unsigned and already wraps from epoch ~32_640, so
+        /// sizes reported above that are arbitrary rather than merely large. Keeping block numbers in a plausible
+        /// range is the caller's responsibility — for peer-supplied numbers that is the batch-consistency check in
+        /// the forward header provider.
+        /// </remarks>
+        public static uint MaxEpoch => (uint.MaxValue - CacheBytesInit / (uint)HashBytes) / (CacheBytesGrowth / (uint)HashBytes);
 
         /// <summary>
         /// Improvement from @AndreaLanfranchi
@@ -146,8 +160,11 @@ namespace Nethermind.Consensus.Ethash
             return (BigInteger)resultAsInteger <= target;
         }
 
-        public (Hash256 MixHash, ulong Nonce) Mine(BlockHeader header, ulong? startNonce = null)
+        public (Hash256 MixHash, ulong Nonce) Mine(BlockHeader header, ulong? startNonce = null) => Mine(header, startNonce, default);
+
+        public (Hash256 MixHash, ulong Nonce) Mine(BlockHeader header, ulong? startNonce, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             uint epoch = GetEpoch(header.Number);
             IEthashDataSet dataSet = _hintBasedCache.Get(epoch);
             if (dataSet is null)
@@ -164,6 +181,7 @@ namespace Nethermind.Consensus.Ethash
             byte[] mixHash;
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 (mixHash, ValueHash256 result, _) = Hashimoto(fullSize, dataSet, headerHashed, null, nonce);
                 if (IsLessOrEqualThanTarget(result.Bytes, header.Difficulty))
                 {
@@ -191,26 +209,27 @@ namespace Nethermind.Consensus.Ethash
 
         internal static uint Fnv(uint v1, uint v2) => (v1 * FnvPrime) ^ v2;
 
-        private static uint GetUInt(byte[] bytes, uint offset) => BitConverter.ToUInt32(BitConverter.IsLittleEndian ? bytes : Bytes.Reverse(bytes), (int)offset * 4);
+        private static uint GetUInt(byte[] bytes, uint offset) => BitConverter.ToUInt32(bytes, (int)offset * 4);
 
         public void HintRange(Guid guid, ulong start, ulong end) => _hintBasedCache.Hint(guid, start, end);
 
-        private readonly Guid _hintBasedCacheUser = Guid.Empty;
-
         public bool Validate(BlockHeader header)
         {
+            // Mirror the ceiling HintBasedCache enforces, so a number whose epoch only fits uint once truncated
+            // cannot alias onto a legitimately cached epoch.
+            if (header.Number / EpochLength > MaxEpoch)
+            {
+                return false;
+            }
+
             uint epoch = GetEpoch(header.Number);
             IEthashDataSet? dataSet = _hintBasedCache.Get(epoch);
             if (dataSet is null)
             {
-                if (_logger.IsDebug) _logger.Debug($"Ethash cache miss for block {header.ToString(BlockHeader.Format.Short)}");
-                _hintBasedCache.Hint(_hintBasedCacheUser, header.Number, header.Number);
-                dataSet = _hintBasedCache.Get(epoch);
-                if (dataSet is null)
-                {
-                    if (_logger.IsError) _logger.Error($"Hint based cache could not get data set for {header.ToString(BlockHeader.Format.Short)}");
-                    return false;
-                }
+                // Callers must hint the validation range before validating. Building the cache on demand here
+                // would let a peer-selected header number drive unbounded Ethash cache construction.
+                if (_logger.IsError) _logger.Error($"Hint based cache could not get data set for {header.ToString(BlockHeader.Format.Short)}");
+                return false;
             }
 
             ulong fullSize = GetDataSize(epoch);
@@ -224,16 +243,14 @@ namespace Nethermind.Consensus.Ethash
             return IsLessOrEqualThanTarget(result.Bytes, header.Difficulty);
         }
 
-        private readonly Stopwatch _cacheStopwatch = new();
-
         private IEthashDataSet BuildCache(uint epoch)
         {
             uint cacheSize = GetCacheSize(epoch);
             Hash256 seed = GetSeedHash(epoch);
             if (_logger.IsDebug) _logger.Debug($"Building ethash cache for epoch {epoch}");
-            _cacheStopwatch.Restart();
+            long started = Stopwatch.GetTimestamp();
             IEthashDataSet dataSet = new EthashCache(cacheSize, seed.Bytes);
-            _cacheStopwatch.Stop();
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
             if (_logger.IsDebug)
             {
                 string seedText = seed.Bytes.ToHexString(withZeroX: true);
@@ -241,19 +258,15 @@ namespace Nethermind.Consensus.Ethash
                 {
                     seedText = $"{seedText[..8]}...{seedText[^6..]}";
                 }
-                _logger.Debug($"Cache for epoch {epoch} with size {cacheSize} and seed {seedText} built in {_cacheStopwatch.ElapsedMilliseconds}ms");
+                _logger.Debug($"Cache for epoch {epoch} with size {cacheSize} and seed {seedText} built in {(long)elapsed.TotalMilliseconds}ms");
             }
             return dataSet;
         }
 
         private static readonly HeaderDecoder _headerDecoder = new();
 
-        private static Hash256 GetTruncatedHash(BlockHeader header)
-        {
-            Rlp encoded = _headerDecoder.Encode(header, RlpBehaviors.ForSealing);
-            Hash256 headerHashed = Keccak.Compute(encoded.Bytes); // sic! Keccak here not Keccak512
-            return headerHashed;
-        }
+        // sic! Keccak here not Keccak512
+        private static Hash256 GetTruncatedHash(BlockHeader header) => _headerDecoder.ComputeHash(header, RlpBehaviors.ForSealing);
 
         public static (byte[], ValueHash256, bool) Hashimoto(ulong fullSize, IEthashDataSet dataSet, Hash256 headerHash, Hash256 expectedMixHash, ulong nonce)
         {

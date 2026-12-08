@@ -110,13 +110,11 @@ public interface IDiscoveryConfig : IConfig
     [Obsolete]
     int DiscoveryNewCycleWaitTime { get; }
 
-    /// <summary>
-    /// Boot nodes connection details
-    /// </summary>
+    [ConfigItem(Description = "Deprecated. Use `Network.Bootnodes` instead. Merged into `Network.Bootnodes` at startup.", DefaultValue = "[]", HiddenFromDocs = true, IsSensitiveWhenMasked = true)]
     NetworkNode[] Bootnodes { get; set; }
 
     /// <summary>
-    /// Timeout for closing UDP channel in milliseconds
+    /// Timeout for closing the UDP channels, in milliseconds
     /// </summary>
     [ConfigItem(DefaultValue = "5000")]
     int UdpChannelCloseTimeout { get; }
@@ -138,7 +136,7 @@ public interface IDiscoveryConfig : IConfig
     [Obsolete]
     float DropFullBucketNodeProbability { get; set; }
 
-    [ConfigItem(Description = "Limit number of outgoing discovery message per second.", DefaultValue = "100", HiddenFromDocs = true)]
+    [ConfigItem(Description = "Limit number of outgoing discovery message per second.", DefaultValue = "500", HiddenFromDocs = true)]
     int MaxOutgoingMessagePerSecond { get; set; }
 
     [ConfigItem(Description = "Discovery version(s) to enable", DefaultValue = "V4", HiddenFromDocs = true)]

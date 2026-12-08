@@ -4,6 +4,7 @@
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
@@ -44,6 +45,18 @@ internal class VotesManager : IVotesManager, IDisposable
     private static readonly VoteDecoder _voteDecoder = new();
     private static readonly EthereumEcdsa _ethereumEcdsa = new(0);
     private readonly ConcurrentDictionary<ulong, byte> _qcBuildStartedByRound = new();
+
+    // Every peer relays each vote once, so the same vote arrives about once per peer. The same bytes give the same
+    // verification result, so only the first copy recovers the signer. Only accepted votes are kept: a vote rejected
+    // for a missing snapshot can still be accepted later. Sized for the masternodes of the rounds kept around the
+    // current one, with room for competing blocks.
+    private const int VerifiedVoteCapacity = 4096;
+    private readonly ClockCache<ValueHash256, Address> _verifiedVoteSigners = new(VerifiedVoteCapacity);
+
+    // An honest masternode votes once per round, so one cached vote per signer and round covers every honest copy.
+    // A masternode that votes for many blocks in a round gets its other votes verified on every copy, as before this
+    // cache, and cannot push the votes of the other masternodes out of it.
+    private readonly ClockCache<(Address Signer, ulong Round), ValueHash256> _cachedVoteBySignerRound = new(VerifiedVoteCapacity);
     private const int _maxBlockDistance = 7; // Maximum allowed distance from the chain head
     private const int _maxRoundDistance = 7; // Maximum allowed distance from the current round
 
@@ -75,7 +88,14 @@ internal class VotesManager : IVotesManager, IDisposable
         _blockTree.NewSuggestedBlock += OnNewBlock;
     }
 
-    private void OnNewBlock(object? sender, BlockEventArgs e) => _ = OnNewBlock((XdcBlockHeader)e.Block.Header);
+    private void OnNewBlock(object? sender, BlockEventArgs e)
+    {
+        // BlockTree can raise this with null block from BlockTree.SuggestHeader.
+        if (e.Block is null)
+            return;
+
+        _ = OnNewBlock((XdcBlockHeader)e.Block.Header);
+    }
 
     public Task CastVote(BlockRoundInfo blockInfo)
     {
@@ -115,7 +135,10 @@ internal class VotesManager : IVotesManager, IDisposable
     public Task HandleVote(Vote vote)
     {
         if (vote.ProposedBlockInfo.Round < _ctx.CurrentRound)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Discarded stale vote for round {vote.ProposedBlockInfo.Round}, current round is {_ctx.CurrentRound}.");
             return Task.CompletedTask;
+        }
 
         // Collect votes
         _votePool.Add(vote);
@@ -130,6 +153,7 @@ internal class VotesManager : IVotesManager, IDisposable
         if (_blockTree.FindHeader(vote.ProposedBlockInfo.Hash, vote.ProposedBlockInfo.BlockNumber) is not XdcBlockHeader proposedHeader)
         {
             //This is a vote for a block we have not seen yet, just return for now
+            if (_logger.IsDebug) _logger.Debug($"Buffered vote for round {vote.ProposedBlockInfo.Round}, block {vote.ProposedBlockInfo.Hash} (#{vote.ProposedBlockInfo.BlockNumber}) — block not yet known locally. Pool size={roundVotes.Count}.");
             return Task.CompletedTask;
         }
 
@@ -175,7 +199,10 @@ internal class VotesManager : IVotesManager, IDisposable
         double certThreshold = _specProvider.GetXdcSpec(proposedHeader, proposedHeader.ExtraConsensusData!.BlockRound).CertificateThreshold;
         double requiredVotes = masternodeCount * certThreshold;
         if (roundVotes.Count < requiredVotes)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Round {proposedHeader.ExtraConsensusData.BlockRound}: {roundVotes.Count}/{requiredVotes} votes collected for block #{proposedHeader.ToString(BlockHeader.Format.Short)}.");
             return Task.CompletedTask;
+        }
 
         Vote sampleVote = roundVotes.First();
         if (!sampleVote.ProposedBlockInfo.ValidateBlockInfo(proposedHeader))
@@ -196,10 +223,15 @@ internal class VotesManager : IVotesManager, IDisposable
 
     private void CleanupVotes(ulong round)
     {
-        _votePool.EndRound(round);
+        const ulong retainedRoundCount = XdcConstants.PoolHygieneRound;
+        _votePool.RemoveRoundsOutsideRetention(round, retainedRoundCount);
 
+        if (round < retainedRoundCount)
+            return;
+
+        ulong lastRoundToRemove = round - retainedRoundCount;
         foreach (KeyValuePair<ulong, byte> kvp in _qcBuildStartedByRound)
-            if (kvp.Key <= round) _qcBuildStartedByRound.TryRemove(kvp.Key, out _);
+            if (kvp.Key <= lastRoundToRemove) _qcBuildStartedByRound.TryRemove(kvp.Key, out _);
     }
 
     public bool VerifyVotingRules(BlockRoundInfo roundInfo, QuorumCertificate qc, out string? error) =>
@@ -253,40 +285,95 @@ internal class VotesManager : IVotesManager, IDisposable
         ulong voteBlockNumber = vote.ProposedBlockInfo.BlockNumber;
         ulong currentBlockNumber = _blockTree.Head?.Number ?? throw new InvalidOperationException("Failed to get current block number");
 
-        ulong blockDiff = voteBlockNumber > currentBlockNumber
-            ? voteBlockNumber - currentBlockNumber
-            : currentBlockNumber - voteBlockNumber;
-
-        if (blockDiff > _maxBlockDistance ||
-            Math.Abs((long)vote.ProposedBlockInfo.Round - (long)_ctx.CurrentRound) > _maxRoundDistance)
+        if (Distance(voteBlockNumber, currentBlockNumber) > _maxBlockDistance ||
+            Distance(vote.ProposedBlockInfo.Round, _ctx.CurrentRound) > _maxRoundDistance)
         {
             // Discarded propagated vote, too far away
+            if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round} (current={_ctx.CurrentRound}), block #{voteBlockNumber} (head=#{currentBlockNumber}) — too far away.");
             return Task.CompletedTask;
         }
 
-        if (!VerifyVote(vote))
+        if (!IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber))
+        {
+            if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round}: gap number {vote.GapNumber} cannot back a vote near head #{currentBlockNumber}.");
+            return Task.CompletedTask;
+        }
+
+        if (!IsVerified(vote))
             return Task.CompletedTask;
 
         BroadcastVote(vote);
         return HandleVote(vote);
     }
 
+    private static ulong Distance(ulong a, ulong b) => a > b ? a - b : b - a;
+
+    /// <remarks>
+    /// The gap number selects the snapshot a vote is verified against, before its signature is checked, so it is
+    /// bounded first. A vote for a block near the head is backed by a gap block at most two epochs and a gap below
+    /// it, which three epochs cover; 0 is the gap of an epoch that starts within the first gap of the chain.
+    /// Mirrors XinFinOrg/XDPoSChain#2921.
+    /// </remarks>
+    private bool IsPlausibleGapNumber(ulong gapNumber, ulong headNumber)
+    {
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(headNumber, _ctx.CurrentRound);
+        return Distance(gapNumber, headNumber) <= 3 * spec.EpochLength
+            && (gapNumber == 0 || ISnapshotManager.IsTimeForSnapshot(gapNumber, spec));
+    }
+
+    private bool IsVerified(Vote vote)
+    {
+        // The hash encodes the signature, so a vote without one is rejected before it is hashed.
+        if (vote.Signature is null)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or malleable signature.");
+            return false;
+        }
+
+        ValueHash256 hash = vote.Hash.ValueHash256;
+        if (_verifiedVoteSigners.TryGet(hash, out Address? signer))
+        {
+            vote.Signer ??= signer;
+            return true;
+        }
+
+        if (!VerifyVote(vote))
+            return false;
+
+        (Address Signer, ulong Round) signerRound = (vote.Signer!, vote.ProposedBlockInfo.Round);
+        if (_cachedVoteBySignerRound.TryGet(signerRound, out ValueHash256 cachedHash) && cachedHash != hash)
+            return true;
+
+        _cachedVoteBySignerRound.Set(signerRound, hash);
+        _verifiedVoteSigners.Set(hash, vote.Signer!);
+        return true;
+    }
+
     private bool VerifyVote(Vote vote)
     {
         Snapshot snapshot = _snapshotManager.GetSnapshotByGapNumber(vote.GapNumber);
-        if (snapshot is null) return false;
-        if (vote.Signature is null || !vote.Signature.HasLowS())
+        if (snapshot is null)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: no snapshot for gap {vote.GapNumber}.");
             return false;
+        }
+        if (vote.Signature is null || !vote.Signature.HasLowS())
+        {
+            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or malleable signature.");
+            return false;
+        }
 
         vote.Signer ??= _ethereumEcdsa.RecoverVoteSigner(vote);
-        return snapshot.NextEpochCandidates.Any(x => x == vote.Signer);
+        bool isKnownSigner = snapshot.NextEpochCandidates.Any(x => x == vote.Signer);
+        if (!isKnownSigner && _logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: signer {vote.Signer} not in candidate set.");
+        return isKnownSigner;
     }
 
     private void BroadcastVote(Vote vote)
     {
         foreach (PeerInfo peer in _syncPeerPool.AllPeers)
         {
-            if (peer.SyncPeer is XdcProtocolHandler xdcProtocol)
+            if (peer.SyncPeer is IXdcConsensusPeer xdcProtocol)
                 xdcProtocol.SendVote(vote);
         }
     }
@@ -351,7 +438,7 @@ internal class VotesManager : IVotesManager, IDisposable
         out string? error)
     {
         //TODO: try to minimize number of allocations, at least for common cases
-        Dictionary<Address, int> signedBy = new(allowedSigners.Count);
+        Dictionary<Address, int> signedBy = [with(allowedSigners.Count)];
         foreach (Address signer in allowedSigners)
             signedBy.TryAdd(signer, 0);
 
@@ -366,8 +453,9 @@ internal class VotesManager : IVotesManager, IDisposable
                 return;
             }
 
-            Address signer = _ethereumEcdsa.RecoverAddress(s, messageHash);
-            ref int signCount = ref CollectionsMarshal.GetValueRefOrNullRef(signedBy, signer);
+            // Recovery fails for off-curve r (e.g. r = 0) that still passes the low-s check.
+            Address? signer = _ethereumEcdsa.RecoverAddress(s, messageHash);
+            ref int signCount = ref signer is null ? ref Unsafe.NullRef<int>() : ref CollectionsMarshal.GetValueRefOrNullRef(signedBy, signer);
 
             if (Unsafe.IsNullRef(ref signCount))
             {
@@ -392,9 +480,7 @@ internal class VotesManager : IVotesManager, IDisposable
 
     private bool TrySign(Vote vote)
     {
-        KeccakRlpWriter writer = new();
-        _voteDecoder.Encode(ref writer, vote, RlpBehaviors.ForSealing);
-        ValueHash256 hash = writer.GetValueHash();
+        ValueHash256 hash = _voteDecoder.ComputeValueHash(vote, RlpBehaviors.ForSealing);
         if (!_signer.TrySign(in hash, out Signature signature))
             return false;
         vote.Signature = signature;

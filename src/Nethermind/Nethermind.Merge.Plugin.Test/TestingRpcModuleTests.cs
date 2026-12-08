@@ -55,8 +55,11 @@ public class TestingRpcModuleTests
 
         ResultWrapper<object> result = await module.testing_buildBlockV1(parentHash, payloadAttributes, [], []);
 
-        Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
-        Assert.That(result.Data, Is.AssignableTo<GetPayloadV5Result>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(result.Data, Is.AssignableTo<GetPayloadV5Result>());
+        }
         GetPayloadV5Result payloadResult = (GetPayloadV5Result)result.Data!;
         using (Assert.EnterMultipleScope())
         {
@@ -64,6 +67,36 @@ public class TestingRpcModuleTests
             Assert.That(payloadResult.ExecutionPayload.ExcessBlobGas, Is.EqualTo(BlobGasCalculator.CalculateExcessBlobGas(parentHeader, Osaka.Instance)));
             Assert.That(suggestedWithdrawalsRoot, Is.EqualTo(new WithdrawalTrie(payloadAttributes.Withdrawals!).RootHash));
         }
+    }
+
+    [Test]
+    public async Task Overlapping_builds_use_separate_environments()
+    {
+        IBlockProducerEnvFactory factory = Substitute.For<IBlockProducerEnvFactory>();
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        (TestingRpcModule module, Hash256 parent, BlockHeader header) = CreateBuildTestingModule(buildFactory: factory, onProcess: _ =>
+        {
+            if (Interlocked.Increment(ref calls) != 1) return;
+            processing.SetResult();
+            resume.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        });
+        PayloadAttributes attributes = CreateDefaultPayloadAttributes(header);
+        Task<ResultWrapper<object>> first = Task.Run(() => module.testing_buildBlockV1(parent, attributes, []));
+        try
+        {
+            await processing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That((await module.testing_buildBlockV1(parent, attributes, [])).Result.ResultType, Is.EqualTo(ResultType.Success));
+        }
+        finally
+        {
+            resume.SetResult();
+            await first;
+        }
+        Assert.That((await module.testing_buildBlockV1(parent, attributes, [])).Result.ResultType, Is.EqualTo(ResultType.Success));
+        factory.Received(1).CreatePersistent();
+        factory.Received(1).CreateTransient();
     }
 
     [Test]
@@ -120,7 +153,9 @@ public class TestingRpcModuleTests
 
         if (expectsBlockAccessList)
         {
+#pragma warning disable NUnit2045 // Keep prerequisite acquisition outside a grouped scope; its output is used by later assertions or subsequent setup/disposal.
             Assert.That(executionPayload.TryGetProperty("blockAccessList", out JsonElement blockAccessList), Is.True);
+#pragma warning restore NUnit2045
             Assert.That(blockAccessList.GetString(), Is.Not.Null.And.Not.Empty);
         }
         else
@@ -130,7 +165,9 @@ public class TestingRpcModuleTests
 
         if (expectsSlotNumber)
         {
+#pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
             Assert.That(executionPayload.TryGetProperty("slotNumber", out JsonElement slotNumberJson), Is.True);
+#pragma warning restore NUnit2045
             Assert.That(slotNumberJson.GetString(), Is.EqualTo(slotNumber!.Value.ToHexString(skipLeadingZeros: true)));
         }
         else
@@ -147,14 +184,41 @@ public class TestingRpcModuleTests
             .SetName("Returns_fork_specific_payload_for_amsterdam");
     }
 
+    [Test]
+    public async Task Returns_invalid_params_for_blob_transaction_without_cell_proofs([Values] bool amsterdam)
+    {
+        IReleaseSpec spec = amsterdam ? Amsterdam.Instance : Osaka.Instance;
+        (TestingRpcModule module, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule(
+            spec: spec, slotNumber: amsterdam ? 1UL : null);
+        Transaction transaction = Core.Test.Builders.Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(blobCount: 1, isMempoolTx: false).SignedAndResolved().TestObject;
+        byte[][] txRlps = EncodeTransactions([transaction], out _);
+
+        string json = await RpcTest.TestSerializedRequest<ITestingRpcModule>(
+            module,
+            nameof(ITestingRpcModule.testing_buildBlockV1),
+            parentHash,
+            CreateDefaultPayloadAttributes(parentHeader, slotNumber: amsterdam ? 2UL : null),
+            txRlps);
+
+        using JsonDocument doc = JsonDocument.Parse(json);
+        JsonElement error = doc.RootElement.GetProperty("error");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(error.GetProperty("message").GetString(), Does.Contain("network wrapper data"));
+            Assert.That(doc.RootElement.TryGetProperty("result", out _), Is.False);
+        }
+    }
+
     [TestCase(true, 1, Description = "null txRlps uses mempool")]
     [TestCase(false, 0, Description = "empty txRlps builds empty block")]
     public async Task Tx_source_behavior(bool useNull, int expectedTxCount)
     {
         Transaction mempoolTx = BuildSignedTransactions(1)[0];
         ITxSource txSource = Substitute.For<ITxSource>();
-        txSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<PayloadAttributes>(), Arg.Any<bool>())
-            .Returns(new[] { mempoolTx });
+        txSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<PayloadAttributes>(), Arg.Any<bool>())
+            .Returns(new MempoolTransaction[] { mempoolTx });
 
         (TestingRpcModule module, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule(txSource: txSource);
 
@@ -162,13 +226,16 @@ public class TestingRpcModuleTests
         ResultWrapper<object> result = await module.testing_buildBlockV1(
             parentHash, CreateDefaultPayloadAttributes(parentHeader), txRlps, []);
 
-        Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
-        Assert.That(((GetPayloadV5Result)result.Data!).ExecutionPayload.Transactions.Length, Is.EqualTo(expectedTxCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(((GetPayloadV5Result)result.Data!).ExecutionPayload.Transactions.Length, Is.EqualTo(expectedTxCount));
+        }
 
         if (useNull)
-            txSource.Received(1).GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<PayloadAttributes>(), true);
+            txSource.Received(1).GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<PayloadAttributes>(), true);
         else
-            txSource.DidNotReceive().GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<PayloadAttributes>(), Arg.Any<bool>());
+            txSource.DidNotReceive().GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<PayloadAttributes>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -245,11 +312,14 @@ public class TestingRpcModuleTests
         ResultWrapper<Hash256> result = await module.testing_commitBlockV1(
             CreateDefaultPayloadAttributes(chainHeadHeader), [], []);
 
-        Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
 
-        Assert.That(blockTree.SuggestOptions, Is.EqualTo(BlockTreeSuggestOptions.ForceDontSetAsMain),
-            "ShouldProcess would force the main BlockchainProcessor to re-execute every tx; " +
-            "ForceDontSetAsMain leaves the main-chain write to TryUpdateMainChain (single writer).");
+            Assert.That(blockTree.SuggestOptions, Is.EqualTo(BlockTreeSuggestOptions.ForceDontSetAsMain),
+                "ShouldProcess would force the main BlockchainProcessor to re-execute every tx; " +
+                "ForceDontSetAsMain leaves the main-chain write to TryUpdateMainChain (single writer).");
+        }
 
         using (Assert.EnterMultipleScope())
         {
@@ -345,7 +415,8 @@ public class TestingRpcModuleTests
         Func<Block, Block?>? processOverride = null,
         ITxSource? txSource = null,
         Action<Block, ProcessingOptions>? onProcessWithOptions = null,
-        IBlockTree? blockTree = null)
+        IBlockTree? blockTree = null,
+        IBlockProducerEnvFactory? buildFactory = null)
     {
         BlockHeader parentHeader = CreateDefaultParentHeader(slotNumber);
 
@@ -353,7 +424,7 @@ public class TestingRpcModuleTests
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec ?? Osaka.Instance);
 
         IGasLimitCalculator gasLimitCalculator = Substitute.For<IGasLimitCalculator>();
-        gasLimitCalculator.GetGasLimit(Arg.Any<BlockHeader>()).Returns(parentHeader.GasLimit);
+        gasLimitCalculator.GetGasLimit(Arg.Any<BlockHeader>(), Arg.Any<ulong?>()).Returns(parentHeader.GasLimit);
 
         IBlockchainProcessor blockchainProcessor = CreateBlockProcessor(processOverride, onProcess, onProcessWithOptions);
 
@@ -362,7 +433,7 @@ public class TestingRpcModuleTests
         if (txSource is not null)
             blockProducerEnv.TxSource.Returns(txSource);
 
-        IBlockProducerEnvFactory blockProducerEnvFactory = Substitute.For<IBlockProducerEnvFactory>();
+        IBlockProducerEnvFactory blockProducerEnvFactory = buildFactory ?? Substitute.For<IBlockProducerEnvFactory>();
         blockProducerEnvFactory.CreatePersistent().Returns(blockProducerEnv);
         blockProducerEnvFactory.CreateTransient().Returns(new ScopedBlockProducerEnv(blockProducerEnv, Substitute.For<IAsyncDisposable>()));
 
@@ -372,7 +443,7 @@ public class TestingRpcModuleTests
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
         IBlockTree tree = blockTree ?? Substitute.For<IBlockTree>();
 
-        TestingRpcModule module = new(blockProducerEnvFactory, mainStateBlockProducerEnvFactory, gasLimitCalculator, specProvider, blockFinder, tree, Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+        TestingRpcModule module = new(blockProducerEnvFactory, mainStateBlockProducerEnvFactory, gasLimitCalculator, specProvider, blockFinder, tree, Substitute.For<IProcessExitSource>(), Substitute.For<IBlockProcessingQueue>(), LimboLogs.Instance);
         _disposables.Add(module);
         return (module, tree, blockFinder, parentHeader);
     }
@@ -382,10 +453,11 @@ public class TestingRpcModuleTests
         ulong? slotNumber = null,
         Action<Block>? onProcess = null,
         Func<Block, Block?>? processOverride = null,
-        ITxSource? txSource = null)
+        ITxSource? txSource = null,
+        IBlockProducerEnvFactory? buildFactory = null)
     {
         (TestingRpcModule module, _, IBlockFinder blockFinder, BlockHeader parentHeader) =
-            CreateModuleWithMocks(spec, slotNumber, onProcess, processOverride, txSource);
+            CreateModuleWithMocks(spec, slotNumber, onProcess, processOverride, txSource, buildFactory: buildFactory);
 
         Hash256 parentHash = parentHeader.Hash!;
         Block parentBlock = new(parentHeader, [], [], []);
@@ -528,7 +600,7 @@ public class TestingRpcModuleTests
 
         for (int i = 0; i < transactions.Length; i++)
         {
-            byte[] encoded = TxDecoder.Instance.Encode(transactions[i], RlpBehaviors.SkipTypedWrapping).Bytes;
+            byte[] encoded = TxDecoder.Instance.Encode(transactions[i], RlpBehaviors.SkipTypedWrapping);
             txRlps[i] = encoded;
             txHex[i] = encoded.ToHexString(true);
         }

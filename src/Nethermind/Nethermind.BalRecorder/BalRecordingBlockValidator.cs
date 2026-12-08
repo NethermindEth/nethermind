@@ -13,11 +13,11 @@ public class BalRecordingBlockValidator(IBlockValidator inner, BalRecorderSpecSw
     public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error) =>
         inner.Validate(header, parent, isUncle, out error);
 
+    public bool Validate(BlockHeader header, BlockHeader parent, bool isUncle, [NotNullWhen(false)] out string? error, bool validateHash) =>
+        inner.Validate(header, parent, isUncle, out error, validateHash);
+
     public bool ValidateOrphaned(BlockHeader header, [NotNullWhen(false)] out string? error) =>
         inner.ValidateOrphaned(header, out error);
-
-    public bool ValidateWithdrawals(Block block, out string? error) =>
-        inner.ValidateWithdrawals(block, out error);
 
     public bool ValidateOrphanedBlock(Block block, [NotNullWhen(false)] out string? error) =>
         inner.ValidateOrphanedBlock(block, out error);

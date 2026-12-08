@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Autofac;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Evm.State;
@@ -19,8 +20,11 @@ namespace Nethermind.Blockchain.Test.Filters;
 /// </summary>
 internal class TestBranchProcessor : IBranchProcessor
 {
+    public event EventHandler<BlockExecutedEventArgs>? BlockExecuted { add { } remove { } }
+
     public event EventHandler<BlockProcessedEventArgs>? BlockProcessed;
     public event EventHandler<BlocksProcessingEventArgs>? BlocksProcessing { add { } remove { } }
+    public event EventHandler<BranchProcessingCompletedEventArgs>? BranchProcessingCompleted { add { } remove { } }
     public event EventHandler<BlockEventArgs>? BlockProcessing { add { } remove { } }
 
     public Block[] Process(BlockHeader? baseBlock, IReadOnlyList<Block> suggestedBlocks,
@@ -45,11 +49,9 @@ internal class TestMainProcessingContext : IMainProcessingContext
     public IBlockProcessingQueue BlockProcessingQueue => null!;
     public IWorldState WorldState => null!;
     public IGenesisLoader GenesisLoader => null!;
+    public ILifetimeScope LifetimeScope => null!;
 
-    public event EventHandler<TxProcessedEventArgs>? TransactionProcessed;
+    public event EventHandler<TxProcessedEventArgs>? TransactionProcessed { add { } remove { } }
 
     public TestBranchProcessor TestBranchProcessor => _branchProcessor;
-
-    public void RaiseTransactionProcessed(TxProcessedEventArgs args)
-        => TransactionProcessed?.Invoke(this, args);
 }

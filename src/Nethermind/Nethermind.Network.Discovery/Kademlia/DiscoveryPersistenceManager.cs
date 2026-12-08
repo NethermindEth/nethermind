@@ -43,22 +43,29 @@ public sealed class DiscoveryPersistenceManager(
     /// Loads persisted nodes from storage and pings them to verify their availability.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token to stop the operation.</param>
+    /// <param name="nodeFactory">Optional protocol-specific conversion for persisted nodes.</param>
     /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task LoadPersistedNodes(CancellationToken cancellationToken)
+    public async Task LoadPersistedNodes(
+        CancellationToken cancellationToken,
+        Func<NetworkNode, Node?>? nodeFactory = null)
     {
         NetworkNode[] nodes = _discoveryStorage.GetPersistedNodes();
         foreach (NetworkNode networkNode in nodes)
         {
             if (cancellationToken.IsCancellationRequested) break;
 
-            Node node;
+            Node? node;
             try
             {
-                node = new Node(networkNode);
+                node = nodeFactory is null ? new Node(networkNode) : nodeFactory(networkNode);
+                if (node is null || !node.HasDiscoveryEndpoint)
+                {
+                    continue;
+                }
             }
             catch (Exception e)
             {
-                _logger.DebugError($"Peer could not be loaded for persisted node {networkNode}. {e}");
+                _logger.DebugError($"Peer could not be loaded for persisted node {networkNode:hide}. {e:hide}");
 
                 continue;
             }
@@ -79,13 +86,13 @@ public sealed class DiscoveryPersistenceManager(
             }
             catch (Exception e)
             {
-                if (_logger.IsDebug) _logger.Debug($"Error when pinging persisted node {networkNode.NodeId}@{networkNode.Host}:{networkNode.Port}. {e}");
+                if (_logger.IsDebug) _logger.Debug($"Error when pinging persisted node {networkNode.NodeId:hide}@{networkNode.Host:hide}:{networkNode.Port:hide}. {e:hide}");
 
                 continue;
             }
 
             if (_logger.IsTrace)
-                _logger.Trace($"Adding persisted node {networkNode.NodeId}@{networkNode.Host}:{networkNode.Port}");
+                _logger.Trace($"Adding persisted node {networkNode.NodeId:hide}@{networkNode.Host:hide}:{networkNode.Port:hide}");
         }
 
         if (_logger.IsDebug) _logger.Debug($"Added persisted discovery nodes: {nodes.Length}");
@@ -130,6 +137,6 @@ public sealed class DiscoveryPersistenceManager(
             return new NetworkNode(node.Enr.ToString()) { Reputation = reputation };
         }
 
-        return new NetworkNode(node.Id, node.Host, node.Port, reputation);
+        return new NetworkNode(new Enode(node.Id, node.Address.Address, node.Port, node.DiscoveryPort)) { Reputation = reputation };
     }
 }

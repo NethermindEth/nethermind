@@ -20,6 +20,7 @@ using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 
@@ -43,6 +44,7 @@ public class P2PProtocolHandler(
     private TaskCompletionSource<Packet> _pongCompletionSource;
     private readonly INodeStatsManager _nodeStatsManager = nodeStatsManager ?? throw new ArgumentNullException(nameof(nodeStatsManager));
     private bool _sentHello;
+    private bool _receivedHello;
     private readonly List<Capability> _agreedCapabilities = [];
     private List<Capability> _availableCapabilities = [];
 
@@ -64,8 +66,6 @@ public class P2PProtocolHandler(
     private readonly PublicKey _localNodeId = enode.PublicKey;
     private string RemoteClientId { get; set; }
 
-    public bool HasAvailableCapability(Capability capability) => _availableCapabilities.Contains(capability);
-    public bool HasAgreedCapability(Capability capability) => _agreedCapabilities.Contains(capability);
     public void AddSupportedCapability(Capability capability)
     {
         if (_supportedCapabilities.Contains(capability))
@@ -74,12 +74,6 @@ public class P2PProtocolHandler(
         }
 
         _supportedCapabilities.Add(capability);
-    }
-
-    public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
-    {
-        SetProtocolRegistrar(registrar);
-        registrar.Register(session, this);
     }
 
     public override void Init()
@@ -105,6 +99,13 @@ public class P2PProtocolHandler(
         {
             case P2PMessageCode.Hello:
                 {
+                    if (_receivedHello)
+                    {
+                        DisconnectBreachOfProtocol("Repeated Hello message");
+                        break;
+                    }
+
+                    _receivedHello = true;
                     using HelloMessage helloMessage = Deserialize<HelloMessage>(msg.Data);
                     HandleHello(helloMessage);
                     ReportIn(helloMessage, size);
@@ -125,17 +126,30 @@ public class P2PProtocolHandler(
                 }
             case P2PMessageCode.Disconnect:
                 {
-                    using DisconnectMessage disconnectMessage = Deserialize<DisconnectMessage>(msg.Data);
-                    ReportIn(disconnectMessage, size);
+                    DisconnectMessage disconnectMessage;
+                    try
+                    {
+                        disconnectMessage = Deserialize<DisconnectMessage>(msg.Data);
+                    }
+                    catch (RlpReaderException)
+                    {
+                        // Even an unreadable reason means the remote peer requests immediate closure.
+                        Close(EthDisconnectReason.Other);
+                        break;
+                    }
+                    using (disconnectMessage)
+                    {
+                        ReportIn(disconnectMessage, size);
 
-                    EthDisconnectReason disconnectReason =
-                        FastEnum.IsDefined((EthDisconnectReason)disconnectMessage.Reason)
-                            ? (EthDisconnectReason)disconnectMessage.Reason
-                            : EthDisconnectReason.Other;
+                        EthDisconnectReason disconnectReason =
+                            (uint)disconnectMessage.Reason <= byte.MaxValue && FastEnum.IsDefined((EthDisconnectReason)disconnectMessage.Reason)
+                                ? (EthDisconnectReason)disconnectMessage.Reason
+                                : EthDisconnectReason.Other;
 
-                    if (Logger.IsTrace) TraceDisconnect(disconnectMessage.Reason, disconnectReason);
+                        if (Logger.IsTrace) TraceDisconnect(disconnectMessage.Reason, disconnectReason);
 
-                    Close(disconnectReason);
+                        Close(disconnectReason);
+                    }
                     break;
                 }
             case P2PMessageCode.Ping:
@@ -191,25 +205,28 @@ public class P2PProtocolHandler(
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStartingProtocolHandler(Capability capability)
-            => Logger.Trace($"{Session} Starting protocolHandler for {capability.ProtocolCode} v{capability.Version} on {Session.RemotePort}");
+            => Logger.Trace($"{Session:hide} Starting protocolHandler for {capability.ProtocolCode} v{capability.Version} on {Session.RemotePort:hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceDisconnect(int reason, EthDisconnectReason disconnectReason)
-            => Logger.Trace(!FastEnum.IsDefined((EthDisconnectReason)reason)
-                ? $"{Session} unknown disconnect reason ({reason}) on {Session.RemotePort}"
-                : $"{Session} Received disconnect ({disconnectReason}) on {Session.RemotePort}");
+        {
+            if (reason != (int)disconnectReason)
+                Logger.Trace($"{Session:hide} unknown disconnect reason ({reason}) on {Session.RemotePort:hide}");
+            else
+                Logger.Trace($"{Session:hide} Received disconnect ({disconnectReason}) on {Session.RemotePort:hide}");
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TracePing()
-            => Logger.Trace($"{Session} Received PING on {Session.RemotePort}");
+            => Logger.Trace($"{Session:hide} Received PING on {Session.RemotePort:hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TracePong()
-            => Logger.Trace($"{Session} Received PONG on {Session.RemotePort}");
+            => Logger.Trace($"{Session:hide} Received PONG on {Session.RemotePort:hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceDuplicateCapability(Capability capability)
-            => Logger.Trace($"{Session.RemoteNodeId} duplicate capability {capability} ignored on {Session.RemotePort}");
+            => Logger.Trace($"{Session.RemoteNodeId:hide} duplicate capability {capability} ignored on {Session.RemotePort:hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void DisconnectTooManyCapabilities()
@@ -217,17 +234,19 @@ public class P2PProtocolHandler(
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceUnsupportedCapability(Capability capability)
-            => Logger.Trace($"{Session.RemoteNodeId} advertised unsupported capability {capability} on {Session.RemotePort}");
+            => Logger.Trace($"{Session.RemoteNodeId:hide} advertised unsupported capability {capability} on {Session.RemotePort:hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStartingHandler(Capability capability)
-            => Logger.Trace($"{Session.RemoteNodeId} Starting handler for {capability} on {Session.RemotePort}");
+            => Logger.Trace($"{Session.RemoteNodeId:hide} Starting handler for {capability} on {Session.RemotePort:hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void DisconnectUnhandledPacket(int packetType)
+        void DisconnectUnhandledPacket(int packetType) => DisconnectBreachOfProtocol($"Unknown P2P message type {packetType}");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void DisconnectBreachOfProtocol(string details)
         {
-            string details = $"Unknown P2P message type {packetType}";
-            if (Logger.IsDebug) Logger.Debug($"{Session.RemoteNodeId} {details}");
+            if (Logger.IsDebug) Logger.Debug($"{Session.RemoteNodeId:hide} {details:hide}");
             Session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, details);
         }
     }
@@ -266,10 +285,27 @@ public class P2PProtocolHandler(
 
         if (Logger.IsTrace) TraceReceivedHello();
 
+        // Snappy applies to every message once both sides have sent a v5+ Hello, so it must be on before
+        // any check below, or later admission, can send a Disconnect. ProtocolVersion is still ours here.
+        if (ProtocolVersion >= 5 && hello.P2PVersion >= 5)
+        {
+            Session.EnableSnappy();
+        }
+
+        if (hello.NodeId == _localNodeId || Session.RemoteNodeId == _localNodeId)
+        {
+            if (Logger.IsDebug) Logger.Debug($"Disconnecting {Session:hide}: remote identity is this node's own identity");
+            Session.InitiateDisconnect(DisconnectReason.IdentitySameAsSelf, "connection to self");
+            return;
+        }
+
+        // Nothing from the Hello may be applied until the identity it claims agrees with the authenticated one.
         if (!hello.NodeId.Equals(Session.RemoteNodeId))
         {
             if (Logger.IsDebug) DebugInconsistentNodeId(hello, isInbound);
-            // it does not really matter if there is mismatch - we do not use it anywhere
+            Session.InitiateDisconnect(DisconnectReason.UnexpectedIdentity,
+                $"expected {Session.RemoteNodeId}, received hello with {hello.NodeId}");
+            return;
         }
 
         RemoteClientId = hello.ClientId;
@@ -290,7 +326,7 @@ public class P2PProtocolHandler(
 
         IOwnedReadOnlyList<Capability>? capabilities = hello.Capabilities;
         ReadOnlySpan<Capability> capabilitiesSpan = capabilities.AsSpan();
-        _availableCapabilities = new List<Capability>(capabilitiesSpan.Length);
+        _availableCapabilities = [with(capabilitiesSpan.Length)];
         foreach (Capability theirCapability in capabilitiesSpan)
         {
             _availableCapabilities.Add(theirCapability);
@@ -325,27 +361,23 @@ public class P2PProtocolHandler(
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceReceivedHello()
-            => Logger.Trace($"{Session} P2P received hello.");
+            => Logger.Trace($"{Session:hide} P2P received hello.");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void DebugInconsistentNodeId(HelloMessage hello, bool isInbound)
-            => Logger.Debug($"Inconsistent Node ID details - expected {Session.RemoteNodeId}, " +
-                            $"received hello with {hello.NodeId} " +
-                            $"on {(isInbound ? "IN connection" : "OUT connection")}");
+            => Logger.Debug($"Inconsistent Node ID details - expected {Session.RemoteNodeId:hide}, received hello with {hello.NodeId:hide} on {(isInbound ? "IN connection" : "OUT connection")}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceInitiating(HelloMessage hello)
-            => Logger.Trace(!_sentHello
-                ? $"{Session.RemoteNodeId} P2P initiating inbound {hello.Protocol}.{hello.P2PVersion} on {hello.ListenPort} ({hello.ClientId})"
-                : $"{Session.RemoteNodeId} P2P initiating outbound {hello.Protocol}.{hello.P2PVersion} on {hello.ListenPort} ({hello.ClientId})");
+            => Logger.Trace($"{Session.RemoteNodeId:hide} P2P initiating {(isInbound ? "inbound" : "outbound")} {hello.Protocol}.{hello.P2PVersion} on {hello.ListenPort:hide} ({hello.ClientId:hide})");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceAgreedCapability(Capability capability)
-            => Logger.Trace($"{Session.RemoteNodeId} Agreed on {capability.ProtocolCode} v{capability.Version}");
+            => Logger.Trace($"{Session.RemoteNodeId:hide} Agreed on {capability.ProtocolCode} v{capability.Version}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceCapabilityNotSupported(Capability capability)
-            => Logger.Trace($"{Session.RemoteNodeId} Capability not supported {capability.ProtocolCode} v{capability.Version}");
+            => Logger.Trace($"{Session.RemoteNodeId:hide} Capability not supported {capability.ProtocolCode} v{capability.Version}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void DisconnectNoCapabilityMatched(IOwnedReadOnlyList<Capability> capabilities)
@@ -398,11 +430,11 @@ public class P2PProtocolHandler(
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void WarnDuplicatePing()
-            => Logger.Warn($"Another ping request in process: {Session.Node:c}");
+            => Logger.Warn($"Another ping request in process: {Session.Node?.ToString("c"):hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceSendingPing()
-            => Logger.Trace($"{Session} P2P sending ping on {Session.RemotePort} ({RemoteClientId})");
+            => Logger.Trace($"{Session:hide} P2P sending ping on {Session.RemotePort:hide} ({RemoteClientId:hide})");
     }
 
     public override void DisconnectProtocol(DisconnectReason disconnectReason, string details)
@@ -416,7 +448,7 @@ public class P2PProtocolHandler(
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceSendingDisconnect(DisconnectReason reason, string details)
-            => Logger.Trace($"Sending disconnect {reason} ({details}) to {Session.Node:s}");
+            => Logger.Trace($"Sending disconnect {reason} ({details:hide}) to {Session.Node.ToString("s"):hide}");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void ReportDisconnect(DisconnectReason reason, string details)
@@ -441,7 +473,7 @@ public class P2PProtocolHandler(
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceSendingHello()
-            => Logger.Trace($"{Session} {Name} sending hello with Client ID {ProductInfo.PublicClientId}, protocol {Name}, listen port {ListenPort}");
+            => Logger.Trace($"{Session:hide} {Name} sending hello with Client ID {ProductInfo.PublicClientId}, protocol {Name}, listen port {ListenPort}");
     }
 
     private void HandlePing()
@@ -451,33 +483,20 @@ public class P2PProtocolHandler(
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceRespondingToPing()
-            => Logger.Trace($"{Session} P2P responding to ping");
+            => Logger.Trace($"{Session:hide} P2P responding to ping");
     }
 
     private void Close(EthDisconnectReason ethDisconnectReason)
     {
         Dispose();
-        if (ethDisconnectReason != EthDisconnectReason.TooManyPeers &&
-            ethDisconnectReason != EthDisconnectReason.Other &&
-            ethDisconnectReason != EthDisconnectReason.DisconnectRequested)
-        {
-            if (Logger.IsDebug) DebugReceivedDisconnect(ethDisconnectReason);
-        }
-        else
-        {
-            if (Logger.IsTrace) TraceReceivedDisconnect(ethDisconnectReason);
-        }
+        if (Logger.IsTrace) TraceReceivedDisconnect(ethDisconnectReason);
 
         // Received disconnect message, triggering direct TCP disconnection
         Session.MarkDisconnected(ethDisconnectReason.ToDisconnectReason(), DisconnectType.Remote, "message");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void DebugReceivedDisconnect(EthDisconnectReason reason)
-            => Logger.Debug($"{Session} received disconnect [{reason}]");
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceReceivedDisconnect(EthDisconnectReason reason)
-            => Logger.Trace($"{Session} P2P received disconnect [{reason}]");
+            => Logger.Trace($"{Session:hide} P2P received disconnect [{reason}]");
     }
 
     public override string Name => Protocol.P2P;
@@ -486,14 +505,18 @@ public class P2PProtocolHandler(
     {
         if (Logger.IsTrace) TraceHandlingPong();
         _nodeStatsManager.ReportEvent(Session.Node, NodeStatsEventType.P2PPingIn);
+        // A pong that arrives after Timeouts.P2PPing no longer completes the source, but it still proves the peer
+        // is answering. The session monitor measures its disconnect window from this stamp, so crediting it here
+        // is what keeps a peer whose latency exceeds the per-ping timeout from being reaped as unresponsive.
+        Session.LastPongUtc = DateTime.UtcNow;
         _pongCompletionSource?.TrySetResult(msg);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceHandlingPong()
-            => Logger.Trace($"{Session} sending P2P pong");
+            => Logger.Trace($"{Session:hide} sending P2P pong");
     }
 
-    public override void Dispose() => ClearProtocolEvents();
+    public override void Dispose() { }
 
     public IReadOnlyList<Capability> GetCapabilities() =>
         _agreedCapabilities.Count > 0 ? _agreedCapabilities : _supportedCapabilities;

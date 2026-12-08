@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using DotNetty.Buffers;
 using DotNetty.Codecs;
 using DotNetty.Common.Utilities;
+using DotNetty.Transport.Channels.Embedded;
 using Nethermind.Core.Extensions;
-using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.Network.Test.Rlpx.TestWrappers;
+using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.Rlpx;
@@ -35,7 +39,7 @@ public class ZeroNettyFrameDecoderTests
         (EncryptionSecrets _, EncryptionSecrets B) = NetTestVectors.GetSecretsPair();
 
         _frameCipher = new FrameCipher(B.AesSecret);
-        _macProcessor = new FrameMacProcessor(TestItem.IgnoredPublicKey, B);
+        _macProcessor = new FrameMacProcessor(B);
 
         _frame = new byte[16 + 16 + LongFrameSize + 16]; //  header | header MAC | packet type | data | padding | frame MAC
         _frame[2] = LongFrameSize - 15; // size (total - padding)
@@ -65,6 +69,72 @@ public class ZeroNettyFrameDecoderTests
     public void Check_and_decrypt(string frame, Delivery delivery, string expectedOutput) => Test(frame, delivery, expectedOutput);
 
     [Test]
+    public void Complete_and_fragmented_frames_preserve_plaintext_and_ownership(
+        [Values(0, 16, 32, 48, -1)] int split, [Values] bool shared, [Values] bool pooled)
+    {
+        using PooledBufferLeakDetector detector = new();
+        EmbeddedChannel channel = new(new ZeroFrameDecoder(_frameCipher, _macProcessor));
+        IByteBufferAllocator allocator = pooled ? detector.Allocator : UnpooledByteBufferAllocator.Default;
+        channel.Configuration.Allocator = allocator;
+        byte[] wire = Bytes.FromHexString(ShortNewBlockSingleFrame);
+        byte[] expected = Bytes.FromHexString(ShortNewBlockSingleFrameDecrypted);
+        int firstLength = split == 0 ? wire.Length : split == -1 ? wire.Length - 1 : split;
+        IByteBuffer input = allocator.Buffer(firstLength + 7).WriteZero(7).WriteBytes(wire, 0, firstLength).SkipBytes(7);
+        // Keep the cumulation alive when the decoded frame is delivered downstream.
+        if (split == 0) input.WriteByte(0);
+        byte[] backing = input.Array;
+        int arrayOffset = input.ArrayOffset + 7;
+        bool wrapped = input.Unwrap() is not null;
+        if (shared) input.Retain();
+        try
+        {
+            channel.WriteInbound(input);
+            if (split != 0)
+            {
+                Assert.That(channel.ReadInbound<IByteBuffer>(), Is.Null, "partial frames must not be published");
+                channel.WriteInbound(allocator.Buffer(wire.Length - firstLength).WriteBytes(wire, firstLength, wire.Length - firstLength));
+            }
+            using DisposableByteBuffer decoded = channel.ReadInbound<IByteBuffer>().AsDisposable();
+            Assert.That(decoded.AsSpan(), Is.SequenceEqualTo(expected));
+            Assert.That(decoded.ReferenceCount, Is.EqualTo(1), "the merger requires independently owned frames");
+            if (split == 0)
+                Assert.That(ReferenceEquals(decoded.Array, backing) && decoded.ArrayOffset == arrayOffset + Frame.MacSize, Is.EqualTo(pooled && !shared && !wrapped));
+            if (shared)
+                Assert.That(backing.AsSpan(arrayOffset, firstLength), Is.SequenceEqualTo(wire.AsSpan(0, firstLength)), "shared ciphertext must not be modified");
+        }
+        finally
+        {
+            channel.FinishAndReleaseAll();
+            if (shared) input.Release();
+        }
+    }
+
+    [Test]
+    public void In_place_decode_does_not_modify_or_publish_unauthenticated_payload()
+    {
+        using PooledBufferLeakDetector detector = new();
+        EmbeddedChannel channel = new(new ZeroFrameDecoder(_frameCipher, _macProcessor));
+        channel.Configuration.Allocator = detector.Allocator;
+        byte[] wire = Bytes.FromHexString(ShortNewBlockSingleFrame);
+        wire[^1] ^= 1;
+        IByteBuffer input = detector.Allocator.Buffer(wire.Length).WriteBytes(wire);
+        byte[] backing = input.Array;
+        int offset = input.ArrayOffset;
+        try
+        {
+            Assert.That(() => channel.WriteInbound(input), Throws.InstanceOf<DecoderException>());
+            Assert.That(channel.ReadInbound<IByteBuffer>(), Is.Null);
+            Assert.That(backing.AsSpan(offset, wire.Length), Is.SequenceEqualTo(wire));
+        }
+        finally
+        {
+            // Discard the failed frame rather than asking DecodeLast to retry its invalid MAC.
+            channel.Pipeline.Remove<ZeroFrameDecoder>();
+            channel.FinishAndReleaseAll();
+        }
+    }
+
+    [Test]
     public void Rejects_frame_exceeding_configured_limit()
     {
         byte[] frameBytes = Bytes.FromHexString(BigNewBlockSingleFrame);
@@ -75,11 +145,45 @@ public class ZeroNettyFrameDecoderTests
     }
 
     [Test]
+    public void Authenticated_header_enforces_default_frame_limit([Range(-1, 1)] int delta)
+    {
+        using PooledBufferLeakDetector detector = new();
+        (EncryptionSecrets a, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
+        using FrameMacProcessor outboundMac = new(a);
+        using FrameMacProcessor inboundMac = new(b);
+        int length = ZeroFrameDecoder.DefaultMaxInboundFrameSize + delta;
+        byte[] header = new byte[Frame.HeaderSize + Frame.MacSize];
+        header[0] = (byte)(length >> 16);
+        header[1] = (byte)(length >> 8);
+        header[2] = (byte)length;
+        header[3] = 0xc2;
+        header[4] = header[5] = 0x80;
+        new FrameCipher(a.AesSecret).Encrypt(header.AsSpan(0, Frame.HeaderSize), header.AsSpan(0, Frame.HeaderSize));
+        outboundMac.AddMac(header.AsSpan(0, Frame.HeaderSize), header.AsSpan(Frame.HeaderSize, Frame.MacSize), true);
+        EmbeddedChannel channel = new(new ZeroFrameDecoder(new FrameCipher(b.AesSecret), inboundMac));
+        channel.Configuration.Allocator = detector.Allocator;
+        try
+        {
+            IByteBuffer input = detector.Allocator.Buffer(header.Length).WriteBytes(header);
+            if (delta > 0)
+                Assert.That(() => channel.WriteInbound(input), Throws.InstanceOf<DecoderException>());
+            else
+                Assert.That(channel.WriteInbound(input), Is.False, "a valid header alone must not publish a frame");
+            Assert.That(channel.ReadInbound<IByteBuffer>(), Is.Null);
+        }
+        finally
+        {
+            channel.Pipeline.Remove<ZeroFrameDecoder>();
+            channel.FinishAndReleaseAll();
+        }
+    }
+
+    [Test]
     public void Rejects_zero_size_frame()
     {
         (EncryptionSecrets a, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
-        using FrameMacProcessor encoderMac = new(TestItem.IgnoredPublicKey, a);
-        using FrameMacProcessor decoderMac = new(TestItem.IgnoredPublicKey, b);
+        using FrameMacProcessor encoderMac = new(a);
+        using FrameMacProcessor decoderMac = new(b);
         ZeroFrameEncoderTestWrapper encoder = new(new FrameCipher(a.AesSecret), encoderMac);
         ZeroFrameDecoderTestWrapper decoder = new(new FrameCipher(b.AesSecret), decoderMac);
 
@@ -92,6 +196,273 @@ public class ZeroNettyFrameDecoderTests
         encoder.Encode(rawFrame, encoded);
 
         Assert.Throws<CorruptedFrameException>(() => decoder.Decode(encoded));
+    }
+
+    [Test]
+    public void Rejects_frame_with_tampered_payload()
+    {
+        Assert.Throws<CorruptedFrameException>(() => DecodeTamperedPayload(throwOnCorruptedFrames: true));
+        Assert.That(DecodeTamperedPayload(throwOnCorruptedFrames: false), Is.Null, "unverified plaintext was forwarded");
+    }
+
+    [Test]
+    public void Frames_split_at_every_offset_decode_to_original_payload([Values] bool pooled)
+    {
+        using PooledBufferLeakDetector detector = new();
+        IByteBufferAllocator allocator = pooled ? detector.Allocator : UnpooledByteBufferAllocator.Default;
+        AssertSplitFramesDecode(allocator, allocator);
+    }
+
+    [TestCase(true, true)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public void Frames_split_at_every_offset_decode_from_buffers_without_array(bool arraylessInbound, bool arraylessFrame)
+    {
+        IByteBufferAllocator heap = UnpooledByteBufferAllocator.Default;
+        ArraylessByteBufferAllocator arrayless = new();
+        IByteBuffer probe = arrayless.Buffer(Frame.BlockSize);
+        bool probeHasArray = probe.HasArray;
+        probe.Release();
+        Assert.That(probeHasArray, Is.False);
+        AssertSplitFramesDecode(arraylessInbound ? arrayless : heap, arraylessFrame ? arrayless : heap);
+    }
+
+    private sealed class ArraylessByteBufferAllocator() : AbstractByteBufferAllocator(false)
+    {
+        public override bool IsDirectBufferPooled => false;
+
+        protected override IByteBuffer NewHeapBuffer(int initialCapacity, int maxCapacity) => new ArraylessByteBuffer(this, initialCapacity, maxCapacity);
+
+        protected override IByteBuffer NewDirectBuffer(int initialCapacity, int maxCapacity) => new ArraylessByteBuffer(this, initialCapacity, maxCapacity);
+    }
+
+    private sealed class ArraylessByteBuffer(IByteBufferAllocator allocator, int initialCapacity, int maxCapacity)
+        : UnpooledHeapByteBuffer(allocator, initialCapacity, maxCapacity)
+    {
+        public override bool HasArray => false;
+    }
+
+    private static void AssertSplitFramesDecode(IByteBufferAllocator inbound, IByteBufferAllocator channel)
+    {
+        (EncryptionSecrets a, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
+        using FrameMacProcessor outboundMac = new(a);
+        using FrameMacProcessor inboundMac = new(b);
+        EmbeddedChannel encoder = new(new ZeroPacketSplitter(new FrameCipher(a.AesSecret), outboundMac));
+        EmbeddedChannel decoder = new(new ZeroFrameDecoder(new FrameCipher(b.AesSecret), inboundMac));
+        decoder.Configuration.Allocator = channel;
+        byte[] payload = new byte[SplitPayloadLength];
+        new Random(7).NextBytes(payload);
+        payload[0] = 2;
+        try
+        {
+            for (int split = 1; split < SplitWireLength; split++)
+            {
+                byte[] wire = EncodeFrame(encoder, payload);
+                Assert.That(wire, Has.Length.EqualTo(SplitWireLength));
+                decoder.WriteInbound(inbound.Buffer(split).WriteBytes(wire, 0, split));
+                Assert.That(decoder.ReadInbound<IByteBuffer>(), Is.Null, $"partial frame published at split {split}");
+                decoder.WriteInbound(inbound.Buffer(wire.Length - split).WriteBytes(wire, split, wire.Length - split));
+                using DisposableByteBuffer decoded = decoder.ReadInbound<IByteBuffer>().AsDisposable();
+                byte[] decodedPayload = new byte[payload.Length];
+                decoded.GetBytes(decoded.ReaderIndex + Frame.HeaderSize, decodedPayload);
+                Assert.That(decodedPayload, Is.EqualTo(payload), $"split {split}");
+            }
+        }
+        finally
+        {
+            encoder.FinishAndReleaseAll();
+            decoder.FinishAndReleaseAll();
+        }
+    }
+
+    [Test]
+    public void Split_frame_with_corrupted_mac_is_not_published(
+        [Values(Frame.HeaderSize, SplitWireLength - 1)] int corruptedIndex, [Values(17, 64, SplitWireLength - 1)] int split)
+    {
+        using PooledBufferLeakDetector detector = new();
+        (EncryptionSecrets a, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
+        using FrameMacProcessor outboundMac = new(a);
+        using FrameMacProcessor inboundMac = new(b);
+        EmbeddedChannel encoder = new(new ZeroPacketSplitter(new FrameCipher(a.AesSecret), outboundMac));
+        EmbeddedChannel decoder = new(new ZeroFrameDecoder(new FrameCipher(b.AesSecret), inboundMac));
+        decoder.Configuration.Allocator = detector.Allocator;
+        byte[] payload = new byte[SplitPayloadLength];
+        payload[0] = 2;
+        try
+        {
+            byte[] wire = EncodeFrame(encoder, payload);
+            wire[corruptedIndex] ^= 1;
+            Assert.That(() =>
+            {
+                decoder.WriteInbound(detector.Allocator.Buffer(split).WriteBytes(wire, 0, split));
+                decoder.WriteInbound(detector.Allocator.Buffer(wire.Length - split).WriteBytes(wire, split, wire.Length - split));
+            }, Throws.InstanceOf<DecoderException>());
+            Assert.That(decoder.ReadInbound<IByteBuffer>(), Is.Null);
+        }
+        finally
+        {
+            encoder.FinishAndReleaseAll();
+            decoder.Pipeline.Remove<ZeroFrameDecoder>();
+            decoder.FinishAndReleaseAll();
+        }
+    }
+
+    [Test]
+    public void Fragmented_frame_buffer_grows_from_a_small_allocation_to_the_frame_size([Values] PartialFrameEnd end)
+    {
+        using PooledBufferLeakDetector detector = new();
+        RecordingByteBufferAllocator allocator = new(detector.Allocator);
+        (EncryptionSecrets a, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
+        using FrameMacProcessor outboundMac = new(a);
+        using FrameMacProcessor inboundMac = new(b);
+        // One doubling from the initial size, then the cap at a frame size that is not a power of two.
+        byte[] packet = new byte[3 * Frame.InitialPartialFrameBufferSize + 1001];
+        new Random(7).NextBytes(packet);
+        byte[] wire = EncryptSingleFrame(a, outboundMac, packet);
+        if (end == PartialFrameEnd.CorruptedMac)
+        {
+            wire[^1] ^= 1;
+        }
+
+        const int headerLength = Frame.HeaderSize + Frame.MacSize;
+        int frameBufferLength = wire.Length - Frame.MacSize - Frame.MacSize;
+        // Whole blocks only, so the decoder consumes each input and its cumulator allocates nothing.
+        int split = headerLength + Frame.InitialPartialFrameBufferSize;
+        EmbeddedChannel channel = new(new ZeroFrameDecoder(new FrameCipher(b.AesSecret), inboundMac));
+        channel.Configuration.Allocator = allocator;
+        try
+        {
+            channel.WriteInbound(detector.Allocator.Buffer(headerLength).WriteBytes(wire, 0, headerLength));
+            Assert.That(allocator.Requested, Is.Empty, "the decoder waits for the first payload block to rent a buffer");
+            channel.WriteInbound(detector.Allocator.Buffer(split - headerLength).WriteBytes(wire, headerLength, split - headerLength));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(channel.ReadInbound<IByteBuffer>(), Is.Null);
+                Assert.That(allocator.Allocated[0].Capacity, Is.EqualTo(Frame.HeaderSize + split - headerLength),
+                    "the first buffer holds the header and the payload received");
+            }
+            if (end == PartialFrameEnd.Truncated)
+            {
+                return;
+            }
+
+            IByteBuffer rest = detector.Allocator.Buffer(wire.Length - split).WriteBytes(wire, split, wire.Length - split);
+            if (end == PartialFrameEnd.CorruptedMac)
+            {
+                Assert.That(() => channel.WriteInbound(rest), Throws.InstanceOf<DecoderException>());
+                Assert.That(channel.ReadInbound<IByteBuffer>(), Is.Null);
+                return;
+            }
+
+            channel.WriteInbound(rest);
+            using DisposableByteBuffer decoded = channel.ReadInbound<IByteBuffer>().AsDisposable();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(decoded.AsSpan().Slice(Frame.HeaderSize, packet.Length), Is.SequenceEqualTo(packet));
+                Assert.That(decoded.Capacity, Is.EqualTo(frameBufferLength), "the buffer grows no larger than the frame");
+            }
+        }
+        finally
+        {
+            channel.Pipeline.Remove<ZeroFrameDecoder>();
+            channel.FinishAndReleaseAll();
+        }
+    }
+
+    [Test]
+    public void Fragmented_frame_buffer_starts_at_the_bytes_already_received()
+    {
+        using PooledBufferLeakDetector detector = new();
+        RecordingByteBufferAllocator allocator = new(detector.Allocator);
+        (EncryptionSecrets a, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
+        using FrameMacProcessor outboundMac = new(a);
+        using FrameMacProcessor inboundMac = new(b);
+        byte[] packet = new byte[3 * Frame.InitialPartialFrameBufferSize + 1001];
+        new Random(7).NextBytes(packet);
+        byte[] wire = EncryptSingleFrame(a, outboundMac, packet);
+        const int headerLength = Frame.HeaderSize + Frame.MacSize;
+        // More than the initial size, in whole blocks so the cumulator allocates nothing.
+        int split = headerLength + 2 * Frame.InitialPartialFrameBufferSize + 1024;
+        EmbeddedChannel channel = new(new ZeroFrameDecoder(new FrameCipher(b.AesSecret), inboundMac));
+        channel.Configuration.Allocator = allocator;
+        try
+        {
+            channel.WriteInbound(detector.Allocator.Buffer(split).WriteBytes(wire, 0, split));
+            Assert.That(allocator.Requested, Is.EqualTo(new[] { Frame.HeaderSize + split - headerLength }), "the buffer starts with room for the payload already received");
+            channel.WriteInbound(detector.Allocator.Buffer(wire.Length - split).WriteBytes(wire, split, wire.Length - split));
+            using DisposableByteBuffer decoded = channel.ReadInbound<IByteBuffer>().AsDisposable();
+            Assert.That(decoded.AsSpan().Slice(Frame.HeaderSize, packet.Length), Is.SequenceEqualTo(packet));
+        }
+        finally
+        {
+            channel.Pipeline.Remove<ZeroFrameDecoder>();
+            channel.FinishAndReleaseAll();
+        }
+    }
+
+    /// <summary>Records each buffer allocated and its initial capacity, and allocates it from another allocator.</summary>
+    private sealed class RecordingByteBufferAllocator(IByteBufferAllocator inner) : AbstractByteBufferAllocator(false)
+    {
+        private readonly List<int> _requested = [];
+        private readonly List<IByteBuffer> _allocated = [];
+
+        public int[] Requested => [.. _requested];
+
+        /// <summary>Gets the buffers allocated, which grow in place, so their capacity can be read while they are live.</summary>
+        public IByteBuffer[] Allocated => [.. _allocated];
+
+        public override bool IsDirectBufferPooled => false;
+
+        protected override IByteBuffer NewHeapBuffer(int initialCapacity, int maxCapacity)
+        {
+            _requested.Add(initialCapacity);
+            IByteBuffer buffer = inner.HeapBuffer(initialCapacity, maxCapacity);
+            _allocated.Add(buffer);
+            return buffer;
+        }
+
+        protected override IByteBuffer NewDirectBuffer(int initialCapacity, int maxCapacity) => NewHeapBuffer(initialCapacity, maxCapacity);
+    }
+
+    /// <summary>Encrypts a packet as one frame of any size, where <see cref="ZeroPacketSplitter"/> would split it into chunks.</summary>
+    private static byte[] EncryptSingleFrame(EncryptionSecrets secrets, FrameMacProcessor mac, byte[] packet)
+    {
+        FrameCipher cipher = new(secrets.AesSecret);
+        int paddedLength = packet.Length + Frame.CalculatePadding(packet.Length);
+        byte[] wire = new byte[Frame.HeaderSize + Frame.MacSize + paddedLength + Frame.MacSize];
+        Span<byte> header = wire.AsSpan(0, Frame.HeaderSize);
+        cipher.Encrypt(ScriptedRlpxPeer.CreateSinglePacketHeader(packet.Length), header);
+        mac.AddMac(header, wire.AsSpan(Frame.HeaderSize, Frame.MacSize), true);
+        Span<byte> payload = wire.AsSpan(Frame.HeaderSize + Frame.MacSize, paddedLength);
+        packet.CopyTo(payload);
+        cipher.Encrypt(payload, payload);
+        mac.AddMac(payload, wire.AsSpan(Frame.HeaderSize + Frame.MacSize + paddedLength, Frame.MacSize), false);
+        return wire;
+    }
+
+    private const int SplitPayloadLength = 1000;
+    private const int SplitWireLength = Frame.HeaderSize + Frame.MacSize + 1008 + Frame.MacSize;
+
+    private static byte[] EncodeFrame(EmbeddedChannel encoder, byte[] payload)
+    {
+        encoder.WriteOutbound(Unpooled.WrappedBuffer(payload));
+        using DisposableByteBuffer wire = encoder.ReadOutbound<IByteBuffer>().AsDisposable();
+        return wire.AsSpan().ToArray();
+    }
+
+    private static IByteBuffer DecodeTamperedPayload(bool throwOnCorruptedFrames)
+    {
+        // Both the cipher and the MAC processor carry per-connection state, so each decode
+        // needs its own pair rather than the ones built in SetUp.
+        (EncryptionSecrets _, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
+        using FrameMacProcessor decoderMac = new(b);
+        ZeroFrameDecoderTestWrapper decoder = new(new FrameCipher(b.AesSecret), decoderMac);
+
+        byte[] frame = Bytes.FromHexString(BigNewBlockSingleFrame);
+        frame[Frame.HeaderSize + Frame.MacSize] ^= 0xff; // first byte of the frame ciphertext
+
+        IByteBuffer input = ReferenceCountUtil.ReleaseLater(Unpooled.WrappedBuffer(frame));
+        return decoder.Decode(input, throwOnCorruptedFrames);
     }
 
     private void Test(string frame, Delivery delivery, string expectedOutput)
@@ -115,8 +486,11 @@ public class ZeroNettyFrameDecoderTests
         TestContext.Out.WriteLine(resultBytes.ToHexString());
         string expected = expectedOutput;
         TestContext.Out.WriteLine(resultBytes.ToHexString());
-        Assert.That(resultBytes.ToHexString(), Is.EqualTo(expected));
-        Assert.That(input.WriterIndex, Is.EqualTo(input.ReaderIndex), "reader index == writer index");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(resultBytes.ToHexString(), Is.EqualTo(expected));
+            Assert.That(input.WriterIndex, Is.EqualTo(input.ReaderIndex), "reader index == writer index");
+        }
     }
 
     private static IByteBuffer DeliverAllAtOnce(byte[] frame, IByteBuffer input, ZeroFrameDecoderTestWrapper zeroFrameDecoderTestWrapper)

@@ -3,28 +3,39 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Consensus.Stateless;
 
 /// <summary>
 /// This class is part of the StatelessExecution tool. It's intended to be used only inside the processing pipeline.
 /// </summary>
-public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
-    : IBlockTree, IBlockhashCache
+public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IStackIndependentBlockhashLookup
 {
-    private readonly Dictionary<Hash256AsKey, BlockHeader> _hashToHeader =
-        headers.ToDictionary(header => (Hash256AsKey)(header.Hash ?? throw new ArgumentNullException(nameof(header.Hash))), header => header);
+    private readonly Dictionary<Hash256AsKey, BlockHeader> _hashToHeader;
+    private readonly Dictionary<ulong, BlockHeader> _numberToHeader;
 
-    private readonly Dictionary<ulong, BlockHeader> _numberToHeader =
-        headers.ToDictionary(header => header.Number, header => header);
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(StatelessBlockTree);
+
+    public StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
+    {
+        _hashToHeader = [with(headers.Count)];
+        _numberToHeader = [with(headers.Count)];
+
+        foreach (BlockHeader header in headers)
+        {
+            _hashToHeader.Add(header.Hash ?? throw new ArgumentNullException(nameof(header.Hash)), header);
+            _numberToHeader.Add(header.Number, header);
+        }
+    }
 
     public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
         throw new NotSupportedException();
@@ -40,6 +51,9 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
 
     public BlockHeader? FindHeader(ulong blockNumber, BlockTreeLookupOptions options)
         => _numberToHeader.GetValueOrDefault(blockNumber);
+
+    public BlockHeader? Get(Hash256 blockHash, ulong? blockNumber = null)
+        => _hashToHeader.GetValueOrDefault(blockHash);
 
     public Hash256? FindBlockHash(ulong blockNumber)
         => _numberToHeader.GetValueOrDefault(blockNumber)?.Hash;
@@ -69,12 +83,6 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
         remove => throw new NotSupportedException();
     }
     public Block? Head => throw new NotSupportedException();
-
-    public ulong? BestPersistedState
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
 
     public ulong NetworkId => throw new NotSupportedException();
     public ulong ChainId => throw new NotSupportedException();
@@ -110,6 +118,14 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
         BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
         WriteFlags bodiesWriteFlags = WriteFlags.None)
         => throw new NotSupportedException();
+
+    public AddBlockResult Insert(BlockHeader header, ReadOnlySpan<byte> body, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
+        BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
+        WriteFlags bodiesWriteFlags = WriteFlags.None)
+        => throw new NotSupportedException();
+
+    /// <inheritdoc/>
+    public bool TryRewindHead(Hash256 blockHash) => throw new NotSupportedException();
 
     public void UpdateHeadBlock(Hash256 blockHash)
         => throw new NotSupportedException();
@@ -147,7 +163,7 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
     public ChainLevelInfo? FindLevel(ulong number)
         => throw new NotSupportedException();
 
-    public BlockInfo FindCanonicalBlockInfo(ulong blockNumber)
+    public BlockInfo? FindCanonicalBlockInfo(ulong blockNumber)
         => throw new NotSupportedException();
 
     public Hash256? FindHash(ulong blockNumber)
@@ -157,6 +173,9 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
         => throw new NotSupportedException();
 
     public void DeleteInvalidBlock(Block invalidBlock)
+        => throw new NotSupportedException();
+
+    public void DeleteBranchWithoutBadBlockReport(BlockHeader branchRoot)
         => throw new NotSupportedException();
 
     public void ReportBadBlock(Block badBlock)
@@ -208,13 +227,9 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
         set => throw new NotSupportedException();
     }
 
-    public bool IsProcessingBlock
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
-
     public void NewOldestBlock(ulong oldestBlock) => throw new NotImplementedException();
+
+    public void DeleteOldBlockRange(ulong fromInclusive, ulong toExclusive) => throw new NotImplementedException();
 
     public void DeleteOldBlock(ulong blockNumber, Hash256 blockHash) => throw new NotImplementedException();
 
@@ -231,21 +246,10 @@ public class StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
                 ? header?.Hash
                 : null;
 
-    public Task<Hash256[]?> Prefetch(BlockHeader blockHeader, CancellationToken cancellationToken)
-    {
-        const ulong length = BlockhashCache.MaxDepth + 1;
-        Hash256[] result = new Hash256[(int)length];
-        result[0] = blockHeader.Hash;
-        for (ulong i = 1; i < length; i++)
-        {
-            if (_numberToHeader.TryGetValue(blockHeader.Number - i, out BlockHeader header))
-            {
-                result[i] = header.Hash;
-            }
-        }
-
-        return Task.FromResult(result);
-    }
+    /// <inheritdoc/>
+    /// <remarks>Returns <see langword="null"/>: <see cref="GetHash"/> answers every lookup from the witness headers.</remarks>
+    public Task<Hash256[]?> Prefetch(BlockHeader blockHeader, CancellationToken cancellationToken) =>
+        Task.FromResult<Hash256[]?>(null);
 
     // No-op: the stateless block tree is its own cache (headers are fixed for the verification scope),
     // there is no auxiliary growing structure to drop. Required by IBlockhashCache.

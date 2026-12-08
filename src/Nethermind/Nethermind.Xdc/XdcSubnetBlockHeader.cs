@@ -38,12 +38,8 @@ public class XdcSubnetBlockHeader(
         set { _nextValidatorsAddress = value; }
     }
 
-    public override ValueHash256 CalculateHash()
-    {
-        KeccakRlpWriter writer = new();
-        _headerDecoder.Encode(ref writer, this);
-        return writer.GetHash();
-    }
+    public override ValueHash256 CalculateHash(RlpBehaviors behaviors = RlpBehaviors.None) =>
+        _headerDecoder.ComputeValueHash(this, behaviors);
 
     /// <inheritdoc />
     public override BlockHeader CreateSimulatedChild(ulong timestamp)
@@ -62,6 +58,7 @@ public class XdcSubnetBlockHeader(
         {
             MixHash = Hash256.Zero,
             RequestsHash = requestsHash,
+            SlotNumber = SlotNumber + 1,
         };
     }
 
@@ -83,8 +80,6 @@ public class XdcSubnetBlockHeader(
             Nonce = src.Nonce,
             TxRoot = src.TxRoot,
             TotalDifficulty = src.TotalDifficulty,
-            AuRaStep = src.AuRaStep,
-            AuRaSignature = src.AuRaSignature,
             ReceiptsRoot = src.ReceiptsRoot,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,
@@ -93,6 +88,7 @@ public class XdcSubnetBlockHeader(
             ParentBeaconBlockRoot = src.ParentBeaconBlockRoot,
             ExcessBlobGas = src.ExcessBlobGas,
             BlobGasUsed = src.BlobGasUsed,
+            SlotNumber = src.SlotNumber,
         };
 
         if (src is XdcBlockHeader xdc)
@@ -110,7 +106,8 @@ public class XdcSubnetBlockHeader(
         return x;
     }
 
-    internal override XdcBlockHeader CreateHeaderForProcessing()
+    /// <inheritdoc/>
+    public override BlockHeader CloneForProcessing()
     {
         XdcSubnetBlockHeader header = new(
             ParentHash,

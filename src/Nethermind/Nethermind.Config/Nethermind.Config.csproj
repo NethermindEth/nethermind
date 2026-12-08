@@ -14,8 +14,10 @@
     <ProjectReference Include="..\Nethermind.Network.Enr\Nethermind.Network.Enr.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="..\Chains\**\*.*">
-      <Link>chainspec\%(RecursiveDir)%(Filename)%(Extension)</Link>
-    </EmbeddedResource>
+    <InternalsVisibleTo Include="Nethermind.Config.Test" />
+  </ItemGroup>
+  <!-- The zkEVM guest never reads a config. -->
+  <ItemGroup Condition="'$(EnableZkEvm)' != 'true'">
+    <EmbeddedResource Include="..\Nethermind.Runner\configs\*.json" LogicalName="configs/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

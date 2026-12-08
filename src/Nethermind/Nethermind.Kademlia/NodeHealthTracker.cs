@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -187,6 +188,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         }
         catch (TimeoutException)
         {
+            if (_logger.IsEnabled(LogLevel.Debug)) _logger.LogDebug($"Node health tracker refreshes did not stop within {_refreshPingTimeout + TimeSpan.FromMilliseconds(500)} of disposal");
         }
         catch (OperationCanceledException)
         {
@@ -254,7 +256,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     private sealed class PeerFailureCache(int capacity)
     {
         private readonly Lock _lock = new();
-        private readonly Dictionary<TKadKey, (int FailureCount, LinkedListNode<TKadKey> OrderNode)> _values = new(capacity);
+        private readonly Dictionary<TKadKey, (int FailureCount, LinkedListNode<TKadKey> OrderNode)> _values = [with(capacity)];
         private readonly LinkedList<TKadKey> _order = [];
 
         public bool TryGet(TKadKey hash, out int failureCount)
@@ -278,16 +280,19 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         {
             lock (_lock)
             {
-                if (_values.TryGetValue(hash, out (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry))
+                ref (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry =
+                    ref CollectionsMarshal.GetValueRefOrAddDefault(_values, hash, out bool exists);
+                if (exists)
                 {
-                    _order.Remove(entry.OrderNode);
-                    _order.AddLast(entry.OrderNode);
-                    _values[hash] = (failureCount, entry.OrderNode);
+                    LinkedListNode<TKadKey> existingOrderNode = entry.OrderNode;
+                    _order.Remove(existingOrderNode);
+                    _order.AddLast(existingOrderNode);
+                    entry = (failureCount, existingOrderNode);
                     return;
                 }
 
                 LinkedListNode<TKadKey> orderNode = _order.AddLast(hash);
-                _values[hash] = (failureCount, orderNode);
+                entry = (failureCount, orderNode);
                 Trim();
             }
         }

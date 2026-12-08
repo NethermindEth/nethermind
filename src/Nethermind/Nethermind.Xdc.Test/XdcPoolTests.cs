@@ -56,8 +56,11 @@ public class XdcPoolTests
         };
 
         // Same content and same signer, but not equal since signature is different
-        Assert.That(vote1.PoolKey(), Is.EqualTo(vote2.PoolKey()));
-        Assert.That(vote1, Is.Not.EqualTo(vote2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(vote1.PoolKey(), Is.EqualTo(vote2.PoolKey()));
+            Assert.That(vote1, Is.Not.EqualTo(vote2));
+        }
 
         pool.Add(vote1);
         pool.Add(vote2);
@@ -91,7 +94,37 @@ public class XdcPoolTests
         pool.Add(voteRound2);
         pool.EndRound(1UL);
 
-        Assert.That(pool.GetCount(voteRound1), Is.EqualTo(0));
-        Assert.That(pool.GetCount(voteRound2), Is.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.GetCount(voteRound1), Is.EqualTo(0));
+            Assert.That(pool.GetCount(voteRound2), Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void RemoveRoundsOutsideRetention_ExpiredRounds_RemovesOnlyExpiredRounds()
+    {
+        const ulong latestRound = 12;
+        const ulong retainedRoundCount = XdcConstants.PoolHygieneRound;
+        const ulong expiredRound = latestRound - retainedRoundCount;
+        const ulong oldestRetainedRound = expiredRound + 1;
+
+        XdcPool<Vote> pool = new();
+        Vote expiredVote = BuildVote(MakeBlockInfo(expiredRound), TestItem.PrivateKeyA);
+        Vote oldestRetainedVote = BuildVote(MakeBlockInfo(oldestRetainedRound), TestItem.PrivateKeyA);
+        Vote latestVote = BuildVote(MakeBlockInfo(latestRound), TestItem.PrivateKeyA);
+
+        pool.Add(expiredVote);
+        pool.Add(oldestRetainedVote);
+        pool.Add(latestVote);
+
+        pool.RemoveRoundsOutsideRetention(latestRound, retainedRoundCount);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.GetCount(expiredVote), Is.Zero);
+            Assert.That(pool.GetCount(oldestRetainedVote), Is.EqualTo(1));
+            Assert.That(pool.GetCount(latestVote), Is.EqualTo(1));
+        }
     }
 }

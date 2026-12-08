@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac;
 using Nethermind.Blockchain.BeaconBlockRoot;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Rewards;
@@ -11,13 +13,26 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
+using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.JsonRpc.Test;
 using Nethermind.Logging;
+using Nethermind.Network;
+using Nethermind.Xdc.Test.Helpers;
+using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Nethermind.Xdc.Test;
 
@@ -58,40 +73,190 @@ internal class XdcBlockProcessorTests
         builder.WithValidators([Address.FromNumber(2)]);
         builder.WithPenalties([Address.FromNumber(3)]);
         XdcSubnetBlockHeader header = builder.TestObject;
+        header.SlotNumber = 3;
 
         Block preparedBlock = _processor.PrepareBlockForProcessing(Build.A.Block.WithHeader(header).TestObject);
 
         Assert.That(preparedBlock.Header, Is.TypeOf<XdcSubnetBlockHeader>());
         XdcSubnetBlockHeader preparedHeader = (XdcSubnetBlockHeader)preparedBlock.Header;
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(preparedHeader.NextValidators, Is.EqualTo(header.NextValidators));
             Assert.That(preparedHeader.Validators, Is.EqualTo(header.Validators));
             Assert.That(preparedHeader.Penalties, Is.EqualTo(header.Penalties));
-        });
+            Assert.That(preparedHeader.SlotNumber, Is.EqualTo(header.SlotNumber));
+        }
     }
 
-    private class TestableXdcBlockProcessor : XdcBlockProcessor
+    [Test]
+    public void CloneForProcessing_PreservesXdcHeaderFields()
     {
-        public TestableXdcBlockProcessor() : base(
-            Substitute.For<ISpecProvider>(),
-            Substitute.For<IBlockValidator>(),
-            Substitute.For<IRewardCalculator>(),
-            Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>(),
-            Substitute.For<IWorldState>(),
-            Substitute.For<IReceiptStorage>(),
-            Substitute.For<IBeaconBlockRootHandler>(),
-            Substitute.For<IBlockhashStore>(),
-            NullLogManager.Instance,
-            Substitute.For<IWithdrawalProcessor>(),
-            Substitute.For<IExecutionRequestsProcessor>(),
-            Substitute.For<IBlockAccessListManager>())
-        { }
+        XdcBlockHeader header = Build.A.XdcBlockHeader()
+            .WithValidators([Address.FromNumber(2)])
+            .WithPenalties([Address.FromNumber(3)])
+            .TestObject;
 
+        BlockHeader clone = header.CloneForProcessing();
+
+        Assert.That(clone, Is.TypeOf<XdcBlockHeader>());
+        XdcBlockHeader preparedHeader = (XdcBlockHeader)clone;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(preparedHeader.Validators, Is.EqualTo(header.Validators));
+            Assert.That(preparedHeader.Penalties, Is.EqualTo(header.Penalties));
+        }
+    }
+
+    [Test]
+    public async Task ProducedBlock_HasNoBlobGasUsed_WhenEip4844Enabled()
+    {
+        using XdcTestBlockchain chain = await XdcTestBlockchain.Create(1);
+        chain.ChangeReleaseSpec(spec => spec.IsEip4844Enabled = true);
+        BlockHeader? importedHeader = null;
+        chain.BranchProcessor.BlockProcessed += (_, e) => importedHeader = e.Block.Header;
+
+        await chain.AddBlocks(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.Head!.Header.BlobGasUsed, Is.Null);
+            Assert.That(importedHeader, Is.Not.Null);
+            Assert.That(importedHeader?.BlobGasUsed, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task SimulatedBlock_HasNoBlobGasFields_WhenEip4844Enabled()
+    {
+        using XdcTestBlockchain chain = await CreateRpcChain();
+        chain.ChangeReleaseSpec(spec => spec.IsEip4844Enabled = true);
+
+        IEthRpcModule eth = chain.Container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
+        string response = await RpcTest.TestSerializedRequest(eth, "eth_simulateV1",
+            new { blockStateCalls = new[] { new { } } }, "latest");
+
+        JToken block = JToken.Parse(response)["result"]![0]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block["blobGasUsed"], Is.Null, response);
+            Assert.That(block["excessBlobGas"], Is.Null, response);
+        }
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task Trace_UsesXdcBlockExecutionContext(bool indexedCall, bool overridePrevRandao)
+    {
+        using XdcTestBlockchain chain = await CreateRpcChain();
+        chain.ChangeReleaseSpec(spec =>
+        {
+            spec.IsEip4844Enabled = true;
+            // With the test chain's zero update fraction the generic blob fee is zero as well.
+            spec.BlobBaseFeeUpdateFraction = Eip4844Constants.DefaultBlobGasPriceUpdateFraction;
+        });
+        byte[] initCode = Prepare.EvmCode
+            .Op(Instruction.PREVRANDAO)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Op(Instruction.BLOBBASEFEE)
+            .PushData(1)
+            .Op(Instruction.SSTORE)
+            .Done;
+        Transaction transaction = chain.CreateTransactionBuilder()
+            .WithNonce(chain.TxPool.GetLatestPendingNonce(TestItem.AddressA))
+            .WithTo(null)
+            .WithCode(initCode)
+            .WithGasLimit(200_000)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .TestObject;
+
+        Block block = await chain.AddBlock(transaction);
+        TxReceipt receipt = chain.ReceiptStorage.Get(block).Single(r => r.TxHash == transaction.Hash);
+        Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "precondition: the chain runs both opcodes");
+
+        IDebugRpcModule debug = chain.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+        string response = indexedCall
+            ? await RpcTest.TestSerializedRequest(debug, "debug_traceCall",
+                // A priced call: one without fees runs with a zero blob fee whatever the context holds.
+                new { from = TestItem.AddressA.ToString(), input = initCode.ToHexString(true), gas = "0x30d40", gasPrice = transaction.GasPrice.ToHexString(true) },
+                $"0x{block.Number:x}",
+                new
+                {
+                    txIndex = $"0x{Array.IndexOf(block.Transactions, transaction):x}",
+                    blockOverrides = overridePrevRandao ? new { prevRandao = TestItem.KeccakA.ToString() } : null,
+                })
+            : await RpcTest.TestSerializedRequest(debug, "debug_traceTransaction", transaction.Hash!);
+
+        JToken trace = JToken.Parse(response)["result"]!;
+        ValueHash256 prevRandao = overridePrevRandao
+            ? TestItem.KeccakA.ValueHash256
+            : ValueKeccak.Compute(block.Number.ToBigEndianSpanWithoutLeadingZeros(out _));
+        // PREVRANDAO and BLOBBASEFEE are the init code's first and fourth instructions, so their results top the stack
+        // of the second and fifth steps.
+        UInt256 TopOfStackAfter(int step) =>
+            new(Bytes.FromHexString((string)trace["structLogs"]![step + 1]!["stack"]!.Last()!), isBigEndian: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool?)trace["failed"], Is.False, response);
+            Assert.That((ulong?)trace["gas"], Is.EqualTo(receipt.GasUsed), response);
+            Assert.That(TopOfStackAfter(0), Is.EqualTo(new UInt256(prevRandao.Bytes, isBigEndian: true)), response);
+            Assert.That(TopOfStackAfter(3), Is.EqualTo(UInt256.Zero), response);
+        }
+    }
+
+    // The RPC modules need a fork id, which the test chain spec cannot provide.
+    private static Task<XdcTestBlockchain> CreateRpcChain() =>
+        XdcTestBlockchain.Create(1, configurer: builder => builder.AddSingleton(Substitute.For<IForkInfo>()));
+
+    [Test]
+    public void PostValidation_CopiesProcessedRewardsToSuggestedHeader()
+    {
+        XdcBlockHeader suggestedHeader = Build.A.XdcBlockHeader().TestObject;
+        XdcBlockHeader processedHeader = (XdcBlockHeader)suggestedHeader.CloneForProcessing();
+        XdcProcessedRewards rewards = new([new BlockReward(Address.FromNumber(1), (UInt256)42)], new XdcEpochRewards());
+        processedHeader.ProcessedRewards = rewards;
+        Block suggestedBlock = Build.A.Block.WithHeader(suggestedHeader).TestObject;
+        Block processedBlock = suggestedBlock.WithReplacedHeader(processedHeader);
+
+        _processor.PostValidation(suggestedBlock, processedBlock, [], ProcessingOptions.NoValidation);
+
+        Assert.That(suggestedHeader.ProcessedRewards, Is.SameAs(rewards));
+    }
+
+    private class TestableXdcBlockProcessor(IRewardCalculator? rewardCalculator = null) : XdcBlockProcessor(
+        Substitute.For<ISpecProvider>(),
+        Substitute.For<IBlockValidator>(),
+        rewardCalculator ?? Substitute.For<IRewardCalculator>(),
+        CreateTransactionsExecutor(),
+        Substitute.For<IWorldState>(),
+        Substitute.For<IReceiptStorage>(),
+        Substitute.For<IBeaconBlockRootHandler>(),
+        Substitute.For<IBlockhashStore>(),
+        NullLogManager.Instance,
+        Substitute.For<IWithdrawalProcessor>(),
+        Substitute.For<IExecutionRequestsProcessor>(),
+        Substitute.For<IBlockAccessListManager>())
+    {
         public new BlockExecutionContext CreateBlockExecutionContext(BlockHeader header, IReleaseSpec spec)
             => base.CreateBlockExecutionContext(header, spec);
 
         public new Block PrepareBlockForProcessing(Block block)
             => base.PrepareBlockForProcessing(block);
+
+        public new void PostValidation(Block suggestedBlock, Block processedBlock, TxReceipt[] receipts, ProcessingOptions options)
+            => base.PostValidation(suggestedBlock, processedBlock, receipts, options);
+
+        private static IBlockProcessor.IBlockTransactionsExecutor CreateTransactionsExecutor()
+        {
+            IBlockProcessor.IBlockTransactionsExecutor executor = Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>();
+            executor.ProcessTransactions(
+                    Arg.Any<Block>(),
+                    Arg.Any<ProcessingOptions>(),
+                    Arg.Any<BlockReceiptsTracer>(),
+                    Arg.Any<CancellationToken>())
+                .Returns([]);
+            return executor;
+        }
     }
 }

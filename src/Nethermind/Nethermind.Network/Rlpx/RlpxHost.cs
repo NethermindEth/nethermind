@@ -7,19 +7,22 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using DotNetty.Common.Concurrency;
+using DotNetty.Common.Internal.Logging;
 using DotNetty.Handlers.Logging;
 using DotNetty.Transport.Bootstrapping;
 using DotNetty.Transport.Channels;
 using DotNetty.Transport.Channels.Sockets;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.ServiceStopper;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.Rlpx.Handshake;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats.Model;
@@ -27,7 +30,7 @@ using LogLevel = DotNetty.Handlers.Logging.LogLevel;
 
 namespace Nethermind.Network.Rlpx
 {
-    public class RlpxHost : IRlpxHost, ISessionActivityObserver
+    public class RlpxHost : IRlpxHost, IStoppableService
     {
         private IChannel? _bootstrapChannel;
         private IEventLoopGroup? _bossGroup;
@@ -35,7 +38,6 @@ namespace Nethermind.Network.Rlpx
 
         private bool _isInitialized;
         public int LocalPort { get; }
-        private readonly IPAddress _localIp;
         private readonly IHandshakeService _handshakeService;
         private readonly IMessageSerializationService _serializationService;
         private readonly ILogManager _logManager;
@@ -46,16 +48,21 @@ namespace Nethermind.Network.Rlpx
         private readonly TimeSpan _sendLatency;
         private readonly TimeSpan _connectTimeout;
         private readonly IChannelFactory? _channelFactory;
-        private readonly Func<IServerChannel> _createServerChannel;
         private readonly Func<IChannel> _createClientChannel;
         private readonly Action<Task<IChannel>, object?> _disconnectConnectedChannel;
-        private readonly Action<Task, object?> _onChannelCloseCompleted;
-        private readonly Action<Task, object?> _markDisconnectedAfterCloseDelay;
-        private readonly NodeFilter _nodeFilter;
-        private readonly ConcurrentDictionary<Guid, SessionActivitySubscription> _sessionActivitySubscriptions = new();
+        private readonly Func<Node, CancellationToken, Task<bool>> _tryConnect;
+        private readonly RlpxDialPolicy _dialPolicy;
+        private readonly RlpxSessionTracker _sessions;
+        private readonly NetworkListenerState _listenerState;
+        private readonly ConcurrentDictionary<IChannel, byte> _activeChannels = new();
+        private readonly Lock _activeChannelsLock = new();
+        private bool _closingActiveChannels;
+        private readonly TaskCompletionSource<bool> _activeChannelsClosing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Action<Task, object?> _untrackChannel;
         private readonly TimeSpan _shutdownQuietPeriod;
         private readonly TimeSpan _shutdownCloseTimeout;
         private CancellationTokenSource? _shutdownCts = new();
+        private readonly Lock _dialLock = new();
 
         public RlpxHost(
             IMessageSerializationService serializationService,
@@ -64,7 +71,9 @@ namespace Nethermind.Network.Rlpx
             IDisconnectsAnalyzer disconnectsAnalyzer,
             INetworkConfig networkConfig,
             IIPResolver ipResolver,
+            IPrivilegedIpProvider privilegedIpProvider,
             ILogManager logManager,
+            NetworkListenerState listenerState,
             IChannelFactory? channelFactory = null)
         {
             ArgumentNullException.ThrowIfNull(serializationService);
@@ -89,25 +98,25 @@ namespace Nethermind.Network.Rlpx
             _sessionMonitor = sessionMonitor;
             _disconnectsAnalyzer = disconnectsAnalyzer;
             _handshakeService = handshakeService;
+            _listenerState = listenerState;
             LocalPort = networkConfig.P2PPort;
-            // RlpxHost is injected as Lazy<> into InitializeNetwork, whose async Initialize() runs after its
-            // SetupKeyStore dependency has awaited Resolve() and warmed the cache, so this does not block.
+            // The peer filter needs the resolved external address before it can accept connections.
             IIPResolver.NethermindIp ips = ipResolver.Resolve().GetAwaiter().GetResult();
-            _localIp = ips.LocalIp;
             _sendLatency = TimeSpan.FromMilliseconds(networkConfig.SimulateSendLatencyMs);
             _connectTimeout = TimeSpan.FromMilliseconds(networkConfig.ConnectTimeoutMs);
             _channelFactory = channelFactory;
-            _createServerChannel = CreateServerChannel;
             _createClientChannel = CreateClientChannel;
             _disconnectConnectedChannel = DisconnectConnectedChannel;
-            _onChannelCloseCompleted = OnChannelCloseCompleted;
-            _markDisconnectedAfterCloseDelay = MarkDisconnectedAfterCloseDelay;
+            _tryConnect = TryConnect;
+            _untrackChannel = UntrackChannel;
             _shutdownQuietPeriod = TimeSpan.FromMilliseconds(Math.Min(networkConfig.RlpxHostShutdownCloseTimeoutMs, 100));
             _shutdownCloseTimeout = TimeSpan.FromMilliseconds(networkConfig.RlpxHostShutdownCloseTimeoutMs);
-            _nodeFilter = NodeFilter.Create(networkConfig.MaxActivePeers, networkConfig.FilterPeersByRecentIp, networkConfig.FilterPeersBySameSubnet, ips.ExternalIp);
+            NodeFilter nodeFilter = NodeFilter.Create(networkConfig.MaxActivePeers, networkConfig.FilterPeersByRecentIp, networkConfig.FilterPeersBySameSubnet, ips.ExternalIp);
+            _dialPolicy = new RlpxDialPolicy(nodeFilter, privilegedIpProvider, _logger);
+            _sessions = new RlpxSessionTracker(this, sessionMonitor, _dialPolicy, _logger, () => _shutdownCts?.Token ?? CancellationToken.None);
         }
 
-        public bool ShouldContact(IPAddress ip, bool exactOnly = false) => _nodeFilter.TryAccept(ip, exactOnly);
+        public bool ShouldContact(IPAddress ip, bool exactOnly = false) => _dialPolicy.ShouldContact(ip, exactOnly);
 
         public async Task Init()
         {
@@ -128,37 +137,7 @@ namespace Nethermind.Network.Rlpx
                 _bossGroup = new MultithreadEventLoopGroup(threads);
                 _workerGroup = new MultithreadEventLoopGroup(threads);
 
-                ServerBootstrap bootstrap = new();
-                bootstrap
-                    .Group(_bossGroup, _workerGroup)
-                    .ChannelFactory(_createServerChannel)
-                    .Option(ChannelOption.Allocator, NethermindBuffers.RlpxAllocator)
-                    .Option(ChannelOption.SoBacklog, 100)
-                    .ChildOption(ChannelOption.Allocator, NethermindBuffers.RlpxAllocator)
-                    .ChildOption(ChannelOption.WriteBufferHighWaterMark, (int)3.MB)
-                    .ChildOption(ChannelOption.WriteBufferLowWaterMark, (int)1.MB)
-                    .Handler(new LoggingHandler("BOSS", LogLevel.TRACE))
-                    .ChildHandler(new InboundChannelInitializer(this));
-
-                Task<IChannel> openTask = NetworkHelper.HandlePortTakenError(
-                    () => bootstrap.BindAsync(_localIp, LocalPort),
-                    LocalPort);
-
-                _bootstrapChannel = await openTask.ContinueWith(t =>
-                {
-                    if (t.IsFaulted)
-                    {
-                        if (_logger.IsError) _logger.Error($"{nameof(Init)} failed", t.Exception);
-                        return null;
-                    }
-
-                    return t.Result;
-                });
-
-                if (_bootstrapChannel is null)
-                {
-                    ThrowBootstrapChannelInitializationFailed();
-                }
+                _bootstrapChannel = await BindListenerAsync();
             }
             catch (Exception ex)
             {
@@ -167,31 +146,73 @@ namespace Nethermind.Network.Rlpx
                 IEventLoopGroup bossGroup = Interlocked.Exchange(ref _bossGroup, null);
                 IEventLoopGroup workerGroup = Interlocked.Exchange(ref _workerGroup, null);
                 await Task.WhenAll(
-                    bossGroup?.ShutdownGracefullyAsync() ?? Task.CompletedTask,
-                    workerGroup?.ShutdownGracefullyAsync() ?? Task.CompletedTask,
+                    bossGroup?.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout) ?? Task.CompletedTask,
+                    workerGroup?.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout) ?? Task.CompletedTask,
                     _group.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout));
                 throw;
             }
         }
 
+        private Task<IChannel> BindListenerAsync() => RlpxListener.BindAsync(_listenerState, LocalPort, _logger, nameof(RlpxHost), BindAsync);
+
+        private async Task<IChannel> BindAsync(IPAddress address)
+        {
+            IServerChannel? createdChannel = null;
+            ServerBootstrap bootstrap = CreateServerBootstrap(() => createdChannel = CreateServerChannel(address));
+            try
+            {
+                IChannel channel = await NetworkHelper.HandlePortTakenError(() => bootstrap.BindAsync(address, LocalPort), LocalPort);
+                IPEndPoint? endpoint = channel.TryGetLocalIPEndpoint();
+                if (endpoint is not null)
+                {
+                    _ = _listenerState.TrackRlpxAddress(endpoint.Address, channel.CloseCompletion);
+                }
+
+                return channel;
+            }
+            catch
+            {
+                await createdChannel.CloseFailedBindAsync(_logger, nameof(RlpxHost));
+                throw;
+            }
+        }
+
+        private ServerBootstrap CreateServerBootstrap(Func<IServerChannel> channelFactory)
+            => new ServerBootstrap()
+                .Group(_bossGroup, _workerGroup)
+                .ChannelFactory(channelFactory)
+                .Option(ChannelOption.Allocator, NethermindBuffers.RlpxAllocator)
+                .Option(ChannelOption.SoBacklog, 100)
+                .ChildOption(ChannelOption.Allocator, NethermindBuffers.RlpxAllocator)
+                .ChildOption(ChannelOption.WriteBufferHighWaterMark, (int)3.MB)
+                .ChildOption(ChannelOption.WriteBufferLowWaterMark, (int)1.MB)
+                .Handler(new LoggingHandler("BOSS", LogLevel.TRACE))
+                .ChildHandler(new InboundChannelInitializer(this));
+
         [DoesNotReturn, StackTraceHidden]
         private static void ThrowAlreadyInitialized()
             => throw new InvalidOperationException($"{nameof(RlpxHost)} already initialized.");
 
-        [DoesNotReturn, StackTraceHidden]
-        private static void ThrowBootstrapChannelInitializationFailed()
-            => throw new NetworkingException($"Failed to initialize {nameof(_bootstrapChannel)}", NetworkExceptionType.Other);
+        private IServerChannel CreateServerChannel(IPAddress address)
+        {
+            if (_channelFactory is not null)
+            {
+                return _channelFactory.CreateServer();
+            }
 
-        private IServerChannel CreateServerChannel()
-            => _channelFactory?.CreateServer() ?? new TcpServerSocketChannel();
+            return new TcpServerSocketChannel(RlpxListener.CreateSocket(address));
+        }
 
         private IChannel CreateClientChannel()
             => _channelFactory?.CreateClient() ?? new TcpSocketChannel();
 
-        public async Task<bool> ConnectAsync(Node node)
-        {
-            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| {node:s} initiating OUT connection");
+        public Task<bool> ConnectAsync(Node node, CancellationToken cancellationToken = default)
+            => _dialPolicy.ConnectAsync(node, _tryConnect, cancellationToken);
 
+        private async Task<bool> TryConnect(Node node, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ConnectionAttempt attempt = new();
             Bootstrap clientBootstrap = new();
             clientBootstrap
                 .Group(_workerGroup)
@@ -201,117 +222,230 @@ namespace Nethermind.Network.Rlpx
                 .Option(ChannelOption.WriteBufferLowWaterMark, (int)1.MB)
                 .Option(ChannelOption.MessageSizeEstimator, DefaultMessageSizeEstimator.Default)
                 .Option(ChannelOption.ConnectTimeout, _connectTimeout);
-            clientBootstrap.Handler(new OutboundChannelInitializer(this, node));
+            clientBootstrap.Handler(new OutboundChannelInitializer(this, node, attempt));
 
-            Task<IChannel> connectTask = clientBootstrap.ConnectAsync(node.Address);
-            using CancellationTokenSource delayCancellation = new();
+            Task<IChannel> connectTask;
+            // Stoppables stop in parallel, so the peer manager can still dial during Shutdown. ConnectAsync queues the
+            // channel registration synchronously, so under the lock a dial either reaches the worker group before
+            // Shutdown starts closing it or is skipped.
+            lock (_dialLock)
+            {
+                if (_shutdownCts is null) return false;
+                connectTask = clientBootstrap.ConnectAsync(node.Address);
+            }
+
+            using CancellationTokenSource delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             Task firstTask = await Task.WhenAny(connectTask, Task.Delay(_connectTimeout.Add(TimeSpan.FromSeconds(2)), delayCancellation.Token));
             if (firstTask != connectTask)
             {
-                if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| {node:s} OUT connection timed out");
+                bool abandoned = attempt.TryAbandon();
+                if (_logger.IsTrace) TraceConnectionTimedOut(node);
+                if (!abandoned)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        DisconnectWhenConnected(connectTask);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
 
-                _ = connectTask.ContinueWith(
-                    _disconnectConnectedChannel,
-                    null,
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
+                    await connectTask;
+                    return true;
+                }
 
-                if (_logger.IsDebug) _logger.Debug($"Failed to connect to {node:s} (timeout)");
+                DisconnectWhenConnected(connectTask);
+                cancellationToken.ThrowIfCancellationRequested();
                 return false;
             }
 
             delayCancellation.Cancel();
-            if (connectTask.IsFaulted)
+            if (connectTask.IsCanceled)
             {
-                if (_logger.IsTrace)
+                if (!attempt.TryAbandon())
                 {
-                    _logger.Trace($"|NetworkTrace| {node:s} error when OUT connecting {connectTask.Exception}");
+                    return true;
                 }
 
-                if (_logger.IsDebug) _logger.Debug($"Failed to connect to {node:s}: {connectTask.Exception.Message}");
+                cancellationToken.ThrowIfCancellationRequested();
                 return false;
             }
 
-            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| {node:s} OUT connected");
+            if (connectTask.IsFaulted)
+            {
+                if (!attempt.TryAbandon())
+                {
+                    return true;
+                }
+
+                if (_logger.IsTrace) TraceConnectionFailure(node, connectTask.Exception!);
+                return false;
+            }
+
+            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| {node.ToString("s"):hide} OUT connected");
             return true;
         }
 
-        public event EventHandler<SessionEventArgs> SessionCreated;
-        public event SessionDisconnectedEventHandler SessionDisconnected;
+        private void DisconnectWhenConnected(Task<IChannel> connectTask) =>
+            _ = connectTask.ContinueWith(
+                _disconnectConnectedChannel,
+                null,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
 
-        internal SessionActivitySubscription TrackSessionActivity(ISession session)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceConnectionTimedOut(Node node) =>
+            _logger.Trace($"|NetworkTrace| {node.ToString("s"):hide} OUT connection timed out");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceConnectionFailure(Node node, Exception exception) =>
+            _logger.Trace($"|NetworkTrace| {node.ToString("s"):hide} error when OUT connecting {exception:hide}");
+
+        public event EventHandler<SessionEventArgs> SessionCreated
         {
-            ArgumentNullException.ThrowIfNull(session);
-
-            if (_sessionActivitySubscriptions.TryRemove(session.SessionId, out SessionActivitySubscription? existingSubscription))
-            {
-                existingSubscription.Detach();
-            }
-
-            SessionActivitySubscription subscription = new(this, session);
-            _sessionActivitySubscriptions[session.SessionId] = subscription;
-            subscription.Attach();
-            return subscription;
+            add => _sessions.SessionCreated += value;
+            remove => _sessions.SessionCreated -= value;
         }
 
-        /// <summary>
-        /// Rejects inbound connections from IPs already seen within the filter window.
-        /// Outgoing connections are filtered earlier by <see cref="ShouldContact"/> before <see cref="ConnectAsync"/>.
-        /// </summary>
-        private bool ShouldRejectInbound(ISession session, IChannel channel)
+        public event SessionDisconnectedEventHandler SessionDisconnected
         {
-            if (session.Direction == ConnectionDirection.In
-                && channel.RemoteAddress is IPEndPoint remoteEndpoint
-                && !_nodeFilter.TryAccept(remoteEndpoint.Address))
+            add => _sessions.SessionDisconnected += value;
+            remove => _sessions.SessionDisconnected -= value;
+        }
+
+        internal void TrackSessionActivity(Session session) => _sessions.Track(session);
+
+        /// <summary>Closes an inbound connection that the dial policy does not accept.</summary>
+        private bool ShouldRejectInbound(ISession session, IChannel channel, IPAddress? inboundRemoteIp)
+        {
+            if (session.Direction == ConnectionDirection.In && inboundRemoteIp is not null)
             {
-                if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Rejecting inbound connection from filtered IP {remoteEndpoint.Address}");
-                _ = channel.CloseAsync();
-                return true;
+                if (!_dialPolicy.AcceptsInbound(inboundRemoteIp))
+                {
+                    if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Rejecting inbound connection from filtered IP {inboundRemoteIp:hide}");
+                    _ = channel.CloseAsync();
+                    return true;
+                }
             }
 
             return false;
         }
 
-        private void InitializeChannel(IChannel channel, ISession session)
+        private bool TrackChannel(IChannel channel)
         {
-            if (session.Direction == ConnectionDirection.In)
+            bool closing;
+            lock (_activeChannelsLock)
             {
-                Metrics.IncomingConnections++;
-            }
-            else
-            {
-                Metrics.OutgoingConnections++;
+                _activeChannels.TryAdd(channel, 0);
+                closing = _closingActiveChannels;
             }
 
-            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Initializing {session} channel");
+            _ = channel.CloseCompletion.ContinueWith(_untrackChannel, channel, CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            if (!closing)
+            {
+                return false;
+            }
 
-            if (ShouldRejectInbound(session, channel))
+            _ = channel.CloseAsync();
+            return true;
+        }
+
+        private void UntrackChannel(Task _, object? state) => _activeChannels.TryRemove((IChannel)state!, out byte _);
+
+        private async Task CloseActiveChannelsAsync()
+        {
+            using ArrayPoolList<IChannel> channels = new(_activeChannels.Count);
+            lock (_activeChannelsLock)
+            {
+                _closingActiveChannels = true;
+                foreach (KeyValuePair<IChannel, byte> entry in _activeChannels)
+                {
+                    channels.Add(entry.Key);
+                }
+            }
+
+            _activeChannelsClosing.TrySetResult(true);
+
+            Task[] closing = new Task[channels.Count];
+            for (int i = 0; i < closing.Length; i++)
+            {
+                closing[i] = channels[i].CloseAsync();
+            }
+
+            try
+            {
+                await Task.WhenAll(closing).WaitAsync(_shutdownCloseTimeout);
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Closing peer channels on shutdown failed: {e.Message}");
+            }
+        }
+
+        private async Task CloseChannelsAndEventLoopsAsync()
+        {
+            await CloseActiveChannelsAsync();
+            await Task.WhenAll(
+                _bossGroup is not null ? _bossGroup.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout) : Task.CompletedTask,
+                _workerGroup is not null ? _workerGroup.ShutdownGracefullyAsync(_shutdownCloseTimeout, _shutdownCloseTimeout) : Task.CompletedTask,
+                _group.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout));
+        }
+
+        private void InitializeChannel(IChannel channel, Session session, IPAddress? inboundRemoteIp)
+        {
+            if (TrackChannel(channel))
+            {
+                return;
+            }
+
+            Metrics.IncomingConnections++;
+            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Initializing {session:hide} channel");
+
+            if (ShouldRejectInbound(session, channel, inboundRemoteIp))
             {
                 return;
             }
 
             SetTcpSocketOptions(channel);
+            ActivateSession(channel, session);
+            AddHandshakeHandlers(channel, session, HandshakeRole.Recipient);
+        }
 
-            TrackSessionActivity(session);
-            _sessionMonitor.AddSession(session);
-            SessionCreated?.Invoke(this, new SessionEventArgs(session));
+        private void InitializeOutboundChannel(IChannel channel, Session session, ConnectionAttempt attempt)
+        {
+            if (TrackChannel(channel))
+            {
+                return;
+            }
 
-            HandshakeRole role = session.Direction == ConnectionDirection.In ? HandshakeRole.Recipient : HandshakeRole.Initiator;
+            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| Initializing {session:hide} channel");
+            SetTcpSocketOptions(channel);
+            channel.Pipeline.AddLast("out-session-activation", new OutboundSessionActivationHandler(this, session, attempt));
+            AddHandshakeHandlers(channel, session, HandshakeRole.Initiator);
+        }
+
+        private void AddHandshakeHandlers(IChannel channel, ISession session, HandshakeRole role)
+        {
             NettyHandshakeHandler handshakeHandler = new(_serializationService, _handshakeService, session, role, _logManager, _group, _sendLatency);
-
             IChannelPipeline pipeline = channel.Pipeline;
-            pipeline.AddLast(new LoggingHandler(session.Direction.ToString().ToUpper(), LogLevel.TRACE));
+            AddTraceLoggingHandler(pipeline, session.Direction.ToString().ToUpper());
             pipeline.AddLast("enc-handshake-dec", new OneTimeLengthFieldBasedFrameDecoder());
             pipeline.AddLast("enc-handshake-handler", handshakeHandler);
-
-            _ = channel.CloseCompletion.ContinueWith(
-                _onChannelCloseCompleted,
-                session,
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
         }
+
+        /// <remarks>
+        /// The handler stays in the pipeline for the whole connection, and every read, write and flush passes
+        /// through it, so it is only added when its TRACE output is enabled.
+        /// </remarks>
+        internal static void AddTraceLoggingHandler(IChannelPipeline pipeline, string name)
+        {
+            if (InternalLoggerFactory.GetInstance(name).IsEnabled(InternalLogLevel.TRACE))
+            {
+                pipeline.AddLast(new LoggingHandler(name, LogLevel.TRACE));
+            }
+        }
+
+        private void ActivateSession(IChannel channel, Session session) => _sessions.Activate(session, channel.CloseCompletion);
 
         private void SetTcpSocketOptions(IChannel channel)
         {
@@ -330,7 +464,7 @@ namespace Nethermind.Network.Rlpx
             }
             catch (Exception ex)
             {
-                if (_logger.IsWarn) _logger.Warn($"Failed to set channel option {option}: {ex.Message}");
+                if (_logger.IsWarn) _logger.Warn($"Failed to set channel option {option}: {ex.Message:hide}");
             }
         }
 
@@ -344,34 +478,27 @@ namespace Nethermind.Network.Rlpx
             _ = connectTask.Result.DisconnectAsync();
         }
 
-        private void OnChannelCloseCompleted(Task _, object? state)
-        {
-            if (state is Session session)
-            {
-                session.MarkChannelClosed();
-            }
+        Task IStoppableService.StopAsync() => Shutdown();
 
-            // The close completion is completed before actual closing or remaining packet is processed.
-            // So usually, we do get a disconnect reason from peer, we just receive it after this. So we need to
-            // add some delay to account for whatever is holding the network pipeline.
-            _ = Task.Delay(TimeSpan.FromSeconds(1), _shutdownCts?.Token ?? CancellationToken.None).ContinueWith(
-                _markDisconnectedAfterCloseDelay,
-                state,
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
+        string IStoppableService.Description => "rlpx host";
 
-        private void MarkDisconnectedAfterCloseDelay(Task _, object? state)
-        {
-            ISession session = (ISession)state!;
-            if (_logger.IsTrace) _logger.Trace($"|NetworkTrace| {session} channel disconnected");
-            session.MarkDisconnected(DisconnectReason.ConnectionClosed, DisconnectType.Remote, "channel disconnected");
-        }
+        internal int ActiveChannelCount => _activeChannels.Count;
+
+        internal IEventLoopGroup? WorkerGroup => _workerGroup;
+
+        internal IChannel? BootstrapChannel => _bootstrapChannel;
+
+        internal Task ActiveChannelsClosing => _activeChannelsClosing.Task;
+
+        internal bool EventLoopsTerminated =>
+            (_bossGroup?.IsTerminated ?? true) && (_workerGroup?.IsTerminated ?? true) && _group.IsTerminated;
 
         public async Task Shutdown()
         {
-            CancellationTokenExtensions.CancelDisposeAndClear(ref _shutdownCts);
+            lock (_dialLock)
+            {
+                CancellationTokenExtensions.CancelDisposeAndClear(ref _shutdownCts);
+            }
 
             // Close channels first so Disconnected handlers fire while subscriptions are still active
             await (_bootstrapChannel?.CloseAsync().ContinueWith(t =>
@@ -384,135 +511,22 @@ namespace Nethermind.Network.Rlpx
 
             if (_logger.IsDebug) _logger.Debug("Closed _bootstrapChannel");
 
-            Task closingTask = Task.WhenAll(
-                _bossGroup is not null ? _bossGroup.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout) : Task.CompletedTask,
-                _workerGroup is not null ? _workerGroup.ShutdownGracefullyAsync(_shutdownCloseTimeout, _shutdownCloseTimeout) : Task.CompletedTask,
-                _group.ShutdownGracefullyAsync(_shutdownQuietPeriod, _shutdownCloseTimeout));
+            Task closingTask = CloseChannelsAndEventLoopsAsync();
 
-            // below comment may arise from not understanding the quiet period but the resolution is correct
-            // we need to add additional timeout on our side as netty is not executing internal timeout properly, often it just hangs forever on closing
-            using CancellationTokenSource delayCancellation = new();
-            if (await Task.WhenAny(closingTask, Task.Delay(Timeouts.TcpClose, delayCancellation.Token)) != closingTask)
-            {
-                if (_logger.IsDebug) _logger.Debug($"Could not close rlpx connection in {Timeouts.TcpClose.TotalSeconds} seconds");
-            }
-            else
-            {
-                delayCancellation.Cancel();
-            }
-
-            // Detach subscriptions and dispose any sessions that weren't disconnected during shutdown.
-            // Sessions whose Disconnected event fired are already disposed via OnDisconnected.
-            foreach (KeyValuePair<Guid, SessionActivitySubscription> kvp in _sessionActivitySubscriptions)
-            {
-                kvp.Value.DisconnectAndDispose();
-            }
-
-            _sessionActivitySubscriptions.Clear();
-
-            if (_logger.IsInfo) _logger.Info("Local peer shutdown complete.. please wait for all components to close");
-        }
-
-        internal sealed class SessionActivitySubscription
-        {
-            private readonly RlpxHost _rlpxHost;
-            private readonly ISession _session;
-            private readonly Session? _concreteSession;
-            private readonly EventHandler<DisconnectEventArgs>? _onDisconnected;
-            private readonly EventHandler<PeerEventArgs>? _refreshNodeFilter;
-
-            public SessionActivitySubscription(RlpxHost rlpxHost, ISession session)
-            {
-                _rlpxHost = rlpxHost;
-                _session = session;
-                _concreteSession = session as Session;
-                if (_concreteSession is null)
-                {
-                    _refreshNodeFilter = RefreshNodeFilter;
-                    _onDisconnected = OnDisconnected;
-                }
-            }
-
-            public void Attach()
-            {
-                if (_concreteSession is not null)
-                {
-                    _concreteSession.SetActivityObserver(_rlpxHost);
-                    return;
-                }
-
-                _session.MsgReceived += _refreshNodeFilter!;
-                _session.MsgDelivered += _refreshNodeFilter!;
-                _session.Disconnected += _onDisconnected!;
-            }
-
-            public void Detach()
-            {
-                DetachSession();
-                _rlpxHost._sessionActivitySubscriptions.TryRemove(_session.SessionId, out _);
-            }
-
-            public void DetachSession()
-            {
-                if (_concreteSession is not null)
-                {
-                    _concreteSession.SetActivityObserver(null);
-                }
-                else
-                {
-                    _session.MsgReceived -= _refreshNodeFilter!;
-                    _session.MsgDelivered -= _refreshNodeFilter!;
-                    _session.Disconnected -= _onDisconnected!;
-                }
-            }
-
-            public void DisconnectAndDispose()
-            {
-                try
-                {
-                    _session.MarkDisconnected(DisconnectReason.AppClosing, DisconnectType.Local, "shutdown");
-                }
-                catch (InvalidOperationException)
-                {
-                    // Session may already be disposed or in a state that doesn't allow disposal
-                }
-            }
-
-            private void RefreshNodeFilter(object? _, PeerEventArgs __)
-            {
-                Node remoteNode = _session.Node;
-                _rlpxHost._nodeFilter.Touch(remoteNode.Address.Address, remoteNode.IsStatic || remoteNode.IsBootnode);
-            }
-
-            private void OnDisconnected(object? _, DisconnectEventArgs args) => _rlpxHost.OnSessionDisconnected(_session, args);
-        }
-
-        void ISessionActivityObserver.OnSessionActivity(Session session)
-        {
-            Node remoteNode = session.Node;
-            _nodeFilter.Touch(remoteNode.Address.Address, remoteNode.IsStatic || remoteNode.IsBootnode);
-        }
-
-        void ISessionActivityObserver.OnSessionDisconnected(Session session, DisconnectEventArgs args) =>
-            OnSessionDisconnected(session, args);
-
-        private void OnSessionDisconnected(ISession session, DisconnectEventArgs args)
-        {
-            if (!_sessionActivitySubscriptions.TryRemove(session.SessionId, out SessionActivitySubscription? subscription))
-            {
-                return;
-            }
-
-            subscription.DetachSession();
-            _sessionMonitor.RemoveSession(session);
+            TimeSpan warningDelay = _shutdownCloseTimeout * 3 + TimeSpan.FromSeconds(1);
             try
             {
-                SessionDisconnected?.Invoke(this, session, args);
+                await closingTask.WaitAsync(warningDelay);
             }
-            finally
+            catch (TimeoutException)
             {
-                session.Dispose();
+                if (_logger.IsWarn) _logger.Warn($"RLPx event loops have not stopped after {warningDelay.TotalSeconds} seconds. Waiting for them to stop.");
+                await closingTask;
             }
+
+            _sessions.DisconnectRemaining();
+
+            if (_logger.IsInfo) _logger.Info("Local peer shutdown complete.. please wait for all components to close");
         }
 
         private sealed class InboundChannelInitializer(RlpxHost rlpxHost) : ChannelInitializer<IChannel>
@@ -521,24 +535,68 @@ namespace Nethermind.Network.Rlpx
 
             protected override void InitChannel(IChannel channel)
             {
-                Session session = new(_rlpxHost.LocalPort, channel, _rlpxHost._disconnectsAnalyzer, _rlpxHost._logManager);
+                Session session = new(_rlpxHost.LocalPort, new NettyRlpxConnection(channel, _rlpxHost._logManager), _rlpxHost._disconnectsAnalyzer, _rlpxHost._logManager);
                 IPEndPoint? ipEndPoint = channel.RemoteAddress.ToIPEndpoint();
-                session.RemoteHost = ipEndPoint.Address.ToString();
+                IPAddress remoteIp = ipEndPoint.Address.NormalizeMappedIPv4();
+                session.RemoteHost = remoteIp.ToString();
                 session.RemotePort = ipEndPoint.Port;
-                _rlpxHost.InitializeChannel(channel, session);
+                _rlpxHost.InitializeChannel(channel, session, remoteIp);
             }
         }
 
-        private sealed class OutboundChannelInitializer(RlpxHost rlpxHost, Node node) : ChannelInitializer<IChannel>
+        private sealed class OutboundChannelInitializer(RlpxHost rlpxHost, Node node, ConnectionAttempt attempt) : ChannelInitializer<IChannel>
         {
             private readonly RlpxHost _rlpxHost = rlpxHost;
             private readonly Node _node = node;
+            private readonly ConnectionAttempt _attempt = attempt;
 
             protected override void InitChannel(IChannel channel)
             {
-                Session session = new(_rlpxHost.LocalPort, _node, channel, _rlpxHost._disconnectsAnalyzer, _rlpxHost._logManager);
-                _rlpxHost.InitializeChannel(channel, session);
+                Session session = new(_rlpxHost.LocalPort, _node, new NettyRlpxConnection(channel, _rlpxHost._logManager), _rlpxHost._disconnectsAnalyzer, _rlpxHost._logManager);
+                _rlpxHost.InitializeOutboundChannel(channel, session, _attempt);
             }
+        }
+
+        private sealed class ConnectionAttempt
+        {
+            private int _state;
+
+            public bool TryActivate() => Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+
+            public bool TryAbandon() => Interlocked.CompareExchange(ref _state, 2, 0) == 0;
+        }
+
+        private sealed class OutboundSessionActivationHandler(RlpxHost rlpxHost, Session session, ConnectionAttempt attempt) : ChannelHandlerAdapter
+        {
+            private readonly RlpxHost _rlpxHost = rlpxHost;
+            private readonly Session _session = session;
+            private readonly ConnectionAttempt _attempt = attempt;
+
+            public override void ChannelActive(IChannelHandlerContext context)
+            {
+                if (_attempt.TryActivate())
+                {
+                    Metrics.OutgoingConnections++;
+                    _rlpxHost.ActivateSession(context.Channel, _session);
+                }
+                else
+                {
+                    _ = context.CloseAsync();
+                    return;
+                }
+
+                base.ChannelActive(context);
+            }
+
+            public override Task ConnectAsync(IChannelHandlerContext context, EndPoint remoteAddress, EndPoint localAddress)
+            {
+                Task connect = context.ConnectAsync(remoteAddress, localAddress);
+                _ = connect.ContinueWith(CloseChannel, context.Channel, CancellationToken.None,
+                    TaskContinuationOptions.NotOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                return connect;
+            }
+
+            private static void CloseChannel(Task _, object? state) => _ = ((IChannel)state!).CloseAsync();
         }
 
         public ISessionMonitor SessionMonitor => _sessionMonitor;

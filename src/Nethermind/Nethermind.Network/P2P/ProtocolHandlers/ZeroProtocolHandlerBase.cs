@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Common.Utilities;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
@@ -25,18 +25,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
     {
         protected readonly INodeStats _nodeStats = nodeStats.GetOrAdd(session.Node);
 
-        public override void HandleMessage(Packet message)
-        {
-            ZeroPacket zeroPacket = new(message);
-            try
-            {
-                HandleMessage(zeroPacket);
-            }
-            finally
-            {
-                zeroPacket.SafeRelease();
-            }
-        }
+        public override void HandleMessage(Packet message) => HandleMessage((ZeroPacket)message);
 
         public void HandleMessage(ZeroPacket message)
         {
@@ -44,7 +33,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             if (!HandleMessageCore(message))
             {
                 string details = $"Unknown message type {message.PacketType} received on protocol {ProtocolCode}/{ProtocolVersion}";
-                if (Logger.IsDebug) Logger.Debug($"{Session} {details}");
+                if (Logger.IsDebug) Logger.Debug($"{Session:hide} {details:hide}");
                 Session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, details);
             }
         }
@@ -97,13 +86,13 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 {
                     long elapsed = request.FinishMeasuringTime();
                     long bytesPerMillisecond = (long)((decimal)request.ResponseSize / Math.Max(1, elapsed));
-                    if (Logger.IsTrace) Logger.Trace($"{this} speed is {request.ResponseSize}/{elapsed} = {bytesPerMillisecond}");
+                    if (Logger.IsTrace) Logger.Trace($"{this:hide} speed is {request.ResponseSize}/{elapsed} = {bytesPerMillisecond}");
                     StatsManager.ReportTransferSpeedEvent(Session.Node, speedType, bytesPerMillisecond);
                 }
                 else
                 {
                     StatsManager.ReportTransferSpeedEvent(Session.Node, speedType, 0L);
-                    if (Logger.IsTrace) Logger.Trace($"{Session} Request {(task.IsCanceled ? "cancelled" : "failed")}: {describeRequestFunc(request.Message)}");
+                    if (Logger.IsTrace) Logger.Trace($"{Session:hide} Request {(task.IsCanceled ? "cancelled" : "failed")}: {describeRequestFunc(request.Message)}");
                 }
             }
             else
@@ -120,15 +109,19 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                         {
                             t.Result.TryDispose();
                         }
-                    });
+                    }, CancellationToken.None);
                 }
 
                 StatsManager.ReportTransferSpeedEvent(Session.Node, speedType, 0L);
 
-                if (Logger.IsDebug) Logger.Debug($"{Session} Request timeout in {describeRequestFunc(request.Message)}");
+                if (Logger.IsTrace) TraceRequestTimeout(describeRequestFunc(request.Message));
             }
 
             return task;
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void TraceRequestTimeout(string requestDescription) =>
+            Logger.Trace($"{Session:hide} Request timeout in {requestDescription:hide}");
     }
 }

@@ -25,13 +25,13 @@ namespace Nethermind.Consensus.Transactions
 
         public TxFilterPipelineBuilder WithMinGasPriceFilter(IBlocksConfig blocksConfig)
         {
-            _filterPipeline.AddTxFilter(new MinGasPriceTxFilter(blocksConfig));
+            _filterPipeline.AddTxFilter(new MinGasPriceTxFilter(blocksConfig) { IncludeRejectionMessage = false });
             return this;
         }
 
         public TxFilterPipelineBuilder WithBaseFeeFilter()
         {
-            _filterPipeline.AddTxFilter(new BaseFeeTxFilter());
+            _filterPipeline.AddTxFilter(new BaseFeeTxFilter { IncludeRejectionMessage = false });
             return this;
         }
 

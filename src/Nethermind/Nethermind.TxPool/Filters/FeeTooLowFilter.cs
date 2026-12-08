@@ -3,7 +3,6 @@
 
 using System.Diagnostics;
 using Nethermind.Core;
-using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.TxPool.Collections;
@@ -15,14 +14,13 @@ namespace Nethermind.TxPool.Filters
     /// </summary>
     internal sealed class FeeTooLowFilter(IChainHeadInfoProvider headInfo, TxDistinctSortedPool txs, TxDistinctSortedPool blobTxs, bool thereIsPriorityContract, ILogger logger) : IIncomingTxFilter
     {
-        private readonly IChainHeadSpecProvider _specProvider = headInfo.SpecProvider;
         private readonly IChainHeadInfoProvider _headInfo = headInfo;
         private readonly TxDistinctSortedPool _txs = txs;
         private readonly TxDistinctSortedPool _blobTxs = blobTxs;
         private readonly bool _thereIsPriorityContract = thereIsPriorityContract;
         private readonly ILogger _logger = logger;
 
-        public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
+        public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
             bool isLocal = (handlingOptions & TxHandlingOptions.PersistentBroadcast) != 0;
             if (isLocal)
@@ -30,19 +28,18 @@ namespace Nethermind.TxPool.Filters
                 return AcceptTxResult.Accepted;
             }
 
-            IReleaseSpec spec = _specProvider.GetCurrentHeadSpec();
-            bool isEip1559Enabled = spec.IsEip1559Enabled;
-            UInt256 affordableGasPrice = tx.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee);
+            bool isEip1559Enabled = state.HeadSpec.IsEip1559Enabled;
+            UInt256 affordableGasPrice = tx.Transaction.CalculateGasPrice(isEip1559Enabled, _headInfo.CurrentBaseFee);
             // Don't accept zero fee txns even if pool is empty as will never run
-            if (isEip1559Enabled && !_thereIsPriorityContract && !tx.IsFree() && affordableGasPrice.IsZero)
+            if (isEip1559Enabled && !_thereIsPriorityContract && !tx.Transaction.IsFree() && affordableGasPrice.IsZero)
             {
                 Metrics.PendingTransactionsTooLowFee++;
                 if (_logger.IsTrace) _logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, too low payable gas price with options {handlingOptions} from {new StackTrace()}");
                 return AcceptTxResult.FeeTooLow;
             }
 
-            TxDistinctSortedPool relevantPool = (tx.SupportsBlobs ? _blobTxs : _txs);
-            if (relevantPool.IsFull() && relevantPool.TryGetLast(out Transaction? lastTx)
+            TxDistinctSortedPool relevantPool = (tx.CarriesBlobs ? _blobTxs : _txs);
+            if (relevantPool.IsFull() && relevantPool.TryGetLast(out MempoolTransaction? lastTx)
                 && affordableGasPrice <= lastTx?.GasBottleneck)
             {
                 Metrics.PendingTransactionsTooLowFee++;
