@@ -278,7 +278,7 @@ public unsafe class EvmOpcodesBenchmark
             new delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[_opcodeHandlers.Length];
         for (int i = 0; i < continuationHandlers.Length; i++)
             continuationHandlers[i] = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CompleteOpcode;
+                delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CompleteOpcode;
 
         _continuationHandlersHandle = GCHandle.Alloc(continuationHandlers, GCHandleType.Pinned);
         // Safety: the handle pins the complete table until GlobalCleanup, and every entry has the
@@ -323,7 +323,7 @@ public unsafe class EvmOpcodesBenchmark
         stack.HoistInputData(_env.InputData.Span);
         EvmExceptionType result = EvmExceptionType.None;
         EthereumGasPolicy gas = _gas;
-        DispatchState state = CreateDispatchState(ref gas);
+        DispatchState state = CreateDispatchState(ref stack, ref gas);
         int remaining = InnerCount;
         while (remaining > 0)
         {
@@ -349,7 +349,7 @@ public unsafe class EvmOpcodesBenchmark
         stack.HoistInputData(_env.InputData.Span);
         EvmExceptionType result = EvmExceptionType.None;
         EthereumGasPolicy gas = _gas;
-        DispatchState state = CreateDispatchState(ref gas);
+        DispatchState state = CreateDispatchState(ref stack, ref gas);
         for (int runIndex = 0; runIndex < InnerCount; runIndex++)
         {
             stack.Head = _stackDepth;
@@ -369,7 +369,7 @@ public unsafe class EvmOpcodesBenchmark
         stack.HoistInputData(_env.InputData.Span);
         EvmExceptionType result = EvmExceptionType.None;
         EthereumGasPolicy gas = _gas;
-        DispatchState state = CreateDispatchState(ref gas);
+        DispatchState state = CreateDispatchState(ref stack, ref gas);
         int remaining = InnerCount;
         while (remaining > 0)
         {
@@ -751,7 +751,7 @@ public unsafe class EvmOpcodesBenchmark
         }
 
         EthereumGasPolicy gas = _gas;
-        DispatchState state = CreateDispatchState(ref gas);
+        DispatchState state = CreateDispatchState(ref stack, ref gas);
         _ = ExecuteOpcodeHandler(ref stack, ref gas, ref state);
         DisposeNestedReturnFrame();
 
@@ -759,13 +759,15 @@ public unsafe class EvmOpcodesBenchmark
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private DispatchState CreateDispatchState(scoped ref EthereumGasPolicy gas) => new()
+    private DispatchState CreateDispatchState(scoped ref EvmStack stack, scoped ref EthereumGasPolicy gas) => new()
     {
-        // Safety: the dispatch chain is fully contained in each benchmark invocation, so the reference cannot outlive gas.
+        // Safety: the dispatch chain is fully contained in each benchmark invocation, so the references cannot outlive gas or stack.
         Gas = ref Unsafe.AsRef(in gas),
         OpcodeHandlers = _continuationHandlers,
         Vm = _vm,
         Memory = ref _vm.VmState.Memory,
+        StackAddress = Unsafe.AsPointer(ref stack),
+        Code = ref Unsafe.AsRef(in stack.Code),
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -773,17 +775,18 @@ public unsafe class EvmOpcodesBenchmark
         ref EvmStack stack,
         ref EthereumGasPolicy gas,
         scoped ref DispatchState state) =>
-        ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)_opcodeHandlers[(int)Opcode])(
-            ref stack, gas.Value, ref state, 0, 0);
+        ((delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)_opcodeHandlers[(int)Opcode])(
+            stack.Head, gas.Value, ref state, 0, 0);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static EvmExceptionType CompleteOpcode(
-        ref EvmStack stack,
+        nint stackHead,
         ulong gas,
         ref DispatchState state,
         nint programCounter,
         nint opCodeCount)
     {
+        state.Stack.Head = stackHead;
         state.Gas.Value = gas;
         return EvmExceptionType.None;
     }

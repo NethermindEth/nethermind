@@ -85,6 +85,7 @@ public class HostMemoryFastPathTests
     [ThreadStatic] private static ulong _capturedGas;
     [ThreadStatic] private static nint _capturedPc;
     [ThreadStatic] private static nint _capturedOpCodeCount;
+    [ThreadStatic] private static nint _capturedStackHead;
     [ThreadStatic] private static nint _fastLoad;
     [ThreadStatic] private static nint _fastStore;
     [ThreadStatic] private static nint _fastStoreByte;
@@ -746,16 +747,17 @@ public class HostMemoryFastPathTests
             new delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[VirtualMachine<EthereumGasPolicy>.OpcodeTableSize];
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> capture =
             (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CaptureContinuation;
+                delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CaptureContinuation;
         for (int i = 0; i < table.Length; i++)
             table[i] = capture;
         return table;
     }
 
     private static EvmExceptionType CaptureContinuation(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+        nint stackHead, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
     {
         _captured = true;
+        _capturedStackHead = stackHead;
         _capturedGas = gas;
         _capturedPc = pc;
         _capturedOpCodeCount = opCodeCount;
@@ -770,7 +772,7 @@ public class HostMemoryFastPathTests
     /// <c>ExitOpcode</c> on fault), so an overwritten sentinel or direct return observes a real production fallback.
     /// </remarks>
     private static unsafe EvmExceptionType ObserveProductionFallback(
-        nint fastHandler, ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+        nint fastHandler, nint stackHead, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
     {
         ulong sentinel = gas == ulong.MaxValue ? ulong.MaxValue - 1 : gas + 1;
         EthereumGasPolicy scratchGas = state.Gas;
@@ -786,10 +788,12 @@ public class HostMemoryFastPathTests
                 OpcodeHandlers = captureHandlers,
                 Vm = state.Vm,
                 Memory = ref state.Memory,
+                StackAddress = state.StackAddress,
+                Code = ref state.Code,
                 CancellationPollAt = state.CancellationPollAt,
             };
-            result = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)fastHandler)(
-                ref stack, gas, ref scratchState, pc, opCodeCount);
+            result = ((delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)fastHandler)(
+                stackHead, gas, ref scratchState, pc, opCodeCount);
 
             bool fellBack = !_captured || scratchGas.Value != sentinel;
             if (fellBack)
@@ -806,25 +810,25 @@ public class HostMemoryFastPathTests
             }
         }
 
-        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, _capturedPc)])(
-            ref stack, _capturedGas, ref state, _capturedPc, _capturedOpCodeCount);
+        return ((delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)state.OpcodeHandlers[Unsafe.Add(ref state.Code, _capturedPc)])(
+            _capturedStackHead, _capturedGas, ref state, _capturedPc, _capturedOpCodeCount);
     }
 
     private static unsafe EvmExceptionType ObserveLoadHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastLoad, ref stack, gas, ref state, pc, opCodeCount);
+        nint stackHead, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
+        ObserveProductionFallback(_fastLoad, stackHead, gas, ref state, pc, opCodeCount);
 
     private static unsafe EvmExceptionType ObserveStoreHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastStore, ref stack, gas, ref state, pc, opCodeCount);
+        nint stackHead, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
+        ObserveProductionFallback(_fastStore, stackHead, gas, ref state, pc, opCodeCount);
 
     private static unsafe EvmExceptionType ObserveStoreByteHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastStoreByte, ref stack, gas, ref state, pc, opCodeCount);
+        nint stackHead, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
+        ObserveProductionFallback(_fastStoreByte, stackHead, gas, ref state, pc, opCodeCount);
 
     private static unsafe EvmExceptionType ObserveCopyHandler(
-        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
-        ObserveProductionFallback(_fastCopy, ref stack, gas, ref state, pc, opCodeCount);
+        nint stackHead, ulong gas, ref DispatchState state, nint pc, nint opCodeCount) =>
+        ObserveProductionFallback(_fastCopy, stackHead, gas, ref state, pc, opCodeCount);
 
     /// <summary>Runs code through the dispatch tables of one virtual machine and one aligned stack.</summary>
     private sealed unsafe class Harness
@@ -911,19 +915,19 @@ public class HostMemoryFastPathTests
                 _fastStoreByte = (nint)handlers[MSTORE8];
                 handlers[MLOAD] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveLoadHandler;
+                        delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveLoadHandler;
                 handlers[MSTORE] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreHandler;
+                        delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreHandler;
                 handlers[MSTORE8] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreByteHandler;
+                        delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveStoreByteHandler;
                 if (_vm.Spec.MCopyIncluded)
                 {
                     _fastCopy = (nint)handlers[MCOPY];
                     handlers[MCOPY] =
                         (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
-                            delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveCopyHandler;
+                            delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ObserveCopyHandler;
                 }
                 _fallbacks = 0;
             }
@@ -944,14 +948,16 @@ public class HostMemoryFastPathTests
                     OpcodeHandlers = dispatch,
                     Vm = _vm,
                     Memory = ref _vm.VmState.Memory,
+                    StackAddress = Unsafe.AsPointer(ref evmStack),
+                    Code = ref evmStack.Code,
                     CancellationPollAt = CancellationPollInterval,
                 };
                 pc = 0;
                 opCodeCount = 0;
                 while (true)
                 {
-                    exception = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)dispatch[code[pc]])(
-                        ref evmStack, table == Table.Traced ? 0 : gasPolicy.Value, ref state, pc, opCodeCount);
+                    exception = ((delegate*<nint, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)dispatch[code[pc]])(
+                        evmStack.Head, table == Table.Traced ? 0 : gasPolicy.Value, ref state, pc, opCodeCount);
                     // The cancelable loop's re-entry after a poll, as RunDispatchLoop makes it.
                     if (!cancelable || exception != EvmExceptionType.None || state.OpCodeCount < state.CancellationPollAt ||
                         (nuint)state.FinalProgramCounter >= (nuint)code.Length)

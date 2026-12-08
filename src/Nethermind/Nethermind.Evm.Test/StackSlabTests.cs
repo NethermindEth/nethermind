@@ -3602,6 +3602,52 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Exception_filter_inspecting_frame_whose_checked_body_threw_preserves_live_operands()
+    {
+        // SELFBALANCE runs as a checked body under carried gas, and its balance read throws before the chain leaves.
+        Address contractAddr = TestItem.AddressD;
+        DeployContract(contractAddr, Prepare.EvmCode
+            .PushData((UInt256)0x5151)
+            .Op(Instruction.SELFBALANCE)
+            .Op(Instruction.STOP)
+            .Done);
+
+        // SELFBALANCE needs Istanbul; the fixture's default fork predates it.
+        IReleaseSpec spec = Istanbul.Instance;
+        using EthereumVirtualMachine vm = new(new CallbackBlockhashProvider(static () => { }), SpecProvider, LimboLogs.Instance);
+        vm.SetBlockExecutionContext(new BlockExecutionContext(Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject, spec));
+        vm.SetTxExecutionContext(new TxExecutionContext(TestItem.AddressA, CodeInfoRepository, null, 0));
+        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr, spec: spec);
+        VmState<EthereumGasPolicy> top = topScope.State;
+        ThrowingBalanceWorldState worldState = new(TestState);
+
+        UInt256 wordInFilter = default;
+        bool filterRan = false;
+
+        bool InspectInFilter()
+        {
+            filterRan = true;
+            wordInFilter = ReadSlabWord(top.MemoryStacks(1).Span, 0);
+            return true;
+        }
+
+        try
+        {
+            vm.ExecuteTransaction<OffFlag>(top, worldState, NullTxTracer.Instance);
+        }
+        catch (InvalidOperationException) when (InspectInFilter())
+        {
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(filterRan, Is.True);
+            Assert.That(wordInFilter, Is.EqualTo((UInt256)0x5151),
+                "a checked body that throws must leave the frame's stack head current for the exception filter");
+        }
+    }
+
+    [Test]
     public void Exception_filter_inspecting_cancelled_frame_preserves_live_operands([Values] bool ephemeral)
     {
         Address contractAddr = TestItem.AddressD;
@@ -4241,6 +4287,12 @@ public class StackSlabTests : VirtualMachineTestsBase
     private sealed class BlockTreeOverlaySubclass(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : BlockTreeOverlay(baseTree, overlayTree);
 
     private sealed class StatelessBlockTreeSubclass() : StatelessBlockTree([]);
+
+    private sealed class ThrowingBalanceWorldState(IWorldState state) : WorldStateDecorator(state)
+    {
+        public override ref readonly UInt256 GetBalance(Address address) =>
+            throw new InvalidOperationException("injected balance read fault");
+    }
 
     private sealed class FatalFilterVirtualMachine(
         IBlockhashProvider? blockHashProvider,

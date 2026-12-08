@@ -9,6 +9,13 @@ namespace Nethermind.Evm;
 
 public ref partial struct EvmStack
 {
+    /// <summary>A copy of <paramref name="frame"/> with the head host dispatch carries in a register.</summary>
+    internal EvmStack(in EvmStack frame, nint head)
+    {
+        this = frame;
+        Head = head;
+    }
+
     /// <summary>Reports whether <paramref name="destination"/> is a valid jump destination in <see cref="Code"/>.</summary>
     /// <remarks>
     /// The bitmap is resolved when the stack is built (<see cref="InitializeJumpDestinations"/>), so a jump

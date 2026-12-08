@@ -18,8 +18,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 {
     /// <summary>One opcode's semantics, shared by every dispatch table that contains it.</summary>
     /// <remarks>
-    /// The leading parameters match the dispatch signature, so a handler's arguments already sit in the
-    /// registers its body wants and only the virtual machine has to be loaded out of the dispatch state.
+    /// The leading parameters match the guest dispatch signature, so a guest handler's arguments already sit in the
+    /// registers its body wants. Host dispatch carries only the stack head and builds the stack around a body from it.
     /// The counter stays by reference at this layer because these forwarders always inline, so it never
     /// becomes address-taken. A body that never moves it does not receive it at all, and the jump bodies,
     /// which do not inline, return it in an <see cref="OpcodeResult"/> rather than writing it back.
@@ -34,6 +34,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <remarks>Guest dispatch runs such a body on a local policy that holds only the remaining gas.</remarks>
         static virtual bool ChargesFixedGas => false;
         /// <summary>Whether a checked Execute calls out of line; guest dispatch assumes every unchecked one may.</summary>
+        /// <remarks>
+        /// Host dispatch writes the head to the frame's stack before such a body that also sets <see cref="UsesVm"/>, as its
+        /// state reads may throw past the chain's exit. An out-of-line body that can throw any other way must set both.
+        /// </remarks>
         static virtual bool CallsOutOfLine => false;
         /// <summary>Whether an unchecked Execute makes no out-of-line call, so guest dispatch can hold its own arguments across it.</summary>
         static virtual bool StaysInline => false;
