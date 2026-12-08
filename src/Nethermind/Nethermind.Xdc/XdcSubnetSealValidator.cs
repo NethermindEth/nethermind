@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Serialization.Rlp;
@@ -78,7 +77,7 @@ internal sealed class XdcSubnetSealValidator(
             error = "Invalid signer list on checkpoint block.";
             return false;
         }
-        if (!xdcHeader.ValidatorsAddress.SequenceEqual(masternodes))
+        if (!xdcHeader.ValidatorsAddress.ListsAreEqual(masternodes))
         {
             error = "Validators does not match what's stored in snapshot minus its penalty.";
             return false;
