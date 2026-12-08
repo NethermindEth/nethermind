@@ -592,7 +592,7 @@ public class AggregatedDependencyProofTests
             _last = inner.StartBlockImprovementContext(currentBestBlock, parentHeader, payloadAttributes, startDateTime, currentBlockFees, cts);
     }
 
-    /// <summary>Runs the leanSPHINCS verifier precompile on <see cref="FakeLeanProofVerifier"/>, which no platform lacks.</summary>
+    /// <summary>Runs the leanSPHINCS protocol verifier on <see cref="FakeLeanProofVerifier"/>, which no platform lacks.</summary>
     private sealed class FakeLeanSphincsPrecompileProvider(IPrecompileProvider inner, ILeanSphincsVerifier verifier) : IPrecompileProvider
     {
         private readonly FrozenDictionary<AddressAsKey, CodeInfo> _precompiles = new Dictionary<AddressAsKey, CodeInfo>(inner.GetPrecompiles())
