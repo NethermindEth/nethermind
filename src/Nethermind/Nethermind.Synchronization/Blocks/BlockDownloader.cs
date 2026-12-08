@@ -464,9 +464,8 @@ namespace Nethermind.Synchronization.Blocks
                     }
                 }
 
-                // EIP-8512: a proof is requested only once its block has a body, and in requests of its own, so a slow proof
-                // response neither holds back nor re-triggers the body request. Only a block that will be processed needs it:
-                // proofs may be pruned, so an inserted block must not wait on peers that no longer hold them.
+                // EIP-8512: proofs are requested separately after the body, and only for blocks that will be processed,
+                // since proofs may be pruned and an inserted block must not wait on them.
                 dependencyProofsInBuffer |= entry.DependencyProof is { Length: > 0 } || (shouldProcess && !entry.HasDependencyProof);
                 if (shouldProcess && (requestContentType is null or BlocksRequestContentType.DependencyProofs) && entry.NeedDependencyProofDownload
                     && dependencyProofsToDownload.Count < BlocksRequest.MaxDependencyProofsPerRequest)
