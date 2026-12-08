@@ -83,12 +83,18 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                         return;
                     }
                 }
-                catch (Exception e)
+                catch (Exception e) when (e is TimeoutException or OperationCanceledException)
                 {
                     // The ping did not complete, for example it was not sent, so it says nothing about the node.
                     _isRefreshing.TryRemove(nodeHash, out _);
-                    if (e is not OperationCanceledException && _logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
+                    if (e is TimeoutException && _logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Refresh ping to {toRefresh} did not complete: {e.Message}");
                     return;
+                }
+                catch (Exception e)
+                {
+                    // Any other failure counts as an unanswered ping, so a sender that always throws for a dead node cannot keep it.
+                    OnRequestFailed(toRefresh);
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
                 }
             }
 

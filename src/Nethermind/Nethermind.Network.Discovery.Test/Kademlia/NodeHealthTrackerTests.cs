@@ -58,11 +58,11 @@ public class NodeHealthTrackerTests
 
     [Test]
     [CancelAfter(10000)]
-    public async Task TryRefresh_ShouldRemoveStaleNode_WhenPingTimesOut(CancellationToken token)
+    public async Task TryRefresh_ShouldRemoveStaleNode_WhenPingTimesOut([Values] bool pingThrows, CancellationToken token)
     {
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
         sender.Ping(Stale, Arg.Any<CancellationToken>())
-            .Returns(false);
+            .Returns(pingThrows ? Task.FromException<bool>(new InvalidOperationException()) : Task.FromResult(false));
 
         (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
             toRefresh: Stale,

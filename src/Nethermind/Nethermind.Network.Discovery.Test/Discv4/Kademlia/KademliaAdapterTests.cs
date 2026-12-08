@@ -82,20 +82,25 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             Action<PingMsg>? onWirePing = null) =>
             _msgSender
                 .SendMsg(Arg.Any<PingMsg>())
-                .Returns(ci =>
-                {
-                    PingMsg sent = (PingMsg)ci[0]!;
-                    byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
-                    PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
-                    onWirePing?.Invoke(msg);
-                    PongMsg pong = new(
-                        msg.FarPublicKey!,
-                        _timestamper.UnixTime.SecondsLong + 1,
-                        sent.Mdc!.Value,
-                        pongEnrSequence);
-                    pong.FarAddress = pongFarAddress ?? sent.FarAddress;
-                    return _adapter.OnIncomingMsg(pong);
-                });
+                .Returns(ci => _adapter.OnIncomingMsg(CreatePong((PingMsg)ci[0]!, pongFarAddress, pongEnrSequence, onWirePing)));
+
+        private PongMsg CreatePong(
+            PingMsg sent,
+            IPEndPoint? pongFarAddress = null,
+            ulong? pongEnrSequence = null,
+            Action<PingMsg>? onWirePing = null)
+        {
+            byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
+            PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
+            onWirePing?.Invoke(msg);
+            PongMsg pong = new(
+                msg.FarPublicKey!,
+                _timestamper.UnixTime.SecondsLong + 1,
+                sent.Mdc!.Value,
+                pongEnrSequence);
+            pong.FarAddress = pongFarAddress ?? sent.FarAddress;
+            return pong;
+        }
 
         private async Task BondReceiver(CancellationToken token)
         {
@@ -1123,6 +1128,35 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
             _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
             await _msgSender.DidNotReceive().SendMsg(Arg.Any<DiscoveryMsg>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task Request_queued_for_an_outbound_slot_should_get_the_full_timeout_after_the_send(CancellationToken token)
+        {
+            // 1 request per second: the second ping waits about 1 s for a slot. Its pong comes 0.8 s after the send:
+            // later than 1.5 s after the call, but within 1.5 s of the send.
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(requestTimeoutMs: 1500, maxOutgoingMessagePerSecond: 2);
+            int sentPings = 0;
+            _msgSender
+                .SendMsg(Arg.Any<PingMsg>())
+                .Returns(ci =>
+                {
+                    PongMsg pong = CreatePong((PingMsg)ci[0]!);
+                    TimeSpan pongDelay = Interlocked.Increment(ref sentPings) == 1 ? TimeSpan.Zero : TimeSpan.FromMilliseconds(800);
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(pongDelay);
+                        await _adapter.OnIncomingMsg(pong);
+                    });
+                    return Task.CompletedTask;
+                });
+            Assert.That(await _adapter.Ping(_receiver, token), Is.True);
+            _nodeHealthTracker.ClearReceivedCalls();
+
+            Assert.That(await _adapter.Ping(_receiver, token), Is.True);
+            _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
         }
 
         [Test]

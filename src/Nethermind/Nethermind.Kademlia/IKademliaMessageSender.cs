@@ -15,8 +15,8 @@ public interface IKademliaMessageSender<TKey, TNode>
     /// </summary>
     /// <returns><see langword="true"/> when the receiver answered; <see langword="false"/> when it did not.</returns>
     /// <remarks>
-    /// Throw when the probe cannot complete, for example when the request is not sent.
-    /// Callers treat an exception as no result, not as a missed answer.
+    /// Throw <see cref="TimeoutException"/> when the probe cannot complete, for example when the request is not sent.
+    /// Callers treat it and <see cref="OperationCanceledException"/> as no result, and any other exception as a missed answer.
     /// </remarks>
     Task<bool> Ping(TNode receiver, CancellationToken token);
 

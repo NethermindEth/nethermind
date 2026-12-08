@@ -263,7 +263,7 @@ public class KademliaAdapter(
         if (!bond.HasResponse)
         {
             // A ping that was not sent says nothing about the receiver, so do not report it as a missed pong.
-            if (bond.NotSent && !token.IsCancellationRequested) throw new TimeoutException("The ping was not sent before the timeout.");
+            if (bond.NotSent && !token.IsCancellationRequested) throw new TimeoutException("The ping was not sent.");
             return false;
         }
 
