@@ -29,9 +29,14 @@ namespace Nethermind.Arkiv.Execution;
 /// (<see cref="ArkivBlockProcessor"/>), which a replay does not run.
 /// </summary>
 /// <remarks>
-/// The refusal is the transaction processor's (<see cref="ArkivTransactionProcessor.NotTraceable"/>), raised as a
-/// refused transaction, so each method answers with the error it gives a transaction it cannot run: <c>-32000</c> with
-/// that message. A streamed block trace, whose answer is an array, carries it as its only entry.
+/// The refusal is the transaction processor's (<see cref="ArkivTransactionProcessor.NotTraceable"/>), thrown as a
+/// refused transaction; what a client sees is what each method makes of that exception. The block and transaction
+/// replays and the single traced calls answer <c>-32000</c> with that message: after "tracing failed: " from the
+/// <c>debug_*</c> methods, bare from the <c>trace_*</c> ones and from <c>debug_standardTraceBlockToFile</c> and
+/// <c>debug_standardTraceBadBlockToFile</c>. A streamed answer already begun carries it inside: a block trace, an array,
+/// as its only entry; a transaction trace as its error, failed, with no steps. <c>debug_traceCallMany</c> catches it
+/// for each call instead and answers that call with a failed trace that has the call's gas limit and no steps, and
+/// neither the refusal's code nor its message.
 /// </remarks>
 public sealed class ArkivTraceBlockProcessor(
     ISpecProvider specProvider,
