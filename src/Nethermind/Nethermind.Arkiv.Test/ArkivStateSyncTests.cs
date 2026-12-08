@@ -108,13 +108,41 @@ public class ArkivStateSyncTests
     }
 
     [Test]
-    public void Peer_database_exchange_requires_operator_opt_in()
+    public void State_sync_from_peers_and_serving_state_are_off_by_default()
     {
         ArkivConfig config = new();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(config.AllowUnverifiedStateSync, Is.False);
             Assert.That(config.ServeState, Is.False);
+        }
+    }
+
+    /// <summary>
+    /// Without <see cref="IArkivConfig.AllowUnverifiedStateSync"/> the runner does nothing, even in state sync mode with
+    /// no state reported and a trusted peer serving a copy: it ends without asking any peer, fetching or installing.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task Without_the_opt_in_the_runner_asks_no_peer_and_installs_nothing()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        using ArkivChain node = Joiner("node", new MemDb());
+        (ulong, Hash256) before = node.Head;
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await Runner(node, new ArkivConfig { Enabled = true }, Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store)
+            .Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner ended");
+            Assert.That(peer.ReceivedCalls(), Is.Empty, "no peer asked");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing synced");
+            Assert.That(node.Head, Is.EqualTo(before), "nothing installed");
         }
     }
 
