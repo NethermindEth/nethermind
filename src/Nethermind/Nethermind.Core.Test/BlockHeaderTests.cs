@@ -269,6 +269,29 @@ public class BlockHeaderTests
         Assert.That(actualBaseFee, Is.EqualTo(new UInt256(7, 0, 0, expectedTopWord)));
     }
 
+    [Test]
+    public void Eip_1559_CalculateBaseFee_keeps_the_fee_delta_wide_for_an_elasticity_above_2()
+    {
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(Eip1559Constants.DefaultBaseFeeMaxChangeDenominator);
+        releaseSpec.ElasticityMultiplier.Returns(4UL);
+
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = 60_000_000;
+        // 2^255 + 7. The gas delta is three times the target, so base fee * delta / target exceeds 256 bits.
+        blockHeader.BaseFeePerGas = new UInt256(7, 0, 0, 1UL << 63);
+        blockHeader.GasUsed = 60_000_000;
+
+        UInt256 actualBaseFee = BaseFeeCalculator.Calculate(blockHeader, releaseSpec);
+
+        // 2^255 + 7 + (3 * 2^255 + 21) / 8 = 11 * 2^252 + 9
+        Assert.That(actualBaseFee, Is.EqualTo(new UInt256(9, 0, 0, 0xB000_0000_0000_0000UL)));
+    }
+
     [TestCaseSource(nameof(HasBodyTestSource))]
     public void Should_have_empty_body_as_expected((BlockHeader Header, bool HasBody) fixture) =>
         Assert.That(fixture.Header.HasBody, Is.EqualTo(fixture.HasBody));
