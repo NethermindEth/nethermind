@@ -1163,14 +1163,21 @@ public class TxBroadcasterTests
     // EIP-8141: the per-gas view of a max_fee leaves out intrinsic gas, so it can clear the base fee while the budget
     // falls short of required_max_fee, which block building would skip the transaction for in every block.
     [Test]
-    public void should_pick_frame_tx_only_when_max_fee_covers_the_required_max_fee([Values] bool coversBudget)
+    public void should_pick_frame_tx_only_when_max_fee_covers_the_required_max_fee(
+        [Values(0UL, 1UL, 131_073UL)] ulong shortfall, [Values] bool carriesBlobs, [Values] bool floorDominates)
     {
         UInt256 baseFee = 1.GWei;
         _headInfo.CurrentBaseFee = baseFee;
         _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
-        Transaction tx = FrameTxWithDeadline(deadline: ulong.MaxValue);
-        FrameTxValidation.TryCalculateGasBudget(tx, Eip8141Prototype.Instance, out _, out _, out ulong maxGas);
-        tx.MaxFee = (UInt256)maxGas * baseFee - (coversBudget ? UInt256.Zero : UInt256.One);
+        Transaction tx = FrameTxWithDeadline(deadline: ulong.MaxValue, carriesBlobs);
+        if (floorDominates)
+        {
+            tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+        }
+        _headInfo.CurrentFeePerBlobGas = 1;
+        FrameTxValidation.TryCalculateGasBudget(tx, Eip8141Prototype.Instance, out ulong intrinsicGas, out ulong floorGas, out ulong maxGas);
+        tx.MaxFee = (UInt256)maxGas * baseFee + (UInt256)tx.GetBlobGas() * _headInfo.CurrentFeePerBlobGas
+            - shortfall;
         tx.Hash = tx.CalculateHash();
         _broadcaster.Broadcast(tx, true);
 
@@ -1179,7 +1186,43 @@ public class TxBroadcasterTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tx.CanPayBaseFee(baseFee), Is.True, "the per-gas view must clear the base fee, or this pins nothing");
-            Assert.That((pickedFullTxs ?? []).Concat(pickedHashes ?? []), coversBudget ? Does.Contain(tx) : Does.Not.Contain(tx));
+            Assert.That(floorGas > intrinsicGas + tx.GasLimit, Is.EqualTo(floorDominates));
+            Assert.That((pickedFullTxs ?? []).Concat(pickedHashes ?? []).Select(picked => picked.Hash),
+                shortfall == 0 ? Does.Contain(tx.Hash) : Does.Not.Contain(tx.Hash));
+        }
+    }
+
+    [Test]
+    public void should_reprice_blob_frame_announcement_after_spec_change()
+    {
+        Eip8141Prototype beforeFloor = new() { IsEip7623Enabled = false };
+        _headInfo.SpecProvider.GetCurrentHeadSpec().Returns(beforeFloor);
+        _headInfo.CurrentBaseFee = 1.GWei;
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction tx = FrameTxWithDeadline(ulong.MaxValue, carriesBlobs: true);
+        tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+        FrameTxValidation.TryCalculateGasBudget(tx, beforeFloor, out _, out _, out ulong maxGas);
+        tx.MaxFee = (UInt256)maxGas * _headInfo.CurrentBaseFee;
+        tx.Hash = tx.CalculateHash();
+        _broadcaster.Broadcast(tx, true);
+        Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Has.Count.EqualTo(1));
+
+        _headInfo.SpecProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
+
+        Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Is.Null);
+    }
+
+    [Test]
+    public void should_not_rebroadcast_blob_frame_record_without_pricing_inputs()
+    {
+        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
+        Transaction tx = FrameTxWithDeadline(ulong.MaxValue, carriesBlobs: true);
+        bool inserted = _broadcaster.Broadcast(new LightTransaction(tx), true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inserted, Is.True);
+            Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Is.Null);
         }
     }
 

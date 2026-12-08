@@ -149,10 +149,23 @@ namespace Nethermind.TxPool
             }
         }
 
-        private static MempoolTransaction PrecomputeBlobAnnouncement(MempoolTransaction tx) =>
-            tx.Transaction.CarriesBlobs && tx.Transaction is not LightTransaction
-                ? tx with { Transaction = new LightTransaction(tx), NetworkWrapper = null }
-                : tx;
+        private static MempoolTransaction PrecomputeBlobAnnouncement(MempoolTransaction tx)
+        {
+            Transaction transaction = tx.Transaction;
+            if (!transaction.CarriesBlobs || transaction is LightTransaction) return tx;
+
+            // Keep the frame pricing inputs so rebroadcast can reprice under the current spec without retaining the blob sidecar.
+            return tx with
+            {
+                Transaction = new LightTransaction(tx)
+                {
+                    Frames = transaction.Frames,
+                    FrameSignatures = transaction.FrameSignatures,
+                    FrameCalldataStats = transaction.FrameCalldataStats,
+                },
+                NetworkWrapper = null
+            };
+        }
 
         public void AnnounceOnce(ITxPoolPeer peer, MempoolTransaction[] txs)
         {
@@ -302,7 +315,9 @@ namespace Nethermind.TxPool
                 Transaction tx = mempoolTx.Transaction;
                 if (numberOfPersistentTxsToBroadcast > 0)
                 {
-                    if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee, spec))
+                    if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee)
+                        || (tx.SupportsFrames && tx.Frames is null)
+                        || !FrameTxValidation.CoversRequiredMaxFee(tx, spec, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas))
                     {
                         continue;
                     }
