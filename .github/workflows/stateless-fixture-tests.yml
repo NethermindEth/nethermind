@@ -28,7 +28,7 @@ on:
         type: boolean
         default: true
       shards:
-        description: Shards per guest in a full run
+        description: Shards per guest in a full run, 16-85
         default: '64'
         type: string
 
@@ -65,8 +65,9 @@ jobs:
           release=$(sed -n 's/.*ArchiveVersion = "\(.*\)";.*/\1/p' "$ZKEVM_CONSTANTS")
           [[ "$release" =~ ^tests-zkevm@v[0-9A-Za-z.-]+$ ]] || { echo "::error::Invalid release: $release"; exit 1; }
           if [[ "$FULL" == true ]]; then
-            # Three guests share GitHub's 256-job matrix cap.
-            [[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 1 && "$SHARDS" -le 85 ]] || { echo "::error::Shards must be 1-85"; exit 1; }
+            # A guest's blocks take up to 9 runner-hours, so fewer shards risk the job timeout, and three guests
+            # share GitHub's 256-job matrix cap.
+            [[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 16 && "$SHARDS" -le 85 ]] || { echo "::error::Shards must be 16-85"; exit 1; }
             echo "$release: every block on every guest in $SHARDS shards each" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             # About 220 blocks, which one shard per guest runs in minutes.
@@ -184,7 +185,7 @@ jobs:
           cat > "$work/run-block.sh" <<'SH'
           input=$1 expected=$2 digest=$3 status=0 verdict=ok published=
           log=/n/logs/$input.log
-          timeout 5m $GUEST_COMMAND "/n/inputs/$input" ${PUBLIC_OUTPUT:+-o "/n/logs/$input.out"} > "$log" 2>&1 || status=$?
+          timeout -k 30s 5m $GUEST_COMMAND "/n/inputs/$input" ${PUBLIC_OUTPUT:+-o "/n/logs/$input.out"} > "$log" 2>&1 || status=$?
           if [[ -n $PUBLIC_OUTPUT && -f /n/logs/$input.out ]]; then published=$(od -An -v -tx1 "/n/logs/$input.out" | tr -d ' \n'); fi
           if [[ $status -eq 124 ]]; then verdict="timed out"
           elif [[ $status -ne 0 ]]; then verdict="exited with $status"

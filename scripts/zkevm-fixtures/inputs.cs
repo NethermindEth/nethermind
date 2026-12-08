@@ -10,7 +10,8 @@
 // Every block of `blockchain_tests` and `blockchain_tests_engine` that carries `statelessInputBytes` is
 // a guest input. The engine fixtures repeat almost all of the others' inputs, so inputs are
 // deduplicated, and each input's shard comes from its hash: duplicates land in the same shard and every
-// shard selects its inputs without a shared index. `zisk` writes the ZisK framing
+// shard selects its inputs without a shared index. Both sets must carry inputs, so a change of the
+// archive's layout fails rather than drops a set. `zisk` writes the ZisK framing
 // (`len u64le | data | zero padding to 8`), `raw` the bare input that OpenVM and SP1 read.
 //
 // `first-rejected` keeps only the first rejected block of each test function, a test name without its
@@ -64,6 +65,7 @@ if (selection is not ("all" or "first-rejected"))
 var firstRejected = selection == "first-rejected";
 HashSet<string> functionsSelected = [];
 
+Dictionary<string, int> inputsPerSet = new() { ["blockchain_tests"] = 0, ["blockchain_tests_engine"] = 0 };
 HashSet<string> unique = [];
 SortedDictionary<string, (string Id, string Input, string Output)> selected = [with(StringComparer.Ordinal)];
 
@@ -76,11 +78,13 @@ using (TarReader tar = new(gzip))
         if (entry.DataStream is null || !entry.Name.EndsWith(".json", StringComparison.Ordinal))
             continue;
 
-        var blocksProperty = entry.Name.Contains("/blockchain_tests_engine/", StringComparison.Ordinal) ? "engineNewPayloads"
-            : entry.Name.Contains("/blockchain_tests/", StringComparison.Ordinal) ? "blocks"
+        var set = entry.Name.Contains("/blockchain_tests_engine/", StringComparison.Ordinal) ? "blockchain_tests_engine"
+            : entry.Name.Contains("/blockchain_tests/", StringComparison.Ordinal) ? "blockchain_tests"
             : null;
-        if (blocksProperty is null)
+        if (set is null)
             continue;
+
+        var blocksProperty = set == "blockchain_tests" ? "blocks" : "engineNewPayloads";
 
         using var document = JsonDocument.Parse(entry.DataStream);
         foreach (var test in document.RootElement.EnumerateObject())
@@ -93,6 +97,7 @@ using (TarReader tar = new(gzip))
                 if (!block.TryGetProperty("statelessInputBytes", out var inputElement) || inputElement.ValueKind != JsonValueKind.String)
                     continue;
 
+                inputsPerSet[set]++;
                 var input = HexBody(inputElement.GetString()!, test.Name);
                 var output = HexBody(block.GetProperty("statelessOutputBytes").GetString()!, test.Name);
                 // Byte 32 of the result is the verdict, 00 for a rejected block
@@ -126,6 +131,15 @@ using (TarReader tar = new(gzip))
                 selected[key] = (test.Name, input, output);
             }
         }
+    }
+}
+
+foreach (var (set, count) in inputsPerSet)
+{
+    if (count == 0)
+    {
+        Console.Error.WriteLine($"error: no test in {set} carries a guest input");
+        return 1;
     }
 }
 
