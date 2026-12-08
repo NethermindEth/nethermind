@@ -3,6 +3,7 @@
 
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.State;
 using Nethermind.Synchronization.ParallelSync;
 
@@ -10,9 +11,10 @@ namespace Nethermind.Arkiv.Sync;
 
 /// <summary>
 /// Nethermind's full-state finder, which also reports the block of a peer's store copy this node installed
-/// (<see cref="ArkivChain.InstalledPeerStore"/>) while the open native store is that copy, its block is the recorded
-/// head and on the chain this node follows (<see cref="ArkivChain.IsCanonical"/>), and the node has its local account
-/// trie, however far below the head and the best known header the block is. Everywhere else the stock answer stands.
+/// (<see cref="ArkivChain.InstalledPeerStore"/>) while the open native store is that copy at that block, the block is on
+/// the chain this node follows (<see cref="ArkivChain.IsCanonical"/>), and the local account trie whose root was written
+/// for the install is there, however far below the head and the best known header the block is. Everywhere else the
+/// stock answer stands.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -24,22 +26,44 @@ namespace Nethermind.Arkiv.Sync;
 /// state-sync runner ask this finder, so the node goes on from the installed block whatever the distance.
 /// </para>
 /// <para>
-/// Which store is open is checked as it opens and as an install publishes, not here: while an install swaps the
-/// stores, or after a start on a store other than the installed copy, the stock answer stands, and a swap rolled back
-/// restores the installed one. Once the node executes blocks on the store, the stock finder reaches them from the head.
-/// The stock answer, when it is the installed block or past it, is returned without any further lookup.
+/// Which store is open, and at which block, is checked by the chain as the store opens and as an install publishes, not
+/// here: while an install swaps the stores, after a start on a store other than the installed copy, and from the moment
+/// a block is adopted on the store, the stock answer stands; a swap rolled back restores the installed one. The trie is
+/// looked up by the root written for the install, not by a root staged for the block since, which block processing
+/// reads first. The stock answer, when it is the installed block or past it, is returned without any further lookup;
+/// the installed block's answer allocates nothing once its lookup header is made.
 /// </para>
 /// </remarks>
 public sealed class ArkivFullStateFinder(IFullStateFinder inner, ArkivChain chain, IBlockTree blockTree, IStateReader stateReader) : IFullStateFinder
 {
+    // The header the installed trie is looked up by, for the install it was made for.
+    private InstalledTrie? _lookup;
+
+    private sealed record InstalledTrie(Hash256 Hash, Hash256 TrieRoot, BlockHeader Header);
+
     public ulong FindBestFullState()
     {
         ulong found = inner.FindBestFullState();
         if (chain.InstalledPeerStore is not { } installed || installed.Number <= found) return found;
-        if (chain.Head != installed || !chain.IsCanonical(installed.Number, installed.Hash)) return found;
-        BlockHeader? header = blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, installed.Number);
-        if (header is null || !stateReader.HasStateForBlock(header)) return found;
-        // The store can have been swapped while this looked: the block stands only if its store is still the open one.
-        return chain.InstalledPeerStore is { } still && still.Number == installed.Number && still.Hash == installed.Hash ? installed.Number : found;
+        if (!chain.IsCanonical(installed.Number, installed.Hash)) return found;
+        if (Lookup(installed) is not { } header || !stateReader.HasStateForBlock(header)) return found;
+        // The store can have been swapped, or a block adopted on it, while this looked: the block stands only if the
+        // installed store is still the open one at that block.
+        return chain.InstalledPeerStore == installed ? installed.Number : found;
+    }
+
+    /// <summary>
+    /// The installed block's header with the trie root written for the install as its state root, and no hash: a state
+    /// reader that maps a block's hash to a local trie root (the staged mapping first) passes it on unchanged.
+    /// </summary>
+    private BlockHeader? Lookup((ulong Number, Hash256 Hash, Hash256 TrieRoot) installed)
+    {
+        if (_lookup is { } made && made.Hash == installed.Hash && made.TrieRoot == installed.TrieRoot) return made.Header;
+        if (blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, installed.Number) is not { } found) return null;
+        BlockHeader header = found.Clone();
+        header.StateRoot = installed.TrieRoot;
+        header.Hash = null;
+        _lookup = new InstalledTrie(installed.Hash, installed.TrieRoot, header);
+        return header;
     }
 }

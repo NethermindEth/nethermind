@@ -213,21 +213,49 @@ public sealed class ArkivStateSyncRunner(
 
     /// <summary>
     /// Throws <see cref="CopyNotWantedException"/> when no copy is to be fetched or installed any more: the node left state
-    /// sync mode, in which it processes blocks on the store a copy would replace, or the store installed before the node
-    /// stopped is of a block on the chain this node follows again, and is finished instead (<see cref="ResumeInstall"/>).
-    /// Asked before the download, as each chunk arrives, around the local trie and, under the chain's execution lock, as
-    /// the install publishes (<see cref="ArkivChain.InstallStore"/>): a refusal there rolls the swapped stores back.
+    /// sync mode, in which it processes blocks on the store a copy would replace; the store's recorded head moved since
+    /// the round decided to fetch a copy (<see cref="CopyBasis"/>), as when the node processed a block meanwhile; or the
+    /// store installed before the node stopped, open as that store when the round decided, is of a block on the chain
+    /// this node follows again, and is finished instead (<see cref="ResumeInstall"/>). Asked before the download, as each
+    /// chunk arrives, around the local trie and, under the chain's execution lock, as the install publishes
+    /// (<see cref="ArkivChain.InstallStore"/>): a refusal there rolls the swapped stores back. The round then decides
+    /// again whether state sync is needed.
     /// </summary>
     private void ThrowIfCopyNotWanted()
     {
         if (!InStateSyncMode) throw new CopyNotWantedException("the node is no longer in state sync mode");
-        if (chain.PublishedInstall is { } installed && chain.IsCanonical(installed.Number, installed.Hash))
+        if (_replacing is not { } basis) return;
+        if (chain.Head != basis.Head)
+        {
+            throw new CopyNotWantedException($"the store it would replace moved on since it was asked for, from block {basis.Head.Number} ({basis.Head.Hash})");
+        }
+        // The install as it was decided, not read afresh: once the head moves its record reads as none, and during the
+        // swap the open store is the copy.
+        if (basis is { Install: { } installed, InstallIsOpen: true } && chain.IsCanonical(installed.Number, installed.Hash))
         {
             throw new CopyNotWantedException($"block {installed.Number} ({installed.Hash}), whose store was installed before the node stopped, is on the chain this node follows again");
         }
     }
 
     private sealed class CopyNotWantedException(string reason) : Exception(reason);
+
+    /// <summary>
+    /// What a copy asked for in a round of <see cref="TrySync"/> would replace, as the round decided to fetch one: the
+    /// recorded head, the published install (<see cref="ArkivChain.PublishedInstall"/>), and whether that install is the
+    /// open store, which only then can be finished instead of replaced. The install is kept as decided: its record reads
+    /// as none once the head moves.
+    /// </summary>
+    private sealed record CopyBasis(
+        (ulong Number, Hash256 Hash) Head,
+        (ulong Number, Hash256 Hash, Hash256 TrieRoot)? Install,
+        bool InstallIsOpen);
+
+    // The current round's CopyBasis (ThrowIfCopyNotWanted).
+    private CopyBasis? _replacing;
+
+    /// <summary>Whether the open native store is the one installed at <paramref name="installed"/>'s block (<see cref="ArkivChain.InstalledPeerStore"/>).</summary>
+    private bool IsOpenStore((ulong Number, Hash256 Hash, Hash256 TrieRoot) installed) =>
+        chain.InstalledPeerStore is { } open && open.Number == installed.Number && open.Hash == installed.Hash;
 
     public Task RunStateSyncRounds(CancellationToken token) => Task.CompletedTask;
 
@@ -285,6 +313,14 @@ public sealed class ArkivStateSyncRunner(
             _installReplaced = installed.Hash;
             return InstallResume.Replace;
         }
+        // The record is the arkiv database's; the store is the one open, which is checked after the start's and a
+        // rolled-back swap's recovery. Another store at the location is not finished as the install.
+        if (!IsOpenStore(installed))
+        {
+            if (_installReplaced != installed.Hash && _logger.IsWarn) _logger.Warn($"Arkiv state sync: the open store is not the one installed at block {installed.Number} ({installed.Hash}) before the node stopped: fetching a copy of a block on the chain this node follows");
+            _installReplaced = installed.Hash;
+            return InstallResume.Replace;
+        }
         Finish(header);
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}, whose store was installed before the node stopped (local trie root {installed.TrieRoot})");
         return InstallResume.Finished;
@@ -307,6 +343,9 @@ public sealed class ArkivStateSyncRunner(
             case InstallResume.Finished: return true;
             case InstallResume.Waiting: return false;
         }
+        // A copy this round asks for replaces what is decided here; once that moves, the copy is not taken (ThrowIfCopyNotWanted).
+        (ulong Number, Hash256 Hash, Hash256 TrieRoot)? incumbent = chain.PublishedInstall;
+        _replacing = new CopyBasis(chain.Head, incumbent, incumbent is { } current && IsOpenStore(current));
 
         // Nethermind's forward sync starts after its sync pivot, so the state has to be at a block past it.
         ulong minNumber = blockTree.SyncPivot.BlockNumber + 1;
@@ -387,7 +426,18 @@ public sealed class ArkivStateSyncRunner(
             catch (CopyNotWantedException e)
             {
                 if (_logger.IsInfo) _logger.Info($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) is not fetched or installed: {e.Message}");
-                return ResumeInstall() == InstallResume.Finished;
+                // Whether state sync is still needed is decided again: an install followed again is finished, and a node
+                // that has state of its own now (it processed blocks meanwhile) needs no copy.
+                switch (ResumeInstall())
+                {
+                    case InstallResume.Finished:
+                        return true;
+                    case InstallResume.None when syncProgressResolver.FindBestFullState() != 0:
+                        if (_logger.IsInfo) _logger.Info("Arkiv state sync unnecessary - already have state.");
+                        return true;
+                    default:
+                        return false;
+                }
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
