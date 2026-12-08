@@ -255,7 +255,7 @@ public class EthereumRunnerTests
                 {
                     builder.AddDecorator<IJsonRpcConfig>((_, config) =>
                     {
-                        File.WriteAllLines(config.CallsFilterFilePath, ["^eth_chainId$", "^eth_call$", "^engine_newPayloadV6$", "^engine_forkchoiceUpdatedV5$"]);
+                        File.WriteAllLines(config.CallsFilterFilePath, ["^eth_chainId$", "^eth_call$", "^engine_newPayloadV5$", "^engine_forkchoiceUpdatedV4$"]);
                         return config;
                     });
                 }
