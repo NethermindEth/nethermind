@@ -372,6 +372,35 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
         }
 
         [Test]
+        public void Punishes_two_peers_that_take_turns_failing_across_pivot_updates()
+        {
+            PeerInfo peerA = CreatePeer(TestItem.PublicKeyA);
+            PeerInfo peerB = CreatePeer(TestItem.PublicKeyB);
+            ISnapProvider snapProvider = Substitute.For<ISnapProvider>();
+            Synchronization.SnapSync.SnapSyncFeed feed = new(snapProvider, LimboLogs.Instance);
+
+            // A streak ends when the peer that opened it fails for the (AllowedInvalidResponses + 1)th time, so the
+            // streaks are opened by A, B, A and B in turn.
+            const int streakLength = 2 * AllowedInvalidResponses + 1;
+            List<PeerInfo> punished = [];
+            for (int i = 0; i < 4 * streakLength; i++)
+            {
+                PeerInfo peer = i % 2 == 0 ? peerA : peerB;
+                if (feed.AnalyzeResponsePerPeer(AddRangeResult.DifferentRootHash, peer) == SyncResponseHandlingResult.LesserQuality)
+                {
+                    punished.Add(peer);
+                }
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(punished, Is.EqualTo(new[] { peerA, peerB }),
+                    "the first streak of each peer reads as a stale pivot, the second one is the peer's fault");
+                snapProvider.Received(4).UpdatePivot();
+            }
+        }
+
+        [Test]
         public void Code_response_does_not_clear_the_repeat_offender_guard()
         {
             PeerInfo peer = CreatePeer(TestItem.PublicKeyA);
