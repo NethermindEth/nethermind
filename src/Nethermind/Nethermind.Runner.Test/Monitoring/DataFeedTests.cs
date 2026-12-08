@@ -64,29 +64,15 @@ public class DataFeedTests
     }
 
     [Test]
-    public async Task Processing_feed_stops_when_shared_lifetime_is_cancelled()
+    [CancelAfter(30_000)]
+    public async Task Processing_feed_stops_when_shared_lifetime_is_cancelled(CancellationToken cancellationToken)
     {
-        using CancellationTokenSource lifetime = new();
-        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
-        mainProcessingContext.BlockProcessingQueue.Returns(Substitute.For<IBlockProcessingQueue>());
-        using DataFeed dataFeed = new(
-            Substitute.For<ITxPool>(),
-            Substitute.For<ISpecProvider>(),
-            Substitute.For<IReceiptFinder>(),
-            Substitute.For<IBlockTree>(),
-            Substitute.For<ISyncPeerPool>(),
-            mainProcessingContext,
-            LimboLogs.Instance,
-            lifetime.Token);
+        await using FeedHarness harness = await FeedHarness.OpenAsync("?events=processed", cancellationToken);
 
-        using RecordingResponseBody responseBody = new();
-        DefaultHttpContext httpContext = new();
-        httpContext.Response.Body = responseBody;
-        Task feed = dataFeed.ProcessingFeedAsync(httpContext, CancellationToken.None);
+        await harness.ResponseBody.ProcessedWritten.Task.WaitAsync(cancellationToken);
+        await harness.CancelLifetimeAndWaitAsync(cancellationToken);
 
-        lifetime.Cancel();
-
-        await feed.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.That(harness.SubscriberCounts, Is.All.EqualTo(0));
     }
 
     [TestCase(null, "processed,log,forkChoice,txLinks,system,peers")]
@@ -247,8 +233,6 @@ public class DataFeedTests
             BlockTree = _container.Resolve<IBlockTree>();
             BlockchainUtil = _container.Resolve<TestBlockchainUtil>();
 
-            // A cancelled lifetime keeps the feed's periodic refresh loops out of the test.
-            _lifetime.Cancel();
             DataFeed = new DataFeed(
                 _container.Resolve<ITxPool>(),
                 _container.Resolve<ISpecProvider>(),
@@ -297,8 +281,15 @@ public class DataFeedTests
             await _feed!.WaitAsync(cancellationToken);
         }
 
+        public async Task CancelLifetimeAndWaitAsync(CancellationToken cancellationToken)
+        {
+            _lifetime.Cancel();
+            await _feed!.WaitAsync(cancellationToken);
+        }
+
         public async ValueTask DisposeAsync()
         {
+            _lifetime.Cancel();
             _feedCancellation.Cancel();
             try
             {
