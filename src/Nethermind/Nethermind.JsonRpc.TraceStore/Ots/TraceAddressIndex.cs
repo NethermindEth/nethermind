@@ -22,6 +22,9 @@ namespace Nethermind.JsonRpc.TraceStore.Ots;
 public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
 {
     internal const string DbName = "TraceAddressIndex";
+    internal const string PackedWriterSwitch = "Nethermind.Experimental.OtsPackedHistoryWriter";
+    internal const string PackedLiveDbName = "OtsPackedHistoryLive";
+    private const int MaxAncestryHeaders = 131072;
     internal static readonly byte[] CheckpointKey = "trace-address-checkpoint-v4"u8.ToArray();
     private const int CheckpointSize = 9 + 2 * Hash256.Size;
     private const byte CheckpointFlagRewardsIndexed = 1;
@@ -29,15 +32,22 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     private const int MaxConcurrentIterators = 32;
     private const int MinIntersectionWindow = 64;
     private const int MaxIntersectionWindow = 16_384;
-    private readonly IDb _traces;
-    private readonly ITraceSerializer<ParityLikeTxTrace> _serializer;
+    private readonly IDb? _traces;
+    private readonly ITraceSerializer<ParityLikeTxTrace>? _serializer;
     private readonly IBlockFinder _blocks;
     private readonly ITraceStoreConfig _config;
     private readonly bool _rewardsIndexed;
     private readonly ILogger _logger;
-    private readonly LogIndexStorage _storage;
-    private readonly IColumnsDb<LogIndexColumns> _db;
-    private readonly IDb _meta;
+    private readonly LogIndexStorage _storage = null!;
+    private readonly IColumnsDb<LogIndexColumns> _db = null!;
+    private readonly IDb _meta = null!;
+    private readonly PackedHistoryReader? _packed;
+    private readonly IDbFactory? _liveFactory;
+    private volatile PackedHistoryLiveIndex? _live;
+    private PackedHistoryPendingBlocks? _pending;
+    private readonly Lock _ancestryLock = new();
+    private Dictionary<ulong, Hash256> _ancestry = [];
+    private Hash256? _ancestryHead;
     private readonly TracePositionSidecar? _positions;
     private readonly Lock _lifecycle = new();
     private readonly TimeProvider _timeProvider;
@@ -60,14 +70,25 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     /// <summary>Opens the owned postings database; the startup step starts its background builder.</summary>
     public TraceAddressIndex(IDbFactory dbFactory, [KeyFilter(TraceStorePlugin.DbName)] IDb traces,
         ITraceSerializer<ParityLikeTxTrace> serializer, IBlockFinder blocks, ITraceStoreConfig config, ILogManager logManager)
-        : this(dbFactory, traces, serializer, blocks, config, logManager, ExperimentalPositionsEnabled)
+        : this(dbFactory, traces, serializer, blocks, config, logManager, ExperimentalPositionsEnabled,
+            packedWriterEnabled: AppContext.TryGetSwitch(PackedWriterSwitch, out bool packedWriter) && packedWriter)
     {
     }
 
-    internal TraceAddressIndex(IDbFactory dbFactory, IDb traces, ITraceSerializer<ParityLikeTxTrace> serializer,
-        IBlockFinder blocks, ITraceStoreConfig config, ILogManager logManager, bool positionsEnabled, TimeProvider? timeProvider = null)
+    internal TraceAddressIndex(IDbFactory dbFactory, IBlockFinder blocks, ITraceStoreConfig config,
+        ILogManager logManager, bool packedWriterEnabled, string? packedPath = null)
+        : this(dbFactory, null, null, blocks, config, logManager, false, packedPath: packedPath, packedWriterEnabled: packedWriterEnabled)
     {
-        ValidateConfiguration(config, positionsEnabled);
+    }
+
+    internal TraceAddressIndex(IDbFactory dbFactory, IDb? traces, ITraceSerializer<ParityLikeTxTrace>? serializer,
+        IBlockFinder blocks, ITraceStoreConfig config, ILogManager logManager, bool positionsEnabled, TimeProvider? timeProvider = null, string? packedPath = null, bool packedWriterEnabled = false)
+    {
+        if (packedPath is null && AppContext.GetData(PackedHistoryReader.PathSetting) is { } setting)
+            packedPath = setting as string ?? throw new ArgumentException("Packed history path must be a string.");
+        if (!packedWriterEnabled && packedPath is null) ValidateConfiguration(config, positionsEnabled);
+        if (config.AddressIndexFromBlock < 1 || config.AddressIndexLag < 0)
+            throw new ArgumentException("Trace address index start must be positive and lag must be nonnegative.", nameof(config));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _traces = traces;
         _serializer = serializer;
@@ -75,6 +96,25 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         _config = config;
         _rewardsIndexed = (config.TraceTypes & ParityTraceTypes.Rewards) != 0;
         _logger = logManager.GetClassLogger<TraceAddressIndex>();
+        if (packedPath is not null)
+        {
+            if (config.AddressIndexReset || positionsEnabled)
+                throw new ArgumentException("Packed history cannot reset or build a position sidecar.", nameof(config));
+            _packed = new(packedPath);
+        }
+        if (packedWriterEnabled)
+        {
+            if (config.AddressIndexReset || positionsEnabled || config.AddressIndexFromBlock != 1)
+            {
+                _packed?.Dispose();
+                throw new ArgumentException("Packed history building requires start=1, reset=false and the P1 switch off.", nameof(config));
+            }
+            _liveFactory = dbFactory;
+            return;
+        }
+        if (_packed is not null) return;
+        ArgumentNullException.ThrowIfNull(traces);
+        ArgumentNullException.ThrowIfNull(serializer);
         IndexDbFactory factory = new(dbFactory);
         _storage = new LogIndexStorage(factory, logManager, new LogIndexConfig
         {
@@ -124,8 +164,8 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         }
     }
 
-    internal sealed record Checkpoint(int From, int To, Hash256 Genesis, Hash256 Hash, bool IncludesRewards);
-    internal sealed record Candidates(Checkpoint Coverage, int[] Blocks, Hash256[] Hashes, Hash256 FirstParent);
+    internal sealed record Checkpoint(int From, int To, Hash256 Genesis, Hash256 Hash, bool IncludesRewards = false);
+    internal sealed record Candidates(Checkpoint Coverage, int[] Blocks, Hash256[] Hashes, Hash256 FirstParent, int[][]? Positions = null);
     internal readonly record struct CanonicalCoverage(Checkpoint Coverage, Hash256 FirstParent);
     internal readonly record struct CandidateBatch(int[] Blocks, Hash256[] Hashes, bool HasMore);
     internal readonly record struct PostingSource(Address Address, bool IsReward);
@@ -141,7 +181,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     internal void Start()
     {
         using Lock.Scope _ = _lifecycle.EnterScope();
-        if (_started || _stopped) return;
+        if (_started || _stopped || (_packed is not null && _liveFactory is null)) return;
         _started = true;
         _worker = Task.Run(RunAsync);
     }
@@ -171,7 +211,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         catch (Exception error)
         {
             Invalidate("background builder failed");
-            if (_logger.IsError) _logger.Error("Trace address index builder failed; OTS will scan stored traces.", error);
+            if (_logger.IsError) _logger.Error("Trace address index builder failed; OTS history outside certified coverage requires its configured trace backend.", error);
         }
     }
 
@@ -180,7 +220,8 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     internal async Task<bool> BuildNextAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (_stopped || _invalid || _blocks.Head is not { } head) return false;
+        if (_liveFactory is not null) return BuildPackedNext(ct);
+        if (_packed is not null || _stopped || _invalid || _blocks.Head is not { } head) return false;
         LoadCheckpoint();
         if (_invalid) return false;
         Checkpoint? previous = _checkpoint;
@@ -202,7 +243,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         LogIndexAggregate aggregate = new((int)next, (int)next, false);
         if (block.Transactions.Length != 0 || _rewardsIndexed)
         {
-            SearchResult<List<ParityLikeTxTrace>> read = OtsTraceReader.Read(_traces, _serializer, _config, block.Header);
+            SearchResult<List<ParityLikeTxTrace>> read = OtsTraceReader.Read(_traces!, _serializer!, _config, block.Header);
             if (read.IsError) return Pause(read.Error!);
             List<ParityLikeTxTrace> traces = read.Object!;
             if (OtsTraceReader.Validate(block, traces, ct) is { } error) return Pause(error);
@@ -297,9 +338,184 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         finally { ExitRead(); }
     }
 
+    private PackedHistoryLiveIndex? Live()
+    {
+        using Lock.Scope _ = _lifecycle.EnterScope();
+        if (_live is not null || _stopped || _blocks.Head is null) return _live;
+        Checkpoint anchor = _packed?.Coverage ?? new(0, 0, _blocks.GenesisHash, _blocks.GenesisHash);
+        IColumnsDb<PackedHistoryLiveColumns> db = _liveFactory!.CreateColumnsDb<PackedHistoryLiveColumns>(new(PackedLiveDbName, "otsPackedHistoryLive")
+        {
+            PersistRepairMarkerUntilAcknowledged = true
+        });
+        _live = new(db, anchor);
+        return _live;
+    }
+
+    private PackedHistoryPendingBlocks Pending()
+    {
+        Checkpoint anchor = _packed?.Coverage ?? new(0, 0, _blocks.GenesisHash, _blocks.GenesisHash);
+        return _pending ??= new(_liveFactory!.CreateDb(new(PackedHistoryPendingBlocks.DbName, "otsPackedHistoryPending")
+        {
+            PersistRepairMarkerUntilAcknowledged = true
+        }), anchor);
+    }
+
+    /// <summary>Persists only memberships from an execution whose processed-block validation succeeded.</summary>
+    /// <remarks>Called before the processing branch can commit state; staging never certifies canonical coverage.</remarks>
+    internal void StageProcessedBlock(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct)
+    {
+        using Lock.Scope _ = _lifecycle.EnterScope();
+        ct.ThrowIfCancellationRequested();
+        if (_liveFactory is null || _stopped || _invalid)
+            throw new InvalidOperationException("Direct packed history ingestion is unavailable.");
+        if (block.Number == 0 || _packed is not null && block.Number <= (ulong)_packed.Coverage.To) return;
+        try
+        {
+            if (Live() is null) throw new InvalidOperationException("Canonical chain genesis is unavailable.");
+            Pending().Stage(block, groups, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && _pending?.IsPoisoned != true)
+        {
+            throw;
+        }
+        catch (PackedHistoryPendingBlocks.CapacityException)
+        {
+            Pause("Direct membership handoff is at capacity; canonical draining remains enabled");
+            throw;
+        }
+        catch
+        {
+            Invalidate("direct membership handoff failed before branch commit");
+            throw;
+        }
+    }
+
+    private bool BuildPackedNext(CancellationToken ct)
+    {
+        using Lock.Scope _ = _lifecycle.EnterScope();
+        if (_stopped || _invalid || _blocks.Head is not { } head || Live() is not { } live) return false;
+        bool changed = live.Reconcile(_blocks, ct, number => CanonicalHash(number, ct));
+        Checkpoint previous = live.Current;
+        if (!CanonicalPacked((ulong)previous.To, previous.Hash, ct)) return Pause("Live checkpoint ancestry is not currently provable");
+        ulong next = (ulong)previous.To + 1;
+        PackedHistoryPendingBlocks pending = Pending();
+        pending.Prune(Math.Max(_packed?.Coverage.To ?? 0, previous.To - 128), ct);
+        if (next >= int.MaxValue || next > head.Number) return changed;
+        Hash256? hash = CanonicalHash(next, ct);
+        Block? block = hash is null ? null : _blocks.FindBlock(hash);
+        if (block is null || block.Number != next) return Pause($"Canonical block {next} unavailable");
+        if (_blocks.FindBlockHash(next) != hash) return Pause("Canonical number mapping has not adopted the actual head ancestry");
+        if (block.ParentHash != previous.Hash) return Pause("Canonical ancestry changed before packed history construction");
+        Dictionary<Address, HashSet<int>>? groups = pending.Read(block, ct);
+        if (groups is null) return Pause($"No direct execution memberships for block {next}; process from the certified anchor");
+        if (!CanonicalPacked(block.Number, block.Hash!, ct)) return Pause("Canonical ancestry changed before packed history write");
+        live.Append(block, groups, ct);
+        _lastPause = null;
+        if (_logger.IsInfo && (next % 1024 == 0 || next == head.Number))
+            _logger.Info($"Live packed history coverage: {previous.From}-{next} ({block.Hash}).");
+        return true;
+    }
+
+    private bool CanonicalPacked(ulong number, Hash256 hash, CancellationToken ct) => CanonicalHash(number, ct) == hash;
+
+    private Hash256? CanonicalHash(ulong number, CancellationToken ct)
+    {
+        Block? head = _blocks.Head;
+        if (head is null || number > head.Number) return null;
+        if (number == 0) return _blocks.GenesisHash;
+        if (head.Number - number > MaxAncestryHeaders) return null;
+        using Lock.Scope _ = _ancestryLock.EnterScope();
+        if (_ancestryHead == head.Hash && _ancestry.TryGetValue(number, out Hash256? known)) return known;
+        List<(ulong Number, Hash256 Hash)> suffix = [];
+        BlockHeader current = head.Header;
+        Hash256? result;
+        bool joined;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (current.Number == number)
+            {
+                result = current.Hash;
+                joined = _ancestry.TryGetValue(number, out known) && known == current.Hash;
+                suffix.Add((current.Number, current.Hash!));
+                break;
+            }
+            if (_ancestry.TryGetValue(current.Number, out known) && known == current.Hash && _ancestry.TryGetValue(number, out Hash256? ancestor))
+            {
+                result = ancestor;
+                joined = true;
+                break;
+            }
+            suffix.Add((current.Number, current.Hash!));
+            if (_blocks.FindHeader(current.ParentHash!) is not { } parent || parent.Hash != current.ParentHash || parent.Number + 1 != current.Number) return null;
+            current = parent;
+        }
+        if (!joined) _ancestry.Clear();
+        if (_ancestry.Count + suffix.Count > MaxAncestryHeaders)
+        {
+            Dictionary<ulong, Hash256> retained = [];
+            ulong floor = number > 128 ? number - 128 : 0;
+            foreach ((ulong height, Hash256 value) in _ancestry)
+                if (height >= floor && height <= head.Number) retained.Add(height, value);
+            _ancestry = retained;
+        }
+        foreach ((ulong height, Hash256 value) in suffix) _ancestry[height] = value;
+        _ancestryHead = head.Hash;
+        return _blocks.Head?.Hash == head.Hash ? result : null;
+    }
+
+    internal SearchResult<Candidates>? FindPackedCandidates(Address address, ulong from, ulong to, bool backwards, int pageSize, CancellationToken ct)
+    {
+        if (_liveFactory is null && (_packed is null || from > (ulong)_packed.Coverage.To || to < (ulong)_packed.Coverage.From)) return null;
+        if (!TryEnterRead(ct)) return new("Packed history is stopped.", ErrorCodes.ResourceUnavailable);
+        try
+        {
+            if (_stopped || _invalid) return new("Packed history is unavailable.", ErrorCodes.ResourceUnavailable);
+            Candidates? live = _liveFactory is null ? null : Live()?.Find(address, from, to, backwards, pageSize, _blocks, ct);
+            if (live is not null && !CanonicalPacked((ulong)live.Coverage.To, live.Coverage.Hash, ct))
+                return new("Live packed history canonical ancestry changed.", ErrorCodes.ResourceUnavailable);
+            Candidates? frozen = _packed is null || from > (ulong)_packed.Coverage.To || to < (ulong)_packed.Coverage.From
+                ? null : _packed.Find(address, from, to, backwards, pageSize, _blocks, ct);
+            return live is null ? frozen is null ? null : new(frozen) : new(frozen is null ? live : MergePacked(frozen, live, backwards, pageSize));
+        }
+        catch (Exception error) when (error is InvalidDataException or IOException or OverflowException)
+        {
+            Invalidate(error.Message);
+            return new("Packed history validation failed; restore a verified index.", ErrorCodes.ResourceUnavailable);
+        }
+        finally { ExitRead(); }
+    }
+
+    private static Candidates MergePacked(Candidates frozen, Candidates live, bool backwards, int pageSize)
+    {
+        if (frozen.Coverage.To + 1 != live.Coverage.From || live.FirstParent != frozen.Coverage.Hash || live.Coverage.Genesis != frozen.Coverage.Genesis)
+            throw new InvalidDataException("Packed base and live coverage are not consecutive.");
+        List<int> numbers = [];
+        List<int[]> positions = [];
+        List<Hash256> hashes = [];
+        int matched = 0;
+        bool lookahead = false;
+        foreach (Candidates source in backwards ? new[] { live, frozen } : new[] { frozen, live })
+        {
+            for (int i = 0; i < source.Blocks.Length; i++)
+            {
+                numbers.Add(source.Blocks[i]);
+                positions.Add(source.Positions![i]);
+                hashes.Add(source.Hashes[i]);
+                if (lookahead) return Result();
+                matched += source.Positions[i].Length;
+                lookahead = matched >= pageSize;
+            }
+        }
+        return Result();
+
+        Candidates Result() => new(new(frozen.Coverage.From, live.Coverage.To, frozen.Coverage.Genesis, live.Coverage.Hash),
+            numbers.ToArray(), hashes.ToArray(), frozen.FirstParent, positions.ToArray());
+    }
+
     internal Candidates? FindCandidates(Address address, ulong from, ulong to, bool backwards, int limit, CancellationToken ct)
     {
-        if (!TryEnterRead(ct)) return null;
+        if (_packed is not null || _liveFactory is not null || !TryEnterRead(ct)) return null;
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -427,7 +643,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
 
     internal CanonicalCoverage? TryGetCanonicalCoverage(bool needsRewards, ulong from, ulong to, CancellationToken ct)
     {
-        if (!TryEnterRead(ct)) return null;
+        if (_packed is not null || _liveFactory is not null || !TryEnterRead(ct)) return null;
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -451,7 +667,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     internal CandidateBatch? TryFindTraceFilterCandidateBatch(
         in TraceFilterQuery query, Checkpoint expectedCoverage, int from, int to, int limit, CancellationToken ct)
     {
-        if (!TryEnterRead(ct)) return null;
+        if (_packed is not null || _liveFactory is not null || !TryEnterRead(ct)) return null;
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -1034,9 +1250,10 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         return null;
     }
 
-    internal bool IsCanonical(Checkpoint checkpoint) => !_invalid && !_storage.HasBackgroundError
+    internal bool IsCanonical(Checkpoint checkpoint) => !_invalid && (_packed is not null || _liveFactory is not null || !_storage.HasBackgroundError)
         && _blocks.GenesisHash == checkpoint.Genesis
-        && _blocks.FindBlockHash((ulong)checkpoint.To) == checkpoint.Hash;
+        && (_liveFactory is null ? _blocks.FindBlockHash((ulong)checkpoint.To) == checkpoint.Hash
+            : CanonicalPacked((ulong)checkpoint.To, checkpoint.Hash, CancellationToken.None));
 
     private bool Pause(string reason)
     {
@@ -1048,7 +1265,12 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     private void Invalidate(string reason)
     {
         _invalid = true;
-        if (_logger.IsWarn) _logger.Warn($"Trace address index disabled: {reason}. OTS will scan. Restart with TraceStore.AddressIndexReset=true to rebuild this index.");
+        if (_logger.IsWarn)
+        {
+            if (_liveFactory is not null) _logger.Warn($"Direct packed OTS history disabled: {reason}. Recover the owned live and handoff databases before restarting; missing execution memberships cannot be skipped.");
+            else if (_packed is not null) _logger.Warn($"Packed OTS history disabled: {reason}. Restart with an independently verified immutable snapshot.");
+            else _logger.Warn($"Trace address index disabled: {reason}. OTS will scan. Restart with TraceStore.AddressIndexReset=true to rebuild this index.");
+        }
     }
 
     /// <inheritdoc />
@@ -1066,7 +1288,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     {
         await _worker;
         if (_readsDrained is not null) await _readsDrained.Task;
-        await _storage.StopAsync();
+        if (_packed is null && _liveFactory is null) await _storage.StopAsync();
     }
 
     /// <inheritdoc />
@@ -1082,8 +1304,23 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         try { await StopAsync(); }
         finally
         {
-            _positions?.Dispose();
-            try { await ((IAsyncDisposable)_storage).DisposeAsync(); }
+            try
+            {
+                try
+                {
+                    try { _positions?.Dispose(); }
+                    finally
+                    {
+                        try { _pending?.Dispose(); }
+                        finally { _live?.Dispose(); }
+                    }
+                }
+                finally
+                {
+                    if (_packed is not null) _packed.Dispose();
+                    else if (_liveFactory is null) await ((IAsyncDisposable)_storage).DisposeAsync();
+                }
+            }
             finally { _stop.Dispose(); }
         }
     }

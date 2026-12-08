@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Db;
+
+namespace Nethermind.JsonRpc.TraceStore.Ots;
+
+/// <summary>Durably hands off validated execution memberships before chain state can commit.</summary>
+/// <remarks>Contains only addresses and transaction positions, not call trees or execution inputs/outputs.</remarks>
+internal sealed class PackedHistoryPendingBlocks : IDisposable
+{
+    internal const string DbName = "OtsPackedHistoryPending";
+    // Retained forks must coexist with an 8192-block processing branch.
+    internal const int MaxBlocks = 16_384;
+    private const long MaxBytes = 1024L * 1024 * 1024;
+    private const int HeaderSize = 116;
+    private const int MaxPositions = 2_000_000;
+    private const int MaxRecordBytes = 128 * 1024 * 1024;
+    private static readonly byte[] SchemaKey = "pk64-pending/v1/schema"u8.ToArray();
+    private static readonly byte[] ManifestKey = "pk64-pending/v1/manifest"u8.ToArray();
+    private readonly IDb _db;
+    private readonly int _anchorTo;
+    private readonly Dictionary<Hash256, (int Number, int Bytes)> _entries = [];
+    private long _bytes;
+    private bool _poisoned;
+    internal bool IsPoisoned => _poisoned;
+    internal sealed class CapacityException() : InvalidOperationException("Packed membership handoff reached its 16384-block/1-GiB budget; retry after canonical draining and pruning.") { }
+
+    internal PackedHistoryPendingBlocks(IDb db, TraceAddressIndex.Checkpoint anchor)
+    {
+        _db = db;
+        _anchorTo = anchor.To;
+        try
+        {
+            Require(!db.WasRepairedOnOpen, "Pending membership database was repaired");
+            Require(anchor.From >= 0 && anchor.To >= anchor.From && anchor.To < int.MaxValue, "Pending anchor bounds");
+            ReadOnlySpan<byte> prefix = "PK64PENDING1"u8;
+            byte[] binding = [.. prefix, .. new byte[8], .. anchor.Genesis.Bytes, .. anchor.Hash.Bytes];
+            BinaryPrimitives.WriteInt32LittleEndian(binding.AsSpan(prefix.Length), anchor.From);
+            BinaryPrimitives.WriteInt32LittleEndian(binding.AsSpan(prefix.Length + 4), anchor.To);
+            byte[]? schema = db.Get(SchemaKey);
+            if (schema is null)
+            {
+                using IEnumerator<byte[]> keys = db.GetAllKeys().GetEnumerator();
+                Require(!keys.MoveNext(), "Cannot adopt a nonempty pending membership database");
+                using (IWriteBatch batch = db.StartWriteBatch())
+                {
+                    try { batch.Set(SchemaKey, binding); batch.Set(ManifestKey, []); }
+                    catch { batch.Clear(); throw; }
+                }
+            }
+            else
+            {
+                Require(schema.AsSpan().SequenceEqual(binding), "Pending membership anchor mismatch");
+                byte[] manifest = db.Get(ManifestKey) ?? throw new InvalidDataException("Missing pending membership manifest");
+                Require(manifest.Length % 40 == 0 && manifest.Length / 40 <= MaxBlocks, "Pending membership manifest bounds");
+                for (int offset = 0; offset < manifest.Length; offset += 40)
+                {
+                    Hash256 hash = new(manifest.AsSpan(offset, 32));
+                    int number = BinaryPrimitives.ReadInt32LittleEndian(manifest.AsSpan(offset + 32));
+                    int length = BinaryPrimitives.ReadInt32LittleEndian(manifest.AsSpan(offset + 36));
+                    Require(number > anchor.To && number < int.MaxValue && length >= HeaderSize + 32 && length <= MaxRecordBytes
+                        && _entries.TryAdd(hash, (number, length)), "Pending membership manifest entry");
+                    _bytes = checked(_bytes + length);
+                }
+                Require(_bytes <= MaxBytes, "Pending membership byte budget");
+            }
+            db.SyncWal();
+        }
+        catch { db.Dispose(); throw; }
+    }
+
+    internal void Stage(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct)
+    {
+        Require(!_poisoned, "Pending membership write failed; reopen and validate");
+        ct.ThrowIfCancellationRequested();
+        Require(block.Number > (ulong)_anchorTo, "Pending membership height must follow its anchor");
+        byte[] record = Encode(block, groups, ct);
+        Hash256 hash = block.Hash!;
+        if (_entries.TryGetValue(hash, out (int Number, int Bytes) existing))
+        {
+            Require(existing.Number == (int)block.Number && _db.Get(Key(hash)) is { } saved && saved.AsSpan().SequenceEqual(record),
+                "Different validated memberships for the same block hash");
+            return;
+        }
+        if (_entries.Count >= MaxBlocks || _bytes + record.Length > MaxBytes) throw new CapacityException();
+        Dictionary<Hash256, (int Number, int Bytes)> next = new(_entries) { [hash] = ((int)block.Number, record.Length) };
+        Commit([(Key(hash), record)], next, ct);
+    }
+
+    internal Dictionary<Address, HashSet<int>>? Read(Block block, CancellationToken ct)
+    {
+        Require(!_poisoned, "Pending membership write failed; reopen and validate");
+        ct.ThrowIfCancellationRequested();
+        if (!_entries.TryGetValue(block.Hash!, out (int Number, int Bytes) entry)) return null;
+        byte[] bytes = _db.Get(Key(block.Hash!)) ?? throw new InvalidDataException("Missing staged block memberships");
+        Require(bytes.Length == entry.Bytes && bytes.Length >= HeaderSize + 32 && bytes.AsSpan(0, 4).SequenceEqual("PKP1"u8)
+            && BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)) == entry.Number && (ulong)entry.Number == block.Number
+            && bytes.AsSpan(8, 32).SequenceEqual(block.Hash!.Bytes) && bytes.AsSpan(40, 32).SequenceEqual(block.ParentHash!.Bytes)
+            && BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(72)) == block.Transactions.Length,
+            "Staged membership block identity mismatch");
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(bytes.AsSpan(0, bytes.Length - 32), digest);
+        Require(digest.SequenceEqual(bytes.AsSpan(bytes.Length - 32)), "Staged membership record digest mismatch");
+        TracePositionRecord.HashTransactions(block, digest, ct);
+        Require(digest.SequenceEqual(bytes.AsSpan(84, 32)), "Staged membership transaction digest mismatch");
+        int count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(76));
+        int total = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(80));
+        Require(count >= 0 && count <= MaxPositions && total >= count && total <= MaxPositions, "Staged membership count bounds");
+        Dictionary<Address, HashSet<int>> groups = [];
+        int offset = HeaderSize, seen = 0;
+        Address? previous = null;
+        for (int i = 0; i < count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            Require(offset <= bytes.Length - 32 - 24, "Truncated staged membership address");
+            Address address = new(bytes.AsSpan(offset, 20));
+            int positions = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 20));
+            offset += 24;
+            Require((previous is null || previous.Bytes.SequenceCompareTo(address.Bytes) < 0) && positions > 0
+                && positions <= total - seen && positions <= (bytes.Length - 32 - offset) / 2, "Staged membership order/bounds");
+            HashSet<int> selected = [];
+            int last = -1;
+            for (int j = 0; j < positions; j++)
+            {
+                int position = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset));
+                offset += 2;
+                Require(position > last && position < block.Transactions.Length, "Staged transaction position bounds");
+                selected.Add(position);
+                last = position;
+            }
+            groups.Add(address, selected);
+            previous = address;
+            seen += positions;
+        }
+        Require(seen == total && offset == bytes.Length - 32, "Staged membership trailing data/count mismatch");
+        return groups;
+    }
+
+    internal void Prune(int through, CancellationToken ct)
+    {
+        Require(!_poisoned, "Pending membership write failed; reopen and validate");
+        ct.ThrowIfCancellationRequested();
+        Dictionary<Hash256, (int Number, int Bytes)> retained = [];
+        List<(byte[] Key, byte[]? Value)> deletes = [];
+        foreach ((Hash256 hash, (int Number, int Bytes) entry) in _entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (entry.Number <= through) deletes.Add((Key(hash), null));
+            else retained.Add(hash, entry);
+        }
+        if (deletes.Count != 0) Commit(deletes, retained, ct);
+    }
+
+    private void Commit(List<(byte[] Key, byte[]? Value)> mutations,
+        Dictionary<Hash256, (int Number, int Bytes)> next, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        byte[] manifest = new byte[next.Count * 40];
+        int offset = 0;
+        long length = 0;
+        foreach ((Hash256 hash, (int Number, int Bytes) entry) in next)
+        {
+            hash.Bytes.CopyTo(manifest.AsSpan(offset));
+            BinaryPrimitives.WriteInt32LittleEndian(manifest.AsSpan(offset + 32), entry.Number);
+            BinaryPrimitives.WriteInt32LittleEndian(manifest.AsSpan(offset + 36), entry.Bytes);
+            offset += 40;
+            length += entry.Bytes;
+        }
+        try
+        {
+            using (IWriteBatch batch = _db.StartWriteBatch())
+            {
+                try
+                {
+                    foreach ((byte[] key, byte[]? value) in mutations) batch.Set(key, value);
+                    batch.Set(ManifestKey, manifest);
+                }
+                catch { batch.Clear(); throw; }
+            }
+            _db.SyncWal();
+            _entries.Clear();
+            foreach ((Hash256 hash, (int Number, int Bytes) entry) in next) _entries.Add(hash, entry);
+            _bytes = length;
+        }
+        catch { _poisoned = true; throw; }
+    }
+
+    private static byte[] Encode(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct)
+    {
+        Require(block.Hash is not null && block.ParentHash is not null && block.Number < int.MaxValue
+            && block.Transactions.Length <= 65536 && groups.Count <= MaxPositions, "Pending block bounds");
+        int total = 0;
+        foreach (HashSet<int> positions in groups.Values)
+        {
+            Require(positions.Count > 0 && positions.Count <= MaxPositions - total, "Pending position budget");
+            total += positions.Count;
+        }
+        int length = checked(HeaderSize + 32 + groups.Count * 24 + total * 2);
+        Require(length <= MaxRecordBytes, "Pending record exceeds 128 MiB");
+        byte[] bytes = new byte[length];
+        "PKP1"u8.CopyTo(bytes);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4), (int)block.Number);
+        block.Hash!.Bytes.CopyTo(bytes.AsSpan(8));
+        block.ParentHash!.Bytes.CopyTo(bytes.AsSpan(40));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(72), block.Transactions.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(76), groups.Count);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(80), total);
+        TracePositionRecord.HashTransactions(block, bytes.AsSpan(84, 32), ct);
+        Address[] addresses = new Address[groups.Count];
+        groups.Keys.CopyTo(addresses, 0);
+        Array.Sort(addresses, static (a, b) => a.Bytes.SequenceCompareTo(b.Bytes));
+        int offset = HeaderSize;
+        foreach (Address address in addresses)
+        {
+            ct.ThrowIfCancellationRequested();
+            HashSet<int> positions = groups[address];
+            address.Bytes.CopyTo(bytes.AsSpan(offset));
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset + 20), positions.Count);
+            offset += 24;
+            int[] sorted = new int[positions.Count];
+            positions.CopyTo(sorted);
+            Array.Sort(sorted);
+            foreach (int position in sorted)
+            {
+                Require(position >= 0 && position <= ushort.MaxValue && position < block.Transactions.Length, "Pending transaction position bounds");
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(offset), (ushort)position);
+                offset += 2;
+            }
+        }
+        SHA256.HashData(bytes.AsSpan(0, length - 32), bytes.AsSpan(length - 32));
+        return bytes;
+    }
+
+    private static byte[] Key(Hash256 hash) => [(byte)'p', .. hash.Bytes];
+    private static void Require(bool condition, string error) { if (!condition) throw new InvalidDataException(error); }
+    public void Dispose() => _db.Dispose();
+}

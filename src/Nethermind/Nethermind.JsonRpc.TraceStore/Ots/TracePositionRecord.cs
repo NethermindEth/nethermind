@@ -23,27 +23,10 @@ internal static class TracePositionRecord
     internal static byte[]? Create(Block block, List<ParityLikeTxTrace> traces, ReadOnlySpan<byte> blob, CancellationToken ct)
     {
         if (block.Transactions.Length > MaxTransactions || blob.Length > MaxBlobBytes) return null;
-        if (OtsTraceReader.Validate(block, traces, ct) is { } error) throw new InvalidDataException(error);
-        Dictionary<Address, HashSet<int>> groups = [];
-        Stack<ParityTraceAction> pending = new();
-        int nodes = 0;
+        Dictionary<Address, HashSet<int>>? groups = CollectGroups(block, traces, ct);
+        if (groups is null) return null;
         int total = 0;
-        foreach (ParityLikeTxTrace trace in traces)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (trace.TransactionHash is null) continue;
-            int position = trace.TransactionPosition!.Value;
-            pending.Push(trace.Action!);
-            while (pending.TryPop(out ParityTraceAction? action))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (++nodes > MaxNodes || action is null || action.Subtraces is null) return null;
-                if (!Add(action.From, position) || !Add(action.To, position) || !Add(action.Result?.Address, position)
-                    || !Add(OtsRpcModule.GetDestination(action, trace.Action!, block.Transactions[position]), position)) return null;
-                if ((long)nodes + pending.Count + action.Subtraces.Count > MaxNodes) return null;
-                foreach (ParityTraceAction child in action.Subtraces) pending.Push(child);
-            }
-        }
+        foreach (HashSet<int> positions in groups.Values) total = checked(total + positions.Count);
 
         int length = checked(HeaderSize + DigestSize + groups.Count * 24 + total * 4);
         if (length > MaxRecordBytes) return null;
@@ -81,6 +64,35 @@ internal static class TracePositionRecord
         }
         SHA256.HashData(record.AsSpan(0, offset), record.AsSpan(offset));
         return record;
+    }
+
+    internal static Dictionary<Address, HashSet<int>>? CollectGroups(Block block, List<ParityLikeTxTrace> traces, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (block.Transactions.Length > MaxTransactions) return null;
+        if (OtsTraceReader.Validate(block, traces, ct) is { } error) throw new InvalidDataException(error);
+        Dictionary<Address, HashSet<int>> groups = [];
+        Stack<ParityTraceAction> pending = new();
+        int nodes = 0;
+        int total = 0;
+        foreach (ParityLikeTxTrace trace in traces)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (trace.TransactionHash is null) continue;
+            int position = trace.TransactionPosition!.Value;
+            pending.Push(trace.Action!);
+            while (pending.TryPop(out ParityTraceAction? action))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (++nodes > MaxNodes || action is null || action.Subtraces is null) return null;
+                if (!Add(action.From, position) || !Add(action.To, position) || !Add(action.Result?.Address, position)
+                    || !Add(OtsRpcModule.GetDestination(action, trace.Action!, block.Transactions[position]), position)) return null;
+                if ((long)nodes + pending.Count + action.Subtraces.Count > MaxNodes) return null;
+                foreach (ParityTraceAction child in action.Subtraces) pending.Push(child);
+            }
+        }
+
+        return groups;
 
         bool Add(Address? address, int position)
         {
@@ -153,7 +165,7 @@ internal static class TracePositionRecord
         return matches;
     }
 
-    private static void HashTransactions(Block block, Span<byte> destination, CancellationToken ct)
+    internal static void HashTransactions(Block block, Span<byte> destination, CancellationToken ct)
     {
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (Transaction transaction in block.Transactions)

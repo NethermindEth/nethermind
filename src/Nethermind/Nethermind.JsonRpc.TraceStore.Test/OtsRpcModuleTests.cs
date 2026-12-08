@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
@@ -44,6 +45,14 @@ using Nethermind.Db.Rocks.Config;
 using Nethermind.Logging;
 using Nethermind.State.Repositories;
 using Testably.Abstractions;
+
+using Nethermind.Consensus.Validators;
+using Nethermind.Core.Exceptions;
+using Nethermind.Init.Modules;
+using Nethermind.Blockchain.Tracing;
+using Nethermind.Evm.Tracing;
+using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.Consensus.Processing;
 
 namespace Nethermind.JsonRpc.TraceStore.Test;
 
@@ -2375,4 +2384,206 @@ public class OtsRpcModuleTests
             _path.Dispose();
         }
     }
+
+    [Test, NonParallelizable]
+    public async Task Direct_packed_index_collects_main_execution_without_trace_store_or_replay()
+    {
+        bool previous = AppContext.TryGetSwitch(TraceAddressIndex.PackedWriterSwitch, out bool enabled) && enabled;
+        object? previousPath = AppContext.GetData(PackedHistoryReader.PathSetting);
+        AppContext.SetSwitch(TraceAddressIndex.PackedWriterSwitch, true);
+        AppContext.SetData(PackedHistoryReader.PathSetting, null);
+        try
+        {
+            TraceStoreConfig configuration = new() { Enabled = false, AddressIndexEnabled = true, TraceTypes = ParityTraceTypes.None };
+            TaskCompletionSource caughtUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsInfo.Returns(true);
+            logger.When(instance => instance.Info(Arg.Any<string>())).Do(call =>
+            {
+                if (((string)call[0]).StartsWith("Live packed history coverage:", StringComparison.Ordinal)) caughtUp.TrySetResult();
+            });
+            ITraceRpcModule forbiddenReplay = Substitute.For<ITraceRpcModule>();
+            forbiddenReplay.trace_replayBlockTransactions(Arg.Any<BlockParameter>(), Arg.Any<string[]>())
+                .Returns(_ => throw new InvalidOperationException("Covered packed searches and index construction must not replay execution."));
+            using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+                .AddSingleton<ITraceStoreConfig>(configuration)
+                .AddSingleton<ILogManager>(new OneLoggerLogManager(new ILogger(logger)))
+                .AddScoped<ITraceRpcModule>(_ => forbiddenReplay)
+                .AddDecorator<IDbFactory>((_, inner) => new RejectTraceStoreDbFactory(inner))
+                .AddModule(new TraceStorePlugin(configuration, new JsonRpcConfig()).Module));
+            int executions = 0;
+            chain.MainProcessingContext.BlockProcessor.TransactionsExecuted += _ => executions++;
+            await chain.BuildSomeBlocks(2);
+            int afterProcessing = executions;
+            TraceAddressIndex index = chain.Container.Resolve<TraceAddressIndex>();
+            await chain.Container.Resolve<StartTraceAddressIndex>().Execute(CancellationToken.None);
+            await caughtUp.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            TraceAddressIndex.Candidates candidates = index.FindPackedCandidates(TestItem.AddressD, 1, 2, true, 25, CancellationToken.None)!.Value.Object!;
+            IOtsRpcModule module = chain.Container.Resolve<IRpcModuleFactory<IOtsRpcModule>>().Create();
+            using ResultWrapper<OtsSearchResult> search = module.ots_searchTransactionsBefore(TestItem.AddressD, 0, 25);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Container.IsRegisteredWithKey<IDb>(TraceStorePlugin.DbName), Is.False);
+                Assert.That(chain.Container.IsRegistered<ITraceSerializer<ParityLikeTxTrace>>(), Is.False);
+                Assert.That(afterProcessing, Is.EqualTo(2));
+                Assert.That(executions, Is.EqualTo(afterProcessing), "Indexing must not execute the blocks a second time.");
+                Assert.That(candidates.Blocks, Is.EqualTo(new[] { 2, 1 }));
+                Assert.That(candidates.Coverage.To, Is.EqualTo((int)chain.BlockTree.Head!.Number), "Direct indexing has no stored-trace lag.");
+                Assert.That(search.Result.ResultType, Is.EqualTo(ResultType.Success), search.Result.Error);
+                Assert.That(search.Data.Txs, Has.Count.EqualTo(2));
+            }
+            await index.StopAsync();
+        }
+        finally
+        {
+            AppContext.SetSwitch(TraceAddressIndex.PackedWriterSwitch, previous);
+            AppContext.SetData(PackedHistoryReader.PathSetting, previousPath);
+        }
+    }
+
+    [Test, NonParallelizable]
+    public async Task Direct_handoff_stages_only_validated_prefix_of_a_rejected_branch([Values(1, 2)] int rejectAt)
+    {
+        bool previous = AppContext.TryGetSwitch(TraceAddressIndex.PackedWriterSwitch, out bool enabled) && enabled;
+        object? previousPath = AppContext.GetData(PackedHistoryReader.PathSetting);
+        AppContext.SetSwitch(TraceAddressIndex.PackedWriterSwitch, true);
+        AppContext.SetData(PackedHistoryReader.PathSetting, null);
+        try
+        {
+            TraceStoreConfig configuration = new() { Enabled = false, AddressIndexEnabled = true };
+            int completedTraces = 0;
+            List<Block> validated = [];
+            IBlockTracer observer = Substitute.For<IBlockTracer>();
+            observer.When(tracer => tracer.EndBlockTrace()).Do(_ => completedTraces++);
+            IBlockValidator validator = Substitute.For<IBlockValidator>();
+            validator.ValidateProcessedBlock(Arg.Any<Block>(), Arg.Any<TxReceipt[]>(), Arg.Any<Block>(), out Arg.Any<string?>())
+                .Returns(call =>
+                {
+                    Block processed = call.ArgAt<Block>(0);
+                    call[3] = processed.Number == (ulong)rejectAt ? "Injected processed-block rejection" : null;
+                    if (processed.IsGenesis) return true;
+                    Assert.That(completedTraces, Is.EqualTo(validated.Count + 1), "The processed-block verdict must follow EndBlockTrace.");
+                    validated.Add(processed);
+                    return processed.Number != (ulong)rejectAt;
+                });
+            IDb? pendingStore = null;
+            using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+                .AddSingleton<ISpecProvider>(new TestSpecProvider(Berlin.Instance))
+                .AddSingleton<ITraceStoreConfig>(configuration)
+                .AddSingleton<IBlockValidator>(validator)
+                .AddDecorator<IDbFactory>((_, inner) => new RejectTraceStoreDbFactory(inner, db => pendingStore = db))
+                .AddModule(new TraceStorePlugin(configuration, new JsonRpcConfig()).Module));
+            await chain.BlockProcessingQueue.StopAsync();
+            Block genesis = chain.BlockTree.Head!;
+            Assert.That(genesis.Number, Is.Zero);
+            MainProcessingContext main = (MainProcessingContext)chain.MainProcessingContext;
+            IBlockTracer[] tracers = main.LifetimeScope.Resolve<IEnumerable<IBlockTracer>>().ToArray();
+            Assert.That(tracers, Has.One.InstanceOf<PackedHistoryBlockTracer>());
+            CompositeBlockTracer composite = new();
+            composite.AddRange(tracers);
+            composite.Add(observer);
+            Block Child(Block parent) => Build.A.Block.WithParent(parent).WithTransactions([]).WithGasLimit(parent.GasLimit)
+                .WithDifficulty(UInt256.One).WithTotalDifficulty((parent.TotalDifficulty ?? UInt256.Zero) + UInt256.One).TestObject;
+            Block first = Child(genesis), second = Child(first);
+            List<Block> prefix = [];
+            main.BranchProcessor.BlockProcessed += (_, args) => prefix.Add(args.Block);
+            int executions = 0;
+            main.BlockProcessor.TransactionsExecuted += _ => executions++;
+            Assert.Throws<InvalidBlockException>(() => main.BranchProcessor.Process(genesis.Header, [first, second], ProcessingOptions.None, composite));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(completedTraces, Is.EqualTo(rejectAt));
+                Assert.That(validated, Has.Count.EqualTo(rejectAt));
+                Assert.That(prefix, Has.Count.EqualTo(rejectAt - 1));
+                Assert.That(executions, Is.EqualTo(rejectAt));
+                Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(genesis.Hash));
+            }
+            TraceAddressIndex index = chain.Container.Resolve<TraceAddressIndex>();
+            Assert.That(await index.BuildNextAsync(CancellationToken.None), Is.False);
+            Assert.That(index.FindPackedCandidates(TestItem.AddressA, 1, 2, false, 25, CancellationToken.None), Is.Null);
+            Assert.That(pendingStore, Is.Not.Null);
+            Assert.That(pendingStore!.Get([(byte)'p', .. validated[^1].Hash!.Bytes]), Is.Null, "Rejected output completed tracing but must never enter the handoff journal.");
+            if (prefix.Count != 0)
+            {
+                Block accepted = prefix[0];
+                Assert.That(pendingStore.Get([(byte)'p', .. accepted.Hash!.Bytes]), Is.Not.Null, "The earlier validated block must remain staged despite the later rejection.");
+                chain.BlockTree.SuggestBlock(accepted);
+                Assert.That(chain.BlockTree.TryUpdateMainChain(accepted.Header, true, true, accepted), Is.True);
+                Assert.That(await index.BuildNextAsync(CancellationToken.None), Is.True);
+                Assert.That(await index.BuildNextAsync(CancellationToken.None), Is.False);
+                TraceAddressIndex.Candidates candidates = index.FindPackedCandidates(TestItem.AddressA, 1, 2, false, 25, CancellationToken.None)!.Value.Object!;
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(candidates.Coverage.To, Is.EqualTo(1));
+                    Assert.That(candidates.Coverage.Hash, Is.EqualTo(accepted.Hash));
+                    Assert.That(candidates.Blocks, Is.Empty, "An executed empty block advances certified coverage without inventing postings.");
+                    Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(accepted.Hash));
+                    Assert.That(executions, Is.EqualTo(rejectAt), "Adoption and handoff consumption must not re-execute the valid prefix.");
+                    Assert.That(validated, Has.Count.EqualTo(rejectAt));
+                }
+            }
+            await index.StopAsync();
+        }
+        finally
+        {
+            AppContext.SetSwitch(TraceAddressIndex.PackedWriterSwitch, previous);
+            AppContext.SetData(PackedHistoryReader.PathSetting, previousPath);
+        }
+    }
+
+    [Test, NonParallelizable]
+    public async Task Archive_ots_replays_only_requested_traces_without_a_trace_database([Values] bool streaming)
+    {
+        bool previous = AppContext.TryGetSwitch(TraceAddressIndex.PackedWriterSwitch, out bool enabled) && enabled;
+        object? previousPath = AppContext.GetData(PackedHistoryReader.PathSetting);
+        AppContext.SetSwitch(TraceAddressIndex.PackedWriterSwitch, true);
+        AppContext.SetData(PackedHistoryReader.PathSetting, null);
+        try
+        {
+            TraceStoreConfig configuration = new() { Enabled = false, AddressIndexEnabled = true };
+            JsonRpcConfig rpcConfig = new() { EnableTracingStreamMode = streaming };
+            using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+                .AddSingleton<ITraceStoreConfig>(configuration)
+                .AddSingleton<IJsonRpcConfig>(rpcConfig)
+                .AddDecorator<IDbFactory>((_, inner) => new RejectTraceStoreDbFactory(inner))
+                .AddModule(new TraceStorePlugin(configuration, rpcConfig).Module));
+            await chain.BuildSomeBlocks(2);
+            IOtsRpcModule module = chain.Container.Resolve<IRpcModuleFactory<IOtsRpcModule>>().Create();
+            Transaction tx = chain.BlockTree.Head!.Transactions[0];
+            using ResultWrapper<List<OtsTraceEntry>> trace = module.ots_traceTransaction(tx.Hash!);
+            using ResultWrapper<OtsSearchResult> uncovered = module.ots_searchTransactionsBefore(TestItem.AddressD, 0, 25);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(trace.Result.ResultType, Is.EqualTo(ResultType.Success), trace.Result.Error);
+                Assert.That(trace.Data, Has.Count.EqualTo(1));
+                Assert.That(trace.Data[0].From, Is.EqualTo(tx.SenderAddress));
+                Assert.That(trace.Data[0].To, Is.EqualTo(tx.To));
+                Assert.That(uncovered.Result.ResultType, Is.EqualTo(ResultType.Success), uncovered.Result.Error);
+                Assert.That(uncovered.Data.Txs, Has.Count.EqualTo(2));
+                Assert.That(chain.Container.IsRegisteredWithKey<IDb>(TraceStorePlugin.DbName), Is.False);
+                Assert.That(chain.Container.Resolve<TraceAddressIndex>().FindPackedCandidates(TestItem.AddressD, 1, 2, true, 25, CancellationToken.None), Is.Null,
+                    "Requested RPC replay must not populate or advance the index.");
+            }
+            await chain.Container.Resolve<TraceAddressIndex>().StopAsync();
+        }
+        finally
+        {
+            AppContext.SetSwitch(TraceAddressIndex.PackedWriterSwitch, previous);
+            AppContext.SetData(PackedHistoryReader.PathSetting, previousPath);
+        }
+    }
+
+    private sealed class RejectTraceStoreDbFactory(IDbFactory inner, Action<IDb>? pendingCreated = null) : IDbFactory
+    {
+        public IDb CreateDb(DbSettings settings)
+        {
+            if (settings.DbName == TraceStorePlugin.DbName) throw new InvalidOperationException("TraceStore database access is forbidden in direct mode.");
+            IDb db = inner.CreateDb(settings);
+            if (settings.DbName == PackedHistoryPendingBlocks.DbName) pendingCreated?.Invoke(db);
+            return db;
+        }
+        public IColumnsDb<T> CreateColumnsDb<T>(DbSettings settings) where T : struct, Enum => settings.DbName == TraceStorePlugin.DbName
+            ? throw new InvalidOperationException("TraceStore columns are forbidden in direct mode.") : inner.CreateColumnsDb<T>(settings);
+    }
+
 }
