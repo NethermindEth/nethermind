@@ -2626,6 +2626,8 @@ public class StackSlabTests : VirtualMachineTestsBase
                             tracer = new CompositeTxTracer(new CancellationTxTracer(NullTxTracer.Instance), new CustomPollEditTracer(OnPoll, isCancelable: false));
                             break;
                         default:
+                            // Admitted first as an inner wrapper, where its poll is never used; that verdict must not admit it alone.
+                            Assert.That(ExecuteContract(contractAddr, [], new CancellationTxTracer(new CustomPollCancellationTracer(FailOnPoll))).IsError, Is.False);
                             tracer = new CustomPollCancellationTracer(OnPoll);
                             break;
                     }
@@ -2824,24 +2826,29 @@ public class StackSlabTests : VirtualMachineTestsBase
             usedSlab = state.IsSlabBacked;
         });
         PrepareMachineContexts(vm);
-        using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
-        TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(topScope.State, TestState, tracer);
-
-        using (Assert.EnterMultipleScope())
+        // Repeats the transaction so kinds the machine memoizes are also checked on a memo hit.
+        for (int run = 0; run < 2; run++)
         {
-            Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
-            Assert.That(usedSlab, Is.True, $"{kind} must remain eligible for StackSlab");
-            Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
+            usedSlab = false;
+            using TopLevelScope<EthereumGasPolicy> topScope = RentTopLevel(contractAddr);
+            TransactionSubstate substate = vm.ExecuteTransaction<OffFlag>(topScope.State, TestState, tracer);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
+                Assert.That(usedSlab, Is.True, $"{kind} must remain eligible for StackSlab on run {run}");
+                Assert.That(new UInt256(substate.Output.Span, isBigEndian: true), Is.EqualTo((UInt256)0x1111));
+            }
         }
     }
 
     [Test]
-    public void Collectible_tracer_type_is_not_retained_after_slab_classification()
+    public void Collectible_tracer_type_is_not_retained_after_slab_classification([Values(typeof(TxTracer), typeof(CancellationTxTracer))] Type baseType)
     {
         Address contractAddr = TestItem.AddressD;
         DeployConstantReturn(contractAddr);
 
-        WeakReference tracerType = ExecuteWithCollectibleTracer(contractAddr);
+        WeakReference tracerType = ExecuteWithCollectibleTracer(contractAddr, baseType);
         // The next transaction replaces the VM's reference to the previous tracer.
         Assert.That(ExecuteContract(contractAddr, [], NullTxTracer.Instance).IsError, Is.False);
 
@@ -2855,12 +2862,31 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private WeakReference ExecuteWithCollectibleTracer(Address contractAddr)
+    private WeakReference ExecuteWithCollectibleTracer(Address contractAddr, Type baseType)
     {
         AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("CollectibleSlabTracer"), AssemblyBuilderAccess.RunAndCollect);
         TypeBuilder typeBuilder = assembly.DefineDynamicModule("CollectibleSlabTracer")
-            .DefineType("CollectibleTxTracer", TypeAttributes.Public | TypeAttributes.Sealed, typeof(TxTracer));
-        typeBuilder.DefineDefaultConstructor(MethodAttributes.Public);
+            .DefineType("CollectibleTxTracer", TypeAttributes.Public | TypeAttributes.Sealed, baseType);
+        if (baseType == typeof(CancellationTxTracer))
+        {
+            // base(NullTxTracer.Instance, default)
+            ILGenerator il = typeBuilder.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, Type.EmptyTypes).GetILGenerator();
+            LocalBuilder token = il.DeclareLocal(typeof(CancellationToken));
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, typeof(NullTxTracer).GetProperty(nameof(NullTxTracer.Instance))?.GetMethod
+                ?? throw new InvalidOperationException("NullTxTracer.Instance has no getter."));
+            il.Emit(OpCodes.Ldloca_S, token);
+            il.Emit(OpCodes.Initobj, typeof(CancellationToken));
+            il.Emit(OpCodes.Ldloc_0);
+            il.Emit(OpCodes.Call, typeof(CancellationTxTracer).GetConstructor([typeof(ITxTracer), typeof(CancellationToken)])
+                ?? throw new InvalidOperationException("CancellationTxTracer has no (ITxTracer, CancellationToken) constructor."));
+            il.Emit(OpCodes.Ret);
+        }
+        else
+        {
+            typeBuilder.DefineDefaultConstructor(MethodAttributes.Public);
+        }
+
         Type type = typeBuilder.CreateType();
         using ITxTracer tracer = (ITxTracer)Activator.CreateInstance(type)!;
 
@@ -2885,6 +2911,8 @@ public class StackSlabTests : VirtualMachineTestsBase
         WrappedInBlockReceiptsTracer,
         DirectITxTracer,
         ComputedGetterAfterCompositeChildAdmission,
+        CancellationSubclassAfterCompositeChildAdmission,
+        MemoizedCancellationSubclassOverComputedGetter,
     }
 
     [Test]
@@ -2983,6 +3011,17 @@ public class StackSlabTests : VirtualMachineTestsBase
                 // A cancelable composite checks only its children's polls, so admitting this type there must not admit it alone.
                 earlierTracer = new CompositeTxTracer(new CancellationTxTracer(NullTxTracer.Instance), new ComputedBlockHashTxTracer(FailOnPoll));
                 tracer = new ComputedBlockHashTxTracer(OnInspectStack);
+                break;
+
+            case LateBlockHashMode.CancellationSubclassAfterCompositeChildAdmission:
+                earlierTracer = new CompositeTxTracer(new CancellationTxTracer(NullTxTracer.Instance), new ReimplementedBlockHashCancelTracer(FailOnPoll));
+                tracer = new ReimplementedBlockHashCancelTracer(OnInspectStack);
+                break;
+
+            case LateBlockHashMode.MemoizedCancellationSubclassOverComputedGetter:
+                // A memoized wrapper type must still have the tracer it wraps checked.
+                earlierTracer = new PreWarmCancellationSubclassTracer(NullTxTracer.Instance, CancellationToken.None);
+                tracer = new PreWarmCancellationSubclassTracer(new ComputedBlockHashTxTracer(OnInspectStack), CancellationToken.None);
                 break;
 
             default:
