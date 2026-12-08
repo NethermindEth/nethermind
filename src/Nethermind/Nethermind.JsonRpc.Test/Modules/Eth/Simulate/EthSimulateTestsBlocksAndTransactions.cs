@@ -127,6 +127,46 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     [Test]
+    public async Task Simulate_rejects_a_priority_fee_above_the_fee_cap(
+        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool validation)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+
+        string response = await SimulateWithFees(chain, method, ",\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x2\"", validation);
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement error = document.RootElement.GetProperty("error");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2)), response);
+        }
+    }
+
+    [Test]
+    public async Task Simulate_without_validation_accepts_zero_or_omitted_fees(
+        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method,
+        [Values("", ",\"maxFeePerGas\":\"0x0\",\"maxPriorityFeePerGas\":\"0x0\"")] string fees)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+
+        string response = await SimulateWithFees(chain, method, fees, validation: false);
+
+        Assert.That(ErrorCode(response), Is.Null, response);
+    }
+
+    private static Task<string> SimulateWithFees(TestRpcBlockchain chain, string method, string fees, bool validation)
+    {
+        JsonElement payload = ParseJson($"{{\"blockStateCalls\":[{{\"calls\":[{{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\"{fees}}}]}}],\"validation\":{(validation ? "true" : "false")}}}");
+        return method switch
+        {
+            "debug_simulateV1" => RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, payload, "latest"),
+            "trace_simulateV1" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, payload, "latest"),
+            _ => chain.TestEthRpc(method, payload, "latest"),
+        };
+    }
+
+    [Test]
     public async Task Simulate_returns_a_legacy_transaction_without_chain_id([Values("", ",\"chainId\":\"0x1\"")] string requestedChainId)
     {
         using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();

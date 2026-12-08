@@ -67,8 +67,8 @@ public class SimulateTxExecutor<TTrace>(
                         bool hadGasLimitInRequest = asLegacy?.Gas is not null;
                         bool hadNonceInRequest = asLegacy?.Nonce is not null;
 
-                        Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap,
-                            validateUserInput: call.Validation, validateFeeCapOrder: call.Validation);
+                        // As in geth, a priority fee above the fee cap fails with or without validation.
+                        Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap, validateUserInput: call.Validation);
                         if (!txResult.Success(out Transaction? tx, out string? error))
                         {
                             return error;

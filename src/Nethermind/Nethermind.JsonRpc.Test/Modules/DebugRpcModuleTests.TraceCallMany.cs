@@ -525,6 +525,21 @@ public partial class DebugRpcModuleTests
         Assert.That(response, Does.Contain(RpcTransactionErrors.BlobFeeCapWithoutBlobHashes));
     }
 
+    // A bundle with overrides runs as a simulation without validation, which must still reject a priority fee above the fee cap.
+    [Test]
+    public async Task Debug_traceCallMany_rejects_a_priority_fee_above_the_fee_cap([Values] bool blockOverride)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        object call = new { from = TestItem.AddressA.ToString(), to = TestItem.AddressB.ToString(), gas = "0x5208", maxFeePerGas = "0x1", maxPriorityFeePerGas = "0x2" };
+        object bundle = blockOverride
+            ? new { transactions = new[] { call }, blockOverride = new { } }
+            : new { transactions = new[] { call } };
+
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany", new[] { bundle }, "latest");
+
+        Assert.That(response, Does.Contain(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2)));
+    }
+
     [Test]
     public async Task Debug_traceCallMany_rejects_conflicting_storage_overrides([Values] bool inOptions, [Values] bool loneBlobFeeCap)
     {
