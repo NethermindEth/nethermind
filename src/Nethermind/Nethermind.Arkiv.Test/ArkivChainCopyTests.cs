@@ -123,6 +123,30 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    [Test]
+    public void A_served_file_that_cannot_be_read_is_answered_with_no_data_and_a_warning()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        LevelLogger logger = new();
+        using ArkivChain server = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, new MemDb(), tree, logger.Manager).FollowedBy(tree, _tree);
+        for (int n = 1; n <= 5; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 5);
+        int data = copy.Files.Select(file => file.Path).ToList().IndexOf("mdbx.dat");
+        int other = data == 0 ? 1 : 0;
+
+        // A directory in the data file's place: opening it is refused as opening an unreadable file is for a node that
+        // does not run as root.
+        string path = Path.Combine(copy.Directory, "mdbx.dat");
+        File.Delete(path);
+        Directory.CreateDirectory(path);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(server.ReadServedChunk(copy.Hash, data, 0, 16), Is.Null, "no data, as for a copy no longer served");
+            Assert.That(logger.LevelsOf("cannot read mdbx.dat of the served store copy"), Is.EqualTo(new[] { "Warn" }));
+            Assert.That(server.ReadServedChunk(copy.Hash, other, 0, 16), Is.Not.Null, "the other files are still read");
+        }
+    }
+
     private const string BeforeTheInstall = "before the install", WhileItsTrieIsBuilt = "while its trie is built",
         DuringItsPublicationScan = "during its publication scan";
 

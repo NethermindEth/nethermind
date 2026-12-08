@@ -3166,7 +3166,8 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Up to <paramref name="length"/> bytes at <paramref name="offset"/> of file <paramref name="file"/> of the served copy
-    /// at block <paramref name="hash"/>; null when this node no longer serves that copy or the range is outside the file.
+    /// at block <paramref name="hash"/>; null when this node no longer serves that copy, the range is outside the file, or
+    /// the file cannot be read (an access error is logged as a warning).
     /// </summary>
     public byte[]? ReadServedChunk(Hash256 hash, int file, long offset, int length)
     {
@@ -3186,6 +3187,13 @@ public sealed class ArkivChain : IDisposable
         catch (IOException)
         {
             // Replaced between the lookup and the read.
+            return null;
+        }
+        catch (UnauthorizedAccessException e)
+        {
+            // Made unreadable after the copy was described (its mode or owner changed): the peer gets no data, as for a
+            // copy no longer served, rather than an error that would disconnect it.
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: cannot read {path} of the served store copy at block {copy.Number} ({copy.Hash}) for a peer: {e.Message}");
             return null;
         }
         return data;
