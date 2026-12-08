@@ -22,14 +22,14 @@ using static Nethermind.Core.Test.Builders.FrameTxTestFrames;
 
 namespace Nethermind.TxPool.Test;
 
-/// <summary>The EIP-8141 acceptance step that evaluates the claims of precompile-verified proof frames before any
+/// <summary>The EIP-8141 acceptance step that evaluates the claims of protocol-verified proof frames before any
 /// state is read.</summary>
 // The cases assert against the shared rejection counter.
 [NonParallelizable]
 internal class FrameTxProofFilterTests
 {
-    /// <summary>The execution gas a proof frame needs to verify a P-256 signature: the warm access of its verifier
-    /// precompile plus the precompile's cost.</summary>
+    /// <summary>The execution gas a proof frame needs to verify a P-256 signature: the warm access of its protocol verifier
+    /// plus the verifier's cost.</summary>
     internal const ulong P256ProofGas = Eip8038Constants.WarmAccess + Eip8141Constants.P256VerifierGasCost;
 
     private static IEnumerable<TestCaseData> ProofCases()
