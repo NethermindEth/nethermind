@@ -13,6 +13,10 @@ data=$(realpath -m "$1"); mkdir -p "$data"/{nm,reth}
 NM_RPC=${NM_RPC:-38545}; NM_ENGINE=${NM_ENGINE:-38551}; NM_P2P=${NM_P2P:-31303}
 RETH_RPC=${RETH_RPC:-18645}; RETH_ENGINE=${RETH_ENGINE:-18651}; RETH_P2P=${RETH_P2P:-31304}
 chains="$NETHERMIND/chainspec"
+# The Runner embeds its presets and copies none to its output: the devnet config starts from the versioned preset in
+# the checkout this script belongs to.
+preset=$(realpath "$(dirname "$(realpath "$0")")/../../..")/src/Nethermind/Nethermind.Runner/configs/rabdi_archive.json
+[ -s "$preset" ] || { echo "no Runner preset at $preset" >&2; exit 2; }
 
 [ -s "$data/jwt.hex" ] || { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$data/jwt.hex"; chmod 600 "$data/jwt.hex"; }
 jq --slurpfile r "$chains/rabdi.json" \
@@ -23,7 +27,7 @@ jq --arg genesis "$data/genesis.json" \
   '.Init.ChainSpecPath = $genesis | del(.Init.GenesisHash) | .Init.BaseDbPath = "nethermind_db/dev" | .Init.LogFileName = "dev.log"
    | .Arkiv.CheckpointInterval = 100 | .Network.StaticPeers = "" | .Network.MaxActivePeers = 8 | .Network.FilterPeersByRecentIp = false
    | .JsonRpc.EnabledModules += ["Testing"]' \
-  "$NETHERMIND/configs/rabdi_archive.json" > "$data/nethermind.json"
+  "$preset" > "$data/nethermind.json"
 
 setsid dotnet "$NETHERMIND/nethermind.dll" -c "$data/nethermind.json" -dd "$data/nm" \
   --JsonRpc.JwtSecretFile "$data/jwt.hex" --JsonRpc.Port "$NM_RPC" --JsonRpc.EnginePort "$NM_ENGINE" \
