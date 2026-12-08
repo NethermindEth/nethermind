@@ -9,7 +9,7 @@ rpc=$1; from=$2; to=$3; out=$4
 checkout=$(realpath "$(dirname "$(realpath "$0")")/../../..")
 payloads=${PAYLOADS_BIN:-$checkout/src/native/arkiv-ffi/target/release/examples/payloads}
 # Checked before the download: the converter runs last, and the exit trap removes the blocks fetched.
-[ -x "$payloads" ] || { echo "no payloads converter at $payloads: build it (cargo build --release --example payloads in src/native/arkiv-ffi) or set PAYLOADS_BIN" >&2; exit 2; }
+[ -f "$payloads" ] && [ -x "$payloads" ] || { echo "no payloads converter (an executable file) at $payloads: build it (cargo build --release --example payloads in src/native/arkiv-ffi) or set PAYLOADS_BIN" >&2; exit 2; }
 raw=$(mktemp); chunk=$(mktemp); trap 'rm -f "$raw" "$chunk"' EXIT
 n=$from; size=50
 while [ "$n" -le "$to" ]; do
