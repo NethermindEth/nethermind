@@ -14,6 +14,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Container;
@@ -22,14 +23,17 @@ using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Init.Modules;
+using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Network;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
+using Nethermind.Synchronization.ParallelSync;
 
 namespace Nethermind.Arkiv;
 
@@ -45,7 +49,9 @@ namespace Nethermind.Arkiv;
 /// <item>user transaction execution, by Arkiv's executor (<see cref="ArkivBlockProcessor"/>, <see cref="ArkivTransactionProcessor"/>);</item>
 /// <item>the header state root, by GolemDB's (<see cref="ArkivGenesisBuilder"/>, <see cref="ArkivWorldStateManager"/>);</item>
 /// <item>the <c>arkiv_*</c> RPC namespace (<see cref="ArkivRpcModule"/>);</item>
-/// <item>state sync: a peer's GolemDB store over <c>arkiv/1</c> instead of snap (<see cref="ArkivStateSyncRunner"/>).</item>
+/// <item>state sync: a peer's GolemDB store over <c>arkiv/1</c> instead of snap (<see cref="ArkivStateSyncRunner"/>), the
+/// installed store reported as full state wherever it is (<see cref="ArkivFullStateFinder"/>);</item>
+/// <item>execution witnesses, which an Arkiv node does not build: their methods are not advertised, and refused (<see cref="ArkivWitnessRefusal"/>).</item>
 /// </list>
 /// </remarks>
 public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INethermindPlugin
@@ -109,8 +115,10 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
     /// snap sync is how an Arkiv node takes a trusted peer's store (<see cref="ArkivStateSyncRunner"/>), so without
     /// <see cref="IArkivConfig.AllowUnverifiedStateSync"/> it is refused rather than turned off behind the feeds chosen
     /// for it. A block built on the main state that the node never imports leaves its root mapping staged for as long as
-    /// the node runs. Simulated block production builds a payload at every forkchoice update without payload attributes,
-    /// including the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it refuses attributes with withdrawals.
+    /// the node runs. Simulated block production builds a payload at a forkchoice update without payload attributes that
+    /// the stock handler takes as far as payload building (it answers some earlier, such as one whose head is behind the
+    /// finalized block), the one <see cref="ArkivForkchoiceUpdatedHandler"/> applies before it refuses attributes with
+    /// withdrawals included.
     /// The block-building settings are checked only when given.
     /// </remarks>
     /// <exception cref="InvalidConfigurationException">Pruning includes full pruning, fast or snap sync is on while
@@ -143,7 +151,7 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
         if (merge?.SimulateBlockProduction == true)
         {
             throw new InvalidConfigurationException(
-                "Arkiv cannot simulate block production, which Merge.SimulateBlockProduction=true (a stress-testing setting) asks for: it builds a payload at every forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry withdrawals. Remove the setting; it is off by default.",
+                "Arkiv cannot simulate block production, which Merge.SimulateBlockProduction=true (a stress-testing setting) asks for: it can build a payload at a forkchoice update without payload attributes, including the one Arkiv applies before it refuses attributes that carry withdrawals. Remove the setting; it is off by default.",
                 ExitCodes.ConflictingConfigurations);
         }
 
@@ -179,13 +187,16 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 IInitConfig init = ctx.Resolve<IInitConfig>();
                 // From the files alone, before the arkiv database is resolved: resolving it creates it on disk.
                 ArkivChain.RefuseFormerStoreLocations(arkiv, init);
-                return new ArkivChain(
+                ILogManager logManager = ctx.Resolve<ILogManager>();
+                ArkivChain chain = new(
                     arkiv,
                     init,
                     ctx.ResolveKeyed<IDb>(DbName),
                     new Lazy<IBlockTree>(ctx.Resolve<IComponentContext>().Resolve<IBlockTree>),
                     ctx.Resolve<IEthereumEcdsa>(),
-                    ctx.Resolve<ILogManager>());
+                    logManager);
+                ArkivStateSyncRunner.RemoveLeftoverDownload(chain, logManager.GetClassLogger<ArkivStateSyncRunner>());
+                return chain;
             })
             .AddSingleton<ArkivRoots>()
 
@@ -203,6 +214,13 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddScoped<BlockProcessor.IBlockProductionTransactionPicker, ArkivTransactionPicker>()
             // An Arkiv chain has no consensus-layer withdrawals: forkchoice updates asking to build with any are refused (-38003).
             .AddDecorator<IForkchoiceUpdatedHandler, ArkivForkchoiceUpdatedHandler>()
+            // An Arkiv block has no execution witness (its state root is GolemDB's): the witness methods are not advertised,
+            // and every way to a witness is refused.
+            .AddDecorator<IRpcCapabilitiesProvider, ArkivEngineCapabilities>()
+            .AddDecorator<IWitnessGeneratingBlockProcessingEnvFactory>(static (_, _) => ArkivWitnessRefusal.Instance)
+            .AddDecorator<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
+            .AddDecorator<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
+            .AddDecorator<IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
 
             // State sync: the state is GolemDB, so a peer's store is fetched (arkiv/1) instead of the account trie (snap).
             .AddMessageSerializer<GetStoreManifestMessage, GetStoreManifestMessageSerializer>()
@@ -212,6 +230,8 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddProtocolHandler<ArkivProtocolHandler>()
             .AddLast<IP2PCapabilityResolver, ArkivCapabilityResolver>()
             .AddSingleton<IStateSyncRunner, ArkivStateSyncRunner>()
+            // An installed store is full state however far the node's headers moved on while it was fetched.
+            .AddDecorator<IFullStateFinder, ArkivFullStateFinder>()
 
             .RegisterSingletonJsonRpcModule<IArkivRpcModule, ArkivRpcModule>();
     }

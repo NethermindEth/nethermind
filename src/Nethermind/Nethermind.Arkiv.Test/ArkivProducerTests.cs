@@ -19,6 +19,7 @@ using Nethermind.Evm;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Exceptions;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
@@ -26,7 +27,6 @@ using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
-using Nethermind.Trie;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -341,10 +341,10 @@ public sealed class ArkivProducerTests
         {
             host.Container.Resolve<BlockWitnessGenerator>().Generate(block);
         }
-        catch (MissingTrieNodeException e)
+        catch (RpcErrorException e)
         {
-            // Building the witness of an Arkiv block fails so, for an ordinarily imported block too, once the block has
-            // run through the processor; what this checks is what that run mapped.
+            // An Arkiv node refuses to build a witness (ArkivWitnessRefusal) before the block runs; what this checks is
+            // that nothing was mapped.
             TestContext.Out.WriteLine($"witness of {block.ToString(Block.Format.Short)}: {e.Message}");
         }
     }

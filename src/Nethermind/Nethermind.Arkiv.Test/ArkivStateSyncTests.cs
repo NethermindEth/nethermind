@@ -10,8 +10,10 @@ using System.Net;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
+using Nethermind.Arkiv.State;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
@@ -20,10 +22,14 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
+using Nethermind.Serialization.Json;
+using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.State;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
@@ -558,6 +564,10 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>The form with a flag for full state reported at the installed block, in state sync mode, kept for its callers.</summary>
+    public Task An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(bool headerKnownAtStart, bool fullStateReported) =>
+        An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download(headerKnownAtStart, fullStateReported ? 20UL : 0UL, SyncMode.StateNodes);
+
     /// <summary>
     /// The node stops after the install was published, and the block is not on the chain the node follows when it starts
     /// again: it does not finish syncing from that store, and asks its peers for a copy of a block on that chain, also
@@ -588,6 +598,344 @@ public class ArkivStateSyncTests
             Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)), "the store stays until a copy replaces it");
             Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "the peer's copy of that block is not fetched again");
         }
+    }
+
+    /// <summary>The form that reports no earlier full state, kept for its callers.</summary>
+    public Task An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished() =>
+        An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished(earlierState: false);
+
+    /// <summary>The forms of the two resume tests above that their callers knew stay callable.</summary>
+    [Test]
+    public void The_earlier_forms_of_the_resume_tests_stay_callable()
+    {
+        Func<bool, bool, Task> fullStateFlag = An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download;
+        Func<Task> noEarlierState = An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullStateFlag, Is.Not.Null);
+            Assert.That(noEarlierState, Is.Not.Null);
+        }
+    }
+
+    /// <summary>
+    /// The node stops after the install was published; at the next start the block is not on the chain the node follows,
+    /// and the node is not in state sync mode, where a copy would replace the store. The block comes back to that chain
+    /// while the node waits for the mode: the install is finished then, outside that mode and without a download.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_install_whose_block_returns_while_the_node_waits_for_state_sync_mode_is_finished()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = await InstallAndStop(peer, trustedNodes);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 followed = sibling.Hash!;
+
+        using ArkivChain restarted = Joiner("node", db, () => followed);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(1UL);
+        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, progress, SyncMode.Full);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        Task run = runner.Run(timeout.Token);
+        Assert.That(run.IsCompleted, Is.False, "waits for state sync mode to replace the store");
+        followed = B(20).Hash!;
+        await run;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            Assert.That(restarted.PublishedInstall, Is.Null, "finished");
+            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "no peer asked after the stop");
+        }
+    }
+
+    /// <summary>
+    /// The node stops after the install was published; at the next start the block is not on the chain the node follows,
+    /// and a peer serves a copy of an earlier block, on both chains. The installed block comes back to the followed chain
+    /// as that copy downloads: the copy is abandoned part-way and the install finished, its store kept.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_replacement_is_abandoned_and_the_install_finished_when_its_block_is_followed_again()
+    {
+        using ArkivChain first = ServingAt(20, out ArkivStoreCopy published);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = await InstallAndStop(Serving(first, published), trustedNodes);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 followed = sibling.Hash!;
+        using ArkivChain restarted = Joiner("node", db, () => followed);
+
+        using ArkivChain second = Open("another-server");
+        for (int n = 1; n <= 10; n++) second.Execute(B(n), commit: true);
+        ArkivStoreCopy replacement = WaitForCopy(second, 10);
+        IArkivSyncPeer peer = Serving(second, replacement);
+        peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c =>
+        {
+            followed = B(20).Hash!;
+            return second.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? [];
+        });
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        await runner.Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            store.DidNotReceive().FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)), "the installed store kept");
+            Assert.That(restarted.PublishedInstall, Is.Null, "finished");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.LessThan(Chunks(replacement)), "the copy abandoned part-way");
+        }
+    }
+
+    /// <summary>
+    /// A node replacing an install published before a stop leaves state sync mode before a peer offers a copy: nothing is
+    /// asked for, fetched or installed while it is out of that mode, and the copy is installed once it is back in it.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task No_copy_is_fetched_or_installed_outside_state_sync_mode()
+    {
+        using ArkivChain first = ServingAt(20, out ArkivStoreCopy published);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = await InstallAndStop(Serving(first, published), trustedNodes);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        using ArkivChain restarted = Joiner("node", db, () => sibling.Hash);
+
+        using ArkivChain second = Open("another-server");
+        for (int n = 1; n <= 10; n++) second.Execute(B(n), commit: true);
+        ArkivStoreCopy replacement = WaitForCopy(second, 10);
+        IArkivSyncPeer peer = Serving(second, replacement);
+        SettableSelector selector = new(SyncMode.StateNodes);
+        int manifests = 0;
+        // The first poll finds no copy, and the node leaves state sync mode meanwhile.
+        peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            if (++manifests > 1) return new StoreManifestMessage { Number = replacement.Number, Hash = replacement.Hash, Files = replacement.Files };
+            selector.Set(SyncMode.Full);
+            return new StoreManifestMessage();
+        });
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        Task run = runner.Run(timeout.Token);
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(run.IsCompleted, Is.False, "waits for state sync mode");
+            Assert.That(manifests, Is.EqualTo(1), "no peer asked outside it");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
+            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)), "the store stays");
+            Assert.That(store.ReceivedCalls(), Is.Empty);
+        }
+
+        selector.Set(SyncMode.StateNodes);
+        await run;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+            Assert.That(restarted.Head, Is.EqualTo((10UL, B(10).Hash)), "the copy replaced the store back in state sync mode");
+        }
+    }
+
+    /// <summary>
+    /// The node leaves state sync mode as a copy downloads, whether it replaces an install published before a stop or the
+    /// node is joining: the copy is abandoned part-way and nothing is installed, and it is fetched and installed once the
+    /// node is back in that mode.
+    /// </summary>
+    [TestCase(true, TestName = "A_copy_being_fetched_is_abandoned_when_the_node_leaves_state_sync_mode(replacing an install)")]
+    [TestCase(false, TestName = "A_copy_being_fetched_is_abandoned_when_the_node_leaves_state_sync_mode(joining)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_being_fetched_is_abandoned_when_the_node_leaves_state_sync_mode(bool replacing)
+    {
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = new();
+        if (replacing)
+        {
+            using ArkivChain first = ServingAt(20, out ArkivStoreCopy published);
+            db = await InstallAndStop(Serving(first, published), trustedNodes);
+        }
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        using ArkivChain node = Joiner("node", db, () => sibling.Hash);
+        (ulong, Hash256) before = node.Head;
+
+        using ArkivChain server = Open("another-server");
+        for (int n = 1; n <= 10; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 10);
+        IArkivSyncPeer peer = Serving(server, copy);
+        SettableSelector selector = new(SyncMode.StateNodes);
+        int chunks = 0;
+        peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c =>
+        {
+            if (Interlocked.Increment(ref chunks) == 1) selector.Set(SyncMode.Full);
+            return server.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? [];
+        });
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        Task run = runner.Run(timeout.Token);
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(run.IsCompleted, Is.False, "waits for state sync mode");
+            Assert.That(Volatile.Read(ref chunks), Is.LessThan(Chunks(copy)), "the copy abandoned part-way");
+            Assert.That(node.Head, Is.EqualTo(before), "nothing installed");
+            Assert.That(store.ReceivedCalls(), Is.Empty);
+        }
+
+        selector.Set(SyncMode.StateNodes);
+        await run;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(10).Hash));
+            Assert.That(node.Head, Is.EqualTo((10UL, B(10).Hash)), "installed back in state sync mode");
+        }
+    }
+
+    /// <summary>
+    /// A joining node installs a peer's copy of block 20 while its headers move on. The full-state finder the node is
+    /// composed with, which sync mode selection, the block downloader and the runner ask, reports the installed block
+    /// however far past it the best known header is, so the node leaves state sync and executes from the next block;
+    /// Nethermind's own finder looks only 128 blocks back from the head and the best known header. The block is not
+    /// reported once the node follows another block at its height, or when the node does not hold its local trie.
+    /// </summary>
+    [TestCase(127, true, true, 20UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(127 blocks)")]
+    [TestCase(300, true, true, 20UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(300 blocks)")]
+    [TestCase(300, false, true, 0UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(300 blocks, its block no longer followed)")]
+    [TestCase(300, true, false, 0UL, TestName = "An_installed_store_is_full_state_however_far_past_it_the_headers_are(300 blocks, no local trie)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_installed_store_is_full_state_however_far_past_it_the_headers_are(int distance, bool followed, bool trieHeld, ulong expected)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 tip = B(20 + distance).Hash!;
+        using ArkivChain node = Joiner("node", new MemDb(), () => tip);
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), trustedNodes).Run(timeout.Token);
+        Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "installed");
+        if (!followed) tip = sibling.Hash!;
+
+        using IContainer composed = Composed(node, LocalTrie(node, trieHeld), B(20 + distance));
+        Assert.That(composed.Resolve<IFullStateFinder>().FindBestFullState(), Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// A node that installed a peer's copy of block 20 and finished syncing from it starts again with its best known
+    /// header 300 blocks past that block. The runner, asking the full-state finder the node is composed with, finds the
+    /// store's state and fetches nothing; a finder that does not see the store would have every start fetch the same copy
+    /// again.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_start_far_past_an_installed_store_fetches_no_copy_again()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = new();
+        using (ArkivChain node = Joiner("node", db))
+        {
+            using CancellationTokenSource first = new(TimeSpan.FromMinutes(2));
+            await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes).Run(first.Token);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "installed");
+                Assert.That(node.PublishedInstall, Is.Null, "finished");
+            }
+        }
+        int manifests = Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest));
+
+        using ArkivChain restarted = Joiner("node", db);
+        using IContainer composed = Composed(restarted, LocalTrie(restarted, held: true), B(320));
+        IFullStateFinder finder = composed.Resolve<IFullStateFinder>();
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => finder.FindBestFullState());
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, progress).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(manifests), "no peer asked after the start");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing synced again");
+            Assert.That(restarted.Head, Is.EqualTo((20UL, B(20).Hash)));
+        }
+    }
+
+    /// <summary>
+    /// A failure outside the handling of the copy at hand, here a read of the block tree as the copy's header is looked
+    /// up, does not end state sync, which nothing would start again before the node restarts: the runner starts over after
+    /// a pause, asks the peer again and installs its copy.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task State_sync_starts_over_after_a_failure_outside_a_copy_and_installs_it()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        using ArkivChain node = Joiner("node", new MemDb());
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        int lookups = 0;
+        tree.FindHeader(Arg.Is<Hash256>(static h => h == B(20).Hash), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())
+            .Returns(_ => ++lookups == 1 ? throw new IOException("the block tree could not be read") : B(20).Header);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, tree, store).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(lookups, Is.GreaterThan(1), "the header looked up again after the failure");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(2), "the peer asked again");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(Chunks(copy)), "its copy downloaded once");
+            store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "installed");
+        }
+    }
+
+    /// <summary>A sync mode selector whose mode a test sets; each change is announced as the node's selector announces it.</summary>
+    private sealed class SettableSelector(SyncMode mode) : ISyncModeSelector
+    {
+        public SyncMode Current { get; private set; } = mode;
+
+        public event EventHandler<SyncModeChangedEventArgs>? Changed;
+
+        public void Set(SyncMode value)
+        {
+            SyncMode previous = Current;
+            Current = value;
+            Changed?.Invoke(this, new SyncModeChangedEventArgs(previous, value));
+        }
+
+        public Task StartAsync() => Task.CompletedTask;
+
+        public Task StopAsync() => Task.CompletedTask;
+
+        public void Update() { }
+
+        public void Dispose() { }
     }
 
     /// <summary>
@@ -657,14 +1005,64 @@ public class ArkivStateSyncTests
 
     private static ArkivConfig Joining() => new() { Enabled = true, AllowUnverifiedStateSync = true };
 
+    /// <summary>
+    /// A joining node composed as Nethermind composes one with Arkiv's module (the rabdi preset with state sync from peers
+    /// on) over <paramref name="node"/>, with <paramref name="stateReader"/> for its state and a block tree whose head is
+    /// still block 0 and whose best known header is <paramref name="bestKnown"/>'s.
+    /// </summary>
+    private IContainer Composed(ArkivChain node, IStateReader stateReader, Block bestKnown)
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        BlockHeader genesis = tree.FindHeader(RabdiFixture.GenesisHash, BlockTreeLookupOptions.None)!;
+        tree.Head.Returns(new Block(genesis));
+        tree.BestSuggestedHeader.Returns(bestKnown.Header);
+        ConfigProvider config = new();
+        config.AddSource(new ArgsConfigSource(new Dictionary<string, string>
+        {
+            ["Init.BaseDbPath"] = Path.Combine(_directory, "db"),
+            ["Arkiv.GenesisFile"] = RabdiFixture.GenesisFile,
+            ["Arkiv.AllowUnverifiedStateSync"] = "true",
+            ["Sync.FastSync"] = "true",
+            ["Sync.SnapSync"] = "true",
+        }));
+        using (Stream preset = BuiltInConfigs.Open("rabdi") ?? throw new InvalidOperationException("no built-in rabdi configuration"))
+            config.AddSource(new JsonConfigSource(preset));
+        config.Initialize();
+        ChainSpec spec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(RabdiFixture.GenesisFile);
+        return new ContainerBuilder()
+            .AddModule(new PseudoNethermindModule(spec, config, LimboLogs.Instance))
+            .AddModule(new TestEnvironmentModule(TestItem.PrivateKeyA, _directory))
+            .AddModule(new ArkivModule(spec))
+            .AddSingleton(node)
+            .AddSingleton(tree)
+            .AddSingleton(stateReader)
+            .Build();
+    }
+
+    /// <summary>
+    /// <paramref name="node"/>'s state reader as Arkiv maps it (<see cref="ArkivStateReader"/>), over a local trie that
+    /// holds only the root built as block 20's store was installed, or nothing when <paramref name="held"/> is false.
+    /// </summary>
+    private static IStateReader LocalTrie(ArkivChain node, bool held)
+    {
+        Hash256 installed = node.TrieRootOf(B(20).Hash) ?? throw new InvalidOperationException("no local trie root recorded at the install");
+        IStateReader trie = Substitute.For<IStateReader>();
+        trie.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c => held && c.Arg<BlockHeader?>()?.StateRoot == installed);
+        return new ArkivStateReader(trie, new ArkivRoots(node));
+    }
+
     private ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes) =>
         Runner(node, config, peers, trustedNodes, RabdiFixture.BlockTreeOver(_tree), Substitute.For<ITreeSyncStore>());
 
     private static ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes,
-        IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncProgressResolver? progress = null, SyncMode mode = SyncMode.StateNodes) => new(
+        IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncProgressResolver? progress = null, SyncMode mode = SyncMode.StateNodes) =>
+        Runner(node, config, peers, trustedNodes, blockTree, treeSyncStore, new StaticSelector(mode), progress);
+
+    private static ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes,
+        IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncModeSelector selector, ISyncProgressResolver? progress = null) => new(
         node,
         config,
-        new StaticSelector(mode),
+        selector,
         progress ?? Substitute.For<ISyncProgressResolver>(),
         peers,
         trustedNodes,
