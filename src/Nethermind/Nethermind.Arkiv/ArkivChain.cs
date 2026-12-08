@@ -3643,6 +3643,19 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether the install record of block <paramref name="hash"/> is kept: the node has not finished syncing from that
+    /// install (<see cref="FinishInstall"/>), whether or not <see cref="PublishedInstall"/> reads the record.
+    /// </summary>
+    internal bool KeepsInstallRecord(Hash256 hash)
+    {
+        lock (_lock)
+        {
+            return _db.Get(InstallKey) is { Length: sizeof(ulong) + 2 * Hash256.Size } record &&
+                record.AsSpan(sizeof(ulong), Hash256.Size).SequenceEqual(hash.Bytes);
+        }
+    }
+
     private static byte[] InstallValue(ulong number, Hash256 hash, Hash256 trieRoot)
     {
         byte[] value = new byte[sizeof(ulong) + 2 * Hash256.Size];
