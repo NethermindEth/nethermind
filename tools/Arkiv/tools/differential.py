@@ -13,9 +13,11 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            eth_getStorageAt, eth_getCode, arkiv_getEntity, entity counts and arkiv_query pages and counts. A slot in
            which either side's block at X has another hash after the calls (a reorg at that height) is discarded. The
            entityNonce view (eth_call) runs at the chain head only on the node, so it is compared only when the node's
-           head is X too; while the node holds the next block it is counted as skipped. A failed lookup of the node's
-           head is retried with the slot, never taken for a held block; if no slot gets past it, the chain-head calls
-           count as failed. --no-live skips the section.
+           head is X too; while the node's head is another block hash (it holds the next block) it is counted as
+           skipped. A lookup of the node's head that gives no block hash (a JSON-RPC error, no block, a malformed
+           hash, or no answer after the RPC client's attempts) is retried with the slot, never taken for a held
+           block; if no slot gets past it, the chain-head calls count as failed. Other calls that get no answer after
+           the RPC client's attempts still stop the tool without a report. --no-live skips the section.
   proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
            block's and the vectors'), the highest block first, points at one height in the order they were found (a
            vector's block can be above the live block): the balance, and the nonce where the reference gave one,
@@ -44,6 +46,7 @@ TX_FIELDS = ["hash", "type", "chainId", "nonce", "from", "to", "value", "gas", "
 RECEIPT_FIELDS = ["transactionHash", "transactionIndex", "blockHash", "blockNumber", "from", "to", "cumulativeGasUsed",
                   "gasUsed", "effectiveGasPrice", "contractAddress", "logs", "logsBloom", "type", "status"]
 LOG_FIELDS = ["address", "topics", "data", "blockNumber", "blockHash", "transactionHash", "transactionIndex", "logIndex", "removed"]
+BLOCK_HASH = re.compile(r"0x[0-9a-fA-F]{64}")
 
 
 class Rpc:
@@ -274,10 +277,12 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     in which either side's block at X has another hash after the batch (a reorg at that height: the answers may mix
     two blocks). The node serves eth_call at its chain head only (an explicit call at the parent of a held block is
     refused), so the entityNonce view is called separately, and compared only when the node's head is X as well, both
-    executing it over block X; while the node holds the next block it is counted as skipped. A lookup of the node's
-    head that fails (an error, or no block) is not taken for a moved head: the slot is retried, and if no slot gets past
-    it the chain-head calls are counted as failed. Adds the balances and nonces the reference gave at X to `accounts`,
-    for the proof check."""
+    executing it over block X; while the node holds the next block it is counted as skipped. Only a block hash (0x and
+    64 hex digits) in the node's head reply is evidence of a head other than X; a lookup that gives anything else (a
+    JSON-RPC error, no block, a hash that is not a block hash, or no answer after the RPC client's own attempts) is a
+    failed lookup: the slot is retried, and if no slot gets past it the chain-head calls are counted as failed and the
+    report is still written. Adds the balances and nonces the reference gave at X to `accounts`, for the proof
+    check."""
     unpaced = Rpc(ref.url)
     moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
     hash_at = lambda rpc, at: (rpc.call("eth_getBlockByNumber", [at, False]).get("result") or {}).get("hash")
@@ -285,11 +290,16 @@ def live(node, ref, report, addresses, entity_keys, accounts):
 
     def node_tip():
         """The node's head hash, or None when the lookup failed (recorded in `lookup_failures`)."""
-        r = node.call("eth_getBlockByNumber", ["latest", False])
+        try:
+            r = node.call("eth_getBlockByNumber", ["latest", False])
+        except RuntimeError as e:  # the transport gave up after its attempts
+            lookup_failures.append(f"no answer: {e}")
+            return None
         block = r.get("result")
-        if "error" not in r and isinstance(block, dict) and block.get("hash"):
-            return block["hash"]
-        lookup_failures.append(r.get("error", "no head block"))
+        h = block.get("hash") if "error" not in r and isinstance(block, dict) else None
+        if isinstance(h, str) and BLOCK_HASH.fullmatch(h):
+            return h
+        lookup_failures.append(r.get("error") or ("no head block" if not isinstance(block, dict) else f"not a block hash: {json.dumps(h)[:80]}"))
         return None
 
     def both(calls):
