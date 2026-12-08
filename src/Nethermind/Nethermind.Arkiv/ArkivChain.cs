@@ -1629,7 +1629,7 @@ public sealed class ArkivChain : IDisposable
     {
         _historyRebuildRefused = true;
         _unstampedHistoryCheck = false;
-        if (_logger.IsWarn) _logger.Warn($"Arkiv: the entity history of the arkiv database cannot be rebuilt: {reason}. Past arkiv_getEntity and arkiv_debugEntityExists reads answer -32006 until a later start rebuilds it over a database that keeps its writes; reads at the committed head are unaffected.");
+        if (_logger.IsWarn) _logger.Warn($"Arkiv: the entity history of the arkiv database cannot be rebuilt: {reason}. Past arkiv_getEntity and arkiv_debugEntityExists reads answer -32006 until the database is reopened over storage that keeps its writes, and the next eligible read or change then rebuilds it; reads at the committed head are unaffected.");
     }
 
     private static string DescribeHeight(ulong? height) => height is { } number ? $"block {number}" : "none";

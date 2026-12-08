@@ -804,7 +804,9 @@ public class ArkivChainHoldTests
     /// The read-only overlay of Init.DiagnosticMode=ReadOnlyDb keeps its writes in memory over the rows on disk, so it
     /// can remove neither an older writer's history rows nor its unknown-history height. Whatever keys the database
     /// holds (here no history row, with or without history unknown from block 1), the rebuild is refused before any
-    /// work, with one warning: no stamp, nothing called complete, and past reads answer -32006.
+    /// work, with one warning: no stamp, nothing called complete, and past reads answer -32006. As the warning says,
+    /// once the database is reopened over storage that keeps its writes, the next eligible read rebuilds it and block 1
+    /// is served.
     /// </summary>
     [TestCase(true, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(history unknown from 1)")]
     [TestCase(false, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(no unknown height)")]
@@ -822,20 +824,32 @@ public class ArkivChainHoldTests
         tree.Head.Returns(B(3));
 
         LevelLogger logger = new();
-        using ReadOnlyDb overlay = new(_db, createInMemWriteStore: true);
-        using ArkivChain reader = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, overlay, tree, logger.Manager);
-        ArkivRpcModule rpc = new(reader, tree);
-        ResultWrapper<JsonElement?> past = rpc.arkiv_debugEntityExists(Keccak.Zero, "1");
-        ResultWrapper<JsonElement?> latest = rpc.arkiv_debugEntityExists(Keccak.Zero);
+        using (ReadOnlyDb overlay = new(_db, createInMemWriteStore: true))
+        using (ArkivChain reader = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, overlay, tree, logger.Manager))
+        {
+            ArkivRpcModule rpc = new(reader, tree);
+            ResultWrapper<JsonElement?> past = rpc.arkiv_debugEntityExists(Keccak.Zero, "1");
+            ResultWrapper<JsonElement?> latest = rpc.arkiv_debugEntityExists(Keccak.Zero);
 
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(past.ErrorCode, Is.EqualTo(-32006));
+                Assert.That(latest.Result.ResultType, Is.EqualTo(ResultType.Success), "reads at the committed head are unaffected");
+                Assert.That(overlay.Get(HistoryTrackingKey), Is.Null, "nothing claims the archive complete");
+                Assert.That(logger.LevelsOf("cannot be rebuilt: it is the read-only overlay"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.LevelsOf("until the database is reopened over storage that keeps its writes, and the next eligible read or change then rebuilds it"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.Containing("is complete"), Is.Empty);
+                Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Is.Empty, "refused before any work");
+            }
+        }
+
+        using ArkivChain reopened = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree);
+        ResultWrapper<JsonElement?> served = new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(past.ErrorCode, Is.EqualTo(-32006));
-            Assert.That(latest.Result.ResultType, Is.EqualTo(ResultType.Success), "reads at the committed head are unaffected");
-            Assert.That(overlay.Get(HistoryTrackingKey), Is.Null, "nothing claims the archive complete");
-            Assert.That(logger.LevelsOf("cannot be rebuilt: it is the read-only overlay"), Is.EqualTo(new[] { "Warn" }));
-            Assert.That(logger.Containing("is complete"), Is.Empty);
-            Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Is.Empty, "refused before any work");
+            Assert.That(served.Result.ResultType, Is.EqualTo(ResultType.Success), "the first past read after the reopen rebuilds");
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.Null);
         }
     }
 
