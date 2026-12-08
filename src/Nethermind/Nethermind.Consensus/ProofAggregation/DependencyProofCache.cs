@@ -279,9 +279,8 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     }
 
     /// <summary>Proves a production statement in the background and remembers it for the next build of the same block.</summary>
-    /// <remarks>At most one statement runs at a time. A running statement is never cancelled: one that takes longer than a
-    /// slot would otherwise never finish while the pending set keeps changing. A statement requested meanwhile waits as the
-    /// single pending one, replacing any older pending request.</remarks>
+    /// <remarks>One statement runs at a time and is never cancelled, or one longer than a slot would never finish; a newer
+    /// request replaces the single pending one.</remarks>
     public void Schedule(IReadOnlyList<AggregatedDependency> deps, in ValueHash256 depsHash, AggregationInput input)
     {
         PendingStatement statement = new(deps, depsHash, input);

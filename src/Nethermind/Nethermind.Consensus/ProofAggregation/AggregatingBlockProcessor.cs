@@ -19,19 +19,10 @@ namespace Nethermind.Consensus.ProofAggregation;
 
 /// <summary>Strips the aggregatable leanSPHINCS proofs of a block being produced and proves their claims with an EIP-8288
 /// dependency proof under <see cref="DependencyProofAggregation.BuilderOnly"/> and <see cref="DependencyProofAggregation.Mempool"/>.</summary>
-/// <remarks>
-/// Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, after the transactions have executed with their proofs and
-/// before finalization, so the header covers the stripped transactions and the proof. Stripping changes no execution: a
-/// stripped frame keeps its claim and proof length, and is charged as before. A build under a deadline never waits for the
-/// prover: it schedules the block's statement and strips only the claims of the largest statement proven so far,
-/// keeping the rest inline. A build without a deadline proves in place. The proof is used only when it is smaller than the
-/// proofs it strips: an aggregate outweighs a few signatures.
-/// <para>A transaction known only from an EIP-8437 proof wrapper arrives stripped, with no proof to fall back on, so a block
-/// holding one must carry the dependency proof. When that proof is not ready under a deadline, the build is marked so that
-/// <see cref="AggregatedTxBlockProducerEnv"/> rebuilds it without such transactions.</para>
-/// </remarks>
-/// <param name="blockTransactionsExecutor">The scope's executor; only a production executor aggregates, and a scope that
-/// registers none, such as one supplying its own block processor, never does.</param>
+/// <remarks>Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, before finalization, so the header covers the stripped
+/// transactions; stripping changes no execution, and a proof is used only when smaller than the proofs it strips. A block
+/// holding a wrapper-only (EIP-8437) transaction must carry the proof, or <see cref="AggregatedTxBlockProducerEnv"/> rebuilds it without it.</remarks>
+/// <param name="blockTransactionsExecutor">Only a production executor aggregates.</param>
 /// <param name="production">The production state shared with <see cref="AggregatedTxPicker"/> and <see cref="AggregatingBlockImprovementContextFactory"/>.</param>
 public sealed class AggregatingBlockProcessor(
     IBlockProcessor inner,

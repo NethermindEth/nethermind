@@ -172,9 +172,8 @@ public class AggregatedDependencyProofTests
         }
     }
 
-    /// <summary>A builder's deadline-bound production uses a proof proven off the deadline, and a node receiving the block
-    /// over the wire verifies it through its own processors, on either access list execution path, with the transaction
-    /// keeping its hash.</summary>
+    /// <summary>A deadline-bound build uses a proof proven off the deadline, and a receiving node verifies it on either
+    /// access list execution path, the transaction keeping its hash.</summary>
     [Test]
     public async Task BlockProcessor_ProducesAndProcessesAnAggregatedBlock([Values] bool parallelExecution, [Values] bool fromProofWrapper)
     {
@@ -326,8 +325,7 @@ public class AggregatedDependencyProofTests
         }
     }
 
-    /// <summary>A payload built once over a quiet pool keeps its proofs inline, and is rebuilt stripped once the proof its
-    /// build scheduled is ready, not when an unrelated statement proven before it completes.</summary>
+    /// <summary>A payload over a quiet pool is rebuilt stripped once its own scheduled proof is ready, not an unrelated one.</summary>
     [Test]
     [CancelAfter(30000)]
     public async Task Production_BuilderOnly_QuietPool_GetPayloadCarriesTheProofOnceReady([Values] bool anotherStatementProving)
@@ -572,8 +570,7 @@ public class AggregatedDependencyProofTests
         }
     }
 
-    /// <summary>Produces a block of <see cref="MixedTx()"/> through the aggregating decorator, its inner processor committing
-    /// the header to the empty proof, as production does.</summary>
+    /// <summary>Produces a block of <c>MixedTx</c> through the aggregating decorator, as production does.</summary>
     private static Block Produce(DependencyProofAggregation mode, FakeLeanProofVerifier verifier, bool deadline, DependencyProofCache? cache = null,
         params Transaction[] transactions)
     {
@@ -595,7 +592,7 @@ public class AggregatedDependencyProofTests
         return produced;
     }
 
-    /// <summary>A block of <see cref="MixedTx()"/> stripped and proven, as a validating node receives it.</summary>
+    /// <summary>A block of <c>MixedTx</c> stripped and proven, as a validating node receives it.</summary>
     private static Block ReceivedAggregated()
     {
         Block stripped = Build.A.Block.WithTransactions(Eip8288Dependencies.Strip(MixedTx())).TestObject;
@@ -621,8 +618,7 @@ public class AggregatedDependencyProofTests
         block.Header.BlockDepsHash = AggregatedDependencyProof.DepsHash(block.Transactions);
     }
 
-    /// <summary>One transaction with two strippable leanSPHINCS proofs, over the signature hash and an explicit message,
-    /// around a secp256k1 one, which stays inline.</summary>
+    /// <summary>One transaction with two strippable leanSPHINCS proofs around a secp256k1 one, which stays inline.</summary>
     private static Transaction MixedTx(Address? sender = null, TxFrame? verify = null)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(sender ?? TestItem.AddressA,
@@ -644,8 +640,7 @@ public class AggregatedDependencyProofTests
 
     private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
-    /// <summary>A first build that strips only what an older statement covers awaits the statement of all its claims, the
-    /// stripped ones included, and is rebuilt fully stripped once that is proven.</summary>
+    /// <summary>A build stripping only what an older statement covers is rebuilt fully stripped once all its claims are proven.</summary>
     [Test]
     [CancelAfter(30000)]
     public async Task Production_BuilderOnly_QuietPool_PartlyStrippedPayloadIsRebuiltOnceItsStatementIsProven()

@@ -28,9 +28,8 @@ public static class Eip8288Dependencies
     public const ulong StrippedFrameMinGas = Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost;
 
     /// <summary>Whether EIP-8288 aggregates <paramref name="frame"/>'s claim, so a block may strip its proof.</summary>
-    /// <remarks>Only a proof frame targeting <c>LEANSPHINCS_VERIFIER</c>, the one verifier leanVM aggregates, with a
-    /// proof of the signature's length and a limit that covers the verifier. An aggregate does not show that a proof hashes
-    /// to a <c>PROOF_COMMIT_FLAG</c> digest, so any flag keeps the proof inline.</remarks>
+    /// <remarks>Only an unflagged <c>LEANSPHINCS_VERIFIER</c> frame qualifies: an aggregate cannot show a proof hashes to a
+    /// <c>PROOF_COMMIT_FLAG</c> digest.</remarks>
     public static bool IsAggregatable(TxFrame frame) =>
         frame.IsProof
         && frame.Flags == FrameFlags.None
