@@ -354,11 +354,13 @@ that head is the block of a published install and the open store is another stor
 recorded head then names that install, not the store open there, and a copy of any followed block replaces that store,
 even one below its own head. A store that cannot be told from the install's own (closed after a failed swap, or at the
 install's block with no record of being the installed store, as an earlier build leaves it) keeps the protection of
-the install's block; a store closed after a failed swap is first reopened, and so checked, as any use of the store
+the install's block while that block is followed; once it leaves the chain the node follows, a copy of any followed
+block replaces the store. A store closed after a failed swap is first reopened, and so checked, as any use of the store
 does. Nor is a copy taken once the recorded head moves after the node decided to fetch it (the node processed a
 block), when it would replace an install that was the open store, once that install's block is followed again, or,
 when it was asked for while the store could not be told, once the store is checked to be the install's (the install
-reopens it before the swap); that install is then finished instead if its block is followed. These checks run before
+reopens it before the swap); that install is then decided again, and finished if it still reads as it did and its
+block is followed. These checks run before
 the download,
 as each chunk arrives and around the local trie; the last comes as the install publishes, after the stores were
 swapped and the archive scanned and just before its batch, under the execution lock: a change found there rolls the
@@ -378,28 +380,37 @@ A node that stops after an install was published but before it finished syncing 
 state sync runs again, which needs `Sync.FastSync` and `Arkiv.AllowUnverifiedStateSync` still on. Before it looks for
 synced state or waits for state-sync mode, it waits for the block's header, and then finishes the install, without
 downloading again, if that block is on the chain it follows and the open store is that install's (the record of the
-installed store, the store's own head and the recorded head name the block). If the block is not on that chain, or the
+installed store, the store's own head and the recorded head name the block), as all of that reads once the open store
+has been checked (a store closed after a failed swap is reopened by that check): if the install's record, the root
+written for its block, its header or its block on the followed chain changed meanwhile, the node decides again, and a
+record hidden by then is kept. If the block is not on that chain, or the
 open store is another store or cannot be told to be the install's, the store stays and a copy of a block on that chain
 replaces it (one below the installed block, while that block is followed, only when another store is open), as in a
 first sync: the copy is fetched and installed only while the node is in state-sync mode, and a transfer is abandoned when
 the node leaves that mode. If the installed block returns to the chain the node follows while the node waits for
 state-sync mode, during a transfer or as the replacement publishes (its swap is then rolled back), and that install's
-store is the open one, the node finishes that install instead. Finishing does not look for the block's local account
+store is the open one, the node decides again, and finishes that install if it still reads as it did. Finishing does
+not look for the block's local account
 trie; only the report of synced state below does. At a start the install is taken as waiting only while the root
 written for its block equals the install's: an import of that block accepted after the install with another root hides
 the record. The node then does not finish that install; when Nethermind's search for synced state finds the block it
 ends state sync as with any state of its own (near the head that search can read a root only staged for the block).
 It records the block as the oldest with state, so `eth_capabilities` reports state available, only when no oldest
-block is on record yet, the trie of the root written for the block last is held (looked up by that root), and the
-installed store is still the open one at that block on the followed chain; an oldest block already on record is kept
-(it is read just before the block would be recorded, and an oldest block on record is never moved back), and a later
-start records nothing again. Writing the install's root for the block again can make the record read again. The settlement right after
+block is on record yet, the trie of the root written for the block last is served by the node (looked up by that root
+through the node's state reader, so the trie store's cache counts) and is in the node's database: a trie the cache
+alone holds is persisted first (the whole cache is written once), and the installed store is still the open one at
+that block on the followed chain; an oldest block already on record is kept (it is read before the trie and identity
+checks and again just before the block is recorded; a writer that records a lower oldest block after that second read
+is overwritten, as an oldest block is only ever refused a move back; full pruning, the other writer, is refused on an
+Arkiv node), and a later start records nothing again. Writing the install's root for the block again can make the record read again. The settlement right after
 an install publishes is apart from this: it checks only that the block is on the chain the node follows. A store
 installed by an earlier version has no install record: such a node starts as any other, so it downloads again unless
 Nethermind's own search for synced state finds the store's block. If an earlier build left an install waiting to be
 finished but no record of the installed store, the node does not take that store as the install: in state-sync mode a
-copy replaces it, but while the installed block is on the chain the node follows only a copy of that block or a later
-one, even when Nethermind's own search finds the store's block. The node stays in state sync until such a copy is
+copy replaces it, but while the installed block is on the chain the node follows and the store's own head is of that
+block, only a copy of that block or a later one, even when Nethermind's own search finds the store's block (a store
+whose own head is of another block is another store, which a copy of any followed block replaces, with or without that
+record). The node stays in state sync until such a copy is
 offered or the block leaves that chain.
 
 With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
@@ -418,7 +429,8 @@ trie near the head. The chain sets the installed block's identity under its stag
 that lock, looks the trie up and reads it again, so its answer follows the writes completed before it, and a lookup
 that overlaps a write can be answered as of before it. At a restart on that store, an install still waiting to be
 finished whose record still reads (above) is finished without a download and without looking its trie up, as long as
-that block is still on the chain the node follows; otherwise the restart fetches nothing only if it finds synced state
+that block is still on the chain the node follows and all of that still reads so once the open store has been checked;
+otherwise the restart fetches nothing only if it finds synced state
 as described here, and fetches a copy if it does not. Once the install is finished, another store at that
 location, a store an earlier version installed and a store on which a block was adopted are left to Nethermind's
 own search. The node has no entity
