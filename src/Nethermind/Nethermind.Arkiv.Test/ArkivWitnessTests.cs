@@ -120,10 +120,12 @@ public class ArkivWitnessTests
     }
 
     /// <summary>
-    /// Over SSZ-REST, <c>GET /engine/v1/capabilities</c> lists no witness resource and keeps the others, and
-    /// <c>GET payloads/{payload_id}/witness</c> answers the refusal <c>POST payloads/witness</c> answers (HTTP 404,
-    /// method-not-found) before the payload is looked up. The stock configurer, as a node without the Arkiv plugin
-    /// runs it, lists both witness resources and goes on to build the witness, which fails as a generic server error.
+    /// Over SSZ-REST, <c>GET /engine/v1/capabilities</c> lists no witness resource and keeps the others, and an
+    /// authenticated <c>GET payloads/{payload_id}/witness</c> in a supported wire fork, which reaches the endpoint's
+    /// handler, answers the refusal <c>POST payloads/witness</c> answers (HTTP 404, method-not-found) before the payload
+    /// is looked up. The control is the stock configurer alone over this Arkiv node's container: it lists both witness
+    /// resources and reaches the node's witness builder, which refuses, so it answers a generic server error (HTTP 500).
+    /// A node without the Arkiv plugin builds the witness with its own stock factory instead.
     /// </summary>
     [Test]
     public async Task The_SSZ_witness_endpoints_are_not_advertised_and_refused()

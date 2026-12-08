@@ -33,8 +33,10 @@ namespace Nethermind.Arkiv.Sync;
 /// installed only if its head commit is that block's — tagged with its hash, with the root its header carries. The local
 /// account trie is then built from the accounts the store holds, and Nethermind goes on as after any state sync: it
 /// executes the blocks from the next one on. The installed block is reported as full state however far the node's
-/// headers moved on while the copy was fetched (<see cref="ArkivFullStateFinder"/>): a cold search of Nethermind's own
-/// finder checks 128 headers down from the head and from the best known header, each including its start.
+/// headers moved on while the copy was fetched, as long as the open store is that install's and the account trie
+/// written for it is held (<see cref="ArkivFullStateFinder"/>): a cold search of Nethermind's own finder checks 128
+/// headers down from the head and from the best known header, each including its start, and a warm one can reach back
+/// to the height it last found.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -42,12 +44,16 @@ namespace Nethermind.Arkiv.Sync;
 /// (<see cref="ArkivChain.IsCanonical"/>): the block is checked before the download, by the install as it starts and as
 /// it publishes, and again before the node finishes syncing from it; the mode before the download, as each chunk
 /// arrives, around the local trie and as the install publishes. An install published before the node stopped
-/// (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new download once its header is known, if its block
-/// is still on that chain, in any sync mode; otherwise a copy of a block that is replaces it. Its block can come back to
-/// that chain while the node waits for state sync mode, fetches the replacement or installs it, up to the replacement's
-/// publication: the install is then finished, and the replacement abandoned, its swapped store rolled back. The mode
-/// and the install are checked last under the chain's execution lock, just before the publication's batch; a change
-/// after that is not seen, and a published store is finished in any mode.
+/// (<see cref="ArkivChain.PublishedInstall"/>) is finished without a new download once its header is known, in any sync
+/// mode, if its block is still on that chain and the open store is that install's (<see cref="ArkivChain.InstalledPeerStore"/>);
+/// otherwise a copy of a block on that chain replaces it. A copy replaces the store as the round that asked for it
+/// found it: it is abandoned once the store's recorded head moves (the node processed a block meanwhile), or once the
+/// install's block comes back to that chain, if the open store was that install's, and the round then decides again
+/// whether state sync is needed, finishing an install that is followed again. That is checked before the download, as
+/// each chunk arrives, around the local trie and, with the mode, last under the chain's execution lock, after the stores
+/// are swapped and just before the publication's batch, where a refusal rolls the swap back. A change after that is not
+/// seen: a published store is finished in any mode, and one whose block left the chain by then stays published until a
+/// copy of a block on that chain replaces it.
 /// </para>
 /// <para>
 /// Only the copy's head commit is checked: its tag and the root the block's header carries. That does not authenticate
@@ -288,13 +294,15 @@ public sealed class ArkivStateSyncRunner(
 
     /// <summary>
     /// Settles a store installed before the node stopped (<see cref="ArkivChain.PublishedInstall"/>) once its block's
-    /// header is known: the node finishes syncing from it if the block is on the chain this node follows, and otherwise
-    /// fetches a copy of a block that is, whose install replaces the store. <see cref="Run"/> waits for the header before
-    /// anything else and asks again while it waits for state sync mode, and every round of <see cref="TrySync"/> asks
-    /// again. A replacement is abandoned once the block is followed again (<see cref="ThrowIfCopyNotWanted"/>, checked
-    /// before the download, after each chunk, before and after the local trie is built, and as the replacement publishes,
-    /// whose swap is then rolled back), and the install finished. Once the replacement is published it is the store, and
-    /// is finished in its place.
+    /// header is known: the node finishes syncing from it if the block is on the chain this node follows and the open
+    /// store is that install's (<see cref="IsOpenStore"/>, checked after the start's and a rolled-back swap's recovery),
+    /// and otherwise fetches a copy of a block on that chain, whose install replaces the store. <see cref="Run"/> waits
+    /// for the header before anything else and asks again while it waits for state sync mode, and every round of
+    /// <see cref="TrySync"/> asks again, as does a round whose copy is no longer wanted. A replacement of an install that
+    /// was the open store when the round decided is abandoned once the install's block is followed again
+    /// (<see cref="ThrowIfCopyNotWanted"/>, checked before the download, after each chunk, before and after the local
+    /// trie is built, and as the replacement publishes, whose swap is then rolled back), and the install finished. Once
+    /// the replacement is published it is the store, and is finished in its place.
     /// </summary>
     private InstallResume ResumeInstall()
     {
