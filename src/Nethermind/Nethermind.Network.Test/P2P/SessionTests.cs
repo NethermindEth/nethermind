@@ -764,6 +764,7 @@ public class SessionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(session.TryRejectMessage(packetType, 100), Is.EqualTo(expected));
+            Assert.That(session.BytesReceived, Is.EqualTo(expected ? 100 : 0), "A rejected message never reaches ReceiveMessage, so it is counted when rejected.");
             if (packetType < 0x10) p2p.Received(1).TryRejectMessage(packetType, 100);
             else p2p.DidNotReceiveWithAnyArgs().TryRejectMessage(default, default);
         }
@@ -777,7 +778,11 @@ public class SessionTests
 
         session.InitiateDisconnect(DisconnectReason.Other);
 
-        Assert.That(session.TryRejectMessage(0x10, 100), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(session.TryRejectMessage(0x10, 100), Is.True);
+            Assert.That(session.BytesReceived, Is.EqualTo(100));
+        }
     }
 
     [Test]

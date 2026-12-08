@@ -202,6 +202,7 @@ public class SocketRlpxConnectionBenchmarks
         public DateTime LastPingUtc { get; set; }
         public DateTime LastPongUtc { get; set; }
         public IPingSender PingSender { get; set; } = null!;
+        public bool TryRejectMessage(int packetType, int size) => false;
         public int DeliverMessage<T>(T message) where T : P2PMessage => throw new NotSupportedException();
         public void EnableSnappy() => throw new NotSupportedException();
         public void AddSupportedCapability(Capability capability) => throw new NotSupportedException();

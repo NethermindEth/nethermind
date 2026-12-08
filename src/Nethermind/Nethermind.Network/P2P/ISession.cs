@@ -50,7 +50,7 @@ namespace Nethermind.Network.P2P
         /// <see langword="true"/> when the message must be dropped: no protocol handles its ID, the session is closing,
         /// or its handler rejected it and started a disconnect.
         /// </returns>
-        bool TryRejectMessage(int packetType, int size) => false;
+        bool TryRejectMessage(int packetType, int size);
 
         int DeliverMessage<T>(T message) where T : P2PMessage;
         void EnableSnappy();
