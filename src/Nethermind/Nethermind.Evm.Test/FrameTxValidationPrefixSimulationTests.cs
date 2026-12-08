@@ -369,15 +369,21 @@ public class FrameTxValidationPrefixSimulationTests
     public void Simulate_PrefixCallsPrecompile_Allowed() =>
         AssertPrefixCallTarget(IdentityPrecompile, violates: false);
 
-    [Test]
-    public void Simulate_PrefixCallsDelegatedTarget_RecordsViolation()
+    // The target is a contract, but its EIP-7702 authority can repoint the designation, and under EIP-7851 so can
+    // an ECDSA-disabled one by SETSELFDELEGATE, so the code the prefix runs is third-party mutable.
+    [TestCase(false, false, true)]
+    [TestCase(false, true, true)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, true)]
+    public void Simulate_PrefixCallsDelegatedTarget_RecordsViolation(bool ecdsaDisabled, bool eip7851, bool violates)
     {
-        // The target is a contract, but its EIP-7702 authority can repoint the designation, so the code
-        // the prefix runs is third-party mutable.
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip7851Enabled = eip7851 });
         DeployContract(TestItem.AddressE, Prepare.EvmCode.Op(Instruction.STOP).Done);
-        DeployContract(TestItem.AddressC, [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]);
+        DeployContract(TestItem.AddressC, ecdsaDisabled
+            ? Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressE)
+            : [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressE.Bytes]);
 
-        AssertPrefixCallTarget(TestItem.AddressC, violates: true);
+        AssertPrefixCallTarget(TestItem.AddressC, violates);
     }
 
     // EXTCODECOPY's operands are all zero, which reads as a forbidden target itself, so only its allowed
@@ -470,6 +476,7 @@ public class FrameTxValidationPrefixSimulationTests
             IsEip5920Enabled = true,
             IsEip8298Enabled = true,
             IsEip8360Enabled = true,
+            IsEip7851Enabled = true,
         });
         using ExecutionEnvironment env = ExecutionEnvironment.Rent(
             new CodeInfo(new byte[] { (byte)Instruction.STOP }),
@@ -545,19 +552,27 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
-    // With EIP-8360 off, 0xF6 is undefined, so the prefix must fare exactly as with another undefined opcode (0x0C).
-    [Test]
-    public void Simulate_PrefixUsesTcreate_BannedOnlyUnderEip8360([Values] bool eip8360)
+    // With its EIP off, the opcode is undefined, so the prefix must fare exactly as with another undefined opcode (0x0C).
+    [TestCase(Instruction.TCREATE, true)]
+    [TestCase(Instruction.TCREATE, false)]
+    [TestCase(Instruction.SETSELFDELEGATE, true)]
+    [TestCase(Instruction.SETSELFDELEGATE, false)]
+    public void Simulate_PrefixUsesGatedOpcode_BannedOnlyWhenItsEipIsEnabled(Instruction opcode, bool enabled)
     {
-        UseSpec(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true, IsEip8360Enabled = eip8360 });
+        UseSpec(new OverridableReleaseSpec(Bogota.Instance)
+        {
+            IsEip8141Enabled = true,
+            IsEip8360Enabled = enabled && opcode == Instruction.TCREATE,
+            IsEip7851Enabled = enabled && opcode == Instruction.SETSELFDELEGATE,
+        });
 
-        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateOpcodeBeforeApprove((byte)Instruction.TCREATE);
+        (TransactionResult result, FrameTxValidationTracer tracer) = SimulateOpcodeBeforeApprove((byte)opcode);
 
-        if (eip8360)
+        if (enabled)
         {
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(tracer.ViolationReason, Is.EqualTo("banned opcode TCREATE in validation prefix"));
+                Assert.That(tracer.ViolationReason, Is.EqualTo($"banned opcode {opcode} in validation prefix"));
                 Assert.That(tracer.Payer, Is.Null);
             }
             return;
@@ -699,7 +714,7 @@ public class FrameTxValidationPrefixSimulationTests
     // prefix depends on a third party's code. Under EIP-8298, which lets that code change, a returned signer is recorded
     // like a delegating helper, tagged when a paymaster's pay frame recovered it. A withheld signer is not: its regular
     // code can only be replaced by other regular code, so it stays withheld.
-    // With EIP-8151 off recovery reads no account, and with EIP-8298 off no code change can flip the result.
+    // With EIP-8151 off recovery reads no account, and with EIP-8298 and EIP-7851 off no code change can flip the result.
     public sealed record EcRecoverSigner(string Name, byte[] Code, bool Approves)
     {
         public override string ToString() => Name;
@@ -717,9 +732,10 @@ public class FrameTxValidationPrefixSimulationTests
         [ValueSource(nameof(EcRecoverSigners))] EcRecoverSigner signer,
         [Values] bool eip8151,
         [Values] bool eip8298,
+        [Values] bool eip7851,
         [Values] bool inPayFrame)
     {
-        UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = eip8151, IsEip8298Enabled = eip8298 });
+        UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = eip8151, IsEip8298Enabled = eip8298, IsEip7851Enabled = eip7851 });
         if (signer.Code.Length > 0) DeployContract(OwnerKey.Address, signer.Code);
         Address checker = inPayFrame ? Sponsor : Sender;
         if (inPayFrame) DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecution), 1.Ether);
@@ -737,7 +753,7 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.EqualTo(signer.Approves || !eip8151), result.ErrorDescription);
             Assert.That(tracer.Payer, signer.Approves || !eip8151 ? Is.EqualTo(checker) : Is.Null);
-            Assert.That(tracer.CodeDependencies, eip8151 && eip8298 && signer.Approves
+            Assert.That(tracer.CodeDependencies, eip8151 && (eip8298 || eip7851) && signer.Approves
                 ? Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.Compute(signer.Code), inPayFrame) })
                 : Is.Empty);
         }
