@@ -23,8 +23,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>The running frame's memory, which the memory fast paths reach without going through <see cref="Vm"/>.</summary>
         /// <remarks>
-        /// Captured as the chain starts, so it holds for that frame only: a handler that changes the running frame must
-        /// leave the chain, as every call, create and halt does, or refresh this field.
+        /// Captured as the chain starts, so it holds for that frame only. A handler that stages a call or create frame, or
+        /// halts, must leave the chain.
         /// </remarks>
         public ref EvmPooledMemory Memory;
 
