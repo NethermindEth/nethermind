@@ -12,13 +12,10 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Merge.Plugin;
 
-/// <summary>Advertises EIP-8512 eth/74, which exchanges the EIP-8141 dependency proofs block sync needs, on a chain
-/// scheduling EIP-8141, and EIP-8437 eth/75, which exchanges proof wrappers, on a node aggregating its mempool.</summary>
-/// <remarks>
-/// Runs after <see cref="MergeP2PCapabilityResolver"/>, whose post-merge capabilities it builds on, and changes only with
-/// them. It is advertised once EIP-8141 is scheduled, not active: a session keeps its negotiated version, so a peer
-/// connected before the fork would otherwise stay on eth/72.
-/// </remarks>
+/// <summary>Advertises EIP-8512 eth/74, which exchanges EIP-8141 dependency proofs, on a chain scheduling EIP-8141, and
+/// EIP-8437 eth/75, which exchanges proof wrappers, on a node aggregating its mempool.</summary>
+/// <remarks>Runs after <see cref="MergeP2PCapabilityResolver"/>. Advertised once scheduled, not active: a session keeps its
+/// negotiated version, so a peer connected before the fork would otherwise stay on eth/72.</remarks>
 public sealed class DependencyProofP2PCapabilityResolver(ITxPoolConfig txPoolConfig, ISpecProvider specProvider, IBlocksConfig blocksConfig)
     : IP2PCapabilityResolver
 {

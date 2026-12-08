@@ -62,9 +62,8 @@ public class DependencyProofProcessingTests
         }
     }
 
-    /// <summary>The registered handler builds the proof a produced block commits to, and a received block is judged on
-    /// it: with it the block is processed and the proof stored, with one that does not match the header it is invalid,
-    /// and without one it reaches no verdict and is never cached as bad.</summary>
+    /// <summary>A received block is processed with its handler-built proof, invalid with a mismatched one, and reaches
+    /// no verdict (never cached as bad) without one.</summary>
     [Test]
     public async Task Block_is_judged_on_the_proof_its_handler_built([Values] ProofDelivery delivery)
     {
