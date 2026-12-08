@@ -50,9 +50,8 @@ public static class FrameTxTestFrames
     public static TxFrame Secp256k1Proof(Address signer, ulong gasLimit = Secp256k1ProofGas) =>
         Proof(Eip8141Constants.Secp256k1VerifierAddress, signer.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength], gasLimit);
 
-    /// <summary>A leanSPHINCS proof frame of <paramref name="key"/> over <paramref name="msg"/> (zero for the canonical
-    /// signature hash), carrying a placeholder signature filled with <paramref name="fill"/>, whose limit covers its
-    /// verifier, so a block may strip it.</summary>
+    /// <summary>A strippable leanSPHINCS proof frame of <paramref name="key"/> over <paramref name="msg"/> (zero for the
+    /// signature hash), with a placeholder signature filled with <paramref name="fill"/>.</summary>
     public static TxFrame LeanSphincsProof(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, byte fill = 0x5a)
     {
         byte[] signature = new byte[Eip8141Constants.LeanSphincsSignatureSize];

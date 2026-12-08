@@ -42,7 +42,6 @@ public sealed class AggregatedDependencyProofHandler(ILeanProofVerifier leanProo
         if (block.Header.BlockDepsHash != new Hash256(Eip8288Dependencies.ComputeDepsHash(dependencies)))
             throw new InvalidBlockException(block, AggregatedDependencyProof.DepsHashMismatch);
 
-        // Not trusted, so the proof is the one the header commits to.
         if (dependencies.Count != 0) AggregatedDependencyProof.Verify(block, proof!, dependencies, leanProofVerifier);
         else if (proof!.Length != 0) throw new InvalidBlockException(block, UnexpectedProof);
 

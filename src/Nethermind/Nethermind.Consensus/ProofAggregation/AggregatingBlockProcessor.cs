@@ -19,16 +19,9 @@ namespace Nethermind.Consensus.ProofAggregation;
 
 /// <summary>Strips the aggregatable leanSPHINCS proofs of a block being produced and proves their claims with an EIP-8288
 /// dependency proof under <see cref="DependencyProofAggregation.BuilderOnly"/>.</summary>
-/// <remarks>
-/// Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, after the transactions have executed with their proofs and
-/// before finalization, so the header covers the stripped transactions and the proof. Stripping changes no execution: a
-/// stripped frame keeps its claim and proof length, and is charged as before. A build under a deadline never waits for the
-/// prover: it schedules the block's statement and strips only the claims of the largest statement proven so far,
-/// keeping the rest inline. A build without a deadline proves in place. The proof is used only when it is smaller than the
-/// proofs it strips: an aggregate outweighs a few signatures.
-/// </remarks>
-/// <param name="blockTransactionsExecutor">The scope's executor; only a production executor aggregates, and a scope that
-/// registers none, such as one supplying its own block processor, never does.</param>
+/// <remarks>Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, before finalization, so the header covers the stripped
+/// transactions; stripping changes no execution, and a proof is used only when smaller than the proofs it strips.</remarks>
+/// <param name="blockTransactionsExecutor">Only a production executor aggregates.</param>
 public sealed class AggregatingBlockProcessor(
     IBlockProcessor inner,
     DependencyProofCache proofCache,

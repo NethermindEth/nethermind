@@ -21,15 +21,8 @@ namespace Nethermind.Benchmarks.Consensus;
 
 /// <summary>EIP-8288 builder aggregation: folds the leanSPHINCS signatures of <see cref="Claims"/> claims into one leanVM
 /// aggregate, the dependency proof, as <see cref="AggregatingBlockProcessor"/> does for a block it builds.</summary>
-/// <remarks>
-/// <para><see cref="Prove"/> is the production schedule: the fewest equal leaves of up to 256 signatures, merged sixteen to
-/// a step. <see cref="ProveNarrow"/> folds leaves of sixteen merged pairwise, the baseline the wide schedule has to beat.</para>
-/// <para>Each case
-/// appends a JSON line of what BenchmarkDotNet does not measure (CPU cores used, peak RSS, native calls, proof sizes, the
-/// broadcast time of each proof form and the final proof's verify time) to <c>$EIP8288_BENCH_RESULTS/builder.jsonl</c>. Run
-/// under <c>--quick</c>, as <c>tools/eip8288-bench/builder.sh</c> does: each case runs in a process of its own, so its peak
-/// RSS is its own.</para>
-/// </remarks>
+/// <remarks>Each case appends unmeasured stats (peak RSS, proof sizes, verify time) to <c>$EIP8288_BENCH_RESULTS/builder.jsonl</c>;
+/// run under <c>--quick</c>, as <c>tools/eip8288-bench/builder.sh</c> does, so each case's peak RSS is its own process's.</remarks>
 public class DependencyProofAggregationBenchmarks
 {
     /// <summary>EIP-7870's upload bandwidth for a local block builder, in bits per second.</summary>

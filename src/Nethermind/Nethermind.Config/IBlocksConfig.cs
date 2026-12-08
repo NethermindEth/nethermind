@@ -46,9 +46,7 @@ public interface IBlocksConfig : IConfig
     double SingleBlockImprovementOfSlot { get; set; }
 
     /// <summary>Where this node aggregates EIP-8288 dependency proofs. Defaults to <see cref="DependencyProofAggregation.None"/>.</summary>
-    /// <remarks>Applies only on chains with EIP-8288 scheduled, and only to what the node produces: every node accepts and
-    /// verifies both raw and aggregated dependency proofs. Aggregation runs the native Lean prover, which takes seconds per
-    /// proof, off the payload deadline.</remarks>
+    /// <remarks>Affects only produced blocks; every node verifies both raw and aggregated proofs.</remarks>
     [ConfigItem(Description = "EIP-8288: where this node aggregates the leanSPHINCS witnesses of its blocks' claims into one recursive proof. `None` produces raw witnesses; `BuilderOnly` aggregates when building a block, once a proof is ready and smaller than the raw witnesses. Received blocks are verified either way.", DefaultValue = "None", HiddenFromDocs = true)]
     DependencyProofAggregation DependencyProofAggregation { get; set; }
 

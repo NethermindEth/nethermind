@@ -13,11 +13,8 @@ namespace Nethermind.Consensus.ProofAggregation;
 /// <summary>
 /// The EIP-8288 block <c>dependency_proof</c>: one leanVM aggregate proving the claims of the block's stripped proof frames.
 /// </summary>
-/// <remarks>
-/// The bare aggregate, without its claims or a version byte, and the empty string for a block that strips no proof. It
-/// proves exactly the leanSPHINCS claims <c>(key, msg)</c> of the stripped frames' dependencies, which every node derives
-/// from the block, and which the header commits to as <c>block_deps_hash</c>.
-/// </remarks>
+/// <remarks>The bare aggregate (empty when nothing is stripped) of exactly the claims the header commits to as
+/// <c>block_deps_hash</c>.</remarks>
 public static class AggregatedDependencyProof
 {
     public const string InvalidProof = "aggregated dependency proof does not verify";
