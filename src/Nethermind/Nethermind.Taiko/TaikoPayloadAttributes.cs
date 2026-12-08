@@ -139,9 +139,9 @@ public class TaikoPayloadAttributes : PayloadAttributes
             error = "BlockMetadata.ExtraData is required";
             return PayloadAttributesValidationResult.InvalidPayloadAttributes;
         }
-        if (Withdrawals?.Length > BlockBodyDecoder.WithdrawalsCountLimit.Limit)
+        if (BlockBodyDecoder.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
         {
-            error = $"{nameof(Withdrawals)} count {Withdrawals.Length} is over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}";
+            error = withdrawalsCountError;
             return PayloadAttributesValidationResult.InvalidPayloadAttributes;
         }
 

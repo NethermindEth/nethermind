@@ -225,9 +225,9 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <returns>The decoded execution block or a decoding error.</returns>
     public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
     {
-        if (Withdrawals is { Length: var withdrawalsCount } && withdrawalsCount > BlockBodyDecoder.WithdrawalsCountLimit.Limit)
+        if (BlockBodyDecoder.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
         {
-            return $"Withdrawals count {withdrawalsCount} is over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}";
+            return withdrawalsCountError;
         }
 
         byte[][] encodedTransactions = Transactions;
