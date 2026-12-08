@@ -114,7 +114,7 @@ public class DataColumnSidecarsByRangeReadFailureTests
         store.RaiseDataColumnFloor(First);
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(store: store);
         Assert.That(pool.EarliestCompletelyServableSlot, Is.EqualTo(First), "test setup: the requested slot is at the floor");
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, pool, store);
+        DataColumnSidecarsByRangeProtocol protocol = BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(Spec, pool, store);
 
         List<ResponseChunk> chunks = await RequestAsync(protocol, First, 1, token);
 
@@ -162,7 +162,7 @@ public class DataColumnSidecarsByRangeReadFailureTests
             pool.Add(RootAt(First + (ulong)i), First + (ulong)i, DataColumnSidecarTestFixture.BuildValidSidecar(Column, First + (ulong)i, blobCount: 1));
         }
 
-        return new Server(db, new DataColumnSidecarsByRangeProtocol(Spec, pool, store), pool, store);
+        return new Server(db, BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(Spec, pool, store), pool, store);
     }
 
     private static void AddColumn(DataColumnSidecarPool pool, bool gloas, ulong column, ulong slot)

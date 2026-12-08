@@ -39,7 +39,7 @@ public class ReqRespLimitsTests
         (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(2_000, 2_001, 2_003);
         BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         TestChain.Persist(store, anchor, anchorRoot, chain);
-        BeaconBlocksByHeadProtocolV1 protocol = new(Spec, store);
+        BeaconBlocksByHeadProtocolV1 protocol = BeaconTestServices.CreateBeaconBlocksByHeadProtocolV1(Spec, store);
         byte[] request = new byte[40];
         SszRoots.HashTreeRoot(chain[^1].Message!).Bytes.CopyTo(request.AsSpan());
         BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(32), 2);
@@ -178,7 +178,7 @@ public class ReqRespLimitsTests
         int servedBeforeTheLimit;
         if (blocksByHead)
         {
-            BeaconBlocksByHeadProtocolV1 protocol = new(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())) { QuotaTime = time };
+            BeaconBlocksByHeadProtocolV1 protocol = new(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), BeaconTestServices.GenesisClock(Spec)) { QuotaTime = time };
             byte[] request = new byte[40];
             BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(32), 128);
             (id, servedBeforeTheLimit) = (protocol.Id, 1);
@@ -907,7 +907,7 @@ public class ReqRespLimitsTests
         {
             request = new byte[40];
             BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(32), count);
-            listen = new BeaconBlocksByHeadProtocolV1(Spec, store).ListenAsync;
+            listen = BeaconTestServices.CreateBeaconBlocksByHeadProtocolV1(Spec, store).ListenAsync;
         }
         else
         {

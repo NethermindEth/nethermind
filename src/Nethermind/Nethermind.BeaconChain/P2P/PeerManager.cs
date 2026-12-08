@@ -33,7 +33,7 @@ namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>Admits, maintains and prunes static, discovered and inbound peers within the configured peer band.</summary>
 /// <remarks>Gossipsub scores disappear on disconnect. BanRecord retains per-peer-id fault history across sessions; ManagedPeer is session-local.</remarks>
-public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
+public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory, IInboundPeerPolicy
 {
     // Generous: a slow peer hammered by range-sync batches can rack up transient timeouts
     // without being useless, and dialable mainnet peers are scarce.
@@ -703,6 +703,14 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         connected!.ReportFailure(PeerFailureReason.ProtocolViolation, detail, ownRequest: false);
         return true;
     }
+
+    bool IInboundPeerPolicy.IsAdmitted(PeerId peerId) => IsAdmitted(peerId);
+
+    void IInboundPeerPolicy.OnInboundStatus(PeerId peerId, StatusMessageV2 status) => OnInboundStatus(peerId, status);
+
+    void IInboundPeerPolicy.ReportInboundViolation(PeerId peerId, string detail) => TryReportInboundViolation(peerId, detail);
+
+    void IInboundPeerPolicy.ReportRejectedGossip(PeerId peerId, string detail) => ReportRejectedGossip(peerId, detail);
 
     internal void ReportRejectedGossip(PeerId peerId, string detail)
     {

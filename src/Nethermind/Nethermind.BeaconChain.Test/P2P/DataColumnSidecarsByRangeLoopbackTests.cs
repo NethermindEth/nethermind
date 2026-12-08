@@ -16,6 +16,7 @@ using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Logging;
 using NSubstitute;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -259,11 +260,13 @@ public class DataColumnSidecarsByRangeLoopbackTests
     }
 
     private static BeaconP2P CreateHost(BeaconChainStore store, DataColumnSidecarPool pool, SlotClock? clock = null) =>
-        new(new BeaconChainConfig { P2PPort = 0 }, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(), pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance, clock: clock);
+        new(new BeaconChainConfig { P2PPort = 0 }, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(), pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+            clock ?? BeaconTestServices.FarFutureClock(Spec), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
 
     private static BeaconP2P CreateShortTimeoutClient() =>
         new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, Timestamper.Default),
-            BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance)
+            BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+            BeaconTestServices.FarFutureClock(Spec), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance)
         { RequestTimeout = ShortRequestTimeout };
 
     private static (DataColumnSidecarPool serverPool, BeaconChainStore serverStore) CreateCanonicalSidecarStore(ulong slot, ulong column)

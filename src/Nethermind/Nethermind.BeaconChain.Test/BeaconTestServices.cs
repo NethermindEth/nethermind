@@ -3,6 +3,8 @@
 
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
+using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
@@ -78,4 +80,17 @@ internal static class BeaconTestServices
     private static BeaconDiscovery CreateBeaconDiscovery(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store, ITimestamper timestamper,
         ILogManager logManager) =>
         CreateBeaconDiscovery(config, spec, store, Substitute.For<IIPResolver>(), timestamper, logManager);
+
+    /// <summary>An unstarted host: it has no peer id and serves nothing until a test starts it.</summary>
+    public static BeaconP2P CreateBeaconP2P(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store, IBeaconChainStatusSource statusSource,
+        ILogManager logManager, SlotClock clock, DataColumnSidecarPool? pool = null, IExecutionPayloadEnvelopePool? envelopePool = null) =>
+        new(config, spec, store, statusSource, CreateLocalMetadataSource(config, store), pool ?? CreateDataColumnSidecarPool(config: config),
+            envelopePool ?? CreateMemoryExecutionPayloadEnvelopePool(), logManager, clock, AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
+
+    public static BeaconBlocksByHeadProtocolV1 CreateBeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconChainStore store, SlotClock? clock = null) =>
+        new(spec, store, clock ?? GenesisClock(spec));
+
+    public static DataColumnSidecarsByRangeProtocol CreateDataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, DataColumnSidecarPool pool,
+        BeaconChainStore store, SlotClock? clock = null) =>
+        new(spec, pool, store, clock ?? FarFutureClock(spec));
 }

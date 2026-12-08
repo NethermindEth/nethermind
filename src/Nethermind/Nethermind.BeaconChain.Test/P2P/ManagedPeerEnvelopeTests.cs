@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -63,7 +64,8 @@ public class ManagedPeerEnvelopeTests
                 EarliestAvailableSlot = AnchorSlot,
             },
         };
-        BeaconP2P p2p = new(config, Spec, store, statusHolder, BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), envelopePool, LimboLogs.Instance);
+        BeaconP2P p2p = new(config, Spec, store, statusHolder, BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), envelopePool, LimboLogs.Instance,
+            BeaconTestServices.FarFutureClock(Spec), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
         return (p2p, statusHolder, config);
     }
 }

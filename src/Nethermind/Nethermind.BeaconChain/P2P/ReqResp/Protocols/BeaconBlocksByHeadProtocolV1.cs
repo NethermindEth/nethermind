@@ -12,7 +12,7 @@ using Nethermind.Libp2p.Core;
 namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 
 /// <summary>Serves a block and its ancestors in descending slot order (Fulu p2p-interface.md).</summary>
-public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconChainStore store, SlotClock? clock = null) : BlocksProtocolBase(spec), ISessionProtocol
+public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconChainStore store, SlotClock clock) : BlocksProtocolBase(spec), ISessionProtocol
 {
     private const int RequestLength = Hash256.Size + sizeof(ulong);
 
@@ -44,7 +44,7 @@ public sealed class BeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconCha
             ulong count = BinaryPrimitives.ReadUInt64LittleEndian(request.AsSpan(Hash256.Size));
             if (count == 0 || count > MaxRequestBlocks) throw new Eth2ReqRespException("Blocks-by-head count must be between 1 and 128");
             await ChargeRequestAsync(context, count, MaxRequestBlocks, cts);
-            ulong currentEpoch = clock?.CurrentEpoch ?? 0;
+            ulong currentEpoch = clock.CurrentEpoch;
             ulong servedEpochs = currentEpoch >= Spec.GloasForkEpoch ? BeaconChainStore.MinEpochsForBlockRequests : MinEpochsForBlockRequestsBeforeGloas;
             ulong minimumEpoch = currentEpoch > servedEpochs ? currentEpoch - servedEpochs : 0;
             ulong previousSlot = ulong.MaxValue;

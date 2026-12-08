@@ -13,6 +13,7 @@ using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -74,7 +75,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         _updateRequests = new(time, _logger, _providers, concurrency: 3);
         _optimisticRequests = new(time, _logger, _providers, concurrency: 3);
         _finalityRequests = new(time, _logger, _providers, concurrency: 3);
-        _gossip = new(spec, logManager, time);
+        _gossip = new(spec, logManager, _time);
         bool quicSupported = QuicListener.IsSupported && QuicConnection.IsSupported;
         if (!quicSupported && quicPort > 0 && _logger.IsWarn)
             _logger.Warn("QUIC is unavailable on this platform; beacon P2P will use TCP. Install the platform's MsQuic runtime to enable QUIC.");
@@ -88,6 +89,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
             MaxPeerCount = MaxPeerCount,
             CustodyGroupCount = 0,
             ValidateStoreSchema = false,
+            LightClientRequests = true,
         };
         BeaconChainStore store = new(db, spec);
         ITimestamper clock = Timestamper.Default;
@@ -101,7 +103,7 @@ internal sealed class BeaconPeerTransport : IAsyncDisposable
         _p2p = new BeaconP2P(config, spec, store, _status, new LocalMetadataSource(config, store),
             new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(config), config),
             new MemoryExecutionPayloadEnvelopePool(config), logManager,
-            peerPool: new Lazy<IBeaconSyncPeerPool>(() => _peers!), configureGossip: _gossip.Configure, lightClientRequests: true);
+            new SlotClock(spec, clock), new Lazy<IInboundPeerPolicy>(() => _peers!), _gossip);
         _discovery = new BeaconDiscovery(config, spec, store, _ipResolver, clock, logManager, peerStorage);
         _peers = new BeaconPeerManager(_p2p, config, _status, logManager, _discovery, clock, store, spec);
         _gossip.ValidatedUpdate = (source, slot) =>

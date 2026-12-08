@@ -29,6 +29,7 @@ using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
 using NSubstitute;
 using NSubstitute.Core;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -649,13 +650,13 @@ public class BeaconP2PLoopbackTests
     private static Node CreateNode(BeaconChainSpec? spec = null, bool lightClient = false)
     {
         spec ??= Spec;
-        BeaconChainConfig config = new() { P2PPort = 0 };
+        BeaconChainConfig config = new() { P2PPort = 0, LightClientRequests = lightClient };
         BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         BeaconChainStatusHolder statusHolder = new(spec, Timestamper.Default);
         LocalMetadataSource metadataSource = BeaconTestServices.CreateLocalMetadataSource();
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         BeaconP2P p2p = new(config, spec, store, statusHolder, metadataSource, pool, BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            lightClientRequests: lightClient);
+            BeaconTestServices.FarFutureClock(spec), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
         return new Node(p2p, store, statusHolder, metadataSource, config, pool);
     }
 }

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Multiformats.Address;
 using Nethermind.BeaconChain.P2P;
@@ -18,6 +20,7 @@ using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -41,10 +44,11 @@ internal static class PeerSessionNodes
         EarliestAvailableSlot = AnchorSlot,
     };
 
-    public static Node Create(IBeaconChainStatusSource? served = null, byte[]? privateKey = null, Lazy<IBeaconSyncPeerPool>? peerPool = null,
-        int? quicPort = null, TimeProvider? identifyTime = null)
+    /// <param name="quic">Whether the node also listens for QUIC, on a UDP port free when it is created.</param>
+    public static Node Create(IBeaconChainStatusSource? served = null, byte[]? privateKey = null, Lazy<IInboundPeerPolicy>? inboundPeers = null,
+        bool quic = false, TimeProvider? identifyTime = null)
     {
-        BeaconChainConfig config = new() { P2PPort = 0, QuicPort = quicPort.GetValueOrDefault() };
+        BeaconChainConfig config = new() { P2PPort = 0, QuicPort = quic ? FreeUdpPort() : 0 };
         BeaconChainStatusHolder statusHolder = new(Spec, Timestamper.Default) { CurrentStatus = Status };
         BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         if (privateKey is not null)
@@ -53,11 +57,19 @@ internal static class PeerSessionNodes
         }
 
         BeaconP2P p2p = new(config, Spec, store, served ?? statusHolder, BeaconTestServices.CreateLocalMetadataSource(),
-            BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance, quicPort, peerPool: peerPool)
+            BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LoopbackTrace.NewNode() ?? LimboLogs.Instance,
+            BeaconTestServices.GenesisClock(Spec), inboundPeers ?? AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance)
         {
             IdentifyTime = identifyTime ?? TimeProvider.System,
         };
         return new Node(p2p, statusHolder, config);
+    }
+
+    public static int FreeUdpPort()
+    {
+        using Socket socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+        return ((IPEndPoint)socket.LocalEndPoint!).Port;
     }
 
     // Both sides open identify streams as the session starts, exercising multiplexer stream retention.

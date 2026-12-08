@@ -8,6 +8,7 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Crypto;
@@ -15,6 +16,7 @@ using Nethermind.Db;
 using Nethermind.Db.Rocks;
 using Nethermind.Logging;
 using Nethermind.Network;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.LightClient.Test;
 
@@ -213,7 +215,8 @@ public class BeaconPeerPersistenceTests
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default),
             new LocalMetadataSource(new BeaconChainConfig { ValidateStoreSchema = false }, store),
             new DataColumnSidecarPool(new MemoryOnlyDataColumnSidecars(new BeaconChainConfig()), new BeaconChainConfig()),
-            new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance);
+            new MemoryExecutionPayloadEnvelopePool(new BeaconChainConfig()), LimboLogs.Instance,
+            new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
         await host.StartAsync(token);
         await using BeaconDiscovery discovery = new(config, BeaconChainSpec.Mainnet, store, new FixedIpResolver(), Timestamper.Default, LimboLogs.Instance, new NetworkStorage(new MemDb(), LimboLogs.Instance));
         await discovery.Start(token);

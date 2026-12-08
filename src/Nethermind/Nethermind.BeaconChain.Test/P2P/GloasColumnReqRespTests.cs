@@ -158,7 +158,7 @@ public class GloasColumnReqRespTests
     public async Task The_Gloas_range_dial_refuses_a_window_not_wholly_in_Gloas_before_writing_to_the_wire(long startOffset, ulong count)
     {
         ulong start = startOffset == long.MinValue ? ulong.MaxValue - 1 : (ulong)((long)GloasStartSlot + startOffset);
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), null!);
+        DataColumnSidecarsByRangeProtocol protocol = BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), null!);
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => protocol.DialAsync(null!, null!, new(new DataColumnSidecarsByRangeRequest { StartSlot = start, Count = count, Columns = [3] }, Gloas: true)));
     }
 
@@ -233,7 +233,7 @@ public class GloasColumnReqRespTests
     {
         Channel channel = new();
         _ = ServeAsync(channel.Reverse, served);
-        ForkedDataColumnSidecars read = await new DataColumnSidecarsByRangeProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), null!).DialAsync(channel, null!, new(request, Gloas: true));
+        ForkedDataColumnSidecars read = await BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(Spec, BeaconTestServices.CreateDataColumnSidecarPool(), null!).DialAsync(channel, null!, new(request, Gloas: true));
         return read.Gloas;
     }
 

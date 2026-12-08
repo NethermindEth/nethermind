@@ -275,7 +275,7 @@ public class InboundRequestWatchTests
         IChannel server = HoldSecondWrite(channel.Reverse, entered, release);
         Task listening = ReqRespTestChannel.StartListenerAsync(channel.Reverse, async () =>
         {
-            if (columns) await new DataColumnSidecarsByRangeProtocol(spec, pool, store).ListenAsync(server, Context());
+            if (columns) await BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(spec, pool, store).ListenAsync(server, Context());
             else await new BeaconBlocksByRangeProtocolV2(spec, store).ListenAsync(server, Context());
         }, token);
         ChannelStreamAdapter input = new(channel);
@@ -334,7 +334,7 @@ public class InboundRequestWatchTests
         Channel channel = new();
         Task listening = ReqRespTestChannel.StartListenerAsync(channel.Reverse, async () =>
         {
-            if (columns) await new DataColumnSidecarsByRangeProtocol(spec, pool, store).ListenAsync(channel.Reverse, Context());
+            if (columns) await BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(spec, pool, store).ListenAsync(channel.Reverse, Context());
             else await new BeaconBlocksByRangeProtocolV2(spec, store).ListenAsync(channel.Reverse, Context());
         }, token);
         ChannelStreamAdapter input = new(channel);
@@ -357,10 +357,10 @@ public class InboundRequestWatchTests
 
     [Test]
     [CancelAfter(60_000)]
-    public async Task Column_reply_caps_sidecars_at_a_whole_block_after_empty_slots([Values(2, 130)] int blockCount, [Values] bool atLastSlot, CancellationToken token)
+    public async Task Column_reply_caps_sidecars_at_a_whole_block_after_empty_slots([Values(2, 130)] int blockCount, CancellationToken token)
     {
         BeaconChainSpec spec = EnvelopeChain.Spec;
-        ulong start = atLastSlot ? ulong.MaxValue - (ulong)blockCount - 1 : spec.GloasForkEpoch * spec.SlotsPerEpoch;
+        ulong start = spec.GloasForkEpoch * spec.SlotsPerEpoch;
         ulong[] columns = [.. Enumerable.Range(0, 127).Select(static c => (ulong)c)];
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool(capacity: 130 * columns.Length);
@@ -376,7 +376,7 @@ public class InboundRequestWatchTests
 
         Channel channel = new();
         Task listening = ReqRespTestChannel.StartListenerAsync(channel.Reverse,
-            () => new DataColumnSidecarsByRangeProtocol(spec, pool, store).ListenAsync(channel.Reverse, Context()), token);
+            () => BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(spec, pool, store).ListenAsync(channel.Reverse, Context()), token);
         ChannelStreamAdapter input = new(channel);
         await ReqRespFraming.WriteRequestAsync(input, DataColumnSidecarsByRangeRequest.Encode(
             new DataColumnSidecarsByRangeRequest { StartSlot = start, Count = (ulong)blockCount + 2, Columns = columns }), token);

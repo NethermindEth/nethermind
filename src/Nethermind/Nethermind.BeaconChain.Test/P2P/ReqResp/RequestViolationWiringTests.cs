@@ -13,6 +13,6 @@ public class RequestViolationWiringTests
     {
         using IContainer container = BeaconChainTestContainer.Builder().Build();
 
-        Assert.That(container.Resolve<BeaconP2P>().PeerPoolForTest, Is.SameAs(container.Resolve<IBeaconSyncPeerPool>()));
+        Assert.That(container.Resolve<BeaconP2P>().InboundPeersForTest, Is.SameAs(container.Resolve<PeerManager>()));
     }
 }

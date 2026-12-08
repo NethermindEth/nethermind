@@ -84,4 +84,7 @@ public interface IBeaconChainConfig : IConfig
 
     [ConfigItem(Description = "Whether the beacon store must hold the full beacon-state schema. Disabled only for a metadata-only networking store.", DefaultValue = "true", HiddenFromDocs = true)]
     bool ValidateStoreSchema { get; set; }
+
+    [ConfigItem(Description = "Whether the libp2p host serves light client requests and exposes metadata v2 instead of v3.", DefaultValue = "false", HiddenFromDocs = true)]
+    bool LightClientRequests { get; set; }
 }

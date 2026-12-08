@@ -66,12 +66,9 @@ public class TrailingRequestBytesLoopbackTests
         [Values(StatusV2, BlocksByRange, BlocksByRoot, MetaData, Goodbye)] string protocolId,
         CancellationToken token)
     {
-        IBeaconSyncPeer peer = Substitute.For<IBeaconSyncPeer>();
         Identity requester = new(privateKey: null, KeyType.Secp256K1);
-        peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
-        pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        TaskCompletionSource<PeerId> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using BeaconP2P server = PeerSessionNodes.Create(inboundPeers: new(() => AdmittingPolicy(reported))).P2P;
         await server.StartAsync(token);
         byte[] wire = await EncodeAsync(protocolId, 0, token);
 
@@ -90,7 +87,7 @@ public class TrailingRequestBytesLoopbackTests
         }
 
         Assert.That(elapsed, Is.LessThan(AtOnce), "served without waiting for the requester to end its stream");
-        peer.DidNotReceiveWithAnyArgs().ReportFailure(default, default);
+        Assert.That(reported.Task.IsCompleted, Is.False, "nothing is reported");
     }
 
     [Test]
@@ -131,15 +128,9 @@ public class TrailingRequestBytesLoopbackTests
     public async Task Bytes_sent_while_a_request_is_served_are_reported_against_the_peer_and_the_response_is_intact(CancellationToken token)
     {
         using ServingGate gate = new();
-        TaskCompletionSource<PeerFailureReason> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<PeerId> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Identity requester = new(privateKey: null, KeyType.Secp256K1);
-        IBeaconSyncPeer peer = Substitute.For<IBeaconSyncPeer>();
-        peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
-        peer.When(static p => p.ReportFailure(Arg.Any<PeerFailureReason>(), Arg.Any<string?>()))
-            .Do(call => reported.TrySetResult(call.ArgAt<PeerFailureReason>(0)));
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
-        pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(gate, peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(gate, inboundPeers: new(() => AdmittingPolicy(reported))).P2P;
         await server.StartAsync(token);
 
         byte[] wire = await EncodeAsync(StatusV2, 0, token);
@@ -155,7 +146,7 @@ public class TrailingRequestBytesLoopbackTests
         using MemoryStream responseStream = new(response);
         ResponseChunk? chunk = await ReqRespFraming.ReadResponseChunkAsync(responseStream, contextBytesLength: 0, ReqRespFraming.MaxPayloadSize, token);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(reported.Task.Result, Is.EqualTo(PeerFailureReason.ProtocolViolation));
+        Assert.That(reported.Task.Result, Is.EqualTo(requester.PeerId));
         Assert.That(chunk?.Result, Is.EqualTo(ReqRespFraming.ResponseCode.Success), "the response to the request itself is still sent");
         Assert.That(chunk?.Payload, Is.EqualTo(StatusMessageV2.Encode(PeerSessionNodes.Status)));
         Assert.That(responseStream.Position, Is.EqualTo(response.Length), "a single response_chunk");
@@ -166,15 +157,9 @@ public class TrailingRequestBytesLoopbackTests
         [Values(StatusV2, MetaData, Goodbye)] string protocolId,
         CancellationToken token)
     {
-        TaskCompletionSource<PeerFailureReason> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<PeerId> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Identity requester = new(privateKey: null, KeyType.Secp256K1);
-        IBeaconSyncPeer peer = Substitute.For<IBeaconSyncPeer>();
-        peer.Id.Returns($"/ip4/127.0.0.1/tcp/4001/p2p/{requester.PeerId}");
-        peer.When(static p => p.ReportFailure(Arg.Any<PeerFailureReason>(), Arg.Any<string?>()))
-            .Do(call => reported.TrySetResult(call.ArgAt<PeerFailureReason>(0)));
-        IBeaconSyncPeerPool pool = Substitute.For<IBeaconSyncPeerPool>();
-        pool.GetBestPeers(Arg.Any<ulong>()).Returns([peer]);
-        await using BeaconP2P server = PeerSessionNodes.Create(peerPool: new Lazy<IBeaconSyncPeerPool>(() => pool)).P2P;
+        await using BeaconP2P server = PeerSessionNodes.Create(inboundPeers: new(() => AdmittingPolicy(reported))).P2P;
         await server.StartAsync(token);
 
         byte[] wire = await EncodeAsync(protocolId, 0, token);
@@ -184,7 +169,17 @@ public class TrailingRequestBytesLoopbackTests
             await reported.Task.WaitAsync(TimeSpan.FromSeconds(3), requestToken);
         });
 
-        Assert.That(reported.Task.Result, Is.EqualTo(PeerFailureReason.ProtocolViolation));
+        Assert.That(reported.Task.Result, Is.EqualTo(requester.PeerId));
+    }
+
+    /// <summary>Admits every peer and completes <paramref name="reported"/> with the first one a request violation is reported against.</summary>
+    private static IInboundPeerPolicy AdmittingPolicy(TaskCompletionSource<PeerId> reported)
+    {
+        IInboundPeerPolicy policy = Substitute.For<IInboundPeerPolicy>();
+        policy.IsAdmitted(Arg.Any<PeerId>()).Returns(true);
+        policy.When(static p => p.ReportInboundViolation(Arg.Any<PeerId>(), Arg.Any<string>()))
+            .Do(call => reported.TrySetResult(call.ArgAt<PeerId>(0)));
+        return policy;
     }
 
     private static readonly byte[] EmptyListFraming = [0x00, 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59, 0x00, 0x05, 0x00, 0x00, 0xd8, 0xea, 0x82, 0xa2, 0x00];

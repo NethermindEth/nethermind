@@ -410,6 +410,7 @@ public class GossipLoopbackTests
         BeaconChainConfig config = new() { P2PPort = 0 };
         BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         return new BeaconP2P(config, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default) { CurrentStatus = PeerSessionNodes.Status }, BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
-            validator);
+            BeaconTestServices.FarFutureClock(Spec), AdmitAllInboundPeers.Instance,
+            validator is null ? NoGossipRouterConfigurer.Instance : new ValidatingGossipRouterConfigurer(validator, config, AdmitAllInboundPeers.Instance, LimboLogs.Instance));
     }
 }

@@ -64,7 +64,7 @@ public class CanonicalIndexReorgServingTests
         pool.Add(reorg.B1.Root, 1, DataColumnSidecarTestFixture.BuildValidSidecar(column, slot: 1, blobCount: 1, seed: 0x31));
         pool.Add(chainA[1].Root, 2, DataColumnSidecarTestFixture.BuildValidSidecar(column, slot: 2, blobCount: 1, seed: 0x32));
         pool.Add(chainA[2].Root, 3, DataColumnSidecarTestFixture.BuildValidSidecar(column, slot: 3, blobCount: 1, seed: 0x33));
-        DataColumnSidecarsByRangeProtocol protocol = new(fixture.Chain.Spec, pool, fixture.Store);
+        DataColumnSidecarsByRangeProtocol protocol = BeaconTestServices.CreateDataColumnSidecarsByRangeProtocol(fixture.Chain.Spec, pool, fixture.Store);
 
         ForkedDataColumnSidecars served = await ServeAsync(protocol, (channel, context) => protocol.DialAsync(
             channel, context, new(new DataColumnSidecarsByRangeRequest { StartSlot = 1, Count = 4, Columns = [column] }, Gloas: false)));

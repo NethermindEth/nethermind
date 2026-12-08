@@ -16,6 +16,7 @@ using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Logging;
 using NSubstitute;
+using Nethermind.BeaconChain.P2P.Gossip;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -240,5 +241,6 @@ public class StatusFallbackTests
     private static BeaconP2P CreateNode() =>
         new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default), BeaconTestServices.CreateLocalMetadataSource(), BeaconTestServices.CreateDataColumnSidecarPool(),
-            BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance);
+            BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance,
+            BeaconTestServices.FarFutureClock(BeaconChainSpec.Mainnet), AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
 }
