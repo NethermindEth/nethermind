@@ -324,12 +324,13 @@ public sealed class ArkivRootMapTests
 
     /// <summary>
     /// A database that can fail the next write of a root mapping, as a storage error would, or stop inside the next write
-    /// or read of one until a test lets it go on.
+    /// or read of one, or as the next sync of its write-ahead log starts, until a test lets it go on.
     /// </summary>
     internal sealed class RootWriteFailingDb : MemDb
     {
         private Action? _insideNextRootWrite;
         private Action? _insideNextRootRead;
+        private Action? _insideNextWalSync;
 
         public bool FailNextRootWrite { get; set; }
 
@@ -338,6 +339,15 @@ public sealed class ArkivRootMapTests
 
         /// <summary>Runs <paramref name="action"/> once, inside the next read of a root mapping, after the value is read.</summary>
         public void InsideNextRootRead(Action action) => Volatile.Write(ref _insideNextRootRead, action);
+
+        /// <summary>Runs <paramref name="action"/> once, as the next sync of the write-ahead log starts.</summary>
+        public void InsideNextWalSync(Action action) => Volatile.Write(ref _insideNextWalSync, action);
+
+        public override void Flush(bool onlyWal = false)
+        {
+            if (onlyWal) Interlocked.Exchange(ref _insideNextWalSync, null)?.Invoke();
+            base.Flush(onlyWal);
+        }
 
         public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
