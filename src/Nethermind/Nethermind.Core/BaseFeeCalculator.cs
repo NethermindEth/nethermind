@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Numerics;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
 
@@ -39,14 +40,14 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
             {
                 ulong gasDelta = parent.GasUsed - parentGasTarget;
                 UInt256 feeDelta = UInt256.Max(
-                    ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator,
+                    ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget, specFor1559.BaseFeeMaxChangeDenominator),
                     UInt256.One);
                 expectedBaseFee = parentBaseFee + feeDelta;
             }
             else
             {
                 ulong gasDelta = parentGasTarget - parent.GasUsed;
-                UInt256 feeDelta = ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator;
+                UInt256 feeDelta = ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget, specFor1559.BaseFeeMaxChangeDenominator);
                 expectedBaseFee = UInt256.Max(parentBaseFee - feeDelta, 0);
             }
 
@@ -65,16 +66,16 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
     }
 
     /// <summary>
-    /// Returns <c>floor(baseFee * gasDelta / gasTarget)</c> without forming the full product, so the result matches
-    /// the EIP-1559 formula for every 256-bit base fee.
+    /// Returns <c>baseFee * gasDelta // gasTarget // denominator</c> computed over unbounded integers as EIP-1559 defines it,
+    /// saturating at <see cref="UInt256.MaxValue"/> when the result does not fit in 256 bits.
     /// </summary>
-    private static UInt256 ScaleByGasRatio(in UInt256 baseFee, ulong gasDelta, ulong gasTarget)
+    private static UInt256 ScaleByGasRatio(in UInt256 baseFee, ulong gasDelta, ulong gasTarget, in UInt256 denominator)
     {
-        UInt256 target = gasTarget;
-        UInt256 delta = gasDelta;
-        UInt256 quotient = baseFee / target;
-        UInt256 remainder = baseFee - quotient * target;
-        return quotient * delta + remainder * delta / target;
+        if (!UInt256.MultiplyOverflow(baseFee, (UInt256)gasDelta, out UInt256 product))
+            return product / gasTarget / denominator;
+
+        BigInteger scaled = (BigInteger)baseFee * gasDelta / gasTarget / (BigInteger)denominator;
+        return scaled > (BigInteger)UInt256.MaxValue ? UInt256.MaxValue : (UInt256)scaled;
     }
 }
 

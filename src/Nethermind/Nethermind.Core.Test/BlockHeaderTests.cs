@@ -245,24 +245,27 @@ public class BlockHeaderTests
         Assert.That(actualBaseFee, Is.EqualTo((UInt256)expectedBaseFee));
     }
 
-    [TestCase(0UL, false)]
-    [TestCase(10_000_000UL, false)]
-    [TestCase(30_000_000UL, true)]
-    [TestCase(20_000_000UL, true)]
-    public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(ulong gasUsed, bool increases)
+    [TestCase(250, 2UL, 0UL, false)]
+    [TestCase(250, 2UL, 10_000_000UL, false)]
+    [TestCase(250, 2UL, 30_000_000UL, true)]
+    [TestCase(250, 2UL, 20_000_000UL, true)]
+    [TestCase(255, 3UL, 45_000_000UL, true)]
+    [TestCase(254, 6UL, 90_000_000UL, true)]
+    [TestCase(255, 6UL, 0UL, false)]
+    public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(int baseFeeExponent, ulong elasticityMultiplier, ulong gasUsed, bool increases)
     {
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
         releaseSpec.IsEip1559Enabled.Returns(true);
         releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
         releaseSpec.BaseFeeMaxChangeDenominator.Returns(Eip1559Constants.DefaultBaseFeeMaxChangeDenominator);
-        releaseSpec.ElasticityMultiplier.Returns(Eip1559Constants.DefaultElasticityMultiplier);
+        releaseSpec.ElasticityMultiplier.Returns(elasticityMultiplier);
 
         const ulong gasTarget = 15_000_000;
-        UInt256 parentBaseFee = UInt256.One << 250;
+        UInt256 parentBaseFee = UInt256.One << baseFeeExponent;
         BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
         blockHeader.Number = 2001;
-        blockHeader.GasLimit = gasTarget * Eip1559Constants.DefaultElasticityMultiplier;
+        blockHeader.GasLimit = gasTarget * elasticityMultiplier;
         blockHeader.BaseFeePerGas = parentBaseFee;
         blockHeader.GasUsed = gasUsed;
 
