@@ -5858,7 +5858,6 @@ public partial class FrameTxProcessorTests
             Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
             if (diffMode)
             {
-                // The delegate's code ran in the delegator's storage; diffMode leaves the untouched delegate out.
                 if (!delegatedSender)
                     Assert.That(PrestateSlot(root.GetProperty("post"), Observer, 0), Is.EqualTo(StorageWord(42)));
                 Assert.That(root.GetProperty("pre").TryGetProperty(Recipient.ToString(), out _), Is.False);
