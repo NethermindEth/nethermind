@@ -74,12 +74,14 @@ namespace Nethermind.Consensus.Producers
         public Transaction[]? MandatoryPrefix { get; set; }
 
         /// <summary>
-        /// Called once by a caller that decides whether the processed block becomes canonical (the testing namespace), on
-        /// every way out of the call: with the processed block (this block itself when its processing failed), and
-        /// <c>true</c> once <c>testing_commitBlockV1</c> has made it canonical or <c>false</c> when the caller drops it
-        /// (failed processing, a refused list, a failed commit, a block only built); a commit that throws settles it as
-        /// the chain has it by then. So the producer can keep or drop what it set aside for the block. Null for a stock
-        /// producer, which sets nothing aside.
+        /// Called once by a caller that decides whether the processed block becomes canonical (the testing namespace),
+        /// after the block's processing reached the producer: with the processed block (this block itself when its
+        /// processing failed), and <c>true</c> once <c>testing_commitBlockV1</c> has made it canonical or <c>false</c>
+        /// when the caller drops it (failed processing, a refused list, a commit refused, a block only built). A commit
+        /// that throws settles the block as the chain has it by then, and as kept when the chain cannot tell. An
+        /// exception the call throws after a commit reaches the caller of <c>testing_commitBlockV1</c>; after a call that
+        /// failed it is logged, and that call's own exception goes on. So the producer can keep or drop what it set aside
+        /// for the block. Null for a stock producer, which sets nothing aside.
         /// </summary>
         public Action<Block, bool>? Settle { get; set; }
 
