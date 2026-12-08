@@ -254,7 +254,9 @@ public class BlockHeaderTests
     [TestCase(255, 6UL, 0UL, false)]
     [TestCase(255, 10UL, 150_000_000UL, true)]
     [TestCase(255, 20UL, 285_000_000UL, true)]
-    public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(int baseFeeExponent, ulong elasticityMultiplier, ulong gasUsed, bool increases)
+    [TestCase(255, 3UL, 0UL, false, true)]
+    [TestCase(254, 6UL, 90_000_000UL, true, true)]
+    public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(int baseFeeExponent, ulong elasticityMultiplier, ulong gasUsed, bool increases, bool setLowerBits = false)
     {
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
@@ -264,7 +266,8 @@ public class BlockHeaderTests
         releaseSpec.ElasticityMultiplier.Returns(elasticityMultiplier);
 
         const ulong gasTarget = 15_000_000;
-        UInt256 parentBaseFee = UInt256.One << baseFeeExponent;
+        UInt256 highBit = UInt256.One << baseFeeExponent;
+        UInt256 parentBaseFee = setLowerBits ? highBit | (highBit - UInt256.One) : highBit;
         BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
         blockHeader.Number = 2001;
         blockHeader.GasLimit = gasTarget * elasticityMultiplier;
