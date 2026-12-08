@@ -1061,7 +1061,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private Verdict? ValidatePayloadAttestation(PayloadAttestationMessage vote, PeerId? source)
     {
         PayloadAttestationData data = vote.Data!;
-        if (spec.GetEpoch(data.Slot) < spec.GloasForkEpoch)
+        if (!spec.IsGloasSlot(data.Slot))
         {
             return Verdict.Reject(GossipDropReason.InvalidField);
         }
