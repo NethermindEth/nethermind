@@ -32,7 +32,6 @@ using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using Nethermind.Api;
-using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Config;
@@ -49,6 +48,7 @@ using Nethermind.Serialization.Json;
 using Nethermind.Sockets;
 using Nethermind.Synchronization.Peers;
 using Nethermind.TxPool;
+using IBlockTree = Nethermind.Blockchain.IBlockTree;
 
 namespace Nethermind.Runner.JsonRpc;
 
