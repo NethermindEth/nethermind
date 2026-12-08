@@ -158,9 +158,12 @@ beside an `arkiv` database that holds nothing at all, as when the node's databas
 store was kept, since no import could bring that store back to block 1; it opens that store only to read its head, and
 closes it again: restore the `arkiv` database kept with the store, or remove the store directory with the databases so
 that the store is made again from genesis. These checks create no store and write no block data. The start's recovery
-of an earlier restore, which comes before them, may already have moved or removed that restore's directories and
-cleared its journal in the `arkiv` database. A reopen after a failed swap runs the same recovery and the same checks,
-in the same order.
+of an earlier restore comes in two phases around these checks: a pending restore is undone before them (its backup put
+back in the store's place, its staging removed, its journal cleared in the `arkiv` database); a published one keeps its
+journal and its backup through them, and both are removed only once the store opens at the head the `arkiv` database
+records. A reopen after a failed swap runs the same recovery and the same checks, in the same order. A start or reopen
+that finds a genesis store checks the last install's record before it takes the head back to genesis, so one that
+fails there leaves the head and the entity history as they were.
 
 Before a checkpoint or served copy copies any store data, the node checks that the drive has free space for the store
 (its size without lock files), where the drive reports it, and refuses the copy otherwise; preparing the copy, which
@@ -264,8 +267,10 @@ build adopts, or a replayed block), even if that commit then fails; right after 
 first registered `arkiv_*` state read that the canonical-head check above admits. That call, and every other call that
 needs the execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still
 answer with an error. While a failed swap has left the store closed, a read that needs the native store first tries the
-store's reopen: a reopen that fails again is returned as the read's error, and the rebuild does not run. Reads of a
-past entity, which the `arkiv` database answers alone, do not reopen the store. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a
+store's reopen: a reopen that fails again is returned as the read's error, and the rebuild does not run; the reopen's
+own recovery of a restore's journal may still have moved that restore's directories or cleared its journal, as at a
+start. Reads of a past entity, which the `arkiv` database answers alone, do not reopen the store. A read the check
+refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a
 build preparation over the current head, and a call refused before any of the three points (no known ancestry, no
 usable copy, no body for the first block to replay, or a block Arkiv's executor refuses before any block was
 committed) rebuild nothing. A replay that commits some blocks and then finds a later body missing keeps those blocks
