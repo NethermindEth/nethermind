@@ -384,6 +384,34 @@ namespace Nethermind.TxPool.Collections
             return sortedValues;
         }
 
+        /// <summary>Returns the best <paramref name="maxCount"/> elements among the buckets' first values.</summary>
+        /// <remarks>Scans every bucket under the pool lock but retains and sorts only the requested prefix.</remarks>
+        private protected EnhancedSortedSet<TValue> GetFirsts(int maxCount)
+        {
+            EnhancedSortedSet<TValue> sortedValues = [with(_sortedComparer)];
+            if (maxCount <= 0)
+            {
+                return sortedValues;
+            }
+
+            using McsLock.Disposable lockRelease = Lock.Acquire();
+            foreach (KeyValuePair<TGroupKey, EnhancedSortedSet<TValue>> bucket in _buckets)
+            {
+                TValue first = bucket.Value.Min!;
+                if (sortedValues.Count < maxCount)
+                {
+                    sortedValues.Add(first);
+                }
+                else if (_sortedComparer.Compare(first, sortedValues.Max!) < 0)
+                {
+                    sortedValues.Remove(sortedValues.Max!);
+                    sortedValues.Add(first);
+                }
+            }
+
+            return sortedValues;
+        }
+
         /// <summary>
         /// Returns best overall element as per supplied comparer order.
         /// </summary>

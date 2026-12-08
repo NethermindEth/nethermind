@@ -108,6 +108,8 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     /// <remarks>Full forms are kept in memory here, so there is nothing to load.</remarks>
     public virtual int WarmBestBlobs(int maxBlobs) => 0;
 
+    internal virtual int WarmBestBlobs(int maxBlobs, CancellationToken cancellationToken) => WarmBestBlobs(maxBlobs);
+
     public virtual int TryGetBlobsAndProofsV1(
         byte[][] requestedBlobVersionedHashes,
         Span<byte[]?> blobs,

@@ -9,7 +9,6 @@ using System.Linq;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Logging;
@@ -74,6 +73,33 @@ public class BlobPoolWarmUpTests
     }
 
     [Test]
+    public void Warm_up_promotes_an_older_selected_hit_before_loading_a_miss()
+    {
+        ServeReadCountingBlobTxStorage storage = new(new BlobTxStorage());
+        using PersistentBlobTxDistinctSortedPool pool = NewPool(storage);
+        MempoolTransaction[] txs = InsertWithDescendingTips(pool, count: 4);
+
+        // Load the best transaction, then touch the worst cached transaction so the selected hit becomes LRU.
+        Assert.That(pool.WarmBestBlobs(maxBlobs: 1), Is.EqualTo(1));
+        Assert.That(pool.TryGetMempoolTransaction(txs[^1].Hash!.ValueHash256, out _), Is.True);
+
+        storage.ResetCounts();
+        Assert.That(pool.WarmBestBlobs(maxBlobs: CacheSize), Is.EqualTo(1));
+        Assert.That(storage.FullRowReads, Is.EqualTo(1));
+
+        storage.ResetCounts();
+        byte[][] hashes = [txs[0].Transaction.BlobVersionedHashes![0]!];
+        byte[]?[] blobs = new byte[hashes.Length][];
+        ReadOnlyMemory<byte>[] proofs = new ReadOnlyMemory<byte>[hashes.Length];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.TryGetBlobsAndProofsV1(hashes, blobs, proofs), Is.EqualTo(1));
+            Assert.That(storage.FullRowReads, Is.Zero, "the selected LRU hit must remain cached after the miss is loaded");
+        }
+    }
+
+    [Test]
     public void Warm_up_loads_no_more_than_the_cache_holds()
     {
         ServeReadCountingBlobTxStorage storage = new(new BlobTxStorage());
@@ -82,7 +108,11 @@ public class BlobPoolWarmUpTests
 
         storage.ResetCounts();
 
-        Assert.That(pool.WarmBestBlobs(maxBlobs: 100), Is.LessThanOrEqualTo(CacheSize));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pool.WarmBestBlobs(maxBlobs: 100), Is.EqualTo(CacheSize));
+            Assert.That(storage.FullRowReads, Is.EqualTo(CacheSize));
+        }
     }
 
     private static PersistentBlobTxDistinctSortedPool NewPool(ServeReadCountingBlobTxStorage storage)

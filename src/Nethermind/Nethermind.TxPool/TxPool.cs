@@ -941,27 +941,29 @@ namespace Nethermind.TxPool
 
         /// <summary>How many blocks' worth of blobs, at the head's maximum, to keep loaded for engine_getBlobs.</summary>
         private const int BlobWarmUpBlocks = 2;
-        private int _warmingBestBlobs;
+        private Task _warmingBestBlobsTask = Task.CompletedTask;
 
         /// <summary>Loads the full forms of the blob transactions the next blocks are likeliest to include, off the head loop.</summary>
         private void WarmBestBlobsInBackground()
         {
-            if (_blobTransactions.Count == 0 || Interlocked.Exchange(ref _warmingBestBlobs, 1) == 1) return;
+            if (_blobTransactions.Count == 0 || !_warmingBestBlobsTask.IsCompleted || _cts.IsCancellationRequested) return;
 
-            int maxBlobs = (int)Math.Min(_specProvider.GetCurrentHeadSpec().MaxBlobCount * BlobWarmUpBlocks, int.MaxValue);
-            Task.Run(() =>
+            ulong maxBlobCount = _specProvider.GetCurrentHeadSpec().MaxBlobCount;
+            int maxBlobs = maxBlobCount > (ulong)int.MaxValue / BlobWarmUpBlocks
+                ? int.MaxValue
+                : (int)(maxBlobCount * (uint)BlobWarmUpBlocks);
+            _warmingBestBlobsTask = Task.Run(() =>
             {
                 try
                 {
-                    _blobTransactions.WarmBestBlobs(maxBlobs);
+                    _blobTransactions.WarmBestBlobs(maxBlobs, _cts.Token);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
                 }
                 catch (Exception e)
                 {
                     if (_logger.IsDebug) _logger.Debug($"Failed to warm the best blob transactions: {e}");
-                }
-                finally
-                {
-                    Volatile.Write(ref _warmingBestBlobs, 0);
                 }
             });
         }
@@ -3380,8 +3382,10 @@ namespace Nethermind.TxPool
             await _retryCache.DisposeAsync();
             await _headProcessing;
             await _revalidationProcessing;
+            await _warmingBestBlobsTask;
             _broadcaster.Dispose();
             (_blobTransactions as IDisposable)?.Dispose();
+            _cts.Dispose();
         }
 
         private void TimerOnElapsed(object? sender, EventArgs e)

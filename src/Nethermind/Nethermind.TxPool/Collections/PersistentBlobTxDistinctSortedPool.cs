@@ -416,42 +416,54 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     /// engine_getBlobs asks for them. Walking the pool in its own order (each sender's best transaction, then that
     /// sender's following nonces) and loading the misses outside the lock moves those reads off the request path.
     /// </remarks>
-    public override int WarmBestBlobs(int maxBlobs)
+    public override int WarmBestBlobs(int maxBlobs) => WarmBestBlobs(maxBlobs, CancellationToken.None);
+
+    internal override int WarmBestBlobs(int maxBlobs, CancellationToken cancellationToken)
     {
         if (maxBlobs <= 0) return 0;
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Loading more than the cache holds would evict what was just loaded.
         using ArrayPoolList<ValueHash256> misses = new(Math.Min(maxBlobs, _blobTxCacheSize));
-        EnhancedSortedSet<MempoolTransaction> firsts = GetFirsts();
+        EnhancedSortedSet<MempoolTransaction> firsts = GetFirsts(maxBlobs);
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
             int blobs = 0;
+            int cacheCandidates = 0;
             foreach (MempoolTransaction first in firsts)
             {
                 if (!_buckets.TryGetValue(MapToGroup(first), out EnhancedSortedSet<MempoolTransaction>? bucket)) continue;
 
                 foreach (MempoolTransaction lightTx in bucket)
                 {
-                    if (blobs >= maxBlobs || misses.Count == _blobTxCacheSize) break;
+                    if (blobs >= maxBlobs || cacheCandidates == _blobTxCacheSize) break;
 
                     blobs += lightTx.Transaction.GetBlobCount();
                     ValueHash256 hash = lightTx.Hash!.ValueHash256;
                     if (lightTx.Transaction is LightTransaction { BlobCellMask.IsFull: true }
-                        && !_pendingBlobUpdates.ContainsKey(hash)
-                        && !_blobTxCache.Contains(hash))
+                        && !_pendingBlobUpdates.ContainsKey(hash))
                     {
-                        misses.Add(hash);
+                        if (_blobTxCache.TryGet(hash, out _))
+                        {
+                            cacheCandidates++;
+                        }
+                        else
+                        {
+                            misses.Add(hash);
+                            cacheCandidates++;
+                        }
                     }
                 }
 
-                if (blobs >= maxBlobs || misses.Count == _blobTxCacheSize) break;
+                if (blobs >= maxBlobs || cacheCandidates == _blobTxCacheSize) break;
             }
         }
 
         int loaded = 0;
         foreach (ValueHash256 hash in misses.AsSpan())
         {
-            if (TryGetFullBlobTransactionOutsideLock(hash, out _)) loaded++;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryGetFullBlobTransactionOutsideLock(hash, out _, cancellationToken)) loaded++;
         }
 
         return loaded;
@@ -886,7 +898,10 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         return true;
     }
 
-    private bool TryGetFullBlobTransactionOutsideLock(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? fullBlobTx)
+    private bool TryGetFullBlobTransactionOutsideLock(
+        ValueHash256 hash,
+        [NotNullWhen(true)] out MempoolTransaction? fullBlobTx,
+        CancellationToken cancellationToken = default)
     {
         MempoolTransaction? lightTx;
         BlobCellMask lightCellMask;
@@ -915,12 +930,15 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
                 : BlobCellMask.Empty;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (lightTx.SenderAddress is null
             || !_blobTxStorage.TryGet(hash, lightTx.SenderAddress, lightTx.Timestamp, out fullBlobTx))
         {
             fullBlobTx = default;
             return false;
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
