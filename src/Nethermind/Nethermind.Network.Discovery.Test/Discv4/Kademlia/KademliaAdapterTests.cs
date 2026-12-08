@@ -1103,6 +1103,30 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task Request_not_sent_before_the_timeout_should_not_record_failure([Values] NoResponseRequest request, CancellationToken token)
+        {
+            // 1 request per second: after the first ping, the next request waits about 1 s for a slot, past the 100 ms timeout.
+            await _adapter.DisposeAsync();
+            _adapter = CreateAdapter(ExpiringRequestTimeoutMs, maxOutgoingMessagePerSecond: 2);
+            Assert.That(await _adapter.Ping(_receiver, token), Is.False);
+            _nodeHealthTracker.ClearReceivedCalls();
+            _msgSender.ClearReceivedCalls();
+
+            if (request is NoResponseRequest.Ping)
+            {
+                await Assert.ThrowsAsync<TimeoutException>(async () => await _adapter.Ping(_receiver, token));
+            }
+            else
+            {
+                Assert.That(await HasResponse(request, token), Is.False);
+            }
+
+            _nodeHealthTracker.DidNotReceive().OnRequestFailed(Arg.Any<Node>());
+            await _msgSender.DidNotReceive().SendMsg(Arg.Any<DiscoveryMsg>());
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task FindNeighbours_should_not_send_find_node_when_bond_ping_times_out(CancellationToken token)
         {
             await UseExpiringRequestTimeouts();

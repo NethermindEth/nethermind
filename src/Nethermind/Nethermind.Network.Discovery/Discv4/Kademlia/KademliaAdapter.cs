@@ -81,14 +81,14 @@ public class KademliaAdapter(
         if (nodeSession.NotTooManyFailure && nodeSession.HasReceivedPingFrom(endpoint)) return true;
 
         if (Logger.IsTrace) TraceEnsureSession(node);
-        PongMsg? pong = await TryBond(node, nodeSession, token);
-        if (pong is null) return false;
+        DiscoveryResponse<PongMsg> bond = await TryBond(node, nodeSession, token);
+        if (!bond.HasResponse) return false;
         // Allow the remote peer's reciprocal ping/pong before sending an authenticated request.
         if (!await TaskExtensions.DelaySafe(_waitAfterPongDelay, token)) return false;
 
-        await RefreshRemoteRecordIfNewer(node, pong.EnrSequence, token);
+        await RefreshRemoteRecordIfNewer(node, bond.Value.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
-        PublishNode(node, nodeSession, signedPing: null, pong.EnrSequence);
+        PublishNode(node, nodeSession, signedPing: null, bond.Value.EnrSequence);
 
         if (Logger.IsTrace) TracePongSent(node);
         return true;
@@ -177,26 +177,30 @@ public class KademliaAdapter(
         CancellationToken token
     )
     {
-        using CancellationTokenSource timeoutCts = new(timeout);
-        using CancellationTokenSource sendCts = CancellationTokenSource.CreateLinkedTokenSource(token, timeoutCts.Token);
-        using CancellationTokenRegistration cancelRegistration = token.Register(
-            static state => ((TaskCompletionSource<DiscoveryResponse<T>>)state!).TrySetResult(DiscoveryResponse<T>.None),
-            messageHandler.TaskCompletionSource);
-        using CancellationTokenRegistration timeoutRegistration = timeoutCts.Token.Register(
-            static state => ((TaskCompletionSource<DiscoveryResponse<T>>)state!).TrySetResult(DiscoveryResponse<T>.None),
-            messageHandler.TaskCompletionSource);
+        using CancellationTokenSource sendCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        sendCts.CancelAfter(timeout);
 
         AddMessageHandler(msgType, receiver.IdHash, messageHandler);
         try
         {
+            bool sent;
             try
             {
-                await SendMessage(session, msg, sendCts.Token);
+                sent = await SendMessage(session, msg, sendCts.Token);
             }
             catch (OperationCanceledException) when (sendCts.IsCancellationRequested)
             {
-                messageHandler.TaskCompletionSource.TrySetResult(DiscoveryResponse<T>.None);
+                sent = false;
             }
+
+            if (!sent) return DiscoveryResponse<T>.Unsent;
+
+            // Start the response timeout after the send: time in the outbound queue must not reduce the peer's time to answer.
+            using CancellationTokenSource responseCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            responseCts.CancelAfter(timeout);
+            using CancellationTokenRegistration responseRegistration = responseCts.Token.Register(
+                static state => ((TaskCompletionSource<DiscoveryResponse<T>>)state!).TrySetResult(DiscoveryResponse<T>.None),
+                messageHandler.TaskCompletionSource);
 
             DiscoveryResponse<T> response = await messageHandler.TaskCompletionSource.Task;
             if (!response.HasResponse && !token.IsCancellationRequested)
@@ -213,11 +217,11 @@ public class KademliaAdapter(
     }
 
 
-    private async Task SendMessage(NodeSession session, DiscoveryMsg msg, CancellationToken token, bool isResponse = false)
+    private async Task<bool> SendMessage(NodeSession session, DiscoveryMsg msg, CancellationToken token, bool isResponse = false)
     {
         if (MsgSender is { } sender)
         {
-            if (token.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return false;
             RateLimiter limiter = isResponse ? _responseRateLimiter : _outboundRateLimiter;
             // A response sent after the requester's timeout is wasted, and queueing it would let an inbound flood
             // push every later response further out. Drop it instead and let the backlog drain.
@@ -227,16 +231,19 @@ public class KademliaAdapter(
             if (isResponse && limiter.Backlog > _pingTimeout)
             {
                 if (Logger.IsTrace) Logger.Trace($"Dropping {msg.MsgType} response, outbound backlog {limiter.Backlog}");
-                return;
+                return false;
             }
             Task ready = limiter.WaitAsync(token);
             await ready.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            if (token.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return false;
             await ready;
 
             session.RecordStatsForOutgoingMsg(msg);
             await sender.SendMsg(msg);
+            return true;
         }
+
+        return false;
     }
 
     private long CalculateExpirationTime() => (long)(_expirationTime.TotalSeconds + timestamper.UnixTime.SecondsLong);
@@ -252,26 +259,28 @@ public class KademliaAdapter(
     {
         if (token.IsCancellationRequested) return false;
         NodeSession session = GetSession(receiver);
-        PongMsg? pong = await TryBond(receiver, session, token);
-        if (pong is null)
+        DiscoveryResponse<PongMsg> bond = await TryBond(receiver, session, token);
+        if (!bond.HasResponse)
         {
+            // A ping that was not sent says nothing about the receiver, so do not report it as a missed pong.
+            if (bond.NotSent && !token.IsCancellationRequested) throw new TimeoutException("The ping was not sent before the timeout.");
             return false;
         }
 
-        await RefreshRemoteRecordIfNewer(receiver, pong.EnrSequence, token);
+        await RefreshRemoteRecordIfNewer(receiver, bond.Value.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
-        PublishNode(receiver, session, signedPing: null, pong.EnrSequence);
+        PublishNode(receiver, session, signedPing: null, bond.Value.EnrSequence);
         return true;
     }
 
-    private async Task<PongMsg?> TryBond(Node receiver, NodeSession session, CancellationToken token)
+    private async Task<DiscoveryResponse<PongMsg>> TryBond(Node receiver, NodeSession session, CancellationToken token)
     {
         IPEndPoint endpoint = receiver.DiscoveryAddress;
         AddressFamily family = DiscoveryAddressSupport.GetFamily(endpoint.Address);
         IIPResolver.NethermindIp resolvedIp = await _ipResolver.Resolve(token);
         if (!TryGetSourceAddress(family, resolvedIp, out IPEndPoint? sourceAddress))
         {
-            return null;
+            return DiscoveryResponse<PongMsg>.None;
         }
 
         PingMsg msg = new(endpoint, CalculateExpirationTime(), sourceAddress, GetSourceTcpPort(family), 0)
@@ -282,10 +291,8 @@ public class KademliaAdapter(
         try
         {
             DiscoveryResponse<PongMsg> response = await CallAndWaitForResponse(MsgType.Pong, new PongMsgHandler(msg), receiver, session, msg, _pingTimeout, token);
-            if (!response.HasResponse) return null;
-
-            session.OnPongReceived(endpoint);
-            return response.Value;
+            if (response.HasResponse) session.OnPongReceived(endpoint);
+            return response;
         }
         finally
         {
@@ -493,11 +500,13 @@ public class KademliaAdapter(
         PongMsg? bondingPong = null;
         if (!session.HasEndpointBond(endpoint))
         {
-            bondingPong = await TryBond(node, session, token);
-            if (bondingPong is null)
+            DiscoveryResponse<PongMsg> bond = await TryBond(node, session, token);
+            if (!bond.HasResponse)
             {
                 return false;
             }
+
+            bondingPong = bond.Value;
         }
 
         ulong? advertisedSequence = HighestSequence(ping.EnrSequence, bondingPong?.EnrSequence);

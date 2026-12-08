@@ -60,9 +60,13 @@ public class KBucket<TNode, TKadKey>(int k)
     {
         if (!_items.Remove(hash)) return false;
 
-        if (_replacement.TryPopHead(out TKadKey replacementHash, out TNode? replacement))
+        // Pick at random, not the most recent entry, so the node whose message started the eviction does not choose its successor.
+        (TKadKey Key, TNode Value)[] replacements = _replacement.GetAllWithKey();
+        if (replacements.Length > 0)
         {
-            _items.AddOrRefresh(replacementHash, replacement!);
+            (TKadKey replacementHash, TNode replacement) = replacements[Random.Shared.Next(replacements.Length)];
+            _replacement.Remove(replacementHash);
+            _items.AddOrRefresh(replacementHash, replacement);
         }
 
         if (_cacheItems)
