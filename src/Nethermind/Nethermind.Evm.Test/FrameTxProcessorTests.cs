@@ -442,6 +442,61 @@ public partial class FrameTxProcessorTests
         AssertProofClaimDoesNotHold(Process(tx));
     }
 
+    /// <summary>EIP-8141 § Protocol Verifiers: a frame targeting a protocol verifier halts regardless of the code at its
+    /// address, so a delegation stored there is not followed and the delegate is never read.</summary>
+    [Test]
+    public void Execute_FrameTargetingAProtocolVerifierHoldingADelegation_HaltsWithoutReadingTheDelegate(
+        [ValueSource(nameof(ProtocolVerifiers))] Address verifier)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Done);
+        DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+        (EthereumTransactionProcessor processor, TracedAccessWorldState tracedState) = TracedProcessor();
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(processor, FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: verifier)), tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            Assert.That(tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Recipient), Is.Null);
+        }
+    }
+
+    /// <summary>EIP-8141 § Protocol Verifiers: a transaction sent to a protocol verifier fails execution regardless of
+    /// the code at its address, so a delegation stored there is not followed.</summary>
+    [Test]
+    public void Execute_TransactionToAProtocolVerifierHoldingADelegation_FailsWithoutRunningTheDelegate(
+        [ValueSource(nameof(ProtocolVerifiers))] Address verifier, [Values] bool overridableCode)
+    {
+        DeployContract(Recipient, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Done);
+        DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+        DeployContract(TestItem.AddressD, [], 1.Ether);
+        // Overridable code turns off the simple-transfer preload, so the recipient's code is resolved on the other path.
+        ITransactionProcessor processor = overridableCode
+            ? BuildProcessor(_stateProvider, new OverridableCodeInfoRepository(new EthereumCodeInfoRepository(_stateProvider), _stateProvider))
+            : _transactionProcessor;
+        Transaction tx = Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithTo(verifier)
+            .WithGasLimit(200_000)
+            .WithMaxFeePerGas(1)
+            .WithMaxPriorityFeePerGas(1)
+            .WithChainId(TestBlockchainIds.ChainId)
+            .SignedAndResolved(TestItem.PrivateKeyD).TestObject;
+        CallOutputTracer tracer = new();
+
+        TransactionResult result = Process(processor, tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
+            AssertStorage(verifier, 0, UInt256.Zero);
+        }
+    }
+
     /// <summary>A proof frame is charged its whole execution limit and no state gas, whatever its verifier uses.</summary>
     [Test]
     public void Execute_ProofFrame_ChargedItsFullExecutionLimit([Values] bool contractVerifier)

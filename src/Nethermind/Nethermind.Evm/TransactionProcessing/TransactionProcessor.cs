@@ -416,7 +416,12 @@ namespace Nethermind.Evm.TransactionProcessing
             if (recipient is null || !IsSimpleTransferFastPathCandidate(tx)) return null;
 
             preloadedCodeInfo = ResolveTopLevelCodeInfo(_codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out preloadedDelegationAddress);
-            if (preloadedDelegationAddress is null && ProtocolVerifiers.IsActive(recipient, spec)) preloadedCodeInfo = ProtocolVerifiers.HaltingCode;
+            if (ProtocolVerifiers.IsActive(recipient, spec))
+            {
+                preloadedCodeInfo = ProtocolVerifiers.HaltingCode;
+                preloadedDelegationAddress = null;
+            }
+
             return HasNoExecutableCode(preloadedCodeInfo, preloadedDelegationAddress) ? recipient : null;
         }
 
@@ -1458,7 +1463,11 @@ namespace Nethermind.Evm.TransactionProcessing
                 else
                 {
                     codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
-                    if (delegationAddress is null && ProtocolVerifiers.IsActive(recipient, spec)) codeInfo = ProtocolVerifiers.HaltingCode;
+                    if (ProtocolVerifiers.IsActive(recipient, spec))
+                    {
+                        codeInfo = ProtocolVerifiers.HaltingCode;
+                        delegationAddress = null;
+                    }
                 }
 
                 if (delegationAddress is not null)

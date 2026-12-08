@@ -890,6 +890,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         CodeInfo codeInfo = _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out Address? delegation);
+        // EIP-8141: a non-proof frame targeting a protocol verifier halts regardless of the code at its address, so a delegation there is not followed.
+        if (delegation is not null && ProtocolVerifiers.IsActive(resolvedTarget, spec)) delegation = null;
         if (delegation is not null)
         {
             // resolve_delegated_code_address: the target counts as accessed by now, so a self-designation is warm.

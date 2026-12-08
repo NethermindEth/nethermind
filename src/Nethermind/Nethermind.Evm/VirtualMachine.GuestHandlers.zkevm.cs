@@ -3258,6 +3258,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 ICodeInfoRepository codeInfoRepository = vm.CodeInfoRepository;
                 CodeInfo codeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+                // EIP-8141: a call to a protocol verifier halts regardless of the code at its address, so a delegation there is not followed.
+                if (delegated is not null && ProtocolVerifiers.IsActive(codeSource, spec)) delegated = null;
                 if (delegated is not null)
                 {
                     if (!TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, delegated))
