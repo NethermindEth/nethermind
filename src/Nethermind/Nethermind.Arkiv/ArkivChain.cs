@@ -529,8 +529,10 @@ public sealed class ArkivChain : IDisposable
         lock (_lock)
         {
             // An older database's entity history is rebuilt only for a change of the store (before an adoption, which
-            // certifies it once the block is recorded, in AdoptHeld; after a restored copy in BringHeadTo): a cached
-            // result or a read-only run changes nothing, and must not fix a cutoff while a header is missing.
+            // certifies it once the block is recorded, in AdoptHeld; after a restored copy in BringHeadTo). Once the
+            // recovery below has settled an earlier adoption (recorded, with any checkpoint due, or its intent
+            // withdrawn), a cached result or a read-only run skips the rebuild and adopts nothing of this block: it
+            // must not fix a cutoff while a header is missing.
             RecoverPending();
             if (TryGetReplayed(block, commit, out ArkivBlockResult replayed)) return new ArkivImport(this, block, replayed, held: false);
             if (!commit) return new ArkivImport(this, block, DryRun(block), held: false);
