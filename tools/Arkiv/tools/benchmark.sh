@@ -15,12 +15,13 @@
 # OUT_DIR must be a directory or absent. It is created; an empty one, or one an earlier run of this script made (it
 # keeps a .arkiv-benchmark marker), is replaced; any other nonempty OUT_DIR is refused unless BENCHMARK_REPLACE=1. The
 # root is refused, and so is an OUT_DIR that holds any entry an input is reached through (the payloads, the Runner
-# directory and its nethermind.dll, the arkiv-reth binary, the genesis file, these tools): the input itself, a
-# directory on its path, or a link on the way to it, followed link by link. That holds with or without
-# BENCHMARK_REPLACE, and the client is launched with the paths checked. The Runner needs a regular nethermind.dll, the
-# arkiv-reth binary must be a regular executable file, and the genesis and payloads files regular nonempty files.
-# Nothing is removed before all of this checks out. The feeder stops at the first payload or forkchoice status that is
-# not VALID.
+# directory and its nethermind.dll, the arkiv-reth binary, the genesis file, these tools and their engine_feed.py):
+# the input itself, a directory on its path, or a link on the way to it, followed link by link. That holds with or
+# without BENCHMARK_REPLACE. ARKIV_RETH is taken as a path, never looked up on PATH (a bare name means the file in the
+# current directory): it is made absolute once, checked, and that exact path is launched. The Runner needs a regular
+# nethermind.dll, the arkiv-reth binary must be a regular executable file, the feeder a regular file, and the genesis
+# and payloads files regular nonempty files. Nothing is removed before all of this checks out. The feeder stops at the
+# first payload or forkchoice status that is not VALID.
 set -euo pipefail
 pin_client=(); [ -n "${CLIENT_CPUS:-}" ] && pin_client=(taskset -c "$CLIENT_CPUS")
 pin_feeder=(); [ -n "${FEEDER_CPUS:-}" ] && pin_feeder=(taskset -c "$FEEDER_CPUS")
@@ -28,19 +29,24 @@ fail() { echo "benchmark.sh: $*" >&2; exit 2; }
 [ $# -eq 3 ] || fail "usage: benchmark.sh nethermind|arkiv-reth PAYLOADS.jsonl OUT_DIR"
 client=$1; payloads=$2; out=$(realpath -m "$3"); marker=.arkiv-benchmark
 tools=$(dirname "$(realpath "$0")")
+feeder=$tools/engine_feed.py
+[ -f "$feeder" ] || fail "the feeder $feeder is missing (it must be a regular file beside this script)"
 case "$client" in
   nethermind) [ -d "${NETHERMIND:-}" ] && [ -f "$NETHERMIND/nethermind.dll" ] || fail "NETHERMIND must be the Runner's output directory (no nethermind.dll in '${NETHERMIND:-}')"
               inputs=("$NETHERMIND" "$NETHERMIND/nethermind.dll") ;;
-  arkiv-reth) [ -f "${ARKIV_RETH:-}" ] && [ -x "$ARKIV_RETH" ] || fail "ARKIV_RETH must be the arkiv-reth binary, an executable file ('${ARKIV_RETH:-}')"
+  arkiv-reth) [ -n "${ARKIV_RETH:-}" ] || fail "ARKIV_RETH must be the arkiv-reth binary, an executable file"
+              # One absolute path, checked and launched as is: a bare name is never looked up on PATH.
+              case "$ARKIV_RETH" in /*) reth_bin=$ARKIV_RETH ;; *) reth_bin=$PWD/$ARKIV_RETH ;; esac
+              [ -f "$reth_bin" ] && [ -x "$reth_bin" ] || fail "ARKIV_RETH must be the arkiv-reth binary, an executable file ('$ARKIV_RETH')"
               [ -f "${GENESIS:-}" ] && [ -s "$GENESIS" ] || fail "GENESIS must be the network's genesis file, a nonempty file ('${GENESIS:-}')"
-              inputs=("$ARKIV_RETH" "$GENESIS") ;;
+              inputs=("$reth_bin" "$GENESIS") ;;
   *) fail "unknown client $client (nethermind or arkiv-reth)" ;;
 esac
 [ -f "$payloads" ] && [ -s "$payloads" ] || fail "no payloads in $payloads"
 [ "$out" != / ] || fail "refusing / as the output directory"
 # Every entry an input is reached through, resolving its path one component and one link at a time as opening it does:
 # none may lie in OUT_DIR, or replacing OUT_DIR would remove the input or a link the launch goes through.
-why=$(python3 -I - "$out" "$payloads" "${inputs[@]}" "$tools" <<'PY' 2>&1
+why=$(python3 -I - "$out" "$payloads" "${inputs[@]}" "$tools" "$feeder" <<'PY' 2>&1
 import os, sys
 out, inputs = sys.argv[1], sys.argv[2:]
 
@@ -86,7 +92,7 @@ case "$client" in
     ;;
   arkiv-reth)
     engine=48551
-    ARKIV_STORE_PATH="$out/data/golemdb" setsid "${pin_client[@]}" "$ARKIV_RETH" node --chain "$GENESIS" --datadir "$out/data" \
+    ARKIV_STORE_PATH="$out/data/golemdb" setsid "${pin_client[@]}" "$reth_bin" node --chain "$GENESIS" --datadir "$out/data" \
       --authrpc.addr 127.0.0.1 --authrpc.port $engine --authrpc.jwtsecret "$out/jwt.hex" \
       --http --http.addr 127.0.0.1 --http.port 48545 --http.api eth,net,web3 --ipcdisable \
       --port 30415 --disable-discovery --max-outbound-peers 0 --max-inbound-peers 0 > "$out/client.log" 2>&1 &
@@ -100,7 +106,7 @@ sleep 5
 ( peak=0; while kill -0 $pid 2>/dev/null; do r=$(awk '/VmHWM/{print int($2/1024)}' /proc/$pid/status 2>/dev/null || echo 0); [ "${r:-0}" -gt $peak ] && peak=$r; echo $peak > "$out/peak_rss_mb"; sleep 5; done ) &
 cat /proc/loadavg > "$out/loadavg_start"
 ( while kill -0 $pid 2>/dev/null; do cut -d' ' -f1 /proc/loadavg >> "$out/loadavg_samples"; sleep 30; done ) &
-"${pin_feeder[@]}" python3 -I "$tools/engine_feed.py" "http://127.0.0.1:$engine" "$out/jwt.hex" "$payloads" --fcu-every 1 --report "$out/feed.json" 2> "$out/feed.log"
+"${pin_feeder[@]}" python3 -I "$feeder" "http://127.0.0.1:$engine" "$out/jwt.hex" "$payloads" --fcu-every 1 --report "$out/feed.json" 2> "$out/feed.log"
 sleep 3
 tick=$(getconf CLK_TCK); read -r utime stime < <(awk '{print $14, $15}' /proc/$pid/stat)
 cpu_s=$(( (utime + stime) / tick ))
