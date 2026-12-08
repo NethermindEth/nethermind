@@ -51,7 +51,9 @@ namespace Nethermind.Arkiv;
 /// <item>the <c>arkiv_*</c> RPC namespace (<see cref="ArkivRpcModule"/>);</item>
 /// <item>state sync: a peer's GolemDB store over <c>arkiv/1</c> instead of snap (<see cref="ArkivStateSyncRunner"/>), the
 /// installed store reported as full state wherever it is (<see cref="ArkivFullStateFinder"/>);</item>
-/// <item>execution witnesses, which an Arkiv node does not build: their methods are not advertised, and refused (<see cref="ArkivWitnessRefusal"/>).</item>
+/// <item>execution witnesses, which an Arkiv node does not build: their Engine API methods and SSZ-REST endpoints are not
+/// advertised (<see cref="ArkivEngineCapabilities"/>, <see cref="ArkivSszEndpoints"/>), and every way to a witness is refused
+/// (<see cref="ArkivWitnessRefusal"/>).</item>
 /// </list>
 /// </remarks>
 public sealed class ArkivPlugin(IArkivConfig config, ChainSpec chainSpec) : INethermindPlugin
@@ -214,9 +216,10 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddScoped<BlockProcessor.IBlockProductionTransactionPicker, ArkivTransactionPicker>()
             // An Arkiv chain has no consensus-layer withdrawals: forkchoice updates asking to build with any are refused (-38003).
             .AddDecorator<IForkchoiceUpdatedHandler, ArkivForkchoiceUpdatedHandler>()
-            // An Arkiv block has no execution witness (its state root is GolemDB's): the witness methods are not advertised,
-            // and every way to a witness is refused.
+            // An Arkiv block has no execution witness (its state root is GolemDB's): the witness methods and endpoints are
+            // not advertised, over JSON-RPC or HTTP, and every way to a witness is refused.
             .AddDecorator<IRpcCapabilitiesProvider, ArkivEngineCapabilities>()
+            .AddDecorator<IJsonRpcServiceConfigurer, ArkivSszEndpoints>()
             .AddDecorator<IWitnessGeneratingBlockProcessingEnvFactory>(static (_, _) => ArkivWitnessRefusal.Instance)
             .AddDecorator<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)
             .AddDecorator<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result>>(static (_, _) => ArkivWitnessRefusal.Instance)

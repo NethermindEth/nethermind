@@ -3,17 +3,26 @@
 
 using System;
 using System.Collections.Frozen;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Autofac;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Nethermind.Api.Extensions;
 using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
+using Nethermind.Core.Authentication;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules;
@@ -22,14 +31,17 @@ using Nethermind.JsonRpc.Modules.Proof;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Merge.Plugin.SszRest;
+using Nethermind.Merge.Plugin.SszRest.Handlers;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
 
 /// <summary>
 /// An Arkiv node builds no execution witness: a block's state root is GolemDB's commitment, which the account-trie walk
-/// of a witness cannot prove. The witness methods are not advertised, and every way to a witness is refused with one
-/// error that says so.
+/// of a witness cannot prove. The witness methods and endpoints are not advertised, over JSON-RPC or SSZ-REST, and every
+/// way to a witness is refused with one message that says so.
 /// </summary>
 [TestFixture]
 public class ArkivWitnessTests
@@ -105,6 +117,87 @@ public class ArkivWitnessTests
             Assert.That(refusal.Code, Is.EqualTo(ErrorCodes.MethodNotFound));
             Assert.That(refusal.Message, Is.EqualTo(ArkivWitnessRefusal.Message));
         }
+    }
+
+    /// <summary>
+    /// Over SSZ-REST, <c>GET /engine/v1/capabilities</c> lists no witness resource and keeps the others, and
+    /// <c>GET payloads/{payload_id}/witness</c> answers the refusal <c>POST payloads/witness</c> answers (HTTP 404,
+    /// method-not-found) before the payload is looked up. The stock configurer, as a node without the Arkiv plugin
+    /// runs it, lists both witness resources and goes on to build the witness, which fails as a generic server error.
+    /// </summary>
+    [Test]
+    public async Task The_SSZ_witness_endpoints_are_not_advertised_and_refused()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block block = await host.Produce(Transfer());
+        SszMiddleware arkiv = SszEndpoints(block, host.Container.Resolve<IJsonRpcServiceConfigurer[]>());
+        SszMiddleware stock = SszEndpoints(block, [new SszMiddlewareConfigurer(host.Container)]);
+
+        (int arkivStatus, string arkivCapabilities) = await Send(arkiv, SszRestPaths.Capabilities);
+        (int stockStatus, string stockCapabilities) = await Send(stock, SszRestPaths.Capabilities);
+        (int refusedStatus, string refusal) = await Send(arkiv, "payloads/0x0102030405060708/witness");
+        (int builtStatus, _) = await Send(stock, "payloads/0x0102030405060708/witness");
+
+        string[] stockResources = Resources(stockCapabilities);
+        using JsonDocument refused = JsonDocument.Parse(refusal);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((arkivStatus, stockStatus), Is.EqualTo((200, 200)));
+            Assert.That(stockResources, Does.Contain(SszRestPaths.PayloadWithWitness).And.Contain(SszRestPaths.BuiltPayloadWithWitness), "the stock list");
+            Assert.That(Resources(arkivCapabilities), Is.EqualTo(stockResources.Where(static r => !r.Contains("witness", StringComparison.OrdinalIgnoreCase))));
+            Assert.That(refusedStatus, Is.EqualTo(404));
+            Assert.That(refused.RootElement.GetProperty("type").GetString(), Is.EqualTo("/engine-api/errors/method-not-found"));
+            Assert.That(refused.RootElement.GetProperty("detail").GetString(), Is.EqualTo(ArkivWitnessRefusal.Message));
+            Assert.That(builtStatus, Is.EqualTo(500), "the stock endpoint reaches the witness builder");
+        }
+
+        static string[] Resources(string capabilities)
+        {
+            using JsonDocument document = JsonDocument.Parse(capabilities);
+            return [.. document.RootElement.GetProperty("fork_scoped_endpoints").EnumerateArray().Select(static e => e.GetString()!)];
+        }
+    }
+
+    private const int EnginePort = 8551;
+
+    /// <summary>
+    /// The SSZ-REST middleware as the JSON-RPC web host composes it from <paramref name="configurers"/>, on an
+    /// authenticated engine port, with a payload build that holds <paramref name="block"/>.
+    /// </summary>
+    private static SszMiddleware SszEndpoints(Block block, IEnumerable<IJsonRpcServiceConfigurer> configurers)
+    {
+        ServiceCollection services = [];
+        foreach (IJsonRpcServiceConfigurer configurer in configurers) configurer.Configure(services);
+        IEngineRpcModule engine = Substitute.For<IEngineRpcModule>();
+        engine.engine_getPayloadV6(Arg.Any<byte[]>()).Returns(_ =>
+            ResultWrapper<GetPayloadV6Result?>.Success(new GetPayloadV6Result(block, UInt256.One, new BlobsBundleV2(block), [], false)));
+        IJsonRpcUrlCollection urls = Substitute.For<IJsonRpcUrlCollection>();
+        JsonRpcUrl engineUrl = new("http", "localhost", EnginePort, RpcEndpoint.Http, true, ["engine"]);
+        urls.TryGetValue(EnginePort, out Arg.Any<JsonRpcUrl?>()).Returns(c =>
+        {
+            c[1] = engineUrl;
+            return true;
+        });
+        services.AddSingleton(engine);
+        services.AddSingleton(urls);
+        services.AddSingleton<IRpcAuthentication>(NoAuthentication.Instance);
+        return ActivatorUtilities.CreateInstance<SszMiddleware>(services.BuildServiceProvider(), (RequestDelegate)(static _ => Task.CompletedTask));
+    }
+
+    private static async Task<(int Status, string Body)> Send(SszMiddleware middleware, string resource)
+    {
+        DefaultHttpContext context = new();
+        context.Connection.LocalPort = EnginePort;
+        context.Request.Method = "GET";
+        context.Request.Path = "/engine/v1/" + resource;
+        context.Request.Headers.Authorization = "token";
+        context.Request.Headers.Accept = resource == SszRestPaths.Capabilities ? "application/json" : "application/octet-stream";
+        context.Request.Headers[SszMiddleware.ForkHeaderName] = "amsterdam";
+        context.Request.Body = Stream.Null;
+        using MemoryStream response = new();
+        context.Response.Body = response;
+        await middleware.InvokeAsync(context);
+        return (context.Response.StatusCode, Encoding.UTF8.GetString(response.ToArray()));
     }
 
     private static Transaction Transfer() => Build.A.Transaction
