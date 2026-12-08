@@ -8,12 +8,13 @@
 # el_peak_rss_mb (VmHWM of the process in el.pid); el_db_mb (DATA_DIR/el), golemdb_mb (the GolemDB store, its copies
 # and the arkiv database under it), cl_db_mb (DATA_DIR/cl). Sizes and memory in MiB. A value the node did not give in
 # that sample (an RPC down, a field missing) is left empty. Ports: EL_RPC (8545), CL_HTTP (5052), as for run-rabdi.sh.
-# INTERVAL is a number of seconds (0: no pause), SAMPLES a whole number (0: until stopped); anything else is refused
+# INTERVAL is a decimal number of seconds: digits with an optional decimal point and fraction, or a point and a
+# fraction (30, 0.5, .5, 1.; 0: no pause). SAMPLES is a whole number (0: until stopped). Anything else is refused
 # before the first sample. A sample that cannot be appended, or a pause that fails, stops the monitor with exit 1.
 set -uo pipefail
 [ $# -ge 1 ] && [ $# -le 3 ] || { echo "usage: sync_monitor.sh DATA_DIR [INTERVAL_SECONDS] [SAMPLES]" >&2; exit 2; }
 data=$(realpath "$1"); every=${2:-30}; samples=${3:-0}
-[[ $every =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "sync_monitor.sh: the interval must be a number of seconds, not '$every'" >&2; exit 2; }
+[[ $every =~ ^([0-9]+[.]?[0-9]*|[.][0-9]+)$ ]] || { echo "sync_monitor.sh: the interval must be a number of seconds, not '$every'" >&2; exit 2; }
 [[ $samples =~ ^[0-9]+$ ]] || { echo "sync_monitor.sh: the sample count must be a whole number, not '$samples'" >&2; exit 2; }
 EL_RPC=${EL_RPC:-8545}; CL_HTTP=${CL_HTTP:-5052}
 [ -d "$data/el" ] || { echo "sync_monitor.sh: $data/el does not exist: start the node with scripts/run-rabdi.sh $data first" >&2; exit 2; }
