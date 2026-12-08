@@ -1474,8 +1474,8 @@ public class ArkivChainTests
     /// <summary>
     /// The archive answers an entity as of a past block with what the last block at or before it that touched the
     /// entity left: its snapshot, or nothing once it was deleted or expired; before its first touch it is not found.
-    /// Entities the chain touches, among them one updated after its creation and one deleted or expired after it, are
-    /// asked at each block that touched them and at the blocks just before and after. At the head, the archive and
+    /// Every entity the chain touches, among them one updated after its creation and one deleted or expired after it,
+    /// is asked at each block that touched it and at the blocks just before and after. At the head, the archive and
     /// GolemDB agree on whether the first entity and those two exist.
     /// </summary>
     [Test]
@@ -1501,20 +1501,10 @@ public class ArkivChainTests
             Assert.That(removed, Is.Not.Null, "an entity is deleted or expires after its creation");
         }
 
-        // Asking every entity took nearly as long again as executing the blocks: the sample is the first 64 entities
-        // touched more than once, the first 16 touched once, and the updated and the removed one.
-        HashSet<Hash256> sample =
-        [
-            updated!,
-            removed!,
-            .. touches.Where(t => t.Value.Count > 1).Take(64).Select(t => t.Key),
-            .. touches.Where(t => t.Value.Count == 1).Take(16).Select(t => t.Key),
-        ];
         int asked = 0;
         List<string> wrong = [];
-        foreach (Hash256 key in sample)
+        foreach ((Hash256 key, List<(ulong Number, byte[]? Json)> touched) in touches)
         {
-            List<(ulong Number, byte[]? Json)> touched = touches[key];
             SortedSet<ulong> blocks = [];
             foreach ((ulong number, _) in touched)
             {
@@ -1530,7 +1520,7 @@ public class ArkivChainTests
                 if (found != expectedFound || entity?.GetRawText() != expected) wrong.Add($"{key} at block {number}: found {found} {entity?.GetRawText()}, expected {expectedFound} {expected}");
             }
         }
-        Assert.That(wrong, Is.Empty, $"{wrong.Count} of {asked} answers for {sample.Count} of {touches.Count} entities differ");
+        Assert.That(wrong, Is.Empty, $"{wrong.Count} of {asked} answers for {touches.Count} entities differ");
 
         // At the head, the archive and GolemDB agree.
         foreach (Hash256 key in new[] { touches.First().Key, updated!, removed! })
