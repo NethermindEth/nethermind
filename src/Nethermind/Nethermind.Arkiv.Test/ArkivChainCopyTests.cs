@@ -568,6 +568,47 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    private const string ItsReopen = "its reopen", ItsRecovery = "its recovery";
+
+    [TestCase(ItsReopen, TestName = "A_rollback_that_fails_after_a_failed_swap_is_tried_again_at_the_next_import(its reopen)")]
+    [TestCase(ItsRecovery, TestName = "A_rollback_that_fails_after_a_failed_swap_is_tried_again_at_the_next_import(its recovery)")]
+    public void A_rollback_that_fails_after_a_failed_swap_is_tried_again_at_the_next_import(string failing)
+    {
+        HookLogger logger = new();
+        MemDb db = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, logs: logger.Manager);
+        string staging = chain.StoreDirectory + ".restore-staging";
+        bool faulty = true;
+        // The restored store fails to open as the swap reopens it, and the rollback fails too: in its own reopen, or in
+        // its recovery, which a directory left at the staging's name refuses.
+        logger.OnInfo = text =>
+        {
+            if (!faulty || !text.StartsWith("Arkiv store at", StringComparison.Ordinal)) return;
+            if (failing == ItsRecovery) Directory.CreateDirectory(staging);
+            throw new IOException("injected open failure");
+        };
+        using (chain)
+        {
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+            Assert.That(chain.Handle, Is.Zero, "the store is closed");
+            string cause = failing == ItsReopen ? "injected open failure" : "has both an installed candidate and a staging directory";
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>()
+                .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back").And.Message.Contains(cause),
+                "tried again while the fault lasts, with an error that names the failed rollback");
+
+            // Once the fault has cleared, the next import puts the old store back, reopens it, and restores the copy again.
+            faulty = false;
+            if (failing == ItsRecovery) Directory.Delete(staging, recursive: true);
+            Assert.That(chain.Execute(fork, commit: true).StateRoot, Is.EqualTo(B(101).StateRoot!));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((101UL, fork.Hash!), fork.Hash!)));
+                Assert.That(db[RestoreJournalKey], Is.Null);
+                Assert.That(Directory.Exists(staging) || Directory.Exists(chain.StoreDirectory + ".restore-backup"), Is.False);
+            }
+        }
+    }
+
     [Test]
     public void A_store_copy_holding_another_block_is_refused_before_the_live_store_changes()
     {

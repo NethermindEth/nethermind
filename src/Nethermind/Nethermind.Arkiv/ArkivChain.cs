@@ -121,6 +121,10 @@ public sealed class ArkivChain : IDisposable
     // The installed peer store the open native store was checked to be (InstalledPeerStore), with that store's handle;
     // withdrawn before a block is adopted on it.
     private volatile InstalledStoreState? _installedStore;
+    // Why the store is closed: a swap failed, and putting the old store back failed too (ReopenAfterRestoreFailure).
+    // Null while the store is open. The next use of the store tries the rollback again (ReopenAfterFailedRollback).
+    // Under the execution lock.
+    private Exception? _failedRollback;
     private bool _publishedRestorePending;
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
     // under the execution lock, and past entity reads are refused until then.
@@ -702,6 +706,7 @@ public sealed class ArkivChain : IDisposable
         RefuseWithdrawals(block);
         lock (_lock)
         {
+            ReopenAfterFailedRollback();
             // An older database's entity history is rebuilt only right before a block's intent (AdoptHeld, which
             // certifies it once the block is adopted and recorded) or right after a restored copy (BringHeadTo). Once
             // the recovery below has settled an earlier adoption (recorded, with any checkpoint due, or its intent
@@ -734,6 +739,7 @@ public sealed class ArkivChain : IDisposable
     {
         lock (_lock)
         {
+            ReopenAfterFailedRollback();
             RecoverPending();
             if (Head.Hash == block.Hash) return;
             HeldBlock held = HoldForImport(block);
@@ -766,6 +772,7 @@ public sealed class ArkivChain : IDisposable
     {
         lock (_lock)
         {
+            ReopenAfterFailedRollback();
             RecoverPending();
             if (Head.Hash != header.ParentHash) BringHeadTo(header);
         }
@@ -1151,7 +1158,11 @@ public sealed class ArkivChain : IDisposable
     public IReadOnlyList<Hash256> PurgeKeys(ulong number)
     {
         byte[] bytes;
-        lock (_lock) bytes = ArkivNative.PurgeKeys(_handle, number);
+        lock (_lock)
+        {
+            ReopenAfterFailedRollback();
+            bytes = ArkivNative.PurgeKeys(_handle, number);
+        }
         Hash256[] keys = new Hash256[bytes.Length / 32];
         for (int i = 0; i < keys.Length; i++) keys[i] = new Hash256(bytes.AsSpan(32 * i, 32));
         return keys;
@@ -1160,7 +1171,11 @@ public sealed class ArkivChain : IDisposable
     /// <summary>Opens a native build of the block <paramref name="header"/> describes; its parent must be the store's head.</summary>
     public ArkivBuild BeginBuild(BlockHeader header)
     {
-        lock (_lock) return new ArkivBuild(ArkivNative.BuildBegin(_handle, Rlp.Encode(header)));
+        lock (_lock)
+        {
+            ReopenAfterFailedRollback();
+            return new ArkivBuild(ArkivNative.BuildBegin(_handle, Rlp.Encode(header)));
+        }
     }
 
     /// <summary>
@@ -1173,6 +1188,7 @@ public sealed class ArkivChain : IDisposable
     {
         lock (_lock)
         {
+            ReopenAfterFailedRollback();
             ArkivBuildSession build = new(this, ArkivNative.BuildBegin(_handle, Rlp.Encode(header)), _handle, header.Number, header.ParentHash!);
             _builds.Add(build);
             return build;
@@ -2059,6 +2075,7 @@ public sealed class ArkivChain : IDisposable
         byte[] response;
         lock (_lock)
         {
+            ReopenAfterFailedRollback();
             ulong committed = Head.Number;
             if (AdoptionUnrecorded())
             {
@@ -2082,6 +2099,7 @@ public sealed class ArkivChain : IDisposable
         byte[] response;
         lock (_lock)
         {
+            ReopenAfterFailedRollback();
             if (!Equals(heldBlockHash, ValidateCallHead(header)))
             {
                 throw CallHeadError(header, Head.Number, Head.Hash);
@@ -2183,7 +2201,11 @@ public sealed class ArkivChain : IDisposable
     public (bool Exists, UInt256 Balance, ulong Nonce) Account(Address address)
     {
         byte[] bytes;
-        lock (_lock) bytes = ArkivNative.Account(_handle, address.Bytes);
+        lock (_lock)
+        {
+            ReopenAfterFailedRollback();
+            bytes = ArkivNative.Account(_handle, address.Bytes);
+        }
         return (bytes[0] != 0, new UInt256(bytes.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(33)));
     }
 
@@ -2771,6 +2793,11 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    /// <summary>
+    /// After a swap failed with the live store closed, puts the old store back and reopens it, as a start would
+    /// (<see cref="RecoverRestore"/>, <see cref="OpenNative"/>). When that fails too, the store stays closed, and the
+    /// failure is kept for its next use, which tries the rollback again (<see cref="ReopenAfterFailedRollback"/>).
+    /// </summary>
     private void ReopenAfterRestoreFailure()
     {
         if (_handle != 0)
@@ -2786,8 +2813,32 @@ public sealed class ArkivChain : IDisposable
         }
         catch (Exception e)
         {
-            if (_logger.IsError) _logger.Error("Arkiv: failed to roll back checkpoint restore", e);
+            _failedRollback = e;
+            if (_logger.IsError) _logger.Error("Arkiv: failed to roll back checkpoint restore; the store stays closed, and its next use tries again", e);
         }
+    }
+
+    /// <summary>
+    /// Before the store is used, tries again a rollback that failed after a failed swap and left the store closed
+    /// (<see cref="ReopenAfterRestoreFailure"/>). The fault that stopped it, a transient I/O error say, may have cleared;
+    /// otherwise every import, read and copy would fail with a native error that does not say why, until a restart. While
+    /// the rollback still fails, the error names it. Under the execution lock.
+    /// </summary>
+    private void ReopenAfterFailedRollback()
+    {
+        if (_failedRollback is not { } failed) return;
+        try
+        {
+            RecoverRestore();
+            OpenNative();
+        }
+        catch (Exception e)
+        {
+            throw new IOException(
+                $"Arkiv: the store has been closed since a failed swap could not be rolled back ({failed.Message}); trying the rollback again failed too: {e.Message}", e);
+        }
+        _failedRollback = null;
+        if (_logger.IsInfo) _logger.Info("Arkiv: the store, closed since a failed swap could not be rolled back, was put back and reopened");
     }
 
     private static BlockHeader? FindAncestor(IBlockTree tree, BlockHeader from, ulong number)
@@ -3052,6 +3103,7 @@ public sealed class ArkivChain : IDisposable
             string target;
             lock (_lock)
             {
+                ReopenAfterFailedRollback();
                 // The execution lock keeps native writes out while the files are copied; the checks below make sure
                 // they hold a block the copy may be offered for, which the copy is then named and labelled after.
                 (ulong number, Hash256 hash) = Head;
@@ -3413,7 +3465,8 @@ public sealed class ArkivChain : IDisposable
     /// the install by throwing. Those are the points checked: a change after the second is left to the caller (the
     /// state-sync runner checks the chain again before it finishes the install). A copy of another genesis, block or root
     /// throws <see cref="InvalidDataException"/>. A failure or refusal before publication, including one after the stores
-    /// were swapped, rolls back to the previous store and head, at the latest when the node next starts, and is thrown on.
+    /// were swapped, rolls back to the previous store and head and is thrown on; a rollback that fails too is tried again
+    /// when the store is next used, and at the latest when the node next starts.
     /// </summary>
     internal IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(
         BlockHeader header,
@@ -3433,6 +3486,7 @@ public sealed class ArkivChain : IDisposable
         Hash256 expectedGenesisRoot = GenesisRoot;
         lock (_lock)
         {
+            ReopenAfterFailedRollback();
             // The chain this node follows can change while a copy downloads: checked again just before publication.
             EnsureCanonical(header);
             (ulong previousManagedNumber, Hash256 previousManagedHash) = Head;
@@ -3479,7 +3533,8 @@ public sealed class ArkivChain : IDisposable
             catch
             {
                 // Before the live handle is closed, the candidate is still only the downloaded sibling. After a
-                // failed swap ReopenAfterRestoreFailure has either restored it or left a durable marker for startup.
+                // failed swap ReopenAfterRestoreFailure has either restored it or left the store closed, with the
+                // journal, for the store's next use (ReopenAfterFailedRollback) or the next start to finish.
                 if (nativeClosed) ReopenAfterRestoreFailure();
                 else RecoverRestore();
                 if (_handle != 0 && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
@@ -3858,6 +3913,7 @@ public sealed class ArkivChain : IDisposable
             EndBuilds("the store was closed");
             if (_handle != 0) ArkivNative.arkiv_close(_handle);
             _handle = 0;
+            _failedRollback = null;
         }
     }
 
