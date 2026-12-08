@@ -306,7 +306,9 @@ public sealed class ArkivChain : IDisposable
     /// check: its backup is put back in the store's place, its staging removed and its journal cleared in the arkiv
     /// database. A published restore keeps its journal and its backup through the check: the store is opened as
     /// published, and only once the open finds its native head at the recorded head
-    /// (<see cref="CompletePublishedRestore"/>) is the backup removed and the journal cleared. The check refuses a
+    /// (<see cref="CompletePublishedRestore"/>) does it try to remove the backup and clear the journal: the journal is
+    /// cleared even when the removal fails, which a Warn names, and the backup then kept refuses every later restore and
+    /// install until it is removed. The check refuses a
     /// missing or emptied store directory while the arkiv database records progress, before a store is created or
     /// opened and before anything else is written, so a reopen does not make a genesis store over the node's progress,
     /// as a start does not. The checks of the configured location that come before it in a start
@@ -596,7 +598,7 @@ public sealed class ArkivChain : IDisposable
                 throw new InvalidDataException("Arkiv: published restore still has a staging directory");
             }
             // The journal and the backup stay through the directory check, until the store opens at the recorded head
-            // (CompletePublishedRestore).
+            // (CompletePublishedRestore), which then tries to remove the backup and clears the journal.
             _publishedRestorePending = true;
             return;
         }
@@ -2048,8 +2050,10 @@ public sealed class ArkivChain : IDisposable
     /// <para>
     /// While a failed swap leaves the store closed, an admitted read that needs the native store first tries the store's
     /// reopen again (<see cref="ReopenAfterFailedRollback"/>), before the rebuild: while the reopen still fails, the read
-    /// throws its error and runs no rebuild. The reopen's own recovery can still write before it fails: the recovery of a
-    /// restore's journal (<see cref="RecoverAndOpen"/>). Once it reopens the store, the read is admitted again over the
+    /// throws its error and runs no rebuild. The reopen itself can still write before a later step of it fails: the
+    /// recovery of a restore's journal (<see cref="RecoverAndOpen"/>), the recovery of an unrecorded adoption, and the
+    /// rewind to a genesis store found in the store directory, which is written whole, with its history-tracking stamp,
+    /// or not at all. Once it reopens the store, the read is admitted again over the
     /// recorded head the reopen's recovery left, which can differ (a genesis store found in the store directory takes it
     /// back to genesis). A read answered from the arkiv database alone does not try the reopen, and runs the rebuild
     /// while the store is closed. A read the store is healthy for is admitted once.
