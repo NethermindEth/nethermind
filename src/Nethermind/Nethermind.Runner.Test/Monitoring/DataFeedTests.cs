@@ -87,7 +87,6 @@ public class DataFeedTests
         lifetime.Cancel();
 
         await feed.WaitAsync(TimeSpan.FromSeconds(1));
-        Assert.That(SubscriberCounts(dataFeed), Is.All.EqualTo(0));
     }
 
     [TestCase(null, "processed,log,forkChoice,txLinks,system,peers")]

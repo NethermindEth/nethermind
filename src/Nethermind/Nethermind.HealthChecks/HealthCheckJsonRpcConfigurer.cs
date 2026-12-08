@@ -27,16 +27,16 @@ public class HealthCheckJsonRpcConfigurer(
 {
     private readonly ILogger _logger = logManager.GetClassLogger<HealthCheckJsonRpcConfigurer>();
 
-    public void Configure(IServiceCollection service) => ConfigureCore(service, urlCollection: null);
+    public void Configure(IServiceCollection service) => ConfigureCore(service, hasConfiguredUiEndpoint: true);
 
     public void Configure(IServiceCollection service, IJsonRpcUrlCollection urlCollection)
     {
         if (!HasHealthEndpoint(urlCollection)) return;
 
-        ConfigureCore(service, urlCollection);
+        ConfigureCore(service, HasConfiguredUiEndpoint(urlCollection));
     }
 
-    private void ConfigureCore(IServiceCollection service, IJsonRpcUrlCollection? urlCollection)
+    private void ConfigureCore(IServiceCollection service, bool hasConfiguredUiEndpoint)
     {
         service.AddHealthChecks()
             .AddTypeActivatedCheck<NodeHealthCheck>(
@@ -50,7 +50,7 @@ public class HealthCheckJsonRpcConfigurer(
                 return;
             }
 
-            if (urlCollection is not null && !HasConfiguredUiEndpoint(urlCollection)) return;
+            if (!hasConfiguredUiEndpoint) return;
 
             string endpoint = BuildEndpointForUi();
             service.AddHealthChecksUI(setup =>
