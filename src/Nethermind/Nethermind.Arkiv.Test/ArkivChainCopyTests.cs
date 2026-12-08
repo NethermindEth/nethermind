@@ -261,9 +261,10 @@ public sealed class ArkivChainCopyTests
 
     /// <summary>
     /// An install whose batch is written but whose sync of the write-ahead log then fails is kept, as the journal it
-    /// wrote reads as published when the failure is recovered, and leaves no older mapping of its block read live: the
-    /// chain, its database, the install waiting to be finished and the native store all name the install, as a chain
-    /// opened again over them does.
+    /// wrote reads as published when the failure is recovered. An earlier mapping of its block, written and cached before
+    /// the install (settled, no import of the block holding one staged), is no longer read live: the chain, its
+    /// database, the install waiting to be finished and the native store all name the install, as a chain opened again
+    /// over them does.
     /// </summary>
     [Test]
     public void An_install_whose_sync_fails_after_its_batch_leaves_no_older_mapping_of_its_block_read()
@@ -307,6 +308,125 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    private const string ItsImportDiscarded = "its import then discarded", ItsImportAccepted = "its import then accepted",
+        AcceptedWhileRecovered = "its import accepted while the failure is recovered";
+
+    /// <summary>
+    /// An install whose batch is written but whose sync of the write-ahead log then fails, while an import of the same
+    /// block holds it and has staged its own mapping without accepting it yet. The install is kept, as its journal reads
+    /// as published, and its mapping, the one the database holds, is read live in place of the import's, as after an
+    /// install that succeeded. Discarding the import leaves it read. Accepting the import afterwards writes the import's
+    /// mapping over it, as any later writer of the block's mapping does; so does an acceptance that comes while the
+    /// failure is recovered, which is then the mapping read.
+    /// </summary>
+    [TestCase(ItsImportDiscarded)]
+    [TestCase(ItsImportAccepted)]
+    [TestCase(AcceptedWhileRecovered)]
+    public void An_install_whose_sync_fails_after_its_batch_is_read_over_an_import_of_its_block_not_accepted_yet(string then)
+    {
+        ArkivStoreCopy copy = ServedCopyAt(20);
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        string node = Path.Combine(_directory, "node");
+        Hash256 hash = B(20).Hash!;
+        Hash256 importedRoot = Keccak.Compute("the import's root"), installedRoot = Keccak.Compute("the install's root");
+        // The managed database's key of the block's root mapping.
+        byte[] rootKey = [0x02, .. hash.Bytes];
+        HookLogger logger = new();
+        bool recovering = false;
+        Hash256? liveAfterFailure, writtenAfterFailure, live, written;
+        (ulong, Hash256, Hash256)? published;
+        Hash256 nativeTag;
+        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(node), new InitConfig { BaseDbPath = node }, db, RabdiFixture.BlockTreeOver(_tree), logger.Manager))
+        {
+            for (int n = 1; n < 20; n++) chain.Execute(B(n), commit: true);
+            // Block processing's import of block 20: it holds the block and stages the block's mapping, not accepted yet.
+            using ArkivImport import = chain.BeginImport(B(20), commit: true);
+            import.MapRoot(hash, importedRoot);
+            ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
+            // The store is reopened as the failure is recovered; an acceptance of the import's mapping lands there.
+            logger.OnInfo = text =>
+            {
+                if (recovering && then == AcceptedWhileRecovered && text.StartsWith("Arkiv store at", StringComparison.Ordinal)) chain.AcceptRoot(hash, import);
+            };
+            // Armed as the install passes its last check, so the sync that fails is its publication's.
+            Assert.That(() => chain.InstallStore(B(20).Header, _ => installedRoot,
+                    ensureWanted: () => db.InsideNextWalSync(() =>
+                    {
+                        recovering = true;
+                        throw new IOException("injected failure of the publication's sync");
+                    })),
+                Throws.TypeOf<IOException>().With.Message.Contains("injected failure"));
+            liveAfterFailure = chain.TrieRootOf(hash);
+            writtenAfterFailure = db.Get(rootKey) is { } storedAfterFailure ? new Hash256(storedAfterFailure) : null;
+            published = chain.PublishedInstall;
+            nativeTag = NativeTag(chain);
+
+            if (then == ItsImportAccepted) import.Accept();
+            else import.Dispose();
+            live = chain.TrieRootOf(hash);
+            written = db.Get(rootKey) is { } stored ? new Hash256(stored) : null;
+        }
+
+        Hash256 writtenLast = then == ItsImportDiscarded ? installedRoot : importedRoot;
+        using ArkivChain reopened = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nativeTag, Is.EqualTo(hash), "the journal read as published: the new store kept");
+            Assert.That(writtenAfterFailure, Is.EqualTo(then == AcceptedWhileRecovered ? importedRoot : installedRoot), "the mapping written last after the failure");
+            Assert.That(liveAfterFailure, Is.EqualTo(writtenAfterFailure), "read live as written, not as the import staged it");
+            Assert.That(published, then == AcceptedWhileRecovered ? Is.Null : Is.EqualTo((20UL, hash, installedRoot)), "the install waits to be finished while its mapping is the one written");
+            Assert.That(written, Is.EqualTo(writtenLast));
+            Assert.That(live, Is.EqualTo(writtenLast), "the import discarded or accepted: read live as written");
+            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(writtenLast));
+        }
+    }
+
+    private const string ItsMappingNotWritten = "its mapping not written", NotReadBack = "the database not read back after it";
+
+    /// <summary>
+    /// An install whose publication fails leaves the cached mapping of its block as the database holds it: one whose
+    /// mapping write failed wrote none, and the mapping cached before it stays read; one whose sync failed after its
+    /// batch, with the database failing to read the mapping back right after, has the block's cached mapping dropped, so
+    /// the next lookup reads the database's, and the sync's failure is the one thrown.
+    /// </summary>
+    [TestCase(ItsMappingNotWritten)]
+    [TestCase(NotReadBack)]
+    public void An_install_whose_publication_fails_leaves_the_mapping_of_its_block_read_as_the_database_holds_it(string how)
+    {
+        ArkivStoreCopy copy = ServedCopyAt(20);
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        string node = Path.Combine(_directory, "node");
+        Hash256 hash = B(20).Hash!;
+        Hash256 earlier = Keccak.Compute("an earlier mapping of the block"), installedRoot = Keccak.Compute("the install's root");
+        // The managed database's key of the block's root mapping.
+        byte[] rootKey = [0x02, .. hash.Bytes];
+        using ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree));
+        chain.MapRoot(hash, earlier);
+        Assert.That(chain.TrieRootOf(hash), Is.EqualTo(earlier), "cached");
+        ArkivChain.CopyDirectory(copy.Directory, chain.IncomingStoreDirectory);
+
+        // Armed as the install passes its last check, so what fails is its publication's.
+        void Fail()
+        {
+            if (how == ItsMappingNotWritten)
+            {
+                db.FailNextRootWrite = true;
+                return;
+            }
+            db.InsideNextWalSync(static () => throw new IOException("injected failure of the publication's sync"));
+            db.InsideNextRootRead(static () => throw new IOException("injected failure of a read"));
+        }
+        Assert.That(() => chain.InstallStore(B(20).Header, _ => installedRoot, ensureWanted: Fail),
+            Throws.TypeOf<IOException>().With.Message.Contains(how == ItsMappingNotWritten ? "injected failure of a root mapping write" : "injected failure of the publication's sync"));
+
+        Hash256? written = db.Get(rootKey) is { } stored ? new Hash256(stored) : null;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(written, Is.EqualTo(how == ItsMappingNotWritten ? earlier : installedRoot));
+            Assert.That(chain.TrieRootOf(hash), Is.EqualTo(written), "read live as written");
+        }
+    }
+
     private const string WhileAnAcceptanceWrites = "while an acceptance of its block writes its mapping",
         WhileTheInstallSyncs = "while the install makes its publication durable";
 
@@ -314,7 +434,8 @@ public sealed class ArkivChainCopyTests
     /// An install and an acceptance of its block's mapping that overlap leave the mapping read live the one written,
     /// which a chain opened again reads too. An install that publishes while the acceptance is between writing its
     /// mapping and caching it writes after it; an acceptance that comes while the install makes its publication durable
-    /// writes after the install, and the install is then no longer recorded as published.
+    /// writes after the install, and the install, its root differing from the acceptance's, is then no longer recorded
+    /// as published.
     /// </summary>
     [TestCase(WhileAnAcceptanceWrites)]
     [TestCase(WhileTheInstallSyncs)]

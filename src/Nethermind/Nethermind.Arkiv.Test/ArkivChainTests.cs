@@ -789,23 +789,29 @@ public class ArkivChainTests
         }
     }
 
-    [Test]
-    public void A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start()
+    [TestCase(false, TestName = "A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start")]
+    [TestCase(true, TestName = "A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start(beside a restore's journal the start clears)")]
+    public void A_store_past_genesis_beside_an_empty_arkiv_database_is_refused_at_the_start(bool journal)
     {
         using (ArkivChain chain = Open())
         {
             for (int n = 1; n <= 3; n++) chain.Execute(B(n), commit: true);
         }
 
-        // The node's databases removed to sync again, and the store, configured elsewhere, kept.
+        // The node's databases removed to sync again, and the store, configured elsewhere, kept. With a journal: all
+        // that is left is a restore's journal, of a restore stopped before it renamed anything, which the start's
+        // recovery clears before the check.
         MemDb emptied = new();
+        byte[] restoreJournalKey = [0x05, (byte)'R'];
+        if (journal) emptied[restoreJournalKey] = [1];
         InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => RabdiFixture.OpenChain(_directory, emptied, RabdiFixture.BlockTreeOver(_tree)));
         using ArkivChain kept = Open();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(refused!.Message, Does.Contain("is past genesis").And.Contain("the arkiv database holds nothing"));
-            Assert.That(refused.Message, Does.Contain("opened only to read its head and closed again").And.Contain("may already have been cleaned up by the start's recovery"));
-            Assert.That(emptied.GetAllKeys(), Is.Empty, "nothing was written to it");
+            Assert.That(refused.Message, Does.Contain("opened only to read its head and closed again, and no block data was written")
+                .And.Contain("may already have been cleaned up by the start's recovery before this check, and its journal cleared from the arkiv database"));
+            Assert.That(emptied.GetAllKeys(), Is.Empty, journal ? "the journal cleared, and nothing else written" : "nothing was written to it");
             Assert.That(kept.Head, Is.EqualTo((3UL, B(3).Hash!)), "the store opens again beside its own database");
         }
     }

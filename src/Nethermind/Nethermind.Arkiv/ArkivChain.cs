@@ -362,7 +362,9 @@ public sealed class ArkivChain : IDisposable
     /// <paramref name="path"/>, absolute, with each symbolic link along it replaced by its target, as a mount table names
     /// directories. The names are taken in the order the filesystem takes them, those of each link's target included: a
     /// link is followed before a <c>..</c> after it, which then goes up from the directory the link reached. After
-    /// <see cref="MaxLinksResolved"/> links (a loop), the rest is taken as it is.
+    /// <see cref="MaxLinksResolved"/> links the names left are taken as they are, links or not: a loop of links ends there,
+    /// and so does an acyclic chain longer than that, either of which the filesystem may refuse to follow when the store
+    /// is opened.
     /// </summary>
     private static string WithLinksResolved(string path)
     {
@@ -472,12 +474,14 @@ public sealed class ArkivChain : IDisposable
             $"Arkiv: the store at {_storeDirectory} is past genesis (its head is block {tag}), but the arkiv database holds nothing: it was created " +
             "anew or emptied while the store was kept, and no import could bring the store to the chain from there. Restore the arkiv database " +
             $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. The store was " +
-            $"opened only to read its head and closed again, and nothing was written; {RecoveredBeforeRefusal}");
+            $"opened only to read its head and closed again, and no block data was written; {RecoveredBeforeRefusal}");
     }
 
-    // Each refusal of the store directory's contents comes after the start recovered any earlier restore.
+    // Each refusal of the store directory's contents comes after the start recovered any earlier restore, which can move
+    // or remove its directories and clear its journal in the arkiv database.
     private const string RecoveredBeforeRefusal =
-        "a restore's directories beside the store may already have been cleaned up by the start's recovery before this check";
+        "a restore's directories beside the store may already have been cleaned up by the start's recovery before this check, " +
+        "and its journal cleared from the arkiv database";
 
     /// <summary>
     /// Lets a store be opened, or a new one be created, only where that loses nothing: a directory holding the store's
@@ -3666,7 +3670,8 @@ public sealed class ArkivChain : IDisposable
         // no holder of it takes the execution lock.
         // That value is the one written last, not always the install's. An acceptance of the block, by an import that
         // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
-        // and PublishedInstall then reads no install; one that came before is written over here. The two roots hold the
+        // and PublishedInstall then reads no install, unless the two roots are equal; one that came before is written
+        // over here. The two roots hold the
         // same balances and nonces, read from the same GolemDB state at the block; the imported one also holds the
         // storage the block's system calls wrote, which the install's trie, built from the accounts alone, does not.
         lock (_stagedLock)
@@ -3696,16 +3701,43 @@ public sealed class ArkivChain : IDisposable
             catch when (trieRoot is not null)
             {
                 // The batch can be written though the step failed (the sync after it threw, or a database whose batch
-                // writes each change at once failed part way), and a journal written as published keeps the new store
-                // when the swap's failure is recovered. The block's older mapping is dropped from the cache, so the
-                // next lookup reads what the database holds, whichever store was kept.
-                _roots.Delete(hash);
+                // writes each change at once failed part way), and a journal written as published keeps the new store,
+                // and with it this mapping, when the swap's failure is recovered. The cache is set to what the database
+                // holds before the lock is let go (CacheRootAfterFailedPublication). Dropping the entry would not do: a
+                // lookup that misses the cache reads a mapping staged for the block (an import of it not accepted yet)
+                // before the written one.
+                CacheRootAfterFailedPublication(hash, trieRoot);
                 throw;
             }
             if (trieRoot is not null) _roots.Set(hash, trieRoot);
         }
         _publishedRestorePending = true;
         ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
+    }
+
+    /// <summary>
+    /// After a store swap's publication step failed, under the staging lock it was written under: caches the mapping of
+    /// block <paramref name="hash"/> the step wrote, <paramref name="trieRoot"/>, when the database holds it. That is the
+    /// mapping a recovery that keeps the new store (from a journal written as published) keeps too, and it is read in
+    /// place of any older one and of any staged for the block until a later writer of the block's mapping, an import
+    /// accepting it say, writes over it, as after a publication that succeeded. Where the step wrote no mapping, the cache
+    /// is left as it was, as is the database. Where the database cannot be read, the block's cached mapping is dropped,
+    /// so that the next lookup reads the database again.
+    /// </summary>
+    private void CacheRootAfterFailedPublication(Hash256 hash, Hash256 trieRoot)
+    {
+        Hash256? written;
+        try
+        {
+            written = WrittenRoot(RootPrefix, hash);
+        }
+        catch
+        {
+            // The failure the step threw is the one reported.
+            _roots.Delete(hash);
+            return;
+        }
+        if (written == trieRoot) _roots.Set(hash, trieRoot);
     }
 
     /// <summary>
