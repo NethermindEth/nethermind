@@ -16,7 +16,7 @@ namespace Nethermind.Serialization.Rlp;
 /// <c>keccak(tx_type || rlp(tx))</c> with every aggregatable proof frame stripped, otherwise the EIP-8141
 /// <see cref="FrameTxHash"/>.</summary>
 /// <remarks>The single place the frame transaction hash is chosen; an SSZ <c>hash_tree_root</c> (EIP-8526) would replace it
-/// here. The zkEVM guest verifies no aggregate, so it always hashes the encoding.</remarks>
+/// here. The zkEVM guest verifies no aggregate, so it always takes the EIP-8141 hash.</remarks>
 public static class FrameTxId
 {
     private const int MaxStackLength = 512;
@@ -68,7 +68,7 @@ public static class FrameTxId
     }
 
     /// <summary>Gives <paramref name="transaction"/> its identity under a fork where <paramref name="stable"/> says whether
-    /// the stable one applies, when it differs from the hash of its encoding.</summary>
+    /// the stable one applies, when it differs from the EIP-8141 hash.</summary>
     public static void Assign(Transaction transaction, bool stable)
     {
         if (transaction.SupportsFrames && IsStable(transaction, stable) && Eip8288Dependencies.HasUnstrippedAggregatableFrame(transaction))

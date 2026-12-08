@@ -38,8 +38,6 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         {
             throw new RlpReaderException("RLP data is truncated: frame transaction payload is incomplete.", e);
         }
-
-        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxId.Assign(transaction!, stable: false);
     }
 
     [DoesNotReturn, StackTraceHidden]
