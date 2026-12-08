@@ -413,7 +413,7 @@ public static partial class EvmInstructions
         ref UInt256 a = ref Add(ref exponent, 1);
 
         // Determine the effective byte-length of the exponent.
-        int leadingZeros = exponent.CountLeadingZeros() >> 3;
+        int leadingZeros = CountLeadingZeroBitsOfLimbs(ref topRef) >> 3;
         if (leadingZeros == 32)
         {
             if (TTracingInst.IsActive) vm.TraceOperationReady(ExpGasCost.GasCost);
@@ -476,7 +476,7 @@ public static partial class EvmInstructions
             return;
         }
 
-        int shift = (MaxBitIndex - powerOfTwo.CountLeadingZeros()) * (int)exponent.u0;
+        int shift = (MaxBitIndex - CountLeadingZeroBitsOfLimbs(ref As<UInt256, byte>(ref AsRef(in powerOfTwo)))) * (int)exponent.u0;
         if (shift > MaxBitIndex)
         {
             result = default;
@@ -505,8 +505,8 @@ public static partial class EvmInstructions
         ulong expSize = 0;
         if (stack.EnsureDepth(2))
         {
-            ref UInt256 exponent = ref As<byte, UInt256>(ref Subtract(ref stack.PeekBytesByRefUnchecked(), EvmStack.WordSize));
-            expSize = (ulong)(32 - (exponent.CountLeadingZeros() >> 3));
+            ref byte exponentSlot = ref Subtract(ref stack.PeekBytesByRefUnchecked(), EvmStack.WordSize);
+            expSize = (ulong)(32 - (CountLeadingZeroBitsOfLimbs(ref exponentSlot) >> 3));
         }
 
         vm.TraceOperationGasCost(ExpCost<Eip160>(expSize));
