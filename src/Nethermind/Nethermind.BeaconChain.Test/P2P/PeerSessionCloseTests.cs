@@ -133,7 +133,7 @@ public class PeerSessionCloseTests
     public async Task A_closed_session_puts_no_dial_backoff_on_the_peers_address(CancellationToken token)
     {
         Node node = Create();
-        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
@@ -205,7 +205,7 @@ public class PeerSessionCloseTests
     {
         Node node = Create();
         node.Config.FaultDisconnectsBeforeBan = 2;
-        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
@@ -338,7 +338,7 @@ public class PeerSessionCloseTests
     {
         Node remote = Create();
         Node local = Create();
-        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(local.P2P, remote.P2P);
         await hosts.StartAsync(token, remote.P2P, local.P2P);

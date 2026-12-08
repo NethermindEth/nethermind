@@ -27,7 +27,7 @@ public class BeaconDiscoveryBootnodesTests
         return new BeaconDiscovery(
             new BeaconChainConfig { Bootnodes = configBootnodes! },
             spec,
-            new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+            BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             ipResolver,
             Timestamper.Default,
             LimboLogs.Instance);

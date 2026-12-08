@@ -46,7 +46,7 @@ internal static class PeerSessionNodes
     {
         BeaconChainConfig config = new() { P2PPort = 0, QuicPort = quicPort.GetValueOrDefault() };
         BeaconChainStatusHolder statusHolder = new(Spec, Timestamper.Default) { CurrentStatus = Status };
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         if (privateKey is not null)
         {
             store.PutMetadata("p2pIdentityKey", privateKey);

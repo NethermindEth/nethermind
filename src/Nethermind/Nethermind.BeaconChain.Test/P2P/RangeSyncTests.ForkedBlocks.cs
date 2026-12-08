@@ -21,7 +21,7 @@ public partial class RangeSyncTests
     public async Task Batch_crossing_the_fork_fetches_fulu_columns_only_for_its_fulu_blocks(CancellationToken token)
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
 

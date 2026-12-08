@@ -226,7 +226,7 @@ public sealed class ForkChoiceRunner
         ILogManager? logManager,
         CommitteeCacheLru? committees)
     {
-        _committees = committees ?? new CommitteeCacheLru();
+        _committees = committees ?? new CommitteeCacheLru(CommitteeCacheLru.DefaultCapacity);
         _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<ForkChoiceRunner>();
         _spec = spec;
         _stateProvider = stateProvider;

@@ -47,7 +47,7 @@ public partial class BeaconSyncOrchestratorTests
 
             case ImportEntryPoint.Replay:
                 {
-                    BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+                    BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
                     (SignedBeaconBlock anchor, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 101, 102);
                     TestChain.Persist(store, anchor, anchorRoot, chain);
                     harness = CreateHarness(store: store);

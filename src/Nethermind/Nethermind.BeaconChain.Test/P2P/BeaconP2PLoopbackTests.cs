@@ -650,7 +650,7 @@ public class BeaconP2PLoopbackTests
     {
         spec ??= Spec;
         BeaconChainConfig config = new() { P2PPort = 0 };
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         BeaconChainStatusHolder statusHolder = new(spec, Timestamper.Default);
         LocalMetadataSource metadataSource = new();
         DataColumnSidecarPool pool = new();

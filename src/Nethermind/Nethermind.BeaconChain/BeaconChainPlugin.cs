@@ -74,7 +74,7 @@ public class BeaconChainModule : Module
                 return spec;
             })
             .AddSingleton<BeaconChainStore>()
-            .AddSingleton<CommitteeCacheLru>()
+            .AddSingleton<CommitteeCacheLru, IBeaconChainConfig>(static config => new CommitteeCacheLru(config.CommitteeCacheCapacity))
             .AddSingleton<PubkeyCache, BeaconChainSpec>(static spec => new PubkeyCache { SignatureVerifier = spec.SignatureVerifier })
             .AddSingleton<CheckpointSync>()
             .AddSingleton<BeaconChainStatusHolder>()

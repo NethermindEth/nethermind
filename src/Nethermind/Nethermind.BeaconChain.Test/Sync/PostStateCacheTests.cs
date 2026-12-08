@@ -16,7 +16,7 @@ public class PostStateCacheTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         BeaconStateFulu lineage = chain.AnchorState.Clone();
-        PostStateCache states = new(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Spec, chain.AnchorRoot, lineage);
+        PostStateCache states = new(BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Spec, chain.AnchorRoot, lineage);
         states.Retain(chain.AnchorRoot, lineage.Clone());
 
         SlotProcessing.ProcessSlots(lineage, chain.AnchorState.Slot + 1, new EpochCache());

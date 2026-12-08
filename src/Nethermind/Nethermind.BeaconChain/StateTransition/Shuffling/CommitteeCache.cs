@@ -96,7 +96,7 @@ public sealed class CommitteeCache
 /// The fork is not part of the key: Gloas leaves every committee accessor unmodified
 /// (<c>specs/gloas/beacon-chain.md</c>), so a Fulu entry is valid for the Gloas state upgraded from it.
 /// </remarks>
-public sealed class CommitteeCacheLru(int capacity = CommitteeCacheLru.DefaultCapacity)
+public sealed class CommitteeCacheLru(int capacity)
 {
     public const int DefaultCapacity = 4;
 

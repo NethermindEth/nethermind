@@ -82,7 +82,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
     {
         Func<IChannel, ISessionContext, Task> listen = kind switch
         {
-            ByRootProtocol.Blocks => new BeaconBlocksByRootProtocolV2(Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())).ListenAsync,
+            ByRootProtocol.Blocks => new BeaconBlocksByRootProtocolV2(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())).ListenAsync,
             ByRootProtocol.DataColumnSidecars => new DataColumnSidecarsByRootProtocol(Spec, new DataColumnSidecarPool()).ListenAsync,
             ByRootProtocol.ExecutionPayloadEnvelopes => new ExecutionPayloadEnvelopesByRootProtocol(Spec, new ExecutionPayloadEnvelopePool()).ListenAsync,
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),

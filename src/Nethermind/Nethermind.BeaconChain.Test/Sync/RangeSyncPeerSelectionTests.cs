@@ -658,7 +658,7 @@ public class RangeSyncPeerSelectionTests
         public static ColumnBatch Create()
         {
             ColumnBatch batch = new();
-            batch._discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, batch.Chain.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
+            batch._discovery = new BeaconDiscovery(new BeaconChainConfig { Discv5Port = 0 }, batch.Chain.Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
             batch._discovery.CreateDiscv5Services(IPAddress.Loopback);
             batch.Sampled = [.. new DiscoveryNodeCustodySource(batch._discovery).Current!.SampledColumns];
             batch.Blocks =

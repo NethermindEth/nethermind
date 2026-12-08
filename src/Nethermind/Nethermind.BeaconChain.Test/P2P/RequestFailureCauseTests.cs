@@ -897,7 +897,7 @@ public class RequestFailureCauseTests
         [new DataColumnsByRootIdentifier { BlockRoot = Keccak.Compute(root.ToString()), Columns = [(ulong)root] }];
 
     private static BeaconP2P CreateHost(TimeSpan requestTimeout) =>
-        new(new BeaconChainConfig { P2PPort = 0 }, Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, Timestamper.Default),
+        new(new BeaconChainConfig { P2PPort = 0 }, Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, Timestamper.Default),
             new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance)
         { RequestTimeout = requestTimeout };
 

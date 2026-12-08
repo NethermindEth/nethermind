@@ -530,7 +530,7 @@ public class SampledColumnCustodianTests
 
     private static BeaconDiscovery CreateDiscovery(PrivateKey? identity = null)
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
         if (identity is not null)
         {
             store.PutMetadata(BeaconDiscovery.IdentityMetadataKey, identity.KeyBytes);

@@ -99,7 +99,7 @@ public sealed class EpochCache(CommitteeCacheLru committees)
     private readonly CommitteeCacheLru _committees = committees;
     private (SyncCommittee Committee, int[] Indices)? _syncCommitteeIndices;
 
-    public EpochCache() : this(new CommitteeCacheLru()) { }
+    public EpochCache() : this(new CommitteeCacheLru(CommitteeCacheLru.DefaultCapacity)) { }
 
     internal EpochCache ForSpeculativeImport() => new(_committees)
     {

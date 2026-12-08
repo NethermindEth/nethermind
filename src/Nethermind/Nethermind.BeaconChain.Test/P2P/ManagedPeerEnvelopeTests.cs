@@ -29,7 +29,7 @@ public class ManagedPeerEnvelopeTests
         chain.SetHead(headRoot, AnchorSlot + 8);
 
         (BeaconP2P server, _, _) = CreateNode(chain.Pool, chain.Store);
-        (BeaconP2P client, BeaconChainStatusHolder clientStatus, BeaconChainConfig clientConfig) = CreateNode(new ExecutionPayloadEnvelopePool(), new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        (BeaconP2P client, BeaconChainStatusHolder clientStatus, BeaconChainConfig clientConfig) = CreateNode(new ExecutionPayloadEnvelopePool(), BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
 
         await using PeerHostScope hosts = new(client, server);
         await hosts.StartAsync(token, server, client);

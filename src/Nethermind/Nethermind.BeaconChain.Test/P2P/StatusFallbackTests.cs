@@ -238,7 +238,7 @@ public class StatusFallbackTests
     }
 
     private static BeaconP2P CreateNode() =>
-        new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default), new LocalMetadataSource(), new DataColumnSidecarPool(),
             new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
 }
