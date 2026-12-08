@@ -26,10 +26,26 @@ setsid dotnet "$NETHERMIND/nethermind.dll" \
   > "$data/el.log" 2>&1 &
 echo $! > "$data/el.pid"
 
-# The watchers as trusted beacon peers, re-registered until the beacon API takes them (run-node.sh's register()).
-( until for enr in ${cl_enrs//,/ }; do
-      curl -sf -m 5 -X POST -H 'content-type: application/json' --data "{\"enr\":\"$enr\"}" "http://127.0.0.1:$CL_HTTP/lighthouse/add_peer" >/dev/null || exit 1
-    done; do sleep 5; done; echo "registered the watchers as trusted beacon peers" >> "$data/cl.log" ) &
+# The watchers as trusted beacon peers (run-node.sh's register()). This starts before Lighthouse, whose beacon API
+# refuses connections until it is up, so a watcher the API has not taken is posted again every REGISTER_DELAY
+# seconds (5), up to REGISTER_ATTEMPTS times (120); one it took is not posted again. The outcome goes to cl.log.
+REGISTER_ATTEMPTS=${REGISTER_ATTEMPTS:-120}; REGISTER_DELAY=${REGISTER_DELAY:-5}
+register_watchers() {
+  local pending=(${cl_enrs//,/ }) left enr attempt
+  local total=${#pending[@]}
+  for (( attempt = 1; ; attempt++ )); do
+    left=()
+    for enr in "${pending[@]}"; do
+      curl -sf -m 5 -X POST -H 'content-type: application/json' --data "{\"enr\":\"$enr\"}" "http://127.0.0.1:$CL_HTTP/lighthouse/add_peer" >/dev/null || left+=("$enr")
+    done
+    pending=("${left[@]}")
+    [ ${#pending[@]} -eq 0 ] && { echo "registered the $total watchers as trusted beacon peers"; return 0; }
+    [ "$attempt" -lt "$REGISTER_ATTEMPTS" ] || {
+      echo "gave up registering ${#pending[@]} of the $total watchers as trusted beacon peers after $attempt attempts: ${pending[*]}"; return 1; }
+    sleep "$REGISTER_DELAY"
+  done
+}
+( register_watchers >> "$data/cl.log" 2>&1 ) &
 
 setsid "$LIGHTHOUSE" beacon_node --testnet-dir "$NETWORK_DIR" --datadir "$data/cl" \
   --execution-endpoint "http://127.0.0.1:$EL_ENGINE" --execution-jwt "$data/jwt.hex" \
