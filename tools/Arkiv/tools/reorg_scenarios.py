@@ -19,9 +19,13 @@ and a node that has not shown it by --timeout is reported stuck and skips the la
 deadline on the monotonic clock: only a head seen before it counts. It is not a bound on the elapsed time: every call
 made while polling gets the time that remains as its socket timeout, with a floor of 0.1 s, but a socket timeout
 covers each blocking socket operation, not the whole call, so name resolution, connecting, a slow or trickling server
-and scheduling can make a step end later. Building a payload and submitting payloads use their own timeouts. Once the
-scenarios have run, the report is written, stuck nodes included, and the exit code is 1 when a node got stuck in a
-requested step. JWT is the shared secret's file (env JWT, default jwt.hex).
+and scheduling can make a step end later. Building a payload and submitting payloads use their own timeouts. A
+scenario that cannot go on (a node stopped answering while a payload was built or a starting head read: the builder,
+say) stops the run there. Once the nodes' common head has been read, the report holds the steps run so far, stuck
+nodes included: it is written when the scenarios have run or one stopped, before the final heads are read; a final
+head that cannot be read is reported in the result summary. The exit code is 1 when a node got stuck in a requested
+step, a scenario stopped, or a final head could not be read. JWT is the shared secret's file (env JWT, default
+jwt.hex).
 """
 import argparse, base64, hashlib, hmac, json, os, sys, time, urllib.request
 
@@ -190,18 +194,30 @@ def main():
     log = []
     heads = {n.name: n.head()["hash"] for n in nodes}
     if len(set(heads.values())) != 1: sys.exit(f"the nodes do not share a head: {heads}")
-    for name in names:
-        scenario(name, builder, nodes, timeout, log)
-    if args.report:  # before the final heads are asked for, so a node that stopped answering still leaves the report
+    problems = []
+    try:
+        for name in names:
+            scenario(name, builder, nodes, timeout, log)
+    except Exception as e:  # a node stopped answering where the scenario cannot go on (building, the starting head)
+        problems.append(f"scenario {name} stopped: {type(e).__name__}: {e}")
+        print(f"== {problems[-1]}", flush=True)
+    if args.report:  # the steps run so far, before the final heads are asked for
         with open(args.report, "w") as f: json.dump(log, f, indent=1)
     print("== result", flush=True)
     for node in nodes:
-        head = node.head()
-        print(f"  {node.name:12s} head #{int(head['number'], 16)} {head['hash'][:10]} root {head['stateRoot'][:10]}"
-              + (f" STUCK since '{node.stuck}'" if node.stuck else ""), flush=True)
+        mark = f" STUCK since '{node.stuck}'" if node.stuck else ""
+        try:
+            head = node.head()
+            print(f"  {node.name:12s} head #{int(head['number'], 16)} {head['hash'][:10]} root {head['stateRoot'][:10]}"
+                  + mark, flush=True)
+        except Exception as e:
+            problems.append(f"{node.name}: no final head: {type(e).__name__}: {e}")
+            print(f"  {node.name:12s} no final head ({type(e).__name__}: {e}){mark}", flush=True)
     stuck = [f"{n.name} since '{n.stuck}'" for n in nodes if n.stuck]
     if stuck:
-        sys.exit("stuck: " + ", ".join(stuck))
+        problems.insert(0, "stuck: " + ", ".join(stuck))
+    if problems:
+        sys.exit("; ".join(problems))
 
 
 if __name__ == "__main__":
