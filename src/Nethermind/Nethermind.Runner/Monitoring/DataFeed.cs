@@ -33,17 +33,20 @@ namespace Nethermind.Runner.Monitoring;
 
 using Nethermind.Core.Extensions;
 
-public class DataFeed
+public class DataFeed : IDisposable
 {
     public static long StartTime { get; set; }
 
     private readonly ITxPool _txPool;
     private readonly ISpecProvider _specProvider;
     private readonly IReceiptFinder _receiptFinder;
+    private readonly IBlockTree _blockTree;
+    private readonly IMainProcessingContext _mainProcessingContext;
     private readonly ISyncPeerPool _syncPeerPool;
     private readonly BlockDecoder _blockDecoder = new();
     private readonly ILogger _logger;
     private readonly CancellationToken _lifetime;
+    private int _disposed;
 
     // Per event type, so a subscriber that only wants processing statistics does not make the node
     // build the forkChoice payload - the whole head block with every transaction, receipt and log.
@@ -72,6 +75,8 @@ public class DataFeed
         _txPool = txPool;
         _specProvider = specProvider;
         _receiptFinder = receiptFinder;
+        _blockTree = blockTree;
+        _mainProcessingContext = mainProcessingContext;
         _syncPeerPool = syncPeerPool;
 
         _logger = logManager.GetClassLogger<DataFeed>();
@@ -84,13 +89,25 @@ public class DataFeed
         _ = StartPeersRefresh();
     }
 
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
+        _mainProcessingContext.BlockProcessingQueue.NewProcessingStatistics -= OnNewProcessingStatistics;
+        _blockTree.OnForkChoiceUpdated -= OnForkChoiceUpdated;
+        ConsoleHelpers.LineWritten -= OnConsoleLineWritten;
+    }
+
     public async Task ProcessingFeedAsync(HttpContext ctx, CancellationToken ct)
     {
         EntryType[] requested = ParseRequestedEvents(ctx.Request.Query["events"]);
+        using CancellationTokenSource feedCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime);
+        CancellationToken feedToken = feedCancellation.Token;
         foreach (EntryType type in requested) Interlocked.Increment(ref _subscribersByType[(int)type]);
         try
         {
-            await ProcessingFeeds(ctx, requested, ct);
+            await ProcessingFeeds(ctx, requested, feedToken);
         }
         catch (OperationCanceledException)
         {

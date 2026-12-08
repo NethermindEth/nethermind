@@ -48,7 +48,7 @@ public class DataFeedTests
 
         IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
 
-        DataFeed dataFeed = new(
+        using DataFeed dataFeed = new(
             Substitute.For<ITxPool>(),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IReceiptFinder>(),
@@ -61,6 +61,33 @@ public class DataFeedTests
         byte[]? data = await dataFeed.GetStatsTask(delayMs: 0);
 
         Assert.That(data, Is.Null);
+    }
+
+    [Test]
+    public async Task Processing_feed_stops_when_shared_lifetime_is_cancelled()
+    {
+        using CancellationTokenSource lifetime = new();
+        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
+        mainProcessingContext.BlockProcessingQueue.Returns(Substitute.For<IBlockProcessingQueue>());
+        using DataFeed dataFeed = new(
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            mainProcessingContext,
+            LimboLogs.Instance,
+            lifetime.Token);
+
+        using RecordingResponseBody responseBody = new();
+        DefaultHttpContext httpContext = new();
+        httpContext.Response.Body = responseBody;
+        Task feed = dataFeed.ProcessingFeedAsync(httpContext, CancellationToken.None);
+
+        lifetime.Cancel();
+
+        Assert.That(async () => await feed.WaitAsync(TimeSpan.FromSeconds(1)), Throws.Nothing);
+        Assert.That(SubscriberCounts(dataFeed), Is.All.EqualTo(0));
     }
 
     [TestCase(null, "processed,log,forkChoice,txLinks,system,peers")]
@@ -198,13 +225,6 @@ public class DataFeedTests
         return installed;
     }
 
-    private static void RemoveConsoleSubscription(DataFeed dataFeed)
-    {
-        MethodInfo method = typeof(DataFeed).GetMethod("OnConsoleLineWritten", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        EventHandler<string> handler = (EventHandler<string>)method.CreateDelegate(typeof(EventHandler<string>), dataFeed);
-        ConsoleHelpers.LineWritten -= handler;
-    }
-
     /// <summary>A data feed over the production modules, with substituted receipts and processing statistics, opened as an SSE subscription.</summary>
     private sealed class FeedHarness : IAsyncDisposable
     {
@@ -287,7 +307,7 @@ public class DataFeedTests
             }
             finally
             {
-                RemoveConsoleSubscription(DataFeed);
+                DataFeed.Dispose();
                 if (_installedConsoleWriter is not null)
                 {
                     ConsoleWriterField.SetValue(null, null);

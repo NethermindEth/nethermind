@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Threading;
@@ -28,6 +29,7 @@ using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Runner.JsonRpc;
 using Nethermind.Runner.Logging;
+using Nethermind.Runner.Monitoring;
 using Nethermind.Sockets;
 using Nethermind.Synchronization.Peers;
 using Nethermind.TxPool;
@@ -67,6 +69,7 @@ namespace Nethermind.Runner.Ethereum
         private readonly IBlockTree _blockTree = blockTree;
         private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;
         private readonly IMainProcessingContext _mainProcessingContext = mainProcessingContext;
+        private readonly DataFeedFactory _dataFeedFactory = new(txPool, specProvider, receiptFinder, blockTree, syncPeerPool, mainProcessingContext, logManager);
         private int _disposed;
 
         public async Task Start(CancellationToken cancellationToken)
@@ -90,37 +93,46 @@ namespace Nethermind.Runner.Ethereum
                 return;
             }
 
-            if (listenUrls.Length > 0) _webApp = BuildHost(listenUrls, isEngine: false);
-            if (engineListenUrls.Length > 0) _engineWebApp = BuildHost(engineListenUrls, isEngine: true);
-
-            string urlsString = string.Join(" ; ", urls);
-            // TODO: replace http with ws where relevant
-
-            if (!cancellationToken.IsCancellationRequested)
+            try
             {
-                await NetworkHelper.HandlePortTakenError(
-                    async () =>
-                    {
-                        if (_engineWebApp is not null) await _engineWebApp.StartAsync(cancellationToken);
-                        if (_webApp is not null) await _webApp.StartAsync(cancellationToken);
-                    }, urls
-                );
-                // #13203: the first point at which the ports actually accept a request. The engine URL is in the
-                // same set, so this is also when the consensus client can connect. At Debug there was nothing to
-                // distinguish a node still gated behind startup work from one already serving.
-                if (_logger.IsInfo) _logger.Info($"JSON-RPC is listening on {urlsString:hide}");
+                IJsonRpcUrlCollection publicUrls = new ScopedJsonRpcUrlCollection(_jsonRpcUrlCollection.Values.Where(static url => !url.IsAuthenticated));
+                IJsonRpcUrlCollection engineUrls = new ScopedJsonRpcUrlCollection(_jsonRpcUrlCollection.Values.Where(static url => url.IsAuthenticated));
+
+                if (listenUrls.Length > 0) _webApp = BuildHost(listenUrls, publicUrls, isEngine: false);
+                if (engineListenUrls.Length > 0) _engineWebApp = BuildHost(engineListenUrls, engineUrls, isEngine: true);
+
+                string urlsString = string.Join(" ; ", urls);
+                // TODO: replace http with ws where relevant
+
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    await NetworkHelper.HandlePortTakenError(
+                        async () =>
+                        {
+                            if (_engineWebApp is not null) await _engineWebApp.StartAsync(cancellationToken);
+                            if (_webApp is not null) await _webApp.StartAsync(cancellationToken);
+                        }, urls
+                    );
+                    // #13203: the first point at which the ports actually accept a request. At Debug there was nothing to
+                    // distinguish a node still gated behind startup work from one already serving.
+                    if (_logger.IsInfo) _logger.Info($"JSON-RPC is listening on {urlsString:hide}");
+                }
+            }
+            catch
+            {
+                await DisposeAsync();
+                throw;
             }
         }
 
         /// <summary>Builds the server for either the authenticated (engine) URLs or the others.</summary>
         /// <remarks>
-        /// The engine URLs get a server of their own so their requests never wait in the shared thread pool queue:
-        /// block processing, its pre-warming and public JSON-RPC load fill that queue exactly when the consensus client
-        /// calls engine_newPayload and engine_getBlobs. The engine server runs request handling inline on its socket
-        /// I/O threads instead. Public JSON-RPC keeps the thread pool, where a slow call cannot hold up other
-        /// connections on the same I/O thread.
+        /// The engine URLs get a server of their own. Block processing, its pre-warming and public JSON-RPC load fill
+        /// the shared thread pool queue exactly when the consensus client calls engine_newPayload and engine_getBlobs.
+        /// Kestrel's inline scheduling preference is enabled for all authenticated URLs to reduce scheduling hops.
+        /// Public JSON-RPC keeps the thread pool, where a slow call cannot hold up other connections on the same I/O thread.
         /// </remarks>
-        private WebHost BuildHost(string[] listenUrls, bool isEngine)
+        private WebHost BuildHost(string[] listenUrls, IJsonRpcUrlCollection urlCollection, bool isEngine)
         {
             WebApplicationBuilder builder = JsonRpcHosting.CreateBuilder(new WebApplicationOptions
             {
@@ -132,7 +144,7 @@ namespace Nethermind.Runner.Ethereum
             services.AddRouting();
             services.AddSingleton(_configurationProvider);
             services.AddSingleton(_jsonRpcProcessor);
-            services.AddSingleton(_jsonRpcUrlCollection);
+            services.AddSingleton(urlCollection);
             services.AddSingleton(_webSocketsManager);
             services.AddSingleton(_rpcAuthentication);
             services.AddSingleton(_txPool);
@@ -141,9 +153,13 @@ namespace Nethermind.Runner.Ethereum
             services.AddSingleton(_blockTree);
             services.AddSingleton(_syncPeerPool);
             services.AddSingleton(_mainProcessingContext);
+            services.AddSingleton(_dataFeedFactory);
             foreach (IJsonRpcServiceConfigurer configurer in _jsonRpcServices)
             {
-                configurer.Configure(services);
+                if (configurer is IJsonRpcServiceConfigurerWithUrlCollection hostScopedConfigurer)
+                    hostScopedConfigurer.Configure(services, urlCollection);
+                else
+                    configurer.Configure(services);
             }
             services.AddSingleton<ApplicationLifetime>();
             // WebHost drives only this lifetime, so services that resolve the interface (e.g. the WebSocket pipeline) see shutdown.
@@ -172,16 +188,34 @@ namespace Nethermind.Runner.Ethereum
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
+            _dataFeedFactory.Stop();
+            await DisposeHostAsync(_webApp);
+            await DisposeHostAsync(_engineWebApp);
+            if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
+        }
+
+        private async Task DisposeHostAsync(WebHost? webApp)
+        {
+            if (webApp is null) return;
+
             try
             {
-                if (_webApp is not null) await _webApp.DisposeAsync();
-                if (_engineWebApp is not null) await _engineWebApp.DisposeAsync();
-                if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
+                await webApp.DisposeAsync();
             }
             catch (Exception e)
             {
                 if (_logger.IsError) _logger.Error("Error when stopping JSON RPC service", e);
             }
+        }
+
+        private sealed class ScopedJsonRpcUrlCollection : Dictionary<int, JsonRpcUrl>, IJsonRpcUrlCollection
+        {
+            public ScopedJsonRpcUrlCollection(IEnumerable<JsonRpcUrl> urls)
+            {
+                foreach (JsonRpcUrl url in urls) Add(url.Port, url);
+            }
+
+            public string[] Urls => Values.Select(static url => url.ToString()).ToArray();
         }
     }
 }

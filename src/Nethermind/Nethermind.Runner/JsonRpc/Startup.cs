@@ -273,16 +273,32 @@ public class Startup : IStartup
                         Predicate = _ => true,
                         ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse
                     }).RequireLocalPort(healthPorts);
-                    if (healthChecksConfig.UIEnabled)
-                    {
-                        endpoints.MapHealthChecksUI(setup => setup.AddCustomStylesheet(Path.Combine(AppDomain.CurrentDomain.BaseDirectory!, "nethermind.css")))
-                            .RequireLocalPort(healthPorts);
-                    }
-                    endpoints.MapDataFeeds(lifetime).RequireLocalPort(healthPorts);
                 }
                 catch (Exception e)
                 {
                     if (logger.IsError) logger.Error("Unable to initialize health checks. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
+                }
+
+                if (healthChecksConfig.UIEnabled && healthPorts.Contains(jsonRpcConfig.Port))
+                {
+                    try
+                    {
+                        endpoints.MapHealthChecksUI(setup => setup.AddCustomStylesheet(Path.Combine(AppDomain.CurrentDomain.BaseDirectory!, "nethermind.css")))
+                            .RequireLocalPort(healthPorts);
+                    }
+                    catch (Exception e)
+                    {
+                        if (logger.IsError) logger.Error("Unable to initialize health checks UI. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
+                    }
+                }
+
+                try
+                {
+                    endpoints.MapDataFeeds(lifetime).RequireLocalPort(healthPorts);
+                }
+                catch (Exception e)
+                {
+                    if (logger.IsError) logger.Error("Unable to initialize health check data feeds. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
                 }
             }
         });

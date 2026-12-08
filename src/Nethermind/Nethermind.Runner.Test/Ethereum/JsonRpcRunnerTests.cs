@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Nethermind.Api;
+using Nethermind.Api.Extensions;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
@@ -180,6 +183,7 @@ public class JsonRpcRunnerTests
         Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
         Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
         JsonRpcUrlCollection urls = new(LimboLogs.Instance, rpcConfig, includeWebSockets: false);
+        ScopedConfigurer configurer = new();
         Assert.That(urls.Values.Count(static url => url.IsAuthenticated), Is.EqualTo(1), "the fixture must configure an engine URL");
         await using JsonRpcRunner runner = new(
             Substitute.For<IJsonRpcProcessor>(),
@@ -188,7 +192,7 @@ public class JsonRpcRunnerTests
             new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
             Substitute.For<IRpcAuthentication>(),
             LimboLogs.Instance,
-            [],
+            [configurer],
             Substitute.For<ITxPool>(),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IReceiptFinder>(),
@@ -203,6 +207,15 @@ public class JsonRpcRunnerTests
             using TcpClient client = new();
             Assert.That(async () => await client.ConnectAsync(IPAddress.Loopback, listening, deadline.Token), Throws.Nothing, $"port {listening}");
         }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(configurer.UrlCollections, Has.Count.EqualTo(2));
+            IJsonRpcUrlCollection publicUrls = configurer.UrlCollections.Single(static collection => collection.Values.All(static url => !url.IsAuthenticated));
+            IJsonRpcUrlCollection engineUrls = configurer.UrlCollections.Single(static collection => collection.Values.All(static url => url.IsAuthenticated));
+            Assert.That(publicUrls.Values.Select(static url => url.Port), Is.EqualTo(new[] { port }));
+            Assert.That(engineUrls.Values.Select(static url => url.Port), Is.EqualTo(new[] { enginePort }));
+        }
     }
 
     private static int FreePort()
@@ -214,4 +227,13 @@ public class JsonRpcRunnerTests
 
     private static JsonRpcUrl CreateUrl(string host, int port) =>
         new(Uri.UriSchemeHttp, host, port, RpcEndpoint.Http, false, ["eth"]);
+
+    private sealed class ScopedConfigurer : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
+    {
+        public List<IJsonRpcUrlCollection> UrlCollections { get; } = [];
+
+        public void Configure(IServiceCollection services) { }
+
+        public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection) => UrlCollections.Add(urlCollection);
+    }
 }

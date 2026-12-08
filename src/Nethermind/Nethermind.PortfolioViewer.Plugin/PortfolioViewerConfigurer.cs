@@ -16,6 +16,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Facade.Find;
 using Nethermind.History;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 
@@ -29,9 +30,19 @@ namespace Nethermind.PortfolioViewer.Plugin;
 public sealed class PortfolioViewerConfigurer(
     IPortfolioViewerConfig config, IInitConfig initConfig, IBackgroundTaskScheduler scheduler,
     ILogFinder logFinder, IBlockFinder blockFinder, ISpecProvider specProvider, ILogManager logManager,
-    IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer
+    IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
-    public void Configure(IServiceCollection services)
+    public void Configure(IServiceCollection services) => ConfigureCore(services);
+
+    public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
+    {
+        if (!urlCollection.Values.Any(static url =>
+                !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http))) return;
+
+        ConfigureCore(services);
+    }
+
+    private void ConfigureCore(IServiceCollection services)
     {
         DetectionCache cache = new(initConfig.BaseDbPath, logManager);
         services.AddSingleton(config);

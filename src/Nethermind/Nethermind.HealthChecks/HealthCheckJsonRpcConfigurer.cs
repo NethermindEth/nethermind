@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Net;
 using HealthChecks.UI.Core.HostedService;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Network;
 
@@ -21,11 +23,20 @@ public class HealthCheckJsonRpcConfigurer(
     IMetricsConfig metricsConfig,
     IJsonRpcConfig jsonRpcConfig,
     ILogManager logManager
-) : IJsonRpcServiceConfigurer
+) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
     private readonly ILogger _logger = logManager.GetClassLogger<HealthCheckJsonRpcConfigurer>();
 
-    public void Configure(IServiceCollection service)
+    public void Configure(IServiceCollection service) => ConfigureCore(service, urlCollection: null);
+
+    public void Configure(IServiceCollection service, IJsonRpcUrlCollection urlCollection)
+    {
+        if (!HasHealthEndpoint(urlCollection)) return;
+
+        ConfigureCore(service, urlCollection);
+    }
+
+    private void ConfigureCore(IServiceCollection service, IJsonRpcUrlCollection? urlCollection)
     {
         service.AddHealthChecks()
             .AddTypeActivatedCheck<NodeHealthCheck>(
@@ -38,6 +49,8 @@ public class HealthCheckJsonRpcConfigurer(
                 if (_logger.IsWarn) _logger.Warn("To use HealthChecksUI please enable HealthChecks. (--HealthChecks.Enabled=true)");
                 return;
             }
+
+            if (urlCollection is not null && !HasConfiguredUiEndpoint(urlCollection)) return;
 
             string endpoint = BuildEndpointForUi();
             service.AddHealthChecksUI(setup =>
@@ -79,6 +92,16 @@ public class HealthCheckJsonRpcConfigurer(
                     (Func<IHealthCheckReportCollector>)(() => provider.GetRequiredKeyedService<IHealthCheckReportCollector>(NodeHealthReportCollector.HttpCollectorKey)))));
         }
     }
+
+    private bool HasHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
+        urlCollection.Values.Any(static url =>
+            url.RpcEndpoint.HasFlag(RpcEndpoint.Http) && url.IsModuleEnabled(ModuleType.Health));
+
+    private bool HasConfiguredUiEndpoint(IJsonRpcUrlCollection urlCollection) =>
+        urlCollection.Values.Any(url =>
+            url.Port == jsonRpcConfig.Port &&
+            url.RpcEndpoint.HasFlag(RpcEndpoint.Http) &&
+            url.IsModuleEnabled(ModuleType.Health));
 
     private string BuildEndpointForUi()
     {
