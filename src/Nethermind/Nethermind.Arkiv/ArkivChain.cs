@@ -3757,7 +3757,7 @@ public sealed class ArkivChain : IDisposable
         // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
         if (followed is not null) EnsureCanonical(followed);
         ensureWanted?.Invoke();
-        // The block's mapping is written, made durable and cached as one step, under the lock that every other writer of
+        // The block's mapping is written, cached and made durable as one step, under the lock that every other writer of
         // the map and every lookup filling the cache from the database take (WriteRoot, TrieRootOf): the cache then ends
         // with the value the database ends with. The lock is taken after the checks above and inside the execution lock;
         // no holder of it takes the execution lock.
@@ -3769,68 +3769,37 @@ public sealed class ArkivChain : IDisposable
         // storage the block's system calls wrote, which the install's trie, built from the accounts alone, does not.
         lock (_stagedLock)
         {
-            try
+            using (IWriteBatch batch = _db.StartWriteBatch())
             {
-                using (IWriteBatch batch = _db.StartWriteBatch())
+                try
                 {
-                    try
-                    {
-                        writes.WriteTo(batch);
-                        if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-                        // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy
-                        // replaces any earlier install that waits to be finished.
-                        batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
-                        if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
-                        batch.Set(RestoreKey, [RestoreJournalPublished]);
-                    }
-                    catch
-                    {
-                        batch.Clear();
-                        throw;
-                    }
+                    writes.WriteTo(batch);
+                    if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+                    // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces
+                    // any earlier install that waits to be finished.
+                    batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
+                    if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
+                    batch.Set(RestoreKey, [RestoreJournalPublished]);
                 }
-                _db.SyncWal();
+                catch
+                {
+                    batch.Clear();
+                    throw;
+                }
             }
-            catch when (trieRoot is not null)
-            {
-                // The batch can be written though the step failed (the sync after it threw, or a database whose batch
-                // writes each change at once failed part way), and a journal written as published keeps the new store,
-                // and with it this mapping, when the swap's failure is recovered. The cache is set to what the database
-                // holds before the lock is let go (CacheRootAfterFailedPublication). Dropping the entry would not do: a
-                // lookup that misses the cache reads a mapping staged for the block (an import of it not accepted yet)
-                // before the written one.
-                CacheRootAfterFailedPublication(hash, trieRoot);
-                throw;
-            }
+            // The cache follows the step's outcome, not a comparison of root values: it is set once the batch is
+            // written, before the sync. A sync that fails after it leaves the batch written and the journal reading as
+            // published, so the failure's recovery keeps the new store and this mapping, which a lookup then reads in
+            // place of an older one and of one staged for the block (an import of it not accepted yet), as after a
+            // publication that succeeded. A step that fails before this point leaves the cache as it was and the old
+            // store kept, so the block is looked up as before, whatever mapping of it the database already holds, the
+            // install's root or another. The entry is read while the bounded cache keeps it: once it is evicted, a
+            // mapping staged for the block is read before the written one again, as after any write of a mapping.
             if (trieRoot is not null) _roots.Set(hash, trieRoot);
+            _db.SyncWal();
         }
         _publishedRestorePending = true;
         ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
-    }
-
-    /// <summary>
-    /// After a store swap's publication step failed, under the staging lock it was written under: caches the mapping of
-    /// block <paramref name="hash"/> the step wrote, <paramref name="trieRoot"/>, when the database holds it. That is the
-    /// mapping a recovery that keeps the new store (from a journal written as published) keeps too, and it is read in
-    /// place of any older one and of any staged for the block until a later writer of the block's mapping, an import
-    /// accepting it say, writes over it, as after a publication that succeeded. Where the step wrote no mapping, the cache
-    /// is left as it was, as is the database. Where the database cannot be read, the block's cached mapping is dropped,
-    /// so that the next lookup reads the database again.
-    /// </summary>
-    private void CacheRootAfterFailedPublication(Hash256 hash, Hash256 trieRoot)
-    {
-        Hash256? written;
-        try
-        {
-            written = WrittenRoot(RootPrefix, hash);
-        }
-        catch
-        {
-            // The failure the step threw is the one reported.
-            _roots.Delete(hash);
-            return;
-        }
-        if (written == trieRoot) _roots.Set(hash, trieRoot);
     }
 
     /// <summary>
