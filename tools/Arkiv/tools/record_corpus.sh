@@ -23,7 +23,11 @@ while [ "$n" -le "$to" ]; do
   last=$(( n + size - 1 < to ? n + size - 1 : to ))
   python3 -I -c "import json,sys; a,b=int(sys.argv[1]),int(sys.argv[2]); print(json.dumps([{'jsonrpc':'2.0','id':i,'method':'debug_getRawBlock','params':[hex(i)]} for i in range(a,b+1)]))" "$n" "$last" \
     | curl -sf -m 120 -X POST -H 'content-type: application/json' --data-binary @- "$rpc" > "$chunk"
-  if jq -e 'type == "array" and all(.result != null)' "$chunk" >/dev/null; then
+  if jq -e --argjson first "$n" --argjson last "$last" '
+    type == "array" and
+    all(.[]; .result != null) and
+    ([.[].id] | sort) == [range($first; $last + 1)]
+  ' "$chunk" >/dev/null; then
     jq -r 'sort_by(.id)[] | .result' "$chunk" >> "$raw"
     n=$(( last + 1 )); [ $size -lt 50 ] && size=$(( size * 2 ))
   elif [ $size -gt 1 ]; then
