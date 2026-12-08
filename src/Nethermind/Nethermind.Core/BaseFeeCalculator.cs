@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Numerics;
+using System;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
 
@@ -75,8 +75,52 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
         if (!UInt256.MultiplyOverflow(baseFee, (UInt256)gasDelta, out UInt256 product))
             return product / gasTarget / denominator;
 
-        BigInteger scaled = (BigInteger)baseFee * gasDelta / gasTarget / (BigInteger)denominator;
-        return scaled > (BigInteger)UInt256.MaxValue ? UInt256.MaxValue : (UInt256)scaled;
+        ulong high = MultiplyWide(baseFee, gasDelta, out UInt256 low);
+        DivideWide(ref high, ref low, gasTarget);
+        DivideWide(ref high, ref low, denominator);
+        return high == 0 ? low : UInt256.MaxValue;
+    }
+
+    /// <summary>
+    /// Returns the upper 64 bits of the 320-bit product <c>x * y</c> and outputs the lower 256 bits.
+    /// </summary>
+    private static ulong MultiplyWide(in UInt256 x, ulong y, out UInt256 low)
+    {
+        UInt128 limb0 = (UInt128)x.u0 * y;
+        UInt128 limb1 = (UInt128)x.u1 * y + (ulong)(limb0 >> 64);
+        UInt128 limb2 = (UInt128)x.u2 * y + (ulong)(limb1 >> 64);
+        UInt128 limb3 = (UInt128)x.u3 * y + (ulong)(limb2 >> 64);
+        low = new UInt256((ulong)limb0, (ulong)limb1, (ulong)limb2, (ulong)limb3);
+        return (ulong)(limb3 >> 64);
+    }
+
+    /// <summary>
+    /// Replaces the 320-bit value <c>high:low</c> with its floor quotient by <paramref name="divisor"/> using restoring long division.
+    /// </summary>
+    private static void DivideWide(ref ulong high, ref UInt256 low, in UInt256 divisor)
+    {
+        UInt256 remainder = UInt256.Zero;
+        for (int i = 0; i < 320; i++)
+        {
+            bool remainderExceeds256Bits = (remainder.u3 >> 63) != 0;
+            remainder = new UInt256(
+                (remainder.u0 << 1) | (high >> 63),
+                (remainder.u1 << 1) | (remainder.u0 >> 63),
+                (remainder.u2 << 1) | (remainder.u1 >> 63),
+                (remainder.u3 << 1) | (remainder.u2 >> 63));
+            high = (high << 1) | (low.u3 >> 63);
+            low = new UInt256(
+                low.u0 << 1,
+                (low.u1 << 1) | (low.u0 >> 63),
+                (low.u2 << 1) | (low.u1 >> 63),
+                (low.u3 << 1) | (low.u2 >> 63));
+
+            if (remainderExceeds256Bits || remainder >= divisor)
+            {
+                UInt256.Subtract(remainder, divisor, out remainder);
+                low = new UInt256(low.u0 | 1, low.u1, low.u2, low.u3);
+            }
+        }
     }
 }
 
