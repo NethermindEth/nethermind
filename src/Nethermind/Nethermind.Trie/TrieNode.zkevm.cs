@@ -222,10 +222,16 @@ namespace Nethermind.Trie
         /// <remarks>A branch re-encoded from a witness node resumes from the sponge state of its unchanged leading
         /// rate blocks; see <see cref="KeccakHash.ComputeHash256OfEdited"/>.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Hash256 ComputeKeccak(ReadOnlySpan<byte> rlp, in PreviousRlp previous) =>
-            KeccakHash.IsResumable(rlp.Length)
-                ? new Hash256(KeccakHash.ComputeHash256OfEdited(rlp, previous.Array, previous.Tag, TakeUnchangedLength(rlp)))
-                : Nethermind.Core.Crypto.Keccak.Compute(rlp);
+        private static Hash256 ComputeKeccak(ReadOnlySpan<byte> rlp, in PreviousRlp previous)
+        {
+            Hash256 hash = new();
+            if (KeccakHash.IsResumable(rlp.Length))
+                KeccakHash.ComputeHash256OfEdited(rlp, previous.Array, previous.Tag, TakeUnchangedLength(rlp), out hash.WritableValueHash256);
+            else
+                KeccakHash.ComputeHash256(rlp, out hash.WritableValueHash256);
+
+            return hash;
+        }
 
         /// <summary>The full branch <see cref="TrieNodeDecoder.TryPatchFullBranch"/> patched last, and how many of its
         /// leading bytes the patch left unchanged.</summary>
