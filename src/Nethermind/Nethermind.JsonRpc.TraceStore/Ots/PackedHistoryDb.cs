@@ -15,7 +15,7 @@ internal sealed class PackedHistoryDb : IDisposable
     private readonly DirectoryInfo _logs;
     private bool _retainLogs;
     private bool _disposed;
-    private readonly Dictionary<string, IntPtr> _columns = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IntPtr> _columns = [with(StringComparer.Ordinal)];
 
     internal PackedHistoryDb(string path)
     {

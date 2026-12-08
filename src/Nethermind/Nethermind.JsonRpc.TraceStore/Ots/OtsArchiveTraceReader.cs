@@ -27,7 +27,7 @@ internal sealed class OtsArchiveTraceReader(IRpcModuleFactory<ITraceRpcModule> f
         if (result.Result.ResultType != ResultType.Success)
             return new(result.Result.Error ?? "Archive state is unavailable for OTS tracing.", result.ErrorCode);
 
-        List<ParityLikeTxTrace> traces = new(block.Transactions.Length);
+        List<ParityLikeTxTrace> traces = [with(block.Transactions.Length)];
         foreach (ParityTxTraceFromReplay trace in result.Data)
         {
             ct.ThrowIfCancellationRequested();
