@@ -1844,6 +1844,65 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
+    /// The install of block 20 is hidden by a later acceptance, as above, and the node reports state at block 20. While
+    /// the trie of the root written for block 20 is looked up, an import accepts block 20 with yet another root. The
+    /// lookup finds the trie it was asked for, but that root is no longer the one written for the block: block 20 is
+    /// not recorded as the oldest with state, and state sync ends.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task State_at_a_hidden_install_is_not_recorded_once_another_root_is_written_for_its_block_during_the_lookup()
+    {
+        MemDb db = InstallHiddenByAnAcceptance(anotherRoot: true, out NodeStorage accepted);
+        Hash256 hash = B(20).Hash!;
+        using ArkivChain restarted = Joiner("node", db);
+        (ulong Number, Hash256 Hash, Hash256 TrieRoot)? before = restarted.InstalledPeerStore;
+        Assert.That(before?.Number, Is.EqualTo(20UL), "the open store is the install's");
+        int lookups = 0;
+        bool acceptedLater = false;
+        INodeStorage nodes = new NodeStorageWithLookupHook(accepted, () =>
+        {
+            if (lookups++ != 0) return;
+            restarted.StageRoot(hash, Keccak.Compute("a later import's account trie"));
+            acceptedLater = restarted.AcceptRoot(hash);
+        });
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(20UL);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await Runner(restarted, Joining(), Pool(), await Trusting(TestItem.PublicKeyA), RabdiFixture.BlockTreeOver(_tree), store, progress,
+            nodes: nodes, boundary: Substitute.For<IStateBoundary>()).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "state sync ended");
+            Assert.That(lookups, Is.EqualTo(1), "the trie looked up once");
+            Assert.That(acceptedLater, Is.True, "the later import accepted");
+            Assert.That(restarted.InstalledPeerStore?.TrieRoot, Is.Not.EqualTo(before?.TrieRoot), "another root written for block 20");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing recorded");
+            Assert.That(db.Get(InstallKey), Is.Not.Null, "the record kept");
+        }
+    }
+
+    /// <summary>A node storage that runs an action before each lookup of whether a node is stored.</summary>
+    private sealed class NodeStorageWithLookupHook(INodeStorage inner, Action beforeLookup) : INodeStorage
+    {
+        public INodeStorage.KeyScheme Scheme { get => inner.Scheme; set => inner.Scheme = value; }
+        public bool RequirePath => inner.RequirePath;
+        public byte[]? Get(Hash256? address, in TreePath path, in ValueHash256 keccak, ReadFlags readFlags = ReadFlags.None) => inner.Get(address, path, keccak, readFlags);
+        public void Set(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data, WriteFlags writeFlags = WriteFlags.None) => inner.Set(address, path, hash, data, writeFlags);
+        public INodeStorage.IWriteBatch StartWriteBatch() => inner.StartWriteBatch();
+        public void Flush(bool onlyWal) => inner.Flush(onlyWal);
+        public void Compact() => inner.Compact();
+
+        public bool KeyExists(in ValueHash256? address, in TreePath path, in ValueHash256 hash)
+        {
+            beforeLookup();
+            return inner.KeyExists(address, path, hash);
+        }
+    }
+
+    /// <summary>
     /// A copy of block 20 was installed and not finished; an import then accepted block 20 with its own trie root, which
     /// hides the install record. The node starts over the same databases with fast sync on, and Nethermind's finder
     /// reports block 20. With the accepted trie held and no oldest block with state on record, the first start records
