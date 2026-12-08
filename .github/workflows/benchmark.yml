@@ -19,6 +19,10 @@ on:
         description: Space-separated BenchmarkDotNet filter patterns, e.g. "*RlpxRoundTripBenchmarks* *Keccak256Benchmarks*".
         required: true
         type: string
+      pk64_blocks:
+        description: Optional packed-history segment length (128 for initial window, 256 to exercise mutable journal pruning).
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -142,6 +146,7 @@ jobs:
         env:
           FILTER: ${{ inputs.filter }}
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-base/evidence
+          NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-base"
@@ -161,6 +166,7 @@ jobs:
         env:
           FILTER: ${{ inputs.filter }}
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-head/evidence
+          NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
         run: |
           read -ra patterns <<< "${FILTER}"
           mkdir -p "${RUNNER_TEMP}/bdn-head"

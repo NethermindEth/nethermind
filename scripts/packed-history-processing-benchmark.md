@@ -242,3 +242,15 @@ No build/test/native execution was performed by the fixture implementation worke
 Native qualification (both forks, both index arms, all shapes, 128-block finality
 advance and background subset) and source-identical two-ref execution remain
 required before reporting performance results.
+
+## Initial window versus retention/pruning steady segment
+
+The 128-block default exercises head-minus-64 finality but does **not** cross the
+mutable design's 128-block recovery-journal retention window. Treat it as an
+initial-window comparison, not evidence of mature pruning cost. Dispatch the
+existing workflow with `pk64_blocks=256` (or set `NETHERMIND_PK64_BLOCKS=256`
+locally) to include 128 blocks of mutable-journal pruning and a longer advancing
+finalized prefix. Match segment length on both candidates and their no-index
+arms, and report these profiles separately; neither is a mature historical LSM
+compaction or full initial archive-sync benchmark. Empty workflow input keeps
+the fixture's 128-block default.
