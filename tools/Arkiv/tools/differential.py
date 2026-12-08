@@ -14,10 +14,15 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            which either side's block at X has another hash after the calls (a reorg at that height) is discarded. The
            entityNonce view (eth_call) runs at the chain head only on the node, so it is compared only when the node's
            head is X too; while the node's head is another block hash (it holds the next block) it is counted as
-           skipped. A lookup of the node's head that gives no block hash (a JSON-RPC error, no block, a malformed
-           hash, or no answer after the RPC client's attempts) is retried with the slot, never taken for a held
-           block; if no slot gets past it, the chain-head calls count as failed. Other calls that get no answer after
-           the RPC client's attempts still stop the tool without a report. --no-live skips the section.
+           skipped. Block hashes (the pairing reads, the node's head before and after the chain-head calls, and the
+           rereads at X) are used only when they are block hashes (0x and 64 hex digits), compared in lowercase, so
+           two spellings of one hash are one block. A lookup of the node's head that gives no block hash (a JSON-RPC
+           error, no block, a malformed hash or reply, or no answer after the RPC client's attempts) is retried with
+           the slot, never taken for a held block; if no slot gets past it, the chain-head calls count as failed. A
+           malformed hash at X (or a reference head without a block number) is retried with the slot too, and if no
+           slot gets past it the section fails. A reply member that is not a JSON object is an error for its call;
+           other malformed replies to the other calls, and other calls that get no answer after the RPC client's
+           attempts, can still stop the tool without a report. --no-live skips the section.
   proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
            block's and the vectors'), the highest block first, points at one height in the order they were found (a
            vector's block can be above the live block): the balance, and the nonce where the reference gave one,
@@ -70,7 +75,8 @@ class Rpc:
                     time.sleep(2 * (attempt + 1))
             else:
                 raise RuntimeError(f"{self.url}: batch failed")
-            by_id = {r.get("id"): r for r in res} if isinstance(res, list) else {}
+            # A member that is not a JSON object answers nothing: its call gets the "no response" error below.
+            by_id = {r.get("id"): r for r in res if isinstance(r, dict)} if isinstance(res, list) else {}
             out.extend(by_id.get(b["id"], {"error": {"message": f"no response: {json.dumps(res)[:200]}"}}) for b in body)
             if self.pace:
                 time.sleep(self.pace)
@@ -78,6 +84,13 @@ class Rpc:
 
     def call(self, method, params):
         return self.batch([(method, params)])[0]
+
+
+def block_hash(block):
+    """The block's hash in lowercase when `block` is a block whose hash is a block hash (0x and 64 hex digits), else
+    None. Lowercase, so two spellings of one hash compare equal."""
+    h = block.get("hash") if isinstance(block, dict) else None
+    return h.lower() if isinstance(h, str) and BLOCK_HASH.fullmatch(h) else None
 
 
 def pick(obj, fields):
@@ -277,29 +290,46 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     in which either side's block at X has another hash after the batch (a reorg at that height: the answers may mix
     two blocks). The node serves eth_call at its chain head only (an explicit call at the parent of a held block is
     refused), so the entityNonce view is called separately, and compared only when the node's head is X as well, both
-    executing it over block X; while the node holds the next block it is counted as skipped. Only a block hash (0x and
-    64 hex digits) in the node's head reply is evidence of a head other than X; a lookup that gives anything else (a
-    JSON-RPC error, no block, a hash that is not a block hash, or no answer after the RPC client's own attempts) is a
-    failed lookup: the slot is retried, and if no slot gets past it the chain-head calls are counted as failed and the
-    report is still written. Adds the balances and nonces the reference gave at X to `accounts`, for the proof
+    executing it over block X; while the node holds the next block it is counted as skipped. Every block hash the
+    section reads (the reference's head and the node's block at its number, the node's head before and after the
+    chain-head calls, both sides' block at X after the calls) is used only when it is a block hash (0x and 64 hex
+    digits), in lowercase, so a different spelling of X's hash is X. Only such a hash other than X's in the node's head
+    reply is evidence of a head other than X; a lookup that gives anything else (a JSON-RPC error, no block, a hash
+    that is not a block hash, a malformed reply, or no answer after the RPC client's own attempts) is a failed lookup:
+    the slot is retried, and if no slot gets past it the chain-head calls are counted as failed and the report is
+    still written. A malformed hash in the other reads retries the slot as well, and is recorded as a failure of the
+    section if no slot gets past it. Adds the balances and nonces the reference gave at X to `accounts`, for the proof
     check."""
     unpaced = Rpc(ref.url)
     moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
-    hash_at = lambda rpc, at: (rpc.call("eth_getBlockByNumber", [at, False]).get("result") or {}).get("hash")
-    lookup_failures = []
+    lookup_failures = []  # the node's head lookups that gave no block hash
+    unusable = []  # pairing and reread observations whose block hash was malformed
+
+    def observed(block, what):
+        """`block`'s hash in lowercase (block_hash); None when there is no block, or when its hash is not a block hash
+        (that one is recorded in `unusable`): either way the caller retries the slot."""
+        h = block_hash(block)
+        if h is None and block is not None:
+            got = block.get("hash") if isinstance(block, dict) else block
+            unusable.append(f"{what}: not a block hash: {json.dumps(got)[:80]}")
+        return h
+
+    def hash_at(rpc, at, what):
+        return observed(rpc.call("eth_getBlockByNumber", [at, False]).get("result"), what)
 
     def node_tip():
-        """The node's head hash, or None when the lookup failed (recorded in `lookup_failures`)."""
+        """The node's head hash in lowercase, or None when the lookup failed (recorded in `lookup_failures`)."""
         try:
             r = node.call("eth_getBlockByNumber", ["latest", False])
         except RuntimeError as e:  # the transport gave up after its attempts
             lookup_failures.append(f"no answer: {e}")
             return None
         block = r.get("result")
-        h = block.get("hash") if "error" not in r and isinstance(block, dict) else None
-        if isinstance(h, str) and BLOCK_HASH.fullmatch(h):
+        h = block_hash(block) if "error" not in r else None
+        if h is not None:
             return h
-        lookup_failures.append(r.get("error") or ("no head block" if not isinstance(block, dict) else f"not a block hash: {json.dumps(h)[:80]}"))
+        got = block.get("hash") if isinstance(block, dict) else None
+        lookup_failures.append(r.get("error") or ("no head block" if not isinstance(block, dict) else f"not a block hash: {json.dumps(got)[:80]}"))
         return None
 
     def both(calls):
@@ -310,11 +340,16 @@ def live(node, ref, report, addresses, entity_keys, accounts):
 
     for attempt in range(60):
         head = unpaced.call("eth_getBlockByNumber", ["latest", False]).get("result")
-        mine = head and node.call("eth_getBlockByNumber", [head["number"], False]).get("result")
-        if not mine or mine.get("hash") != head["hash"]:
+        x_hash = observed(head, "the reference's head")
+        hx = head.get("number") if x_hash else None
+        if x_hash and not (isinstance(hx, str) and re.fullmatch(r"0x[0-9a-fA-F]+", hx)):
+            unusable.append(f"the reference's head: not a block number: {json.dumps(hx)[:40]}")
+            x_hash = None
+        mine = node.call("eth_getBlockByNumber", [hx, False]).get("result") if x_hash else None
+        if x_hash is None or observed(mine, "the node's block at the reference's head") != x_hash:
             time.sleep(0.2)
             continue
-        x, hx = int(head["number"], 16), head["number"]
+        x = int(hx, 16)
         calls = []
         for a in addresses[:6]:
             calls += [("eth_getBalance", [a, hx]), ("eth_getTransactionCount", [a, hx]),
@@ -333,7 +368,7 @@ def live(node, ref, report, addresses, entity_keys, accounts):
         if before is None:
             time.sleep(0.2)
             continue
-        if before != head["hash"]:
+        if before != x_hash:
             tip_skipped = "chain-head call: the node's head is past the paired block (it holds the next one)"
         else:
             nt, rt = both(tip)
@@ -342,9 +377,10 @@ def live(node, ref, report, addresses, entity_keys, accounts):
             if after is None:
                 time.sleep(0.2)
                 continue
-            if moved(nt) or moved(rt) or after != head["hash"]:
+            if moved(nt) or moved(rt) or after != x_hash:
                 nt = rt = None
-        if hash_at(node, hx) != head["hash"] or hash_at(unpaced, hx) != head["hash"]:
+        if hash_at(node, hx, "the node's block at X after the calls") != x_hash \
+                or hash_at(unpaced, hx, "the reference's block at X after the calls") != x_hash:
             time.sleep(0.2)
             continue
         for (m, p), a, b in zip(calls, na, ra):
@@ -360,6 +396,9 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     if lookup_failures:
         report.fail("live:eth_call", None, {"node": f"the lookup of the node's head failed {len(lookup_failures)} times "
                                                    f"(last: {lookup_failures[-1]}); the chain-head calls were never compared"})
+    if unusable:
+        report.fail("live", None, f"{len(unusable)} block reads at the paired height gave no usable block hash (last: "
+                                  f"{unusable[-1]}); no slot was compared")
     return None
 
 
