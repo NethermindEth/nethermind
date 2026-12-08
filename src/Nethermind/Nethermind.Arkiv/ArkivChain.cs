@@ -359,15 +359,23 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// <paramref name="path"/>, absolute, with each symbolic link along it replaced by its target, as a mount table names
-    /// directories; after <see cref="MaxLinksResolved"/> links (a loop), the rest is taken as it is.
+    /// directories. The names are taken in the order the filesystem takes them, those of each link's target included: a
+    /// link is followed before a <c>..</c> after it, which then goes up from the directory the link reached. After
+    /// <see cref="MaxLinksResolved"/> links (a loop), the rest is taken as it is.
     /// </summary>
     private static string WithLinksResolved(string path)
     {
         string resolved = Path.GetPathRoot(path)!;
-        List<string> names = [.. path[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)];
+        List<string> names = [.. PathNames(path[resolved.Length..])];
         int links = 0;
         for (int i = 0; i < names.Count; i++)
         {
+            if (names[i] == ".") continue;
+            if (names[i] == "..")
+            {
+                resolved = Path.GetDirectoryName(resolved) ?? resolved;
+                continue;
+            }
             string next = Path.Combine(resolved, names[i]);
             string? target = links < MaxLinksResolved ? new DirectoryInfo(next).LinkTarget : null;
             if (target is null)
@@ -375,15 +383,18 @@ public sealed class ArkivChain : IDisposable
                 resolved = next;
                 continue;
             }
-            // On from the link's target, with the names after the link.
+            // On from the link's target, from its root if it has one, else from the directory holding the link, and then
+            // with the names after the link.
             links++;
-            string full = Path.GetFullPath(target, resolved);
-            resolved = Path.GetPathRoot(full)!;
-            names = [.. full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries), .. names.Skip(i + 1)];
+            string? root = Path.GetPathRoot(target);
+            if (!string.IsNullOrEmpty(root)) resolved = root;
+            names = [.. PathNames(target[(root?.Length ?? 0)..]), .. names.Skip(i + 1)];
             i = -1;
         }
         return resolved;
     }
+
+    private static string[] PathNames(string path) => path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
 
     private const int MaxLinksResolved = 40;
 
