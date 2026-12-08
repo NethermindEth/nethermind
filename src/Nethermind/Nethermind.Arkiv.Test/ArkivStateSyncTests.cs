@@ -1834,6 +1834,42 @@ public class ArkivStateSyncTests
 
     /// <summary>
     /// The install of block 20 is hidden by a later acceptance, and the node reports state at block 20 with no oldest
+    /// block with state on record; the node storage the runner is given does not hold the trie of the root written for
+    /// block 20. The trie is looked up as the node serves it, by the block's header with that root and no hash. When the
+    /// node does not serve it, the trie store's cache is not persisted; when it serves it but persisting the cache leaves
+    /// it out of the node storage, nothing is recorded either. State sync ends in both.
+    /// </summary>
+    [TestCase(false, TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(not served)")]
+    [TestCase(true, TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, not persisted)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(bool served)
+    {
+        MemDb db = InstallHiddenByAnAcceptance(anotherRoot: true, out _);
+        using ArkivChain restarted = Joiner("node", db);
+        Hash256 written = restarted.InstalledPeerStore!.Value.TrieRoot;
+        IStateReader reader = Substitute.For<IStateReader>();
+        reader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(served);
+        IWorldStateManager state = Substitute.For<IWorldStateManager>();
+        state.GlobalStateReader.Returns(reader);
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(20UL);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await Runner(restarted, Joining(), Pool(), await Trusting(TestItem.PublicKeyA), RabdiFixture.BlockTreeOver(_tree), store, progress,
+            nodes: new NodeStorage(new MemDb()), boundary: Substitute.For<IStateBoundary>(), state: state).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "state sync ended");
+            Assert.That(reader.ReceivedCalls().Select(c => (BlockHeader)c.GetArguments()[0]!).Select(h => (h.Number, h.Hash, h.StateRoot)),
+                Is.EqualTo(new[] { (20UL, (Hash256?)null, (Hash256?)written) }), "looked up once, by the written root and no hash");
+            Assert.That(state.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IWorldStateManager.FlushCache)), Is.EqualTo(served ? 1 : 0), "the cache persisted");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing recorded");
+        }
+    }
+
+    /// <summary>
+    /// The install of block 20 is hidden by a later acceptance, and the node reports state at block 20 with no oldest
     /// block with state on record. While the trie is looked up, another writer records an oldest block, 10 or 30. That
     /// block stays, and nothing is finalized.
     /// </summary>
@@ -2758,12 +2794,12 @@ public class ArkivStateSyncTests
 
     private static ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes,
         IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncProgressResolver? progress = null, SyncMode mode = SyncMode.StateNodes,
-        INodeStorage? nodes = null, IStateBoundary? boundary = null) =>
-        Runner(node, config, peers, trustedNodes, blockTree, treeSyncStore, new StaticSelector(mode), progress, nodes, boundary);
+        INodeStorage? nodes = null, IStateBoundary? boundary = null, IWorldStateManager? state = null) =>
+        Runner(node, config, peers, trustedNodes, blockTree, treeSyncStore, new StaticSelector(mode), progress, nodes, boundary, state);
 
     private static ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes,
         IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncModeSelector selector, ISyncProgressResolver? progress = null,
-        INodeStorage? nodes = null, IStateBoundary? boundary = null) => new(
+        INodeStorage? nodes = null, IStateBoundary? boundary = null, IWorldStateManager? state = null) => new(
         node,
         config,
         selector,
@@ -2775,7 +2811,8 @@ public class ArkivStateSyncTests
         treeSyncStore,
         Roomy(),
         LimboLogs.Instance,
-        boundary);
+        boundary,
+        state);
 
     private async Task<TrustedNodesManager> Trusting(params PublicKey[] keys)
     {
