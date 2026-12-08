@@ -11,7 +11,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing;
@@ -24,7 +23,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Evm.Tracing;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
 using Metrics = Nethermind.Blockchain.Metrics;
@@ -54,7 +52,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     private readonly Options _options;
     private readonly ProcessingBranchBuilder _branchBuilder;
     private readonly IBlockTree _blockTree;
-    private readonly IBlockInfoSkipList _blockInfoSkipList;
     private readonly ILogger _logger;
 
     private readonly Channel<ProcessingWork> _recoveryQueue = Channel.CreateUnbounded<ProcessingWork>(
@@ -125,7 +122,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     /// <param name="mutationLock">The node's shared chain-maintenance lock.</param>
     public BlockchainProcessor(
         IBlockTree blockTree,
-        IBlockInfoSkipList blockInfoSkipList,
         IBranchProcessor branchProcessor,
         IReadOnlyList<IBlockPreprocessorStep> preprocessorSteps,
         IStateReader stateReader,
@@ -138,7 +134,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
     {
         _logger = logManager.GetClassLogger<BlockchainProcessor>();
         _blockTree = blockTree;
-        _blockInfoSkipList = blockInfoSkipList;
         _mutationLock = mutationLock;
         _processingTracker = processingTracker;
         _branchProcessor = branchProcessor;
@@ -881,7 +876,6 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         if (processedBlocks.Length > 0)
         {
             lastProcessed = processedBlocks[^1];
-            Metrics.TotalDifficulty = _blockInfoSkipList.GetTotalDifficulty(lastProcessed.Header) ?? UInt256.Zero;
         }
         else
         {
