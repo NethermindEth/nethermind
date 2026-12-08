@@ -2170,11 +2170,9 @@ public class ArkivChainTests
 
         Assert.That(chain.ServedCopy(5), Is.Null);
         Assert.That(() => probe.Calls, Is.EqualTo(1).After(10_000, 10));
-        // Returns once the worker has released the execution lock; the worker can finish, and update its charge, later.
-        _ = chain.Account(Address.Zero);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(RequestsStartNoCopy(chain, 5, probe, 1), Is.True, "a burst after the failure starts no copy");
+            Assert.That(RequestsStartNoCopy(chain, 5, probe, 1), Is.True, "a request after the failure starts no copy");
             Assert.That(ServedEntries(), Is.Empty, "refused before anything was copied");
         }
 
@@ -2212,10 +2210,9 @@ public class ArkivChainTests
         {
             Assert.That(chain.ServedCopy(10), Is.Null);
             Assert.That(() => probe.Calls, Is.EqualTo(2).After(10_000, 10));
-            _ = chain.Account(Address.Zero); // the worker has released the execution lock
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(RequestsStartNoCopy(chain, 10, probe, 2), Is.True, "a burst after the failure starts no copy");
+                Assert.That(RequestsStartNoCopy(chain, 10, probe, 2), Is.True, "a request after the failure starts no copy");
                 Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{5:D12}-{B(5).Hash}", $"{5:D12}-{B(5).Hash}.label" }), "no partial copy is left");
                 Assert.That(chain.ServedCopy(5), Is.SameAs(first), "the earlier copy is still served");
             }
@@ -2238,14 +2235,17 @@ public class ArkivChainTests
 
         Parallel.For(0, 8, _ => chain.ServedCopy(5));
         Assert.That(() => probe.Calls, Is.EqualTo(1).After(10_000, 10));
+        Task first = CopyWorker(chain);
         Parallel.For(0, 8, _ => chain.ServedCopy(5));
         spaceChecked.Set();
 
         // Every copy started logs when it is served, a later one too: it finds the first one's directory and reuses it.
         Assert.That(() => chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
+        AwaitWorker(first);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(SpinWait.SpinUntil(() => ServingMessages(logger) > 1, 1_000), Is.False, "one copy for all the requests");
+            // A request sets the worker of any copy it starts before it returns: none after the first started another.
+            Assert.That(CopyWorker(chain), Is.SameAs(first), "one copy for all the requests");
             Assert.That(ServingMessages(logger), Is.EqualTo(1));
             Assert.That(probe.Calls, Is.EqualTo(1));
         }
@@ -2633,9 +2633,17 @@ public class ArkivChainTests
         return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logManager, probe.Probe).FollowedBy(tree, _tree);
     }
 
-    /// <summary>Asks for a copy at <paramref name="minNumber"/> for a second; true when no copy was started meanwhile.</summary>
-    private static bool RequestsStartNoCopy(ArkivChain chain, ulong minNumber, SpaceProbe probe, int callsBefore) =>
-        !SpinWait.SpinUntil(() => chain.ServedCopy(minNumber) is not null || probe.Calls > callsBefore, 1_000);
+    /// <summary>
+    /// Asks for a copy at <paramref name="minNumber"/> once the copy worker started last has finished; true when the
+    /// request served none and started none. A request decides whether to start a copy, and sets its worker, before it
+    /// returns, so one request after the worker is done shows it: while a worker runs, no request starts another.
+    /// </summary>
+    private static bool RequestsStartNoCopy(ArkivChain chain, ulong minNumber, SpaceProbe probe, int callsBefore)
+    {
+        Task last = CopyWorker(chain);
+        AwaitWorker(last);
+        return chain.ServedCopy(minNumber) is null && ReferenceEquals(CopyWorker(chain), last) && probe.Calls == callsBefore;
+    }
 
     private string[] ServedEntries()
     {
