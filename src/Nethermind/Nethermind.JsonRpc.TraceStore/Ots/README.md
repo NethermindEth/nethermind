@@ -1,5 +1,7 @@
 # OTS account history
 
+This page describes stored-trace mode. The separate [experimental finalized PK64 mode](PACKED-FINALIZED-TAIL.md) captures main-execution memberships with trace persistence disabled and uses archive state for requested replay; its seeded/resumed bootstrap limitations are documented there.
+
 TraceStore provides a partial Otterscan API:
 
 - `ots_getApiLevel` returns **0**, not a claim of full Otterscan compatibility.
