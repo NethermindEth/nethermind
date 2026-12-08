@@ -552,6 +552,7 @@ namespace Nethermind.Trie
 
         /// <summary>The child hash <paramref name="hash"/>, read from its parent's RLP.</summary>
         /// <remarks>
+        /// On ZisK, the unaligned RLP bytes are copied straight into the new hash with a single DMA move.
         /// A 32-bit guest writes the hash into the new object a word at a time, where the JIT reads an unaligned hash a byte
         /// at a time and copies it once more. An unaligned hash is read as the nine aligned words that hold it, shifted and
         /// merged. The last word can reach up to three bytes past the RLP when the hash ends it, but no further than the word
@@ -562,6 +563,14 @@ namespace Nethermind.Trie
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static unsafe Hash256 ReadChildHash(ReadOnlySpan<byte> hash)
         {
+            if (ZiskFlag.IsActive)
+            {
+                Hash256 child = new();
+                Unsafe.CopyBlockUnaligned(ref Unsafe.As<ValueHash256, byte>(ref child.WritableValueHash256),
+                    ref MemoryMarshal.GetReference(hash), Hash256.Size);
+                return child;
+            }
+
             if (StrictAlignmentFlag.IsActive)
             {
                 if (((nuint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(hash)) & (sizeof(ulong) - 1)) == 0)
@@ -570,7 +579,7 @@ namespace Nethermind.Trie
                 Hash256 read = new(default(ValueHash256));
                 // Written in place before anything else can read it: the new object is not yet shared.
                 Bytes.ReadMisalignedWords((byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(hash)),
-                    (ulong*)Unsafe.AsPointer(ref Unsafe.AsRef(in read.ValueHash256)));
+                    (ulong*)Unsafe.AsPointer(ref read.WritableValueHash256));
                 return read;
             }
 
@@ -582,7 +591,7 @@ namespace Nethermind.Trie
             uint* words = (uint*)(address - (nuint)misalignment);
             Hash256 keccak = new(default(ValueHash256));
             // Written in place before anything else can read it: the new object is not yet shared.
-            ref uint merged = ref Unsafe.As<ValueHash256, uint>(ref Unsafe.AsRef(in keccak.ValueHash256));
+            ref uint merged = ref Unsafe.As<ValueHash256, uint>(ref keccak.WritableValueHash256);
             if (misalignment == 0)
             {
                 merged = words[0];
