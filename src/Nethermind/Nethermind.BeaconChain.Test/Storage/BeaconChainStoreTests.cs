@@ -84,7 +84,7 @@ public class BeaconChainStoreTests
     [Test]
     public void Round_trips_blocks_canonical_index_chunked_states_metadata_and_anchor()
     {
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         Hash256 blockRoot = new(Bytes.FromHexString("0x1111111111111111111111111111111111111111111111111111111111111111"));
         Hash256 missingRoot = new(Bytes.FromHexString("0x2222222222222222222222222222222222222222222222222222222222222222"));
 
@@ -168,7 +168,7 @@ public class BeaconChainStoreTests
     [Test]
     public void An_unversioned_database_is_stamped_with_the_current_schema_version()
     {
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         Assert.That(store.TryGetSchemaVersion(out _), Is.False);
 
         store.EnsureSchemaVersion();

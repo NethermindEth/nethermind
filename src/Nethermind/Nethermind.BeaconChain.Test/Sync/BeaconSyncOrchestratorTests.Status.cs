@@ -285,7 +285,7 @@ public partial class BeaconSyncOrchestratorTests
         StubPool peers = new([]);
         ScriptedImporter importer = scriptedImporter ?? ImporterWithHead(anchorSlot, headOffset, headFull, finalized);
         BeaconChainStatusHolder statusHolder = new(spec, timestamper);
-        BeaconChainStore store = backingStore ?? BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = backingStore ?? BeaconTestServices.CreateBeaconChainStore();
         RangeSync rangeSync = new(peers, LimboLogs.Instance, pool, spec, RangeSyncTests.ClockAtGenesis(spec));
         ColumnBackfill? columnBackfill = backfilledFrom is { } from
             ? new ColumnBackfill(store, pool, rangeSync, peers, slotClock, spec, statusHolder, new DiscoveryNodeCustodySource(null), LimboLogs.Instance) { CompleteFrom = from }
@@ -335,7 +335,7 @@ public partial class BeaconSyncOrchestratorTests
 
     private static async Task RequestOneSlotByRangeAsync(DataColumnSidecarPool pool, SlotClock slotClock, ulong startSlot)
     {
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, pool, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), slotClock);
+        DataColumnSidecarsByRangeProtocol protocol = new(Spec, pool, BeaconTestServices.CreateBeaconChainStore(), slotClock);
         ISessionContext context = Substitute.For<ISessionContext>();
         context.State.Returns(new Nethermind.Libp2p.Core.State());
         Channel channel = new();

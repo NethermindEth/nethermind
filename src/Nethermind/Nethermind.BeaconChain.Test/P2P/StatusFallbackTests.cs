@@ -6,11 +6,9 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
@@ -238,7 +236,7 @@ public class StatusFallbackTests
     }
 
     private static BeaconP2P CreateNode() =>
-        new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        new(new BeaconChainConfig { P2PPort = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default), new LocalMetadataSource(), new DataColumnSidecarPool(),
             new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
 }

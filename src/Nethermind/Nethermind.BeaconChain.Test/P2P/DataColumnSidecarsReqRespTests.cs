@@ -12,7 +12,6 @@ using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Snappier;
 
@@ -113,7 +112,7 @@ public class DataColumnSidecarsReqRespTests
     {
         RangeServingCase test = RangeServingScenarios[index];
         DataColumnSidecarPool pool = new();
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         DataColumnSidecar? repeated = test.RepeatSidecar ? DataColumnSidecarTestFixture.BuildValidSidecar(5, RangeSlot, blobCount: 1) : null;
         byte[]? largestSsz = null;
         for (ulong i = 0; i < test.HeldCount; i++)
@@ -233,7 +232,7 @@ public class DataColumnSidecarsReqRespTests
         DataColumnSidecarsByRangeRequest request = new() { StartSlot = 100, Count = 1, Columns = [3, 4, 5] };
         Assert.That(DataColumnSidecarsByRangeProtocol.ResponseBudget(1, 3), Is.EqualTo(TimeSpan.FromSeconds(16)));
         List<DataColumnSidecar> seen = [];
-        DataColumnSidecarsByRangeProtocol protocol = new(Spec, new DataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()))
+        DataColumnSidecarsByRangeProtocol protocol = new(Spec, new DataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore())
         {
             TtfbTimeout = TimeSpan.FromMilliseconds(500),
             RespTimeout = TimeSpan.FromSeconds(2),
@@ -248,7 +247,7 @@ public class DataColumnSidecarsReqRespTests
 
     private static async Task DialRangeAsync(DataColumnSidecar[] whole, byte[] trailingBytes, Action<DataColumnSidecar> onSidecar, DataColumnSidecarsByRangeRequest? request = null, TimeSpan chunkGap = default, CancellationToken token = default, DataColumnSidecarsByRangeProtocol? protocol = null)
     {
-        protocol ??= new(Spec, new DataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        protocol ??= new(Spec, new DataColumnSidecarPool(), BeaconTestServices.CreateBeaconChainStore());
         ISessionContext context = ReqRespTestChannel.Context();
         Channel channel = new();
         using CancellationTokenSource serverStop = CancellationTokenSource.CreateLinkedTokenSource(token);

@@ -7,12 +7,10 @@ using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
@@ -82,7 +80,7 @@ public class ExecutionPayloadEnvelopesReqRespTests
     {
         Func<IChannel, ISessionContext, Task> listen = kind switch
         {
-            ByRootProtocol.Blocks => new BeaconBlocksByRootProtocolV2(Spec, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>())).ListenAsync,
+            ByRootProtocol.Blocks => new BeaconBlocksByRootProtocolV2(Spec, BeaconTestServices.CreateBeaconChainStore()).ListenAsync,
             ByRootProtocol.DataColumnSidecars => new DataColumnSidecarsByRootProtocol(Spec, new DataColumnSidecarPool()).ListenAsync,
             ByRootProtocol.ExecutionPayloadEnvelopes => new ExecutionPayloadEnvelopesByRootProtocol(Spec, new ExecutionPayloadEnvelopePool()).ListenAsync,
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),

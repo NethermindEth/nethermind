@@ -18,7 +18,6 @@ using Nethermind.BeaconChain.Test.Api;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.SszRest;
@@ -1506,7 +1505,7 @@ public class DeferredBlockColumnFetchTests
 
     internal sealed class Fixture : IAsyncDisposable
     {
-        private readonly BeaconChainStore _store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        private readonly BeaconChainStore _store = BeaconTestServices.CreateBeaconChainStore();
         private BeaconDiscovery _discovery = null!;
         private ManualTimestamper _time = null!;
         private MutablePool _pool = null!;

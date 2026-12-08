@@ -463,7 +463,7 @@ public class BeaconDiscoveryTests
             out BeaconPeerCandidate? candidate, quicEnabled: true), Is.True);
 
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { QuicPort = 9002 }, BeaconChainSpec.Mainnet,
-            BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new RangeSyncTests.FixedIPResolver(PublicIp),
+            BeaconTestServices.CreateBeaconChainStore(), new RangeSyncTests.FixedIPResolver(PublicIp),
             Timestamper.Default, LimboLogs.Instance);
         discovery.DialHistory.Record(candidate!.Addresses[0], connected: false);
 
@@ -585,7 +585,7 @@ public class BeaconDiscoveryTests
         IPAddress? address = BeaconDiscovery.AdvertisedAddress(new IIPResolver.NethermindIp(IPAddress.Any, IPAddress.Parse(external)));
         Assert.That(address, Is.EqualTo(advertised is null ? null : IPAddress.Parse(advertised)));
 
-        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(PublicIp), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(address);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -599,7 +599,7 @@ public class BeaconDiscoveryTests
         // One second into the last epoch before mainnet BPO1 (412672), so the next epoch republishes the record.
         ulong beforeBpo1 = BeaconChainSpec.Mainnet.GenesisTime + 412_671UL * BeaconChainSpec.Mainnet.SlotsPerEpoch * BeaconChainSpec.Mainnet.SecondsPerSlot + 1;
         ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(beforeBpo1));
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         ulong updated;
         await using (BeaconDiscovery discovery = CreateDiscovery(store, clock))
         {
@@ -827,7 +827,7 @@ public class BeaconDiscoveryTests
     public async Task Discv5_service_graph_resolves_without_binding_a_socket()
     {
         BeaconChainConfig config = new() { Discv5Port = 0 };
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         await using BeaconDiscovery discovery = new(config, BeaconChainSpec.Mainnet, store, new RangeSyncTests.FixedIPResolver(PublicIp), Timestamper.Default, LimboLogs.Instance);
 
         DiscoveryV5Transport transport = discovery.CreateDiscv5Services(PublicIp);
@@ -844,7 +844,7 @@ public class BeaconDiscoveryTests
     {
         const int targetCandidates = 15;
         BeaconChainConfig config = new() { Discv5Port = 0 };
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         await using BeaconDiscovery discovery = new(config, BeaconChainSpec.Mainnet, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
 
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(token);

@@ -72,7 +72,4 @@ public interface IBeaconChainConfig : IConfig
 
     [ConfigItem(Description = "A successful external engine progression call disables the embedded driver until process restart, including a transient caller. Whether to permanently disable the embedded driver when an external consensus client calls the engine API.", DefaultValue = "true")]
     bool DisableOnExternalCl { get; set; }
-
-    [ConfigItem(Description = "The most epoch committee shufflings kept in the committee cache.", DefaultValue = "4", HiddenFromDocs = true)]
-    int CommitteeCacheCapacity { get; set; }
 }
