@@ -396,11 +396,17 @@ public class ArkivStateSyncTests
         ArkivStateSyncRunner runner = Runner(node, new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true, MaxStateSyncBytes = 1 },
             Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA));
 
-        using CancellationTokenSource stop = new(TimeSpan.FromSeconds(3));
-        await runner.Run(stop.Token);
+        // The runner is stopped once it has asked for a manifest again: the round that refused the copy has ended, and
+        // any chunk it asked for has been asked.
+        using CancellationTokenSource stop = new(TimeSpan.FromMinutes(1));
+        Task run = runner.Run(stop.Token);
+        while (!run.IsCompleted && !stop.IsCancellationRequested && Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) < 2) await Task.Delay(10);
+        stop.Cancel();
+        await run;
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.GreaterThanOrEqualTo(2), "asked again after the refusal");
             Assert.That(node.Head.Number, Is.Zero, "nothing installed");
             Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Positive);
             Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero);
@@ -559,7 +565,12 @@ public class ArkivStateSyncTests
         using ArkivChain restarted = Open("node", db);
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         bool headerKnown = headerKnownAtStart;
-        tree.FindHeader(Arg.Is<Hash256>(static h => h == B(20).Hash), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(_ => headerKnown ? B(20).Header : null);
+        int headerAsks = 0;
+        tree.FindHeader(Arg.Is<Hash256>(static h => h == B(20).Hash), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(_ =>
+        {
+            Interlocked.Increment(ref headerAsks);
+            return Volatile.Read(ref headerKnown) ? B(20).Header : null;
+        });
         ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
         ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
         // The local trie's root is mapped at the installed block, so the node can report full state there, or at an
@@ -571,14 +582,17 @@ public class ArkivStateSyncTests
         Task run = runner.Run(timeout.Token);
         if (!headerKnownAtStart)
         {
-            await Task.Delay(TimeSpan.FromSeconds(5));
+            // The runner has looked for the header three times: twice it went round its wait, and anything it does
+            // instead of waiting in a round it has done.
+            while (!run.IsCompleted && !timeout.IsCancellationRequested && Volatile.Read(ref headerAsks) < 3) await Task.Delay(10);
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(Volatile.Read(ref headerAsks), Is.GreaterThanOrEqualTo(3), "looks for the header again");
                 Assert.That(run.IsCompleted, Is.False, "waits for the header");
                 Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "and asks no peer meanwhile");
                 Assert.That(store.ReceivedCalls(), Is.Empty);
             }
-            headerKnown = true;
+            Volatile.Write(ref headerKnown, true);
         }
         await run;
 
