@@ -171,6 +171,9 @@ namespace Nethermind.TxPool
         /// production can detect a concurrent state change without waiting for head processing.
         /// </remarks>
         private IReleaseSpec? _validatedSpec;
+        // EIP-7851: whether bucket updates drop the ECDSA-authenticated transactions of senders that disabled ECDSA.
+        // Set under the head write lock before each bucket pass.
+        private bool _evictEcdsaDisabledSenders;
 
         private bool _isDisposed;
         private long _pendingTransactionsAdded = 0;
@@ -2488,6 +2491,7 @@ namespace Nethermind.TxPool
         {
             try
             {
+                _evictEcdsaDisabledSenders = _specProvider.GetCurrentHeadSpec().IsEip7851Enabled;
                 _transactions.UpdatePool(_accounts, _updateBucket);
                 _blobTransactions.UpdatePool(_accounts, _updateBucket);
                 SurfaceBucketUpdateDrops();
@@ -2652,6 +2656,7 @@ namespace Nethermind.TxPool
                     UpdateGroupDelegate updateBucket = revalidation.UpdateBucket;
                     try
                     {
+                        _evictEcdsaDisabledSenders = spec.IsEip7851Enabled;
                         _transactions.UpdatePool(_accounts, updateBucket);
                         _blobTransactions.UpdatePoolForRevalidation(_accounts, updateBucket);
                         SurfaceBucketUpdateDrops();
@@ -3037,6 +3042,11 @@ namespace Nethermind.TxPool
                 return 0;
             }
 
+            if (_evictEcdsaDisabledSenders && account.HasCode && DropEcdsaAuthenticatedOfDisabledSender(in account, transactions, lastElement, updateTx))
+            {
+                return 0;
+            }
+
             UInt256 balance = account.Balance;
             ulong currentNonce = account.Nonce;
             Transaction? tx = null;
@@ -3087,6 +3097,36 @@ namespace Nethermind.TxPool
             }
 
             return UpdateGasBottleneckAndMarkForEviction(transactions, currentNonce, balance, lastElement, updateTx, revalidation, _bucketUpdateDrops);
+        }
+
+        /// <summary>Drops the ECDSA-authenticated transactions of a sender whose code is an EIP-7851 ECDSA-disabled delegation.</summary>
+        /// <remarks>
+        /// EIP-7851 Validation: such transactions are invalid, and pools should evict them when a block disables the sender's
+        /// ECDSA authority. EIP-8141 frame transactions are authenticated by the sender's code and stay; a bucket that keeps
+        /// some is updated with the next head, once the dropped transactions have left it.
+        /// </remarks>
+        /// <returns>Whether any transaction was dropped, in which case the bucket takes no other update now.</returns>
+        private bool DropEcdsaAuthenticatedOfDisabledSender(in AccountStruct account, EnhancedSortedSet<MempoolTransaction> transactions, MempoolTransaction? lastElement, UpdateTransactionDelegate updateTx)
+        {
+            if (!Eip7851Constants.IsEcdsaDisabledDelegatedCode(_headInfo.ReadOnlyStateProvider.GetCodeSpan(in account.CodeHash)))
+            {
+                return false;
+            }
+
+            bool dropped = false;
+            foreach (MempoolTransaction mempoolTx in transactions)
+            {
+                Transaction transaction = mempoolTx.Transaction;
+                if (transaction.SupportsFrames) continue;
+
+                _broadcaster.StopBroadcast(transaction.Hash!);
+                _hashCache.DeleteFromLongTerm(transaction.Hash!);
+                _bucketUpdateDrops.Add(transaction);
+                updateTx(transactions, mempoolTx, changedGasBottleneck: null, lastElement);
+                dropped = true;
+            }
+
+            return dropped;
         }
 
         public bool RemoveTransaction(Hash256? hash) => RemoveTransaction(hash, out _);
