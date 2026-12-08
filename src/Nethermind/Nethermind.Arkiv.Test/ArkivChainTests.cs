@@ -757,6 +757,35 @@ public class ArkivChainTests
         }
     }
 
+    [TestCase(true, TestName = "A_store_directory_holding_other_entries_but_no_store_is_refused(with recorded progress)")]
+    [TestCase(false, TestName = "A_store_directory_holding_other_entries_but_no_store_is_refused(on a new node)")]
+    public void A_store_directory_holding_other_entries_but_no_store_is_refused(bool progress)
+    {
+        string store = Path.Combine(_directory, "store");
+        if (progress)
+        {
+            int touched = RabdiFixture.EntityBlockIndexes.First() + 1;
+            using (ArkivChain chain = Open())
+            {
+                for (int n = 1; n <= touched; n++) chain.Execute(B(n), commit: true);
+            }
+            Directory.Move(store, store + ".away");
+        }
+        string[] before = Rows();
+        // A new volume for the store, its files not copied yet.
+        Directory.CreateDirectory(Path.Combine(store, "lost+found"));
+
+        InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => Open());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused!.Message, Does.Contain($"the store directory {store} holds other entries but no store"));
+            Assert.That(refused.Message.Contains("reset the arkiv database's head to genesis"), Is.EqualTo(progress));
+            Assert.That(Directory.GetFileSystemEntries(store).Select(Path.GetFileName), Is.EqualTo(new[] { "lost+found" }), "no store was created");
+            Assert.That(Rows(), Is.EqualTo(before), "the head and the entity history are kept");
+            Assert.That(before.Length > 0, Is.EqualTo(progress), "rows to keep only with recorded progress");
+        }
+    }
+
     [Test]
     public void A_store_directory_that_is_a_symbolic_link_is_refused_before_anything_is_opened()
     {

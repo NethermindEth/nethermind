@@ -431,13 +431,27 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    /// <summary>
+    /// Lets a store be opened, or a new one be created, only where that loses nothing: a directory holding the store's
+    /// data file is opened. One holding other entries but no store (a new volume's <c>lost+found</c>, files put there by
+    /// mistake, a store whose files were not copied yet) is refused, as a new store would be created among entries that
+    /// are not the node's, which a swap would then move and remove with the store, and the arkiv database's progress would
+    /// be reset to genesis. A missing or empty one is refused only while the arkiv database records progress or a
+    /// restore's directories remain.
+    /// </summary>
     private void EnsureStoreCanBeOpened()
     {
-        bool exists = Directory.Exists(_storeDirectory);
-        bool hasEntries = exists && Directory.EnumerateFileSystemEntries(_storeDirectory).Any();
-        if (exists && hasEntries) return;
-
+        if (HoldsStore(_storeDirectory)) return;
         bool recordedBeyondGenesis = RecordedHeadBeyondGenesis();
+        if (Directory.Exists(_storeDirectory) && Directory.EnumerateFileSystemEntries(_storeDirectory).Any())
+        {
+            string reset = recordedBeyondGenesis ? ", which would also reset the arkiv database's head to genesis and remove its entity history" : string.Empty;
+            throw new InvalidDataException(
+                $"Arkiv: the store directory {_storeDirectory} holds other entries but no store (no {StoreDataFile}); refusing to create a new store " +
+                $"among them{reset}. Restore the store's files there, set Arkiv.{nameof(IArkivConfig.StoreDirectory)} to the directory that holds them, " +
+                "or use an empty directory. No store was opened or created");
+        }
+
         string? backup = RestoreBackupPathIfSafe(_storeDirectory);
         string? staging = RestoreStagingPathIfSafe(_storeDirectory);
         if (recordedBeyondGenesis || (backup is not null && Directory.Exists(backup)) || (staging is not null && Directory.Exists(staging)))
