@@ -1,0 +1,7 @@
+The files in this directory are taken from nethermind-pq
+(https://github.com/NethermindEth/nethermind-pq), commit
+4f4b7f034f3db457b9c10bdb25e213218b3fcc53, under the MIT License in LICENSE.
+
+Hashing/KeccakF1600.cs          src/Nethermind.PQ/Hashing/KeccakF1600.cs
+Hashing/KeccakF1600Single.cs    src/Nethermind.PQ/Hashing/KeccakF1600Single.cs
+LeanSphincs/*.cs                src/Nethermind.PQ.Ethereum/LeanSphincs/*.cs

@@ -22,6 +22,12 @@
     <PackageReference Include="Ethereum.LeanPq" />
   </ItemGroup>
 
+  <!-- leanSPHINCS vendored from nethermind-pq (see PQ/README.md). Tests link the signer; the zkVM guest does not build it yet. -->
+  <ItemGroup>
+    <Compile Remove="PQ/LeanSphincs/LeanSphincsPrivateKey.cs" />
+    <Compile Remove="PQ/**" Condition="'$(EnableZkEvm)' == 'true'" />
+  </ItemGroup>
+
   <ItemGroup>
     <Content Include="kzg_trusted_setup.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
