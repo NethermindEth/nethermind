@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -37,6 +39,9 @@ public class ArkivChainHoldTests
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
     private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private static readonly byte[] UnknownHistoryKey = [0x05, (byte)'U'];
+
+    // What the warning on a refused history rebuild, and the EntityHistory help, say a reopen does.
+    private const string RetryAdvice = "A reopen of the still unstamped database arms another attempt, which the next eligible read or change runs; past reads resume, to the extent certified, only if that attempt passes the rebuild's checks";
 
     private string _directory = null!;
     private IntentDb _db = null!;
@@ -821,9 +826,9 @@ public class ArkivChainHoldTests
     /// The read-only overlay of Init.DiagnosticMode=ReadOnlyDb keeps its writes in memory over the rows on disk, so it
     /// can remove neither an older writer's history rows nor its unknown-history height. Whatever keys the database
     /// holds (here no history row, with or without history unknown from block 1), the rebuild is refused before any
-    /// work, with one warning: no stamp, nothing called complete, and past reads answer -32006. As the warning says,
-    /// once the database is reopened over storage that keeps its writes, the next eligible read rebuilds it and block 1
-    /// is served.
+    /// work, with one warning: no stamp, nothing called complete, and past reads answer -32006. As the warning says, a
+    /// reopen arms another attempt, which the next eligible read runs: over the database itself, which keeps its writes,
+    /// that attempt passes the rebuild's checks, and block 1 is served.
     /// </summary>
     [TestCase(true, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(history unknown from 1)")]
     [TestCase(false, TestName = "A_read_only_overlay_refuses_the_rebuild_before_any_work(no unknown height)")]
@@ -854,7 +859,8 @@ public class ArkivChainHoldTests
                 Assert.That(latest.Result.ResultType, Is.EqualTo(ResultType.Success), "reads at the committed head are unaffected");
                 Assert.That(overlay.Get(HistoryTrackingKey), Is.Null, "nothing claims the archive complete");
                 Assert.That(logger.LevelsOf("cannot be rebuilt: it is the read-only overlay"), Is.EqualTo(new[] { "Warn" }));
-                Assert.That(logger.LevelsOf("until the database is reopened over storage that keeps its writes, and the next eligible read or change then rebuilds it"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.LevelsOf(RetryAdvice), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.Containing("then rebuilds"), Is.Empty, "the warning promises no rebuild");
                 Assert.That(logger.Containing("is complete"), Is.Empty);
                 Assert.That(logger.Containing("predates entity-history tracking; rebuilding"), Is.Empty, "refused before any work");
             }
@@ -867,6 +873,70 @@ public class ArkivChainHoldTests
             Assert.That(served.Result.ResultType, Is.EqualTo(ResultType.Success), "the first past read after the reopen rebuilds");
             Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
             Assert.That(_db[UnknownHistoryKey], Is.Null);
+        }
+    }
+
+    /// <summary>
+    /// A reopen of a database whose rebuild was refused only arms another attempt: over a database that keeps its
+    /// writes but whose key scan still comes in descending order, the first past read after the reopen runs the rebuild,
+    /// which is refused again with the same warning, and no stamp is written. Once the scan is in order, the first past
+    /// read after the next reopen passes the rebuild's checks, writes the stamp and is served.
+    /// </summary>
+    [Test]
+    public void A_reopen_retries_a_refused_rebuild_and_past_reads_resume_only_once_it_passes()
+    {
+        DescendingScanDb db = new();
+        // Through the second block that changes entities: at least two snapshot rows for the scan to compare.
+        int head = RabdiFixture.EntityBlockIndexes.Skip(1).First() + 1;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree))
+        {
+            for (int n = 1; n <= head; n++) chain.Execute(B(n), commit: true);
+        }
+        db[HistoryTrackingKey] = null;
+        db.Descending = true;
+        tree.Head.Returns(B(head));
+
+        List<int> refusedCodes = [];
+        List<string[]> warnings = [];
+        List<string[]> advice = [];
+        for (int start = 0; start < 2; start++)
+        {
+            LevelLogger logger = new();
+            using ArkivChain reopened = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
+            refusedCodes.Add(new ArkivRpcModule(reopened, tree).arkiv_debugEntityExists(Keccak.Zero, "1").ErrorCode);
+            warnings.Add(logger.LevelsOf("cannot be rebuilt: its key scan is not in strictly ascending order"));
+            advice.Add(logger.LevelsOf(RetryAdvice));
+        }
+        byte[]? stampAfterRefusals = db[HistoryTrackingKey];
+
+        db.Descending = false;
+        using ArkivChain passing = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree);
+        ResultWrapper<JsonElement?> served = new ArkivRpcModule(passing, tree).arkiv_debugEntityExists(Keccak.Zero, "1");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refusedCodes, Is.EqualTo(new[] { -32006, -32006 }), "past reads after the first start and after the reopen");
+            Assert.That(warnings, Is.EqualTo(new[] { new[] { "Warn" }, new[] { "Warn" } }), "refused again after the reopen");
+            Assert.That(advice, Is.EqualTo(new[] { new[] { "Warn" }, new[] { "Warn" } }));
+            Assert.That(stampAfterRefusals, Is.Null, "nothing claims the archive complete");
+            Assert.That(served.Result.ResultType, Is.EqualTo(ResultType.Success), "the attempt that passes the checks serves block 1");
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+        }
+    }
+
+    /// <summary>
+    /// The EntityHistory help says what the warning on a refused rebuild says: a reopen arms another attempt, and past
+    /// reads resume only if it passes the rebuild's checks; it promises no rebuild.
+    /// </summary>
+    [Test]
+    public void The_history_help_says_a_reopen_only_retries_a_refused_rebuild()
+    {
+        string help = typeof(IArkivConfig).GetProperty(nameof(IArkivConfig.EntityHistory))!.GetCustomAttribute<ConfigItemAttribute>()!.Description;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(help, Does.Contain(RetryAdvice));
+            Assert.That(help, Does.Not.Contain("then rebuilds"));
         }
     }
 
@@ -1126,5 +1196,13 @@ public class ArkivChainHoldTests
             base.Set(key, value, flags);
             if (StopAfterStamp && value is not null && key.SequenceEqual(HistoryTrackingKey)) throw new IOException("injected stop right after a stamp is written");
         }
+    }
+
+    /// <summary>A database whose key scan, once told to, comes in descending order; every write takes.</summary>
+    private sealed class DescendingScanDb : MemDb, IDb
+    {
+        public bool Descending { get; set; }
+
+        IEnumerable<byte[]> IDb.GetAllKeys(bool ordered) => Descending ? base.GetAllKeys(ordered).Reverse() : base.GetAllKeys(ordered);
     }
 }
