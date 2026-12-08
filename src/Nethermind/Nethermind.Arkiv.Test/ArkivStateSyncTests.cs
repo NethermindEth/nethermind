@@ -610,11 +610,9 @@ public class ArkivStateSyncTests
     {
         Func<bool, bool, Task> fullStateFlag = An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download;
         Func<Task> noEarlierState = An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(fullStateFlag, Is.Not.Null);
-            Assert.That(noEarlierState, Is.Not.Null);
-        }
+        // Checked as values: Assert.That runs a delegate without parameters it is given as the code under test.
+        Delegate[] forms = [fullStateFlag, noEarlierState];
+        Assert.That(forms, Has.All.Not.Null);
     }
 
     /// <summary>
