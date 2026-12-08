@@ -463,7 +463,7 @@ public partial class GossipValidationTests
         {
             byte[] ssz = SszConsensusTestLoader.ReadSszSnappy(Path.Combine(casePath, entry.Name + ".ssz_snappy"));
             // A node never holds a block whose shape is not its slot's fork.
-            if (gloas && SignedBeaconBlockCodec.TryReadSlot(ssz, out ulong slot) && !SignedBeaconBlockCodec.IsGloasSlot(slot, spec))
+            if (gloas && SignedBeaconBlockCodec.TryReadSlot(ssz, out ulong slot) && !spec.IsGloasSlot(slot))
                 continue;
 
             ForkedSignedBeaconBlock block = SignedBeaconBlockCodec.Decode(ssz, spec);

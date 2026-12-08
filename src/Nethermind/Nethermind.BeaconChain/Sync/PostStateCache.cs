@@ -65,7 +65,7 @@ internal sealed class PostStateCache(
     Func<Hash256, IEnumerable<Hash256>>? ancestors = null,
     CommitteeCacheLru? committees = null) : IForkChoiceStateProvider, IGloasBlockStateProvider
 {
-    private readonly CommitteeCacheLru _committees = committees ?? new(CommitteeCacheLru.DefaultCapacity);
+    private readonly CommitteeCacheLru _committees = committees ?? new();
     private readonly ILogger _logger = (logManager ?? LimboLogs.Instance).GetClassLogger<PostStateCache>();
 
     private const int RetainedStateCount = 8;
@@ -251,7 +251,7 @@ internal sealed class PostStateCache(
             : GetHeldBlockState(blockRoot) is { } fulu ? new ForkedBeaconState.OfFulu(fulu) : null;
 
     private bool IsGloasSnapshot(byte[] ssz) =>
-        ssz.Length >= StateSlotOffset + sizeof(ulong) && SignedBeaconBlockCodec.IsGloasSlot(BinaryPrimitives.ReadUInt64LittleEndian(ssz.AsSpan(StateSlotOffset)), spec);
+        ssz.Length >= StateSlotOffset + sizeof(ulong) && spec.IsGloasSlot(BinaryPrimitives.ReadUInt64LittleEndian(ssz.AsSpan(StateSlotOffset)));
 
     /// <inheritdoc/>
     /// <remarks>A regenerated state is already the caller's own copy, so it is not held: a copy fork choice asks for never pushes out the state an import needs.</remarks>

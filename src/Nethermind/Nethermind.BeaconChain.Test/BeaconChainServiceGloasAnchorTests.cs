@@ -130,7 +130,7 @@ public class BeaconChainServiceGloasAnchorTests
             config,
             spec,
             store,
-            new BlockImporterFactory(spec, store, pubkeyCache, engine, config, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), clock, BeaconTestServices.CreateCommitteeCacheLru()),
+            new BlockImporterFactory(spec, store, pubkeyCache, engine, config, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), clock, new()),
             engine,
             pool,
             new RangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),

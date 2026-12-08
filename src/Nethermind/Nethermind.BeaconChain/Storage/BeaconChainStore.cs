@@ -146,7 +146,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
     /// <exception cref="InvalidOperationException">The block's slot is in the Gloas fork.</exception>
     public void PutBlock(Hash256 root, SignedBeaconBlock block)
     {
-        if (SignedBeaconBlockCodec.IsGloasSlot(block.Message!.Slot, spec))
+        if (spec.IsGloasSlot(block.Message!.Slot))
         {
             throw new InvalidOperationException($"{nameof(PutBlock)} cannot store the Gloas block {root} at slot {block.Message.Slot}; use {nameof(PutForkedBlock)}");
         }
@@ -493,7 +493,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
         }
 
         ulong slot = SignedBeaconBlockCodec.ReadSlot(ssz);
-        block = new StoredBlock(ssz, slot, SignedBeaconBlockCodec.IsGloasSlot(slot, spec));
+        block = new StoredBlock(ssz, slot, spec.IsGloasSlot(slot));
         return true;
     }
 
@@ -1741,7 +1741,7 @@ public partial class BeaconChainStore(IColumnsDb<BeaconChainDbColumns> db, Beaco
             }
 
             // gloas/fork-choice.md checks availability when the payload envelope is imported; a builder can withhold it, and then no column was needed.
-            if (SignedBeaconBlockCodec.IsGloasSlot(slot, spec) && !_envelopes.KeyExists(root.Bytes))
+            if (spec.IsGloasSlot(slot) && !_envelopes.KeyExists(root.Bytes))
             {
                 return DataColumnShortfall.None;
             }
