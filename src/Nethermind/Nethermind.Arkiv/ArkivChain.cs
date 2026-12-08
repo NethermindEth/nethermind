@@ -3702,9 +3702,11 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Forgets the install record of <paramref name="install"/>, once the node has finished syncing from it, only while
     /// the record reads as that install (<see cref="PublishedInstall"/>: its block still the recorded head and the root
-    /// written for the block last still its root). A record hidden by a later acceptance of the block, another install's
-    /// record, or none, is left as it is. The record is read and dropped under the lock every write of a mapping takes,
-    /// so an acceptance of the block lands before the read, and keeps the record, or after the record is dropped.
+    /// written for the block last still its root). A record hidden by a later acceptance of the block with another root,
+    /// another install's record, or none, is left as it is. The record is read and dropped under the lock every write of
+    /// a mapping takes, so an acceptance of the block lands before the read or after the record is dropped: one with
+    /// another root, before the read, hides the record and keeps it; one with the install's own root leaves the record
+    /// reading as the install, and it is dropped.
     /// </summary>
     /// <returns>Whether the record was dropped.</returns>
     internal bool FinishInstall((ulong Number, Hash256 Hash, Hash256 TrieRoot) install)
