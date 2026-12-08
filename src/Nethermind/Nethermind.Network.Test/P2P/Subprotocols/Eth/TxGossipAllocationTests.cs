@@ -480,7 +480,6 @@ public class TxGossipAllocationTests
 
         public void ReceiveMessage(ZeroPacket zeroPacket) { }
         public void EnableSnappy() { }
-        public void AddSupportedCapability(Capability capability) { }
         public void AddProtocolHandler(IProtocolHandler handler) { }
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler)
         {
