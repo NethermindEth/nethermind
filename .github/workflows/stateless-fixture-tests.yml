@@ -59,7 +59,7 @@ jobs:
         id: plan
         env:
           # Events without inputs leave inputs.full null, which compares equal to false.
-          FULL: ${{ github.event_name != 'schedule' && format('{0}', inputs.full) != 'false' }}
+          FULL: ${{ github.event_name != 'schedule' && github.event_name != 'pull_request' && format('{0}', inputs.full) != 'false' }}
           SHARDS: ${{ inputs.shards || '64' }}
         run: |
           set -euo pipefail
