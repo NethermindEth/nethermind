@@ -473,10 +473,12 @@ public sealed class ArkivChain : IDisposable
             if (recoverStartup) RecoverPending(tag);
             // A swap's own reopen is checked once the swap publishes; until then the handle is not the checked one. The
             // check reads, and can fail, so it comes before the rewind to genesis below, which removes the entity
-            // history: an open that fails there leaves the head and the history as they were. The rewind would change
-            // its answer only for an install of the genesis block itself, which a genesis store found later need not be.
+            // history: an open that fails there does not rewind. The rewind would change its answer only for an install
+            // of the genesis block itself, which a genesis store found later need not be. The rewind writes the head, the
+            // history's removal and the history-tracking stamp (which the next step would write for a genesis store) in
+            // one batch, after every read it needs: a rewind that fails writes none of them.
             if (recoverStartup) CheckInstalledStore();
-            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
+            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false, stampHistory: true);
             if (recoverStartup) EnsureHistoryTracking(tag);
         }
         catch
@@ -1461,9 +1463,11 @@ public sealed class ArkivChain : IDisposable
 
     // ---- entity history -------------------------------------------------------------------------------------------
 
+    private bool HasHistoryStamp() => _db.Get(HistoryTrackingKey) is { Length: 1 } stamp && stamp[0] == HistoryTrackingVersion;
+
     private void EnsureHistoryTracking(Hash256 nativeTag)
     {
-        bool hasStamp = _db.Get(HistoryTrackingKey) is { Length: 1 } stamp && stamp[0] == HistoryTrackingVersion;
+        bool hasStamp = HasHistoryStamp();
         // A native head can lag managed metadata after restart over no-op blocks; a stamped non-genesis managed head
         // proves continuity without requiring the two heads to have the same tag.
         bool missingNonGenesisCoverage = nativeTag != GenesisHash && !RecordedHeadBeyondGenesis();
@@ -3833,10 +3837,40 @@ public sealed class ArkivChain : IDisposable
 
     // ---- keys -----------------------------------------------------------------------------------------------------
 
-    private void WriteHead(ulong number, Hash256 hash, bool clearUnknownHistory = true)
+    /// <summary>
+    /// Writes the recorded head in one batch, with, on a rewind, the removal of the entity history above it. Every read
+    /// it needs (the scan of the entity archive) comes before the batch opens, so a read that fails writes nothing; a
+    /// write that fails is handled as <see cref="WriteGathered"/> says.
+    /// </summary>
+    /// <param name="stampHistory">
+    /// Also writes the history-tracking stamp, read first, when it is missing: the open's rewind to a genesis store, whose
+    /// history the stamp then covers from its start, so that a failure leaves the rewind and the stamp both unwritten.
+    /// </param>
+    private void WriteHead(ulong number, Hash256 hash, bool clearUnknownHistory = true, bool stampHistory = false)
+    {
+        GatheredWrites writes = new();
+        WriteHead(writes, number, hash, clearUnknownHistory: clearUnknownHistory);
+        if (stampHistory && !HasHistoryStamp()) writes.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
+        WriteGathered(writes);
+    }
+
+    /// <summary>
+    /// Writes <paramref name="writes"/> in one batch. A write that fails while the batch is filled clears it before it is
+    /// disposed, so the production database's batch (RocksDB's), which applies its writes when it is disposed, writes
+    /// none of them; a batch that writes each change at once (MemDb's, the read-only overlay's) keeps those before it.
+    /// </summary>
+    private void WriteGathered(GatheredWrites writes)
     {
         using IWriteBatch batch = _db.StartWriteBatch();
-        WriteHead(batch, number, hash, clearUnknownHistory: clearUnknownHistory);
+        try
+        {
+            writes.WriteTo(batch);
+        }
+        catch
+        {
+            batch.Clear();
+            throw;
+        }
     }
 
     /// <param name="followed">
@@ -3922,7 +3956,9 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Writes gathered in memory for one batch, so that the reads they come from all succeed before the batch opens.
-    /// Used by store swaps only, which rewrite at most the entity archive's changed rows: the list is worth its memory.
+    /// Used by store swaps, which rewrite at most the entity archive's changed rows, and by the recorded head's writes,
+    /// whose largest is a rewind's removal of the entity history above the new head: the batch holds the same writes once
+    /// it is filled, so the list is worth its memory.
     /// </summary>
     private sealed class GatheredWrites : IWriteBatch
     {

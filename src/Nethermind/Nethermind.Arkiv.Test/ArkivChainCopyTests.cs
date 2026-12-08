@@ -40,6 +40,7 @@ public sealed class ArkivChainCopyTests
     private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
     private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private static readonly byte[] InstalledStoreKey = [0x05, (byte)'C'];
+    private static readonly byte[] HeadKey = [0x05, (byte)'H'];
 
     private string _directory = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -934,6 +935,82 @@ public sealed class ArkivChainCopyTests
         tree.Head.Returns(_ => looks++ == 0 ? B(3) : B(4));
 
         Assert.That(rpc.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(ResultType.Success));
+    }
+
+    /// <summary>
+    /// A reopen after a failed swap that finds a genesis store in the store directory (a new volume, say) and fails
+    /// during its rewind to genesis: in the scan of the entity history, in the read of the history-tracking stamp, or
+    /// in a write to a batch that, as the production database's does, applies its writes only when it is disposed. The
+    /// rewind reads everything first and writes the head, the history's removal and the stamp in one batch, so the head,
+    /// the entity history and every other row are left as they were, and a past entity is answered as before, from the
+    /// arkiv database alone. Once the fault clears, the next read that needs the store reopens it and completes the
+    /// rewind, and is refused as one whose head is not the canonical tip.
+    /// </summary>
+    [TestCase("its history scan")]
+    [TestCase("its stamp's read")]
+    [TestCase("its batch")]
+    public void A_reopen_whose_rewind_to_genesis_fails_writes_none_of_it(string fault)
+    {
+        HookLogger logger = new();
+        RewindFaultingDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(560));
+        using ArkivChain chain = OpenNode(db, logs: logger.Manager, tree: tree);
+        for (int n = 1; n <= 560; n++) chain.Execute(B(n), commit: true);
+        ArkivRpcModule rpc = new(chain, tree);
+        Block fork = RabdiFixture.Sibling(B(551));
+        _tree[fork.Hash!] = fork;
+        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
+        logger.OnInfo = text =>
+        {
+            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
+        };
+        Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+        logger.OnInfo = null;
+        // A genesis store takes the store's place.
+        string other = Path.Combine(_directory, "other");
+        using (RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree))) { }
+        Directory.Move(chain.StoreDirectory, chain.StoreDirectory + ".kept");
+        Directory.Move(Path.Combine(other, "store"), chain.StoreDirectory);
+        // An entity the archive holds at a past block, which the rewind would remove.
+        KeyValuePair<byte[], byte[]> index = db.GetAll().First(row => row.Key.Length == 1 + Hash256.Size && row.Key[0] == 0x03
+            && BinaryPrimitives.ReadUInt64BigEndian(row.Value) < 560
+            && chain.EntityAt(new Hash256(row.Key.AsSpan(1)), BinaryPrimitives.ReadUInt64BigEndian(row.Value)).Entity is not null);
+        Hash256 entity = new(index.Key.AsSpan(1));
+        string past = BinaryPrimitives.ReadUInt64BigEndian(index.Value).ToString();
+        Assert.That(rpc.arkiv_debugEntityExists(entity, past).Data?.GetBoolean(), Is.True);
+        string[] before = Contents(db);
+
+        string failure;
+        switch (fault)
+        {
+            case "its history scan": (db.FailScanAfter, failure) = (index.Key, "injected scan failure"); break;
+            case "its stamp's read": (db.FailsStampRead, failure) = (true, "injected stamp read failure"); break;
+            default: (db.FailsHeadWrite, failure) = (true, "injected head write failure"); break;
+        }
+        Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
+            .And.Message.Contains(failure));
+        (db.FailScanAfter, db.FailsStampRead, db.FailsHeadWrite) = (null, false, false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.Count(row => row.StartsWith("04", StringComparison.Ordinal)), Is.GreaterThan(0), "entity snapshots to keep");
+            Assert.That(Contents(db), Is.EqualTo(before), "the arkiv database left as it was");
+            Assert.That(chain.Head, Is.EqualTo((560UL, B(560).Hash!)), "the head kept");
+            Assert.That(chain.Handle, Is.Zero, "still closed");
+            Assert.That(rpc.arkiv_debugEntityExists(entity, past).Data?.GetBoolean(), Is.True, "the past entity answered as before");
+        }
+
+        ResultWrapper<JsonElement?> count = rpc.arkiv_getEntityCount();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Handle, Is.Not.Zero, "reopened by the read");
+            Assert.That(chain.Head.Number, Is.Zero, "the rewind completed");
+            Assert.That(Contents(db).Count(row => row.StartsWith("04", StringComparison.Ordinal)), Is.Zero, "the history above genesis removed");
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused, not answered at genesis");
+            Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
+        }
     }
 
     /// <summary>
@@ -2081,6 +2158,49 @@ public sealed class ArkivChainCopyTests
 
         public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) =>
             FailsInstallRecord && key.SequenceEqual(InstalledStoreKey) ? throw new IOException("injected install record failure") : base.Get(key, flags);
+    }
+
+    /// <summary>
+    /// An arkiv database whose scans can fail just after they return the row <see cref="FailScanAfter"/>, whose reads of
+    /// the history-tracking stamp can fail, and whose batches write each change at once, as MemDb's do, or, while
+    /// <see cref="FailsHeadWrite"/> is set, hold their writes until they are disposed, as the production database's do,
+    /// and fail the write of the recorded head.
+    /// </summary>
+    private sealed class RewindFaultingDb : MemDb, IDb
+    {
+        public byte[]? FailScanAfter { get; set; }
+        public bool FailsStampRead { get; set; }
+        public bool FailsHeadWrite { get; set; }
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) =>
+            FailsStampRead && key.SequenceEqual(HistoryTrackingKey) ? throw new IOException("injected stamp read failure") : base.Get(key, flags);
+
+        public override IWriteBatch StartWriteBatch() => FailsHeadWrite ? new HeadFailingBatch(new InMemoryWriteBatch(this)) : base.StartWriteBatch();
+
+        IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
+        {
+            byte[]? failAfter = FailScanAfter;
+            foreach (KeyValuePair<byte[], byte[]> entry in GetAll(ordered))
+            {
+                yield return entry;
+                if (failAfter is not null && entry.Key.AsSpan().SequenceEqual(failAfter)) throw new IOException("injected scan failure");
+            }
+        }
+
+        private sealed class HeadFailingBatch(IWriteBatch inner) : IWriteBatch
+        {
+            public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+            {
+                if (key.SequenceEqual(HeadKey)) throw new IOException("injected head write failure");
+                inner.Set(key, value, flags);
+            }
+
+            public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => inner.Merge(key, value, flags);
+
+            public void Clear() => inner.Clear();
+
+            public void Dispose() => inner.Dispose();
+        }
     }
 
     /// <summary>The free-space probe a copy consults just before it starts: counts its calls and can run a step there.</summary>
