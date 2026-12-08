@@ -2030,13 +2030,29 @@ public sealed class ArkivChain : IDisposable
     /// A cached result, a read-only run, a preparation over the current head, and a preparation refused before any
     /// change (no known ancestry, no usable copy, no restored copy and no body for the first block to replay) rebuild
     /// nothing; an adoption that fails before its block is recorded certifies nothing.
+    /// <para>
+    /// While a failed swap leaves the store closed, an admitted read that needs the native store
+    /// (<paramref name="needsStore"/>) first tries the store's reopen again (<see cref="ReopenAfterFailedRollback"/>),
+    /// before the rebuild: while that still fails, the read throws its error and changes nothing in the arkiv database.
+    /// Once it reopens the store, the read is admitted again over the recorded head the reopen's recovery left, which
+    /// can differ (a genesis store found in the store directory takes it back to genesis). A read answered from the
+    /// arkiv database alone does not try the reopen, and runs the rebuild while the store is closed.
+    /// </para>
     /// </remarks>
-    internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
+    /// <param name="read">The read, given the recorded managed height.</param>
+    /// <param name="needsStore">Whether the read at the given recorded managed height uses the native store; null when none does.</param>
+    internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read, Func<ulong, bool>? needsStore = null)
     {
         lock (_lock)
         {
             (ulong committedNumber, Hash256 committedHash) = Head;
             if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
+            if (_failedRollback is not null && needsStore?.Invoke(committedNumber) == true)
+            {
+                ReopenAfterFailedRollback();
+                (committedNumber, committedHash) = Head;
+                if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
+            }
             CheckUnstampedEntityHistory();
             return (true, committedNumber, read(committedNumber));
         }

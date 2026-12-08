@@ -9,15 +9,18 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
+using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
@@ -35,6 +38,7 @@ public sealed class ArkivChainCopyTests
 {
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
     private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
+    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
 
     private string _directory = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -742,6 +746,113 @@ public sealed class ArkivChainCopyTests
             Directory.Move(detached, chain.StoreDirectory);
             Use();
             Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
+        }
+    }
+
+    /// <summary>
+    /// A registered read over a database kept before the history-tracking stamp existed, while a rollback that failed
+    /// after a failed swap leaves the store closed and its files are missing (a detached volume, say). A read that needs
+    /// the native store tries the store's reopen again before the one-time rebuild of the entity history, so its
+    /// refusal leaves every row of the arkiv database as it was, with no stamp. A past entity, read from the arkiv
+    /// database alone, is still answered while the store is closed, after the rebuild. Once the files are back, the
+    /// next read that needs the store reopens it at the head the node had.
+    /// </summary>
+    [Test]
+    public void A_registered_read_refused_by_the_reopen_after_a_failed_swap_writes_nothing_over_an_older_database()
+    {
+        HookLogger logger = new();
+        MemDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(120));
+        using (ArkivChain seed = OpenNode(db, tree: tree))
+        {
+            for (int n = 1; n <= 120; n++) seed.Execute(B(n), commit: true);
+        }
+        // As an earlier version left the database: no history-tracking stamp, so the next start arms the rebuild.
+        db[HistoryTrackingKey] = null;
+
+        using ArkivChain chain = OpenNode(db, logs: logger.Manager, tree: tree);
+        ArkivRpcModule rpc = new(chain, tree);
+        Block fork = RabdiFixture.Sibling(B(101));
+        _tree[fork.Hash!] = fork;
+        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
+        logger.OnInfo = text =>
+        {
+            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
+        };
+        Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+        logger.OnInfo = null;
+        string detached = chain.StoreDirectory + ".detached";
+        Directory.Move(chain.StoreDirectory, detached);
+        string[] before = Contents(db);
+
+        Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
+            .And.Message.Contains("refusing to create a new genesis store"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Contents(db), Is.EqualTo(before), "the arkiv database left as it was");
+            Assert.That(db[HistoryTrackingKey], Is.Null, "no stamp");
+            Assert.That(chain.Handle, Is.Zero, "still closed");
+            Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)), "the head kept");
+        }
+
+        // The fixture's first entity comes after block 120, so the past read finds none, from the arkiv database alone.
+        ResultWrapper<JsonElement?> past = rpc.arkiv_debugEntityExists(Keccak.Zero, "60");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(past.Data?.GetBoolean(), Is.False);
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }), "the rebuild certified the archive");
+            Assert.That(chain.Handle, Is.Zero, "still closed");
+        }
+
+        Directory.Move(detached, chain.StoreDirectory);
+        ResultWrapper<JsonElement?> count = rpc.arkiv_getEntityCount();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(count.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
+        }
+    }
+
+    /// <summary>
+    /// A registered read that reopens the store after a failed swap is admitted again over the head the reopen's
+    /// recovery leaves: a genesis store found in the store directory takes the recorded head back to genesis, so the
+    /// read is refused as one whose head is not the canonical tip, not answered at genesis.
+    /// </summary>
+    [Test]
+    public void A_registered_read_that_reopens_the_store_after_a_failed_swap_is_admitted_over_the_head_the_reopen_leaves()
+    {
+        HookLogger logger = new();
+        MemDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(120));
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, logs: logger.Manager, tree: tree);
+        ArkivRpcModule rpc = new(chain, tree);
+        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
+        logger.OnInfo = text =>
+        {
+            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
+        };
+        using (chain)
+        {
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+            logger.OnInfo = null;
+            // A genesis store takes the store's place.
+            string other = Path.Combine(_directory, "other");
+            using (RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree))) { }
+            Directory.Delete(chain.StoreDirectory, recursive: true);
+            Directory.Move(Path.Combine(other, "store"), chain.StoreDirectory);
+
+            ResultWrapper<JsonElement?> count = rpc.arkiv_getEntityCount();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Handle, Is.Not.Zero, "reopened by the read");
+                Assert.That(chain.Head.Number, Is.Zero, "the head the reopen left");
+                Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused, not answered at genesis");
+                Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
+            }
         }
     }
 
@@ -1827,16 +1938,17 @@ public sealed class ArkivChainCopyTests
 
     /// <summary>
     /// Opens a node over <paramref name="db"/> with the store in <c>store</c>, copies every 50 blocks and
-    /// <paramref name="probe"/> as its free-space probe.
+    /// <paramref name="probe"/> as its free-space probe, following <paramref name="tree"/>, or a block tree over the test's
+    /// blocks with no tip set when null.
     /// </summary>
-    private ArkivChain OpenNode(IDb db, SpaceProbe? probe = null, ILogManager? logs = null) =>
+    private ArkivChain OpenNode(IDb db, SpaceProbe? probe = null, ILogManager? logs = null, IBlockTree? tree = null) =>
         RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 50), new InitConfig { BaseDbPath = _directory }, db,
-            RabdiFixture.BlockTreeOver(_tree), logs, (probe ?? new SpaceProbe()).Probe);
+            tree ?? RabdiFixture.BlockTreeOver(_tree), logs, (probe ?? new SpaceProbe()).Probe);
 
     /// <summary>Imports blocks 1-120 (copies at 50 and 100) and adds a sibling of 101, whose import restores the copy at 100.</summary>
-    private (ArkivChain Chain, Block Fork) ImportWithCopies(IDb db, SpaceProbe? probe = null, ILogManager? logs = null)
+    private (ArkivChain Chain, Block Fork) ImportWithCopies(IDb db, SpaceProbe? probe = null, ILogManager? logs = null, IBlockTree? tree = null)
     {
-        ArkivChain chain = OpenNode(db, probe, logs);
+        ArkivChain chain = OpenNode(db, probe, logs, tree);
         for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
         Block fork = RabdiFixture.Sibling(B(101));
         _tree[fork.Hash!] = fork;
