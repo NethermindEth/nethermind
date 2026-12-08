@@ -207,7 +207,7 @@ public class ColumnGossipRouterReconstructionTests
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6);
         ManualTimestamper time = new(now);
         ColumnGossipRouter router = new(Spec, new SlotClock(Spec, time), LimboLogs.Instance, pool,
-            store ?? BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), new BeaconChainStatusHolder(Spec, time),
+            store ?? BeaconTestServices.CreateBeaconChainStore(), new BeaconChainStatusHolder(Spec, time),
             NoForkChoiceView.Instance, UncheckedProposerSignatures.Instance, NoExpectedProposerRule.Instance, new FailedBlockRoots())
         { Reconstruct = reconstruct };
         router.Start(_ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Spec, 419_072), [.. Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(static i => (ulong)i)]);

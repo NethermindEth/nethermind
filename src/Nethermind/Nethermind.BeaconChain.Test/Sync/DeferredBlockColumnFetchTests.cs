@@ -17,7 +17,6 @@ using Nethermind.BeaconChain.Test.Api;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.SszRest;
@@ -1505,7 +1504,7 @@ public class DeferredBlockColumnFetchTests
 
     internal sealed class Fixture : IAsyncDisposable
     {
-        private readonly BeaconChainStore _store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        private readonly BeaconChainStore _store = BeaconTestServices.CreateBeaconChainStore();
         private BeaconDiscovery _discovery = null!;
         private ManualTimestamper _time = null!;
         private MutablePool _pool = null!;
@@ -1534,7 +1533,7 @@ public class DeferredBlockColumnFetchTests
             fixture.Sampled = [.. new DiscoveryNodeCustodySource(fixture._discovery).Current!.SampledColumns];
             fixture._time = new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)(fixture.Chain.Spec.GenesisTime + fixture.Chain.Spec.SlotsPerEpoch * fixture.Chain.Spec.SecondsPerSlot)).UtcDateTime);
             fixture.Clock = new SlotClock(fixture.Chain.Spec, fixture._time);
-            fixture.Importer = BeaconTestServices.CreateBlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(fixture._discovery))
+            fixture.Importer = BeaconTestServices.CreateBlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, new(), new DiscoveryNodeCustodySource(fixture._discovery))
                 .Create(new ForkedBeaconState.OfFulu(fixture.Chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(fixture.Chain.AnchorBlock), fixture.Chain.AnchorRoot);
             return fixture;
         }
@@ -1607,7 +1606,7 @@ public class DeferredBlockColumnFetchTests
                 new BeaconChainConfig(),
                 Chain.Spec,
                 _store,
-                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(_discovery)),
+                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, new(), new DiscoveryNodeCustodySource(_discovery)),
                 Engine,
                 pool,
                 RangeSync,

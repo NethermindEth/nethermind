@@ -3,10 +3,8 @@
 
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.Data;
@@ -32,7 +30,7 @@ public class StartBeaconChainTests
         EngineDriver engine = Engine.TestEngineDriver.Create(detector);
         // `Start()` checks the empty store synchronously; its background run then NREs on the null
         // checkpoint sync, which its own top-level catch swallows and logs.
-        BeaconChainService service = BeaconTestServices.CreateBeaconChainService(new BeaconChainConfig(), null!, BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), null!, null!, null!, detector, LimboLogs.Instance);
+        BeaconChainService service = BeaconTestServices.CreateBeaconChainService(new BeaconChainConfig(), null!, BeaconTestServices.CreateBeaconChainStore(), null!, null!, null!, detector, LimboLogs.Instance);
         StartBeaconChain step = new(service, engine, LimboLogs.Instance);
 
         Assert.That(() => step.Execute(CancellationToken.None), Throws.Nothing);

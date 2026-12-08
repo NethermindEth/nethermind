@@ -694,7 +694,7 @@ public sealed class ColumnGossipRouter(
             return false;
 
         return block is not ForkedSignedBeaconBlock.OfGloas { Block.Message.Body.SignedExecutionPayloadBid.Message: { } bid }
-            || parent.PayloadValid || SignedBeaconBlockCodec.IsGloasSlot(parent.Slot, spec)
+            || parent.PayloadValid || spec.IsGloasSlot(parent.Slot)
                 && parent.ExecutionBlockHash is { } hash && bid.ParentBlockHash != hash;
     }
 
@@ -1119,7 +1119,7 @@ public sealed class ColumnGossipRouter(
         }
 
         // No Gloas block precedes the fork, so such a sidecar can match none; this also makes every stored pre-Gloas block a slot mismatch below.
-        if (!blockCached && spec.GetEpoch(sidecar.Slot) < spec.GloasForkEpoch)
+        if (!blockCached && !spec.IsGloasSlot(sidecar.Slot))
         {
             return Drop(ColumnGossipDropReason.UnknownBlock, MessageValidity.Ignored);
         }

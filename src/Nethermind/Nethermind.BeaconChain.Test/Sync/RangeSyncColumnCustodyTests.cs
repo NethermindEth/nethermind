@@ -549,7 +549,7 @@ public class RangeSyncColumnCustodyTests
                 new BeaconChainConfig(),
                 Chain.Spec,
                 fixture.Store,
-                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, fixture.Store, Chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, BeaconTestServices.CreateCommitteeCacheLru(), new DiscoveryNodeCustodySource(Discovery)),
+                BeaconTestServices.CreateBlockImporterFactory(Chain.Spec, fixture.Store, Chain.Pubkeys, new NoOpEngineDriver(), new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, new(), new DiscoveryNodeCustodySource(Discovery)),
                 new NoOpEngineDriver(),
                 pool,
                 CreateRangeSync(peers),

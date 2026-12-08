@@ -10,13 +10,11 @@ using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core;
-using Nethermind.Db;
 using Nethermind.Logging;
 using NSubstitute;
 
@@ -72,7 +70,7 @@ public class DataAvailabilityClockDiTests
         builder.RegisterType<BlockImporterFactory>();
         builder.RegisterInstance(new TestEngineDriver.FixedCustodySource(null)).As<INodeColumnCustodySource>();
         builder.RegisterInstance(BeaconTestServices.CreateColumnGossipRouter(BeaconChainSpec.Mainnet, BeaconTestServices.GenesisClock(BeaconChainSpec.Mainnet), LimboLogs.Instance));
-        builder.RegisterInstance(BeaconTestServices.CreateCommitteeCacheLru());
+        builder.RegisterType<CommitteeCacheLru>();
         builder.RegisterInstance(new ForkChoiceSnapshotHolder());
         builder.RegisterInstance(new ProposerLookaheadHolder());
         builder.RegisterInstance(new FailedBlockRoots());
@@ -80,7 +78,7 @@ public class DataAvailabilityClockDiTests
         builder.RegisterInstance(Substitute.For<IBeaconSyncPeerPool>());
         builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
         builder.RegisterInstance(BeaconTestServices.CreateDataColumnSidecarPool());
-        builder.RegisterInstance(BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        builder.RegisterInstance(BeaconTestServices.CreateBeaconChainStore());
         builder.RegisterInstance(new PubkeyCache());
         builder.RegisterInstance(Substitute.For<IEngineDriver>());
         builder.RegisterInstance(new BeaconChainConfig()).As<IBeaconChainConfig>();

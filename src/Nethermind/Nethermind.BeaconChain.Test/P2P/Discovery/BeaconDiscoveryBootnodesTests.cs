@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Network;
 using NSubstitute;
 using Nethermind.BeaconChain.P2P.Discovery;
@@ -27,7 +25,7 @@ public class BeaconDiscoveryBootnodesTests
         return BeaconTestServices.CreateBeaconDiscovery(
             new BeaconChainConfig { Bootnodes = configBootnodes! },
             spec,
-            BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+            BeaconTestServices.CreateBeaconChainStore(),
             ipResolver,
             Timestamper.Default,
             LimboLogs.Instance);
