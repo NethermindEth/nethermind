@@ -121,6 +121,15 @@ internal sealed class LightClientStore
     /// <summary>A detached copy of the best authenticated header; it may be unfinalized.</summary>
     public LightClientHeader OptimisticHeader => CloneHeader(Volatile.Read(ref _snapshot).OptimisticHeader);
 
+    internal (ulong Finalized, ulong Optimistic) HeadSlots
+    {
+        get
+        {
+            Snapshot snapshot = Volatile.Read(ref _snapshot);
+            return (snapshot.Header.Beacon!.Slot, snapshot.OptimisticHeader.Beacon!.Slot);
+        }
+    }
+
     /// <summary>The sync committee period currently used to authenticate updates.</summary>
     public ulong Period => PeriodAtSlot(Volatile.Read(ref _snapshot).SyncHeader.Beacon!.Slot);
 
@@ -177,7 +186,7 @@ internal sealed class LightClientStore
             update.SignatureSlot, currentSlot, restoreCandidate: true);
     }
 
-    public void Process(LightClientFinalityUpdate update, ulong currentSlot) => Process(new LightClientUpdate
+    public int Process(LightClientFinalityUpdate update, ulong currentSlot) => Process(new LightClientUpdate
     {
         AttestedHeader = update.AttestedHeader,
         FinalizedHeader = update.FinalizedHeader,
@@ -187,15 +196,17 @@ internal sealed class LightClientStore
     }, currentSlot);
 
     /// <summary>Validates an update and advances the finalized header only with supermajority finality.</summary>
+    /// <returns>The number of participating sync committee members in the verified signature.</returns>
     /// <exception cref="InvalidDataException">An update is malformed or unauthenticated.</exception>
     /// <exception cref="LightClientLocalStateException">The local clock or sync committee state cannot apply the update yet.</exception>
-    public void Process(LightClientUpdate update, ulong currentSlot) => ProcessCore(
+    public int Process(LightClientUpdate update, ulong currentSlot) => ProcessCore(
         update.AttestedHeader, update.FinalizedHeader, update.FinalityBranch,
         update.NextSyncCommittee, update.NextSyncCommitteeBranch, update.SyncAggregate,
         update.SignatureSlot, currentSlot);
 
     /// <summary>Tracks a signed head without making it available as finalized state.</summary>
-    public void Process(LightClientOptimisticUpdate update, ulong currentSlot) => ProcessCore(
+    /// <returns>The number of participating sync committee members in the verified signature.</returns>
+    public int Process(LightClientOptimisticUpdate update, ulong currentSlot) => ProcessCore(
         update.AttestedHeader, null, null, null, null, update.SyncAggregate,
         update.SignatureSlot, currentSlot);
 
@@ -270,7 +281,7 @@ internal sealed class LightClientStore
         };
     }
 
-    private void ProcessCore(LightClientHeader? attested, LightClientHeader? finalized, Hash256[]? finalityBranch,
+    private int ProcessCore(LightClientHeader? attested, LightClientHeader? finalized, Hash256[]? finalityBranch,
         SyncCommittee? next, Hash256[]? nextBranch, SyncAggregate? aggregate, ulong signatureSlot, ulong currentSlot,
         bool restoreCandidate = false)
     {
@@ -352,7 +363,7 @@ internal sealed class LightClientStore
         {
             Require(participants <= snapshot.CurrentMaxParticipants, "Saved recovery candidate exceeds authenticated participation history.");
             Volatile.Write(ref _snapshot, snapshot with { BestUpdate = CloneUpdate(candidate) });
-            return;
+            return participants;
         }
 
         int currentMax = Math.Max(snapshot.CurrentMaxParticipants, participants);
@@ -377,7 +388,7 @@ internal sealed class LightClientStore
                     ? CloneUpdate(candidate) : snapshot.BestUpdate,
                 CurrentMaxParticipants = currentMax,
             });
-            return;
+            return participants;
         }
 
         SyncCommittee currentCommittee = snapshot.CurrentCommittee;
@@ -403,6 +414,7 @@ internal sealed class LightClientStore
             PreviousMaxParticipants = finalizedPeriod == storePeriod + 1 ? currentMax : snapshot.PreviousMaxParticipants,
             CurrentMaxParticipants = finalizedPeriod == storePeriod + 1 ? 0 : currentMax,
         });
+        return participants;
     }
 
     private ulong PeriodAtSlot(ulong slot) => _spec.GetEpoch(slot) / Presets.EpochsPerSyncCommitteePeriod;
@@ -415,7 +427,7 @@ internal sealed class LightClientStore
     {
         Require(header?.Beacon is { ParentRoot: not null, StateRoot: not null, BodyRoot: not null }, "Missing beacon header fields.");
         ValidateSupportedSlot(header!.Beacon!.Slot);
-        bool gloasSlot = _spec.GetEpoch(header.Beacon.Slot) >= _spec.GloasForkEpoch;
+        bool gloasSlot = _spec.IsGloasSlot(header.Beacon.Slot);
         Require(header.IsGloas || !gloasSlot, "Light-client header format does not match its fork.");
         if (header.IsGloas)
         {

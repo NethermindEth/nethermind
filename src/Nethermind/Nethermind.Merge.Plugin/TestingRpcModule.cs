@@ -50,6 +50,9 @@ public class TestingRpcModule(
     // BranchProcessor.Process opens a fresh world-state scope on entry.
     private readonly IBlockProducerEnv _commitEnv = mainStateBlockProducerEnvFactory.CreatePersistent();
 
+    private IBlockProducerEnv? _buildEnv;
+    private int _buildEnvInUse;
+
     public void Dispose() => _commitLock.Dispose();
 
     public async Task<ResultWrapper<object>> testing_buildBlockV1(Hash256 parentBlockHash, PayloadAttributes payloadAttributes, IEnumerable<byte[]>? txRlps, byte[]? extraData = null)
@@ -61,17 +64,34 @@ public class TestingRpcModule(
         // A parent answered VALID a moment ago may still be committing; production needs its state.
         await processingQueue.WaitForExecutedCopyAsync(parentBlockHash, TimeSpan.FromSeconds(1));
 
-        FeesTracer feesTracer = new();
-        await using ScopedBlockProducerEnv env = blockProducerEnvFactory.CreateTransient();
-        ResultWrapper<ProducedBlock> produced = ProduceBlock(
-            env, parentBlock.Header, payloadAttributes, txRlps, extraData,
-            nameof(testing_buildBlockV1), processExitSource.Token,
-            feesTracer, ProcessingOptions.ProducingBlock);
-        if (produced.Result.ResultType == ResultType.Failure)
-            return ResultWrapper<object>.Fail(produced.Result.Error!, produced.ErrorCode);
+        if (Interlocked.CompareExchange(ref _buildEnvInUse, 1, 0) == 0)
+        {
+            try
+            {
+                return Build(_buildEnv ??= blockProducerEnvFactory.CreatePersistent());
+            }
+            finally
+            {
+                Volatile.Write(ref _buildEnvInUse, 0);
+            }
+        }
 
-        if (_logger.IsDebug) _logger.Debug($"testing_buildBlockV1 produced payload for block {produced.Data.Block.Header.ToString(BlockHeader.Format.Short)}.");
-        return ResultWrapper<object>.Success(CreateGetPayloadResult(produced.Data.Block, feesTracer.Fees, produced.Data.Spec));
+        await using ScopedBlockProducerEnv transient = blockProducerEnvFactory.CreateTransient();
+        return Build(transient);
+
+        ResultWrapper<object> Build(IBlockProducerEnv env)
+        {
+            FeesTracer feesTracer = new();
+            ResultWrapper<ProducedBlock> produced = ProduceBlock(
+                env, parentBlock.Header, payloadAttributes, txRlps, extraData,
+                nameof(testing_buildBlockV1), processExitSource.Token,
+                feesTracer, ProcessingOptions.ProducingBlock);
+            if (produced.Result.ResultType == ResultType.Failure)
+                return ResultWrapper<object>.Fail(produced.Result.Error!, produced.ErrorCode);
+
+            if (_logger.IsDebug) _logger.Debug($"testing_buildBlockV1 produced payload for block {produced.Data.Block.Header.ToString(BlockHeader.Format.Short)}.");
+            return ResultWrapper<object>.Success(CreateGetPayloadResult(produced.Data.Block, feesTracer.Fees, produced.Data.Spec));
+        }
     }
 
     public async Task<ResultWrapper<Hash256>> testing_commitBlockV1(

@@ -262,9 +262,13 @@ namespace Nethermind.TxPool
         BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells);
         ulong GetLatestPendingNonce(Address address);
         event EventHandler<TxEventArgs> NewPending;
+        /// <summary>Raised when a pending sparse transaction acquires its full blob sidecar.</summary>
+        event EventHandler<TxEventArgs> BlobDataReady { add { } remove { } }
         event EventHandler<TxEventArgs> RemovedPending;
         event EventHandler<TxEventArgs> EvictedPending;
         bool SupportsBlobs { get; }
+
+        /// <summary>Total pending transaction admissions over the lifetime of this pool instance.</summary>
         long PendingTransactionsAdded { get; }
 
         /// <summary>
