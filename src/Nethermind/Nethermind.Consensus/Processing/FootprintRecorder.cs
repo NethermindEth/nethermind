@@ -732,7 +732,7 @@ internal sealed class FootprintRecorder(IWorldState state) : WorldStateDecorator
         public bool Merged;
     }
 
-    internal sealed class OutcomeTracer : TxTracer, ITxTracer
+    internal sealed class OutcomeTracer : TxTracer, ITxTracer, IStackIndependentCancellationPoll
     {
         private IBlockProcessingProgress? _progress;
         private int _txIndex;

@@ -7,6 +7,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.State.OverridableEnv;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using System;
@@ -46,6 +47,20 @@ internal static partial class XdcExtensions
     {
         if (specProvider is XdcChainSpecBasedSpecProvider xdcProvider)
             return xdcProvider.GetXdcSpec(blockNumber, round);
+        if (specProvider is OverridableSpecProvider { SpecProvider: { } inner } overridable)
+        {
+            // RPC scopes wrap the provider: without an override its spec is the shared block-transition instance,
+            // so the round lookup goes to the wrapped provider rather than rewriting that instance for every caller.
+            IReleaseSpec active = overridable.GetSpec(blockNumber, null);
+            if (ReferenceEquals(active, inner.GetSpec(blockNumber, null)))
+                return inner.GetXdcSpec(blockNumber, round);
+            // An override belongs to one request, so the round is applied to its own copy.
+            if (active is not XdcReleaseSpec overrideSpec)
+                throw new InvalidOperationException($"Expected {nameof(XdcReleaseSpec)}.");
+            XdcReleaseSpec copy = (XdcReleaseSpec)overrideSpec.Clone();
+            copy.ApplyV2Config(round);
+            return copy;
+        }
         // Fallback for testing; note that this mutates the spec instance
         if (specProvider.GetSpec(blockNumber, null) is not IXdcReleaseSpec spec)
             throw new InvalidOperationException($"Expected {nameof(IXdcReleaseSpec)}.");

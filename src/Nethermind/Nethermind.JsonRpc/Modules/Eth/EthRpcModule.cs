@@ -661,6 +661,7 @@ public partial class EthRpcModule(
     /// <returns>The error that stops the fill, or null when the fill succeeds.</returns>
     private async Task<(string Error, int ErrorCode)?> FillFeesAndGas(SignableTransactionForRpc rpcTx, BlockHeader head, IReleaseSpec spec)
     {
+        long externalRequest = ExternalRequest.Current;
         LegacyTransactionForRpc legacyTx = (LegacyTransactionForRpc)rpcTx;
 
         UInt256? blobBaseFee = head.ExcessBlobGas is { } excessBlobGas
@@ -698,6 +699,7 @@ public partial class EthRpcModule(
 
         if (rpcTx is FrameTransactionForRpc frameTx && NeedsFrameGas(frameTx))
         {
+            using ExternalRequest.Scope request = ExternalRequest.Enter(externalRequest);
             using RentedTimeout timeout = _rpcConfig.RentTimeout();
             Result<FrameForRpc[]> frameGasResult = FillFrameGas(frameTx, head, timeout.Token, out int errorCode, checksFork: false);
             if (!frameGasResult)
@@ -707,6 +709,7 @@ public partial class EthRpcModule(
 
         if (rpcTx.Gas is null)
         {
+            using ExternalRequest.Scope request = ExternalRequest.Enter(externalRequest);
             using RentedTimeout timeout = _rpcConfig.RentTimeout();
             // The transaction is built for a later block, so its estimate is outside the fork rule as well.
             ResultWrapper<UInt256?> gasEstimate = ExecuteWithFrameGas(
@@ -1092,24 +1095,17 @@ public partial class EthRpcModule(
     {
         BlockParameter fromBlock = filter.FromBlock;
         BlockParameter toBlock = filter.ToBlock;
-        LogFilter logFilter = filterStore.CreateLogFilter(fromBlock, toBlock, filter.Address, filter.Topics);
-        filterStore.SaveFilter(logFilter);
-        return ResultWrapper<UInt256?>.Success((UInt256)logFilter.Id);
+        return SaveFilter(filterStore.CreateLogFilter(fromBlock, toBlock, filter.Address, filter.Topics));
     }
 
-    public ResultWrapper<UInt256?> eth_newBlockFilter()
-    {
-        BlockFilter filter = filterStore.CreateBlockFilter();
-        filterStore.SaveFilter(filter);
-        return ResultWrapper<UInt256?>.Success((UInt256)filter.Id);
-    }
+    public ResultWrapper<UInt256?> eth_newBlockFilter() => SaveFilter(filterStore.CreateBlockFilter());
 
-    public ResultWrapper<UInt256?> eth_newPendingTransactionFilter()
-    {
-        PendingTransactionFilter filter = filterStore.CreatePendingTransactionFilter();
-        filterStore.SaveFilter(filter);
-        return ResultWrapper<UInt256?>.Success((UInt256)filter.Id);
-    }
+    public ResultWrapper<UInt256?> eth_newPendingTransactionFilter() => SaveFilter(filterStore.CreatePendingTransactionFilter());
+
+    private ResultWrapper<UInt256?> SaveFilter(FilterBase filter) =>
+        filterStore.TrySaveFilter(filter, JsonRpcContext.Current?.ClientKey)
+            ? ResultWrapper<UInt256?>.Success((UInt256)filter.Id)
+            : ResultWrapper<UInt256?>.Fail($"Filter limit of {rpcConfig.MaxFiltersPerClient} per client exceeded", ErrorCodes.LimitExceeded);
 
     public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId)
     {

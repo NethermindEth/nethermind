@@ -8,11 +8,8 @@ namespace Nethermind.Xdc;
 
 internal struct XdcTransactionResult
 {
-    public const ErrorType ContainsBlacklistedAddressError = (ErrorType)12;
-    public const ErrorType NonceTooHighError = (ErrorType)13;
-    public const ErrorType NonceTooLowError = (ErrorType)14;
+    // Far past core's ErrorType members so it cannot alias a core error as members are added.
+    public const ErrorType ContainsBlacklistedAddressError = (ErrorType)int.MaxValue;
 
     public static TransactionResult ContainsBlacklistedAddress => ContainsBlacklistedAddressError;
-    public static TransactionResult NonceTooHigh => NonceTooHighError;
-    public static TransactionResult NonceTooLow => NonceTooLowError;
 }

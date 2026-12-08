@@ -32,6 +32,7 @@ using Nethermind.Network.Config;
 using Nethermind.Network.P2P.Subprotocols.Eth.V75;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
+using Nethermind.Trie.PruningTrieStore.Modules;
 using Nethermind.TxPool;
 using Nethermind.Wallet;
 using Testably.Abstractions;

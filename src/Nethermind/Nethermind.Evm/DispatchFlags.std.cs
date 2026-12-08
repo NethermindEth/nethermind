@@ -24,8 +24,8 @@ internal static partial class DispatchFlags
     /// <summary>Whether dispatch counts the opcodes it runs, for the opcode metric and the cancellation poll.</summary>
     public static bool CountOpcodes => true;
 
-    /// <summary>Whether the untraced tables give some opcodes a fast path, backed by a plain copy of the table.</summary>
-    /// <remarks>See <c>IOpcodeBody.HasUntracedFastPath</c> and <c>FallbackHandlersOffset</c>.</remarks>
+    /// <summary>Whether the untraced tables give some opcodes a fast path that tail-calls its plain handler on miss.</summary>
+    /// <remarks>See <c>IOpcodeBody.HasUntracedFastPath</c>.</remarks>
     public static bool UntracedFastPaths => true;
 
     /// <summary>Whether EXP builds the result of a power-of-two base as one bit.</summary>

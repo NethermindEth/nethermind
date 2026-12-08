@@ -14,8 +14,17 @@ using Nethermind.State;
 
 namespace Nethermind.Consensus.Tracing;
 
+/// <summary>Traces independent calls against the same block and trace options.</summary>
+public interface IGethTraceCallBatch : IDisposable
+{
+    GethLikeTxTrace? Trace(Transaction tx, CancellationToken token, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null);
+}
+
 public interface IGethStyleTracer
 {
+    /// <summary>Opens a reusable call scope, or returns null to trace each call independently.</summary>
+    IGethTraceCallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => null;
+
     /// <summary>
     /// Trace a single transaction. When <paramref name="writer"/> is non-null and the selected
     /// tracer supports streaming, struct-log entries are serialised into the writer as they are

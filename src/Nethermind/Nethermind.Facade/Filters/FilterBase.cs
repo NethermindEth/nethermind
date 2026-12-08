@@ -9,5 +9,6 @@ namespace Nethermind.Facade.Filters
     {
         public int Id { get; } = id;
         public DateTimeOffset LastUsed { get; set; } = DateTimeOffset.UtcNow;
+        internal UInt128? Owner { get; set; }
     }
 }

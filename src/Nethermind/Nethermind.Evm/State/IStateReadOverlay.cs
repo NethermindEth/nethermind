@@ -53,6 +53,13 @@ public interface IStateReadOverlay : IStorageReadOverlay
     }
 }
 
+/// <summary>A prefix whose storage writes for one account can be materialized for a trie walk.</summary>
+internal interface IStorageRangeOverlay : IStateReadOverlay
+{
+    /// <summary>Applies slot writes and clears to the account after the block's pre-transaction system calls.</summary>
+    void ApplyStorage(IWorldState state, Address address);
+}
+
 /// <summary>The overlay armed for the scope in flight, if any. One per read-only processing environment.</summary>
 public sealed class StateReadOverlaySlot
 {

@@ -89,8 +89,7 @@ public static partial class Merkle
     /// the <paramref name="nodeCount"/> nodes level by level up to <paramref name="depth"/>, leaving the root in the first.
     /// </summary>
     /// <returns>
-    /// <c>false</c>, having hashed nothing, unless the guest runs on SP1 or ZisK's SHA-256 compression can read the
-    /// leaves in place.
+    /// <c>true</c> on SP1, or when ZisK's or OpenVM's SHA-256 compression can read the leaves in place.
     /// </returns>
     /// <remarks>
     /// One loop owns the state and parameter block for the whole tree, so a pair costs its two compressions, the state
@@ -108,7 +107,7 @@ public static partial class Merkle
             return true;
         }
 
-        if (!ZiskSha256FFlag.IsActive)
+        if (!ZiskSha256FFlag.IsActive && !OpenVmSha256Flag.IsActive)
             return false;
 
         // Nothing below allocates and the guest is single-threaded, so no GC can move the buffers: pinned locals
@@ -131,15 +130,14 @@ public static partial class Merkle
             UInt256* parent = firstNode;
             for (UInt256* pair = children, end = children + 2 * pairs; pair != end; pair += 2, parent++)
             {
-                if (IsZeroSubtree(in pair[0], level) && IsZeroSubtree(in pair[1], level))
+                if (ZiskSha256FFlag.IsActive && IsZeroSubtree(in pair[0], level) && IsZeroSubtree(in pair[1], level))
                 {
                     *parent = ZeroHash(level + 1);
                     continue;
                 }
 
                 state = initialState;
-                Sha256F((ulong*)&state, (ulong*)pair);
-                Sha256F((ulong*)&state, padding);
+                CompressMerklePair((ulong*)&state, (ulong*)pair, padding);
                 *parent = new UInt256(ToDigestWord(state.Word0), ToDigestWord(state.Word1), ToDigestWord(state.Word2), ToDigestWord(state.Word3));
             }
 
@@ -183,23 +181,19 @@ public static partial class Merkle
                 input = (ulong*)&block;
             }
 
-            Compress((ulong*)&state, input);
+            CompressMerklePair((ulong*)&state, input, (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sha256PaddingOf64ByteMessage)));
         }
-
-        Compress((ulong*)&state, (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sha256PaddingOf64ByteMessage)));
 
         parent = new UInt256(ToDigestWord(state.Word0), ToDigestWord(state.Word1), ToDigestWord(state.Word2), ToDigestWord(state.Word3));
     }
 
-    /// <summary>Compresses the block at <paramref name="input"/> into <paramref name="state"/>.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void Compress(ulong* state, ulong* input)
-    {
-        if (OpenVmSha256Flag.IsActive)
-            Accelerators.OpenVMSha256Compress(state, input, state);
-        else
-            Sha256F(state, input);
-    }
+    /// <summary>Compresses the SSZ node pair followed by the padding for its 64-byte message.</summary>
+    /// <remarks>
+    /// Defined in the ZisK and OpenVM guests' <c>merkle.S</c>; reachable only behind <see cref="ZiskSha256FFlag"/> or
+    /// <see cref="OpenVmSha256Flag"/>.
+    /// </remarks>
+    [DllImport("__Internal", EntryPoint = "nethermind_sha256_merkle_pair", ExactSpelling = true), SuppressGCTransition]
+    private static extern unsafe void CompressMerklePair(ulong* state, ulong* input, ulong* padding);
 
     /// <summary>Two state words of the precompile, native 32-bit words packed low first, as the digest's next eight bytes.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -229,17 +223,6 @@ public static partial class Merkle
     [
         0x80UL, 0UL, 0UL, 0UL, 0UL, 0UL, 0UL, 0x0002_0000_0000_0000UL
     ];
-
-    /// <summary>ZisK's SHA-256 compression precompile, called directly rather than through <see cref="Accelerators.Sha256F"/>.</summary>
-    /// <remarks>
-    /// Since ZisK v1.4.0-alpha the precompile takes the state and input addresses directly, with no parameter
-    /// block; the new state overwrites <paramref name="state"/>. This mirrors the ZiskOS <c>syscall_sha256_f</c>
-    /// ABI and nothing checks the two agree at compile time, so recheck it when Nethermind.ZiskOS.Runtime is bumped.
-    /// <see cref="Accelerators.Sha256F"/> binds the same import, but calling through it costs up to about 1,400
-    /// more ZisK steps per guest run.
-    /// </remarks>
-    [DllImport("__Internal", EntryPoint = "syscall_sha256_f", ExactSpelling = true), SuppressGCTransition]
-    private static extern unsafe void Sha256F(ulong* state, ulong* input);
 
     private struct Sha256State
     {
@@ -342,12 +325,18 @@ public static partial class Merkle
 
     /// <summary>Hashes the block in the first sixteen slots of <paramref name="schedule"/> and the padding block after it into <paramref name="state"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void CompressSp1Sha256Block(ulong* schedule, ulong* state)
-    {
-        Accelerators.Sha256Extend(schedule);
-        Accelerators.Sp1Sha256Compress(schedule, state);
-        Accelerators.Sp1Sha256Compress((ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sp1Sha256PaddingSchedule)), state);
-    }
+    private static unsafe void CompressSp1Sha256Block(ulong* schedule, ulong* state) =>
+        CompressSp1MerklePair(schedule, state, (ulong*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(Sp1Sha256PaddingSchedule)));
+
+    /// <summary>Extends <paramref name="schedule"/> and compresses it, then <paramref name="padding"/>, into <paramref name="state"/>.</summary>
+    /// <remarks>
+    /// Calls SP1's <c>sha256_extend</c> and <c>sha256_compress</c> precompiles from the guest's <c>merkle.S</c>. Unchecked
+    /// for hot paths: <paramref name="schedule"/> is 64 slots, of which the extension overwrites slots 16 to 63;
+    /// <paramref name="state"/> is 8 slots, updated in place; <paramref name="padding"/> is a 64-slot schedule that is
+    /// already extended and is only read. All three are 8-byte aligned and do not overlap.
+    /// </remarks>
+    [DllImport("__Internal", EntryPoint = "nethermind_sp1_sha256_merkle_pair", ExactSpelling = true), SuppressGCTransition]
+    private static extern unsafe void CompressSp1MerklePair(ulong* schedule, ulong* state, ulong* padding);
 
     /// <summary>
     /// Writes the message words of the block <paramref name="left"/> || <paramref name="right"/> into the first
