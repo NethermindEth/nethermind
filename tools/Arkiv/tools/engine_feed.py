@@ -6,7 +6,8 @@ engine_forkchoiceUpdatedV3 to the newest one every N payloads, and reports throu
 head as Lighthouse keeps them on Rabdi (31 and 63 blocks, read off the node's forkchoice log); the zero hash stands for
 them until the chain is that long. It is how the benchmark drives
 Nethermind and arkiv-reth with identical work; a node following the live chain gets the same calls from its
-consensus client instead. Stops at the first payload not answered VALID.
+consensus client instead. Stops, and exits with 1, at the first newPayload or forkchoiceUpdated not answered VALID,
+naming the block, the method, the status and its validation error.
 """
 import base64, hashlib, hmac, json, sys, time, urllib.request
 
@@ -22,6 +23,13 @@ def jwt(secret: bytes) -> str:
 def forkchoice(recent, safe_lag, finalized_lag, zero):
     lagged = lambda lag: recent[-1 - lag] if len(recent) > lag else zero
     return {"headBlockHash": recent[-1], "safeBlockHash": lagged(safe_lag), "finalizedBlockHash": lagged(finalized_lag)}
+
+
+def expect_valid(payload, method, status):
+    """Exits unless the payload status is VALID."""
+    if status.get("status") != "VALID":
+        error = f": {status['validationError']}" if status.get("validationError") else ""
+        sys.exit(f"block {int(payload['blockNumber'], 16)} {payload['blockHash']}: {method} answered {status.get('status')}{error}")
 
 
 def main():
@@ -56,9 +64,7 @@ def main():
             t0 = time.perf_counter()
             status = call("engine_newPayloadV4", params)
             latencies.append(time.perf_counter() - t0)
-            if status["status"] != "VALID":
-                print(f"block {int(payload['blockNumber'], 16)}: {status}", file=sys.stderr)
-                sys.exit(1)
+            expect_valid(payload, "engine_newPayloadV4", status)
             head = payload["blockHash"]
             recent.append(head)
             if len(recent) > finalized_lag + 1:
@@ -66,12 +72,14 @@ def main():
             n += 1
             txs += len(payload["transactions"])
             if n % fcu_every == 0:
-                call("engine_forkchoiceUpdatedV3", [forkchoice(recent, safe_lag, finalized_lag, zero), None])
+                expect_valid(payload, "engine_forkchoiceUpdatedV3",
+                             call("engine_forkchoiceUpdatedV3", [forkchoice(recent, safe_lag, finalized_lag, zero), None])["payloadStatus"])
             if n % 5000 == 0:
                 el = time.time() - started
                 print(f"{n} blocks ({int(payload['blockNumber'], 16)}), {txs} txs, {n / el:.1f} blocks/s", file=sys.stderr, flush=True)
     if head:
-        call("engine_forkchoiceUpdatedV3", [forkchoice(recent, safe_lag, finalized_lag, zero), None])
+        expect_valid(payload, "engine_forkchoiceUpdatedV3",
+                     call("engine_forkchoiceUpdatedV3", [forkchoice(recent, safe_lag, finalized_lag, zero), None])["payloadStatus"])
     elapsed = time.time() - started
     latencies.sort()
     pct = lambda p: latencies[min(len(latencies) - 1, int(p * len(latencies)))] * 1000
