@@ -2,7 +2,8 @@
 
 The managed leanSPHINCS verifier and the Keccak-f[1600] engine under it, from
 [nethermind-pq](https://github.com/NethermindEth/nethermind-pq) (see `NOTICE` for the commit). It backs
-`ManagedLeanSphincsVerifier`. `LeanSphincsPrivateKey.cs` is compiled into the tests only.
+`ManagedLeanSphincsVerifier`. `LeanSphincsPrivateKey.cs` is compiled into the tests only. Upstream code the node does
+not call (batch verification, the extra permuters) is kept verbatim so that a resync stays a copy.
 
 Local edits, each required to build here: an SPDX header on every file, `internal` instead of `public` on the
 top-level types, and the `using` directives that nethermind-pq gets from `ImplicitUsings`.
