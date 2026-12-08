@@ -412,20 +412,22 @@ public class ExecutionPayloadTests
         Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
     }
 
-    [TestCase(0, true)]
-    [TestCase(1, false)]
-    public void TryGetBlock_accepts_withdrawals_up_to_the_block_body_limit(int overLimit, bool expectedValid)
+    [TestCase(0, false)]
+    [TestCase(1, true)]
+    public void TryGetBlock_refuses_withdrawals_over_the_block_body_limit(int overLimit, bool expectedRefused)
     {
         Withdrawal[] withdrawals = new Withdrawal[BlockBodyDecoder.WithdrawalsCountLimit.Limit + overLimit];
         Array.Fill(withdrawals, new Withdrawal { Address = TestItem.AddressA, AmountInGwei = 1 });
-        ExecutionPayload payload = new() { Withdrawals = withdrawals };
+        ExecutionPayload payload = new() { Transactions = [[]], Withdrawals = withdrawals };
 
         Result<Block> block = payload.TryGetBlock();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(block.IsError, Is.EqualTo(!expectedValid));
-            Assert.That(block.Error, expectedValid ? Is.Null : Does.Contain($"over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}"));
+            Assert.That(block.IsError, Is.True);
+            Assert.That(block.Error, expectedRefused
+                ? Does.Contain($"over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}")
+                : Does.Not.Contain("over limit"));
         }
     }
 

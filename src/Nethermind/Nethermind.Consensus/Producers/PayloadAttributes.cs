@@ -10,6 +10,7 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
 
 namespace Nethermind.Consensus.Producers;
@@ -335,6 +336,7 @@ public class PayloadAttributes
         {
             >= PayloadAttributesVersions.V2 when Withdrawals is null => $"{nameof(Withdrawals)} must be provided",
             >= PayloadAttributesVersions.V2 when Array.Exists(Withdrawals, static w => w is null) => $"{nameof(Withdrawals)} must not contain null entries",
+            >= PayloadAttributesVersions.V2 when Withdrawals.Length > BlockBodyDecoder.WithdrawalsCountLimit.Limit => $"{nameof(Withdrawals)} count {Withdrawals.Length} is over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}",
             >= PayloadAttributesVersions.V3 when ParentBeaconBlockRoot is null => $"{nameof(ParentBeaconBlockRoot)} must be provided",
             >= PayloadAttributesVersions.V4 when SlotNumber is null => $"{nameof(SlotNumber)} must be provided",
             >= PayloadAttributesVersions.V4 when TargetGasLimit is null => $"{nameof(TargetGasLimit)} must be provided",
