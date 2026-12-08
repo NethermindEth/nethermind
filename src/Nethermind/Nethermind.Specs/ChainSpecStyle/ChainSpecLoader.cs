@@ -252,6 +252,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             Eip8279TransitionTimestamp = parameters.Eip8279TransitionTimestamp,
             Eip7805TransitionTimestamp = parameters.Eip7805TransitionTimestamp,
             Eip8298TransitionTimestamp = parameters.Eip8298TransitionTimestamp,
+            Eip7851TransitionTimestamp = parameters.Eip7851TransitionTimestamp,
             Eip4758TransitionTimestamp = parameters.Eip4758TransitionTimestamp,
             Eip8483TransitionTimestamp = parameters.Eip8483TransitionTimestamp,
             Eip8483ValidatorContractAddress = parameters.Eip8483ValidatorContractAddress ?? Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,

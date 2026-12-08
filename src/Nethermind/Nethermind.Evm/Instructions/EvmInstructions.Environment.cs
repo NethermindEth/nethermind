@@ -745,6 +745,43 @@ public static partial class EvmInstructions
         return EvmExceptionType.BadInstruction;
     }
 
+    /// <summary>https://eips.ethereum.org/EIPS/eip-7851</summary>
+    [SkipLocalsInit]
+    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy, TTracingInst, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+        where TSpec : struct, IAccessSpec
+    {
+        if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateGas)) goto OutOfGas;
+
+        VmState<TGasPolicy> vmState = vm.VmState;
+        if (vmState.IsStatic) goto StaticCallViolation;
+
+        Address authority = vmState.Env.ExecutingAccount;
+        if (!Eip7702Constants.IsDelegatedCode(vm.WorldState.GetCode(authority).Span)) goto BadInstruction;
+
+        Address? delegateAddress = stack.PopAddress(vm.AddressCache);
+        if (delegateAddress is null) goto StackUnderflow;
+        if (delegateAddress == Address.Zero) return stack.PushZero<TTracingInst, OnFlag>();
+
+        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip7851Constants.DelegationIndicatorLength)) goto OutOfGas;
+        byte[] indicator = new byte[Eip7851Constants.DelegationIndicatorLength];
+        Eip7702Constants.DelegationHeader[..2].CopyTo(indicator);
+        indicator[2] = Eip7702Constants.EcdsaDisabledDelegationVersion;
+        delegateAddress.Bytes.CopyTo(indicator.AsSpan(Eip7702Constants.DelegationHeaderLength));
+        vmState.AccessTracker.RecordPendingCodeHash(authority, ValueKeccak.Compute(indicator), indicator);
+
+        return stack.PushOne<TTracingInst>();
+    OutOfGas:
+        return EvmExceptionType.OutOfGas;
+    StackUnderflow:
+        return EvmExceptionType.StackUnderflow;
+    StaticCallViolation:
+        return EvmExceptionType.StaticCallViolation;
+    BadInstruction:
+        return EvmExceptionType.BadInstruction;
+    }
+
     /// <summary>EIP-8298: whether the frame runs the executing account's own code, its delegate's code, or its initcode.</summary>
     private static bool RunsOwnCode<TGasPolicy>(VirtualMachine<TGasPolicy> vm, VmState<TGasPolicy> vmState, out ValueHash256 accountCodeHash)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>

@@ -154,6 +154,16 @@ public class Eip8151Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Ecdsa_disabled_delegation_is_rejected()
+    {
+        DeploySigner(Bytes.FromHexString("0xef0101" + new string('4', 40)));
+
+        Run(MeasureEcRecover(Prepare.EvmCode, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput).Done);
+
+        Assert.That(Read(0).Output, Is.EqualTo(SentinelWord));
+    }
+
+    [Test]
     public void Failed_recovery_reads_no_account_and_charges_the_base_cost_only(
         [Values] bool eip8151Enabled,
         [Values(Instruction.CALL, Instruction.STATICCALL)] Instruction callOpcode,

@@ -110,9 +110,10 @@ namespace Nethermind.Consensus.Processing
                 Account? sender = !currentTx.SupportsFrames && stateProvider is WorldState worldState
                     ? worldState.GetAccount(currentTx.SenderAddress)
                     : null;
-                if (!ignoreEip3607 && !currentTx.SupportsFrames && (sender is null
+                if (!ignoreEip3607 && !currentTx.SupportsFrames && ((sender is null
                         ? stateProvider.IsInvalidContractSender(spec, currentTx.SenderAddress)
-                        : spec.IsEip3607Enabled && sender.HasCode && (!spec.IsEip7702Enabled || !stateProvider.IsDelegatedCode(currentTx.SenderAddress))))
+                        : spec.IsEip3607Enabled && sender.HasCode && (!spec.IsEip7702Enabled || !stateProvider.IsDelegatedCode(currentTx.SenderAddress)))
+                    || (spec.IsEip7851Enabled && Eip7702Constants.IsEcdsaDisabledDelegation(stateProvider.GetCode(currentTx.SenderAddress).Span))))
                 {
                     return NewArgs(block, currentTx, transactionsInBlock).Set(TxAction.Skip, $"Sender is contract");
                 }

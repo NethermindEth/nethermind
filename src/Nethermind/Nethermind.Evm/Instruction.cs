@@ -161,6 +161,7 @@ public enum Instruction : byte
 
     // EIP-8298
     SETCODEFROM = 0xa7,
+    SETSELFDELEGATE = 0xa7,
 
     // EIP-8141 frame transactions
     APPROVE = 0xaa,

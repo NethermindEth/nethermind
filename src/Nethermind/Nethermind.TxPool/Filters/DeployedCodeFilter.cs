@@ -23,7 +23,8 @@ namespace Nethermind.TxPool.Filters
 
             return state.SenderAccount.HasCode
                 && state.HeadSpec.IsEip3607Enabled
-                && (!state.HeadSpec.IsEip7702Enabled || !state.SenderHasDelegatedCode(worldState))
+                && (!state.HeadSpec.IsEip7702Enabled || !state.SenderHasDelegatedCode(worldState)
+                    || (state.HeadSpec.IsEip7851Enabled && Eip7702Constants.IsEcdsaDisabledDelegation(worldState.GetCodeSpan(state.SenderAccount.CodeHash))))
                 ? AcceptTxResult.SenderIsContract
                 : AcceptTxResult.Accepted;
         }

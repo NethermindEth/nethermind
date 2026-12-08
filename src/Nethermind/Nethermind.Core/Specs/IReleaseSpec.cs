@@ -570,6 +570,11 @@ namespace Nethermind.Core.Specs
         public bool IsEip8298Enabled { get; }
 
         /// <summary>
+        /// EIP-7851: SETSELFDELEGATE and ECDSA-disabled delegations
+        /// </summary>
+        public bool IsEip7851Enabled { get; }
+
+        /// <summary>
         /// EIP-4758: Deactivate SELFDESTRUCT (SENDALL).
         /// </summary>
         /// <remarks>

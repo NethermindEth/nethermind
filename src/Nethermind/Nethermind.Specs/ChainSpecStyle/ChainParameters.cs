@@ -212,6 +212,7 @@ public class ChainParameters
     public ulong? Eip8279TransitionTimestamp { get; set; }
     public ulong? Eip7805TransitionTimestamp { get; set; }
     public ulong? Eip8298TransitionTimestamp { get; set; }
+    public ulong? Eip7851TransitionTimestamp { get; set; }
     /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip4758TransitionTimestamp { get; set; }
     /// <summary>Activation time for EIP-8483 post-quantum registration requests, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
