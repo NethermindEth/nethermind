@@ -118,7 +118,8 @@ public sealed class ArkivChain : IDisposable
     // (aborted natively), so a session never runs over a head or a store other than its own. Under the execution lock.
     private readonly HashSet<ArkivBuildSession> _builds = [];
     private ulong _handle;
-    // The installed peer store the open native store was checked to be (InstalledPeerStore), with that store's handle.
+    // The installed peer store the open native store was checked to be (InstalledPeerStore), with that store's handle;
+    // withdrawn before a block is adopted on it.
     private volatile InstalledStoreState? _installedStore;
     private bool _publishedRestorePending;
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
@@ -134,7 +135,7 @@ public sealed class ArkivChain : IDisposable
         List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
         ulong? UnknownFrom);
 
-    private sealed record InstalledStoreState(ulong Number, Hash256 Hash, ulong Handle);
+    private sealed record InstalledStoreState(ulong Number, Hash256 Hash, Hash256 TrieRoot, ulong Handle);
 
     private sealed class CheckpointCandidateException(string path, Exception innerException)
         : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
@@ -942,6 +943,9 @@ public sealed class ArkivChain : IDisposable
 
     private void Adopt(BlockHeader header, ArkivBlockResult result)
     {
+        // The native head moves before the recorded one: the installed store's block is not reported as the store's
+        // from here (InstalledPeerStore), whether or not the adoption is recorded, until a store is checked again.
+        _installedStore = null;
         try
         {
             ArkivNative.Adopt(_handle, header.Hash!.Bytes);
@@ -3505,25 +3509,28 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// The block of the last peer's store copy installed (<see cref="InstallStore"/>), while the native store open is one
-    /// whose head was found to name that block. That is checked as the store opens at a start, or again after a failed
-    /// swap, and as an install publishes, not on each read: the answer belongs to the native handle it was checked on,
-    /// and is null from the moment another handle, or none, is open (a swap in progress, a closed chain) until a store is
-    /// checked again. A start on another store than the copy finds another head, and gets null. Once the node executes
-    /// blocks on the copy, its recorded head moves past the block, which this does not follow
-    /// (<see cref="ArkivFullStateFinder"/> compares the two). Unlike <see cref="PublishedInstall"/> it stays after
-    /// <see cref="FinishInstall"/>. Read without the execution lock and without allocating.
+    /// The block of the last peer's store copy installed (<see cref="InstallStore"/>), with the local trie root written
+    /// for it, while the open native store is that copy at that block. That is checked as the store opens at a start, or
+    /// again after a failed swap, and as an install publishes, not on each read: the native head and the recorded head
+    /// must both name the block, and the written root mapping must be there (a mapping only staged for the block does
+    /// not count). The answer belongs to the native handle it was checked on: it is null from the moment another handle,
+    /// or none, is open (a swap in progress, a closed chain), and from the moment a block is adopted on the store (its
+    /// native head moves first, its recorded head after), until a store is checked again. A start on another store than
+    /// the copy finds another head, and gets null; so does a start whose recorded head is past the store's native head.
+    /// Unlike <see cref="PublishedInstall"/> it stays after <see cref="FinishInstall"/>. Read without the execution lock
+    /// and without allocating.
     /// </summary>
-    internal (ulong Number, Hash256 Hash)? InstalledPeerStore =>
-        _installedStore is { } store && store.Handle == System.Threading.Volatile.Read(ref _handle) ? (store.Number, store.Hash) : null;
+    internal (ulong Number, Hash256 Hash, Hash256 TrieRoot)? InstalledPeerStore =>
+        _installedStore is { } store && store.Handle == System.Threading.Volatile.Read(ref _handle) ? (store.Number, store.Hash, store.TrieRoot) : null;
 
-    /// <summary>The last installed peer store, if the open native store is it (<see cref="InstalledPeerStore"/>).</summary>
+    /// <summary>The last installed peer store, if the open native store is it at its block (<see cref="InstalledPeerStore"/>).</summary>
     private InstalledStoreState? CheckInstalledStore()
     {
         if (_db.Get(InstalledStoreKey) is not { Length: sizeof(ulong) + Hash256.Size } record) return null;
         ulong number = BinaryPrimitives.ReadUInt64BigEndian(record);
         Hash256 hash = new(record.AsSpan(sizeof(ulong), Hash256.Size));
-        return NativeHeadHash(ArkivNative.Head(_handle)) == hash ? new InstalledStoreState(number, hash, _handle) : null;
+        if (NativeHeadHash(ArkivNative.Head(_handle)) != hash || Head != (number, hash)) return null;
+        return WrittenRoot(RootPrefix, hash) is { } trieRoot ? new InstalledStoreState(number, hash, trieRoot, _handle) : null;
     }
 
     private static byte[] InstalledStoreValue(ulong number, Hash256 hash)

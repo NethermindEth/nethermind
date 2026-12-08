@@ -51,7 +51,7 @@ namespace Nethermind.Arkiv;
 /// <item>the header state root, by GolemDB's (<see cref="ArkivGenesisBuilder"/>, <see cref="ArkivWorldStateManager"/>);</item>
 /// <item>the <c>arkiv_*</c> RPC namespace (<see cref="ArkivRpcModule"/>);</item>
 /// <item>state sync: a peer's GolemDB store over <c>arkiv/1</c> instead of snap (<see cref="ArkivStateSyncRunner"/>), the
-/// installed store reported as full state wherever it is (<see cref="ArkivFullStateFinder"/>);</item>
+/// installed store, while open at its block with its trie, reported as full state wherever it is (<see cref="ArkivFullStateFinder"/>);</item>
 /// <item>execution witnesses, which an Arkiv node does not build: their Engine API methods and SSZ-REST endpoints are not
 /// advertised (<see cref="ArkivEngineCapabilities"/>, <see cref="ArkivSszEndpoints"/>), and every way to a witness is refused
 /// (<see cref="ArkivWitnessRefusal"/>).</item>
@@ -237,7 +237,8 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
             .AddProtocolHandler<ArkivProtocolHandler>()
             .AddLast<IP2PCapabilityResolver, ArkivCapabilityResolver>()
             .AddSingleton<IStateSyncRunner, ArkivStateSyncRunner>()
-            // An installed store is full state however far the node's headers moved on while it was fetched.
+            // An installed store, while it is the open store at its block and the trie written for it is held, is full
+            // state however far the node's headers moved on while it was fetched.
             .AddDecorator<IFullStateFinder, ArkivFullStateFinder>()
 
             .RegisterSingletonJsonRpcModule<IArkivRpcModule, ArkivRpcModule>();

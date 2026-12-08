@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
@@ -1227,17 +1228,306 @@ public class ArkivStateSyncTests
         using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
         await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
         bool close = false;
-        IStateReader reader = Substitute.For<IStateReader>();
-        reader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c =>
+        Hash256 installedRoot = node.TrieRootOf(B(20).Hash)!;
+        IStateReader trie = Substitute.For<IStateReader>();
+        trie.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c =>
         {
             if (close) node.Dispose();
-            return c.Arg<BlockHeader?>()?.Hash == B(20).Hash;
+            return c.Arg<BlockHeader?>()?.StateRoot == installedRoot;
         });
+        IStateReader reader = new ArkivStateReader(trie, new ArkivRoots(node));
         ArkivFullStateFinder finder = new(new FixedAnswer(0), node, RabdiFixture.BlockTreeOver(_tree), reader);
         Assert.That(finder.FindBestFullState(), Is.EqualTo(20UL), "the installed store");
 
         close = true;
         Assert.That(finder.FindBestFullState(), Is.Zero);
+    }
+
+    /// <summary>
+    /// A copy is asked for, and while its chunks arrive the node leaves state sync mode, processes a block on its store,
+    /// and comes back to that mode before the next check. With an install published at block 20 whose block left the
+    /// chain (a copy of block 10 replaces it), the chain returns to block 20 and the node processes block 21; without an
+    /// install, the node processes block 1 instead of a copy of block 20. The copy is not taken: the node keeps the head
+    /// it processed, which the finder now reports as state, and state sync ends without asking again. Where the finder
+    /// reports no state, the node asks again, and the older copy is not taken back along the chain it follows either.
+    /// </summary>
+    [TestCase(true, true, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(install replaced, its chain returned)")]
+    [TestCase(false, true, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(no install)")]
+    [TestCase(true, false, TestName = "A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(install replaced, its chain returned, no state reported)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_is_not_taken_once_the_store_it_would_replace_moved_on(bool replacing, bool stateReported)
+    {
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        Block sibling = RabdiFixture.Sibling(B(20));
+        _tree[sibling.Hash!] = sibling;
+        Hash256 followed = sibling.Hash!;
+        MemDb db = new();
+        if (replacing)
+        {
+            using ArkivChain first = ServingAt(20, out ArkivStoreCopy published);
+            db = await InstallAndStop(Serving(first, published), trustedNodes);
+        }
+        else
+        {
+            followed = B(20).Hash!;
+        }
+        SettableSelector selector = new(SyncMode.StateNodes);
+        using ArkivChain node = Joiner("node", db, () => Volatile.Read(ref followed));
+        Block processed = replacing ? B(21) : B(1);
+        using ArkivChain second = Open("another-server");
+        ulong offered = replacing ? 10UL : 20UL;
+        for (int n = 1; n <= (int)offered; n++) second.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(second, offered);
+        IArkivSyncPeer peer = Serving(second, copy);
+        bool moved = false;
+        peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c =>
+        {
+            if (!moved)
+            {
+                moved = true;
+                selector.Set(SyncMode.Full);
+                Volatile.Write(ref followed, B(21).Hash!);
+                node.Execute(processed, commit: true);
+                selector.Set(SyncMode.StateNodes);
+            }
+            return second.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? [];
+        });
+        // Nethermind's finder reports the state of a block the node processed.
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => stateReported && node.Head.Hash == processed.Hash ? processed.Number : 0UL);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(stateReported ? 30 : 4));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector, progress).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(moved, Is.True, "the node processed a block as the copy arrived");
+            Assert.That(timeout.IsCancellationRequested, Is.Not.EqualTo(stateReported), "the runner ended on its own only with state reported");
+            Assert.That(node.Head, Is.EqualTo((processed.Number, processed.Hash)), "the processed block kept");
+            Assert.That(NativeTag(node), Is.EqualTo(processed.Hash));
+            if (stateReported) Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "not asked again");
+            Assert.That(store.ReceivedCalls(), Is.Empty, "nothing finished from a copy");
+        }
+    }
+
+    /// <summary>
+    /// The node stopped before finishing the install of block 20, and starts on that store or on another one put at its
+    /// location (a store at a sibling of block 10), with the install's arkiv database. Out of state sync mode, only the
+    /// installed store is finished as the install. In state sync mode, the install whose store is not open does not stop
+    /// a copy of its own block, which is fetched and installed, and then finished.
+    /// </summary>
+    [TestCase("installed", TestName = "Only_the_installed_store_is_finished_as_the_install(installed store)")]
+    [TestCase("other", TestName = "Only_the_installed_store_is_finished_as_the_install(another store)")]
+    [TestCase("other, state sync", TestName = "Only_the_installed_store_is_finished_as_the_install(another store, in state sync mode)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task Only_the_installed_store_is_finished_as_the_install(string start)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy offered);
+        IArkivSyncPeer peer = Serving(server, offered);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        MemDb db = await InstallAndStop(peer, trustedNodes);
+        Block other = RabdiFixture.Sibling(B(10));
+        _tree[other.Hash!] = other;
+        using (ArkivChain elsewhere = Open("other"))
+        {
+            for (int n = 1; n < 10; n++) elsewhere.Execute(B(n), commit: true);
+            elsewhere.Execute(other, commit: true);
+        }
+        int manifests = Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest));
+
+        using ArkivChain restarted = Joiner(start == "installed" ? "node" : "other", db, () => B(20).Hash);
+        bool pending = restarted.PublishedInstall?.Number == 20;
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        SettableSelector selector = new(start == "other, state sync" ? SyncMode.StateNodes : SyncMode.Full);
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(start == "other, state sync" ? 60 : 3));
+        await Runner(restarted, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, RabdiFixture.BlockTreeOver(_tree), store, selector).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pending, Is.True, "the install waited to be finished");
+            if (start == "other")
+            {
+                Assert.That(store.ReceivedCalls(), Is.Empty, "not finished");
+                Assert.That(restarted.PublishedInstall?.Number, Is.EqualTo(20UL), "the install kept");
+                Assert.That(NativeTag(restarted), Is.EqualTo(other.Hash), "the store as it was");
+            }
+            else
+            {
+                Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+                store.Received(1).FinalizeSync(Arg.Is<BlockHeader>(h => h.Hash == B(20).Hash));
+                Assert.That(restarted.PublishedInstall, Is.Null, "the install finished");
+                Assert.That(NativeTag(restarted), Is.EqualTo(B(20).Hash));
+            }
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) > manifests, Is.EqualTo(start == "other, state sync"), "a copy asked for");
+        }
+    }
+
+    /// <summary>
+    /// After the install of block 20, the node processes block 21 on the store. While the head record is written (the
+    /// store's native head is already block 21), the installed block is not reported; nor after a failure of that write,
+    /// which leaves the store at block 21 natively.
+    /// </summary>
+    [TestCase(false, TestName = "An_installed_store_is_not_reported_once_a_block_is_adopted_on_it(head recorded)")]
+    [TestCase(true, TestName = "An_installed_store_is_not_reported_once_a_block_is_adopted_on_it(head record fails)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_installed_store_is_not_reported_once_a_block_is_adopted_on_it(bool fault)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        WatchedDb db = new();
+        using ArkivChain node = Joiner("node", db);
+        using (CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2)))
+        {
+            await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
+        }
+        ArkivFullStateFinder finder = new(new FixedAnswer(0), node, RabdiFixture.BlockTreeOver(_tree), LocalTrie(node, held: true));
+        Assert.That(finder.FindBestFullState(), Is.EqualTo(20UL), "the installed store");
+        Hash256? nativeThen = null;
+        ulong? reportedThen = null;
+        db.AtHeadWrite = () =>
+        {
+            nativeThen = NativeTag(node);
+            reportedThen = finder.FindBestFullState();
+            if (fault) throw new IOException("the head record is not written");
+        };
+
+        if (fault) Assert.Throws<IOException>(() => node.Execute(B(21), commit: true));
+        else node.Execute(B(21), commit: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(nativeThen, Is.EqualTo(B(21).Hash), "the native head moved first");
+            Assert.That(reportedThen, Is.Zero, "not reported while the head is recorded");
+            Assert.That(finder.FindBestFullState(), Is.Zero, "not reported after");
+        }
+    }
+
+    /// <summary>
+    /// The installed block's local trie is looked up by the root written for the install. After a start, a root staged
+    /// for block 20 (an unrelated trie the node holds, or the empty one) is what block processing reads for it, and does
+    /// not make a missing installed trie count; with the installed trie there, the block is reported whatever is staged.
+    /// </summary>
+    [TestCase("unrelated", false, TestName = "The_installed_trie_is_looked_up_by_the_root_written_for_the_install(unrelated trie staged)")]
+    [TestCase("empty", false, TestName = "The_installed_trie_is_looked_up_by_the_root_written_for_the_install(empty trie staged)")]
+    [TestCase("unrelated", true, TestName = "The_installed_trie_is_looked_up_by_the_root_written_for_the_install(installed trie held)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task The_installed_trie_is_looked_up_by_the_root_written_for_the_install(string staged, bool installedHeld)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        MemDb db = new();
+        Hash256 installedRoot;
+        using (ArkivChain installing = Joiner("node", db))
+        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+            await Runner(installing, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
+            installedRoot = installing.TrieRootOf(B(20).Hash)!;
+        }
+        // Started again, so that no mapping of block 20 is cached before one is staged.
+        using ArkivChain node = Joiner("node", db);
+        Hash256 stagedRoot = staged == "empty" ? Keccak.EmptyTreeHash : Keccak.Compute("an unrelated account trie");
+        IStateReader trie = Substitute.For<IStateReader>();
+        trie.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c =>
+            c.Arg<BlockHeader?>()?.StateRoot is { } root && (root == stagedRoot || installedHeld && root == installedRoot));
+        ArkivFullStateFinder finder = new(new FixedAnswer(0), node, RabdiFixture.BlockTreeOver(_tree), new ArkivStateReader(trie, new ArkivRoots(node)));
+
+        node.StageRoot(B(20).Hash!, stagedRoot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.TrieRootOf(B(20).Hash), Is.EqualTo(stagedRoot), "block processing reads the staged root");
+            Assert.That(finder.FindBestFullState(), Is.EqualTo(installedHeld ? 20UL : 0UL));
+        }
+    }
+
+    /// <summary>
+    /// The installed block's answer reads no head record (the installed store's identity is checked as it opens and as
+    /// it publishes), and the identity is read without allocating.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task The_installed_block_s_answer_reads_no_head_record()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        WatchedDb db = new();
+        using ArkivChain node = Joiner("node", db);
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
+        ArkivFullStateFinder finder = new(new FixedAnswer(0), node, RabdiFixture.BlockTreeOver(_tree), LocalTrie(node, held: true));
+
+        int headReads = db.HeadReads;
+        ulong found = 0;
+        for (int i = 0; i < 1_000; i++) found += finder.FindBestFullState();
+        headReads = db.HeadReads - headReads;
+        for (int i = 0; i < 1_000; i++) _ = node.InstalledPeerStore;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++) _ = node.InstalledPeerStore;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(found, Is.EqualTo(1_000UL * 20));
+            Assert.That(headReads, Is.Zero);
+            Assert.That(allocated, Is.Zero);
+        }
+    }
+
+    /// <summary>
+    /// After the install of block 20 the node stops with its recorded head at block 21, past the store's commit, as a
+    /// block that changed nothing the store keeps durably leaves it. At the next start the installed block is not
+    /// reported: it is not the recorded head.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_installed_block_behind_the_recorded_head_is_not_reported_after_a_start()
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        MemDb db = new();
+        using (ArkivChain node = Joiner("node", db))
+        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+            await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(server, copy))), await Trusting(TestItem.PublicKeyA)).Run(timeout.Token);
+        }
+        byte[] head = new byte[sizeof(ulong) + Hash256.Size];
+        BinaryPrimitives.WriteUInt64BigEndian(head, 21);
+        B(21).Hash!.Bytes.CopyTo(head.AsSpan(sizeof(ulong)));
+        db.Set([0x05, (byte)'H'], head);
+
+        using ArkivChain restarted = Joiner("node", db);
+        Hash256 installedRoot = restarted.TrieRootOf(B(20).Hash)!;
+        IStateReader trie = Substitute.For<IStateReader>();
+        trie.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(c => c.Arg<BlockHeader?>()?.StateRoot == installedRoot);
+        ArkivFullStateFinder finder = new(new FixedAnswer(0), restarted, RabdiFixture.BlockTreeOver(_tree), new ArkivStateReader(trie, new ArkivRoots(restarted)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(NativeTag(restarted), Is.EqualTo(B(20).Hash), "the store reopens at the installed block");
+            Assert.That(restarted.Head, Is.EqualTo((21UL, B(21).Hash)), "the recorded head");
+            Assert.That(finder.FindBestFullState(), Is.Zero);
+        }
+    }
+
+    /// <summary>A database that runs <see cref="AtHeadWrite"/> as the head record is written, and counts its reads.</summary>
+    private sealed class WatchedDb : MemDb
+    {
+        private static readonly byte[] HeadKey = [0x05, (byte)'H'];
+
+        public Action? AtHeadWrite { get; set; }
+        public int HeadReads { get; private set; }
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            if (key.SequenceEqual(HeadKey)) HeadReads++;
+            return base.Get(key, flags);
+        }
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (key.SequenceEqual(HeadKey) && AtHeadWrite is { } hook)
+            {
+                AtHeadWrite = null;
+                hook();
+            }
+            base.Set(key, value, flags);
+        }
     }
 
     /// <summary>A full-state finder with a fixed answer.</summary>
