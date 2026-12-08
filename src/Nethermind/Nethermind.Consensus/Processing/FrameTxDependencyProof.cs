@@ -19,7 +19,7 @@ namespace Nethermind.Consensus.Processing;
 /// transactions carry elided.
 /// </summary>
 /// <remarks>Encoded as <c>rlp([proof, ...])</c>, the proofs in block order: transaction order, then frame order, one per
-/// proof frame without <c>PROOF_READ_FLAG</c>, with no deduplication. A block without such a frame carries the empty
+/// proof frame, with no deduplication. A block without such a frame carries the empty
 /// proof.</remarks>
 /// <param name="ecdsa">Recovers the signers of the re-joined secp256k1 proofs ahead of execution; without it they are
 /// recovered as they execute.</param>

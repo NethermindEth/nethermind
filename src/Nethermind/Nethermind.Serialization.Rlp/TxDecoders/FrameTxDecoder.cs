@@ -16,7 +16,7 @@ namespace Nethermind.Serialization.Rlp.TxDecoders;
 /// blob_versioned_hashes]</c>, where <c>fees = [max_fee, max_priority_fee_per_gas]</c>,
 /// with EIP-8250's <c>nonce_keys, nonce_seq</c> in place of <c>nonce</c>.</summary>
 /// <remarks>The sender is explicit, so there is no envelope signature or recovery. The payload carries every proof frame
-/// without <c>PROOF_READ_FLAG</c> elided, as <see cref="FrameProofForm.Segregated"/>, so its hash, the transaction id, holds
+/// elided, as <see cref="FrameProofForm.Segregated"/>, so its hash, the transaction id, holds
 /// whether or not the proofs travel with it. Its mempool form, which <see cref="MempoolTxDecoder"/> encodes, is the pooled
 /// wrapper <c>[tx_payload, wrapper_version, proofs, blob_sidecar...]</c>, which carries the elided proofs in frame order and,
 /// for a blob-carrying transaction, the blob sidecar's fields as the EIP-7594 wrapper lists them after its payload.</remarks>
@@ -156,7 +156,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowNonSegregatedFrame(int index) =>
-        throw new RlpReaderException($"Frame {index} must elide its proof exactly when it is a PROOF frame without PROOF_READ_FLAG");
+        throw new RlpReaderException($"Frame {index} must elide its proof exactly when it is a PROOF frame");
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowNullArrayElement(int index) =>

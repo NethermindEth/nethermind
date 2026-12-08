@@ -217,8 +217,7 @@ public enum FrameProofForm
     /// <summary>Every proof inline, in its frame's full <c>data</c>.</summary>
     Inline,
 
-    /// <summary>The form a block carries and the transaction id hashes: the proof of a proof frame without
-    /// <c>PROOF_READ_FLAG</c> elided, and a readable proof inline.</summary>
+    /// <summary>The form a block carries and the transaction id hashes: every proof frame's proof elided.</summary>
     /// <remarks>An elided proof travels in the pooled wrapper or in the block's <c>dependency_proof</c>.</remarks>
     Segregated,
 

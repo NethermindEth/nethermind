@@ -349,8 +349,6 @@ public class FrameTxDependencyProofTests
         }
     }
 
-    /// <summary>Two transactions with an uncommitted, a committed, and a readable proof frame between them, plus a
-    /// frame transaction without proofs, built the way a producer builds them.</summary>
     /// <summary>The zkEVM guest receives the proofs inline and no dependency proof, so it rebuilds the one the header
     /// commits to and refuses a block whose proofs do not match it, as a node's <see cref="FrameTxDependencyProof.Attach"/>
     /// does.</summary>

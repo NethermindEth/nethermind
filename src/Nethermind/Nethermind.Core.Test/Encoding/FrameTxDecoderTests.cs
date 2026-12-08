@@ -352,12 +352,12 @@ public class FrameTxDecoderTests
     }
 
     /// <summary>The block form has one encoding per transaction, so its hash, the transaction id, is unique.</summary>
-    [TestCase(FrameFlags.None, false, TestName = "Decode_BlockForm_UnreadableProofInline_Throws")]
-    public void Decode_BlockForm_ProofNotInItsSegregatedForm_Throws(FrameFlags flags, bool elide)
+    [Test]
+    public void Decode_BlockForm_ProofInline_Throws()
     {
-        TxFrame frame = ProofFrame(0x00, FilledBytes(65, 0x33), flags);
+        TxFrame frame = ProofFrame(0x00, FilledBytes(65, 0x33));
         Transaction tx = CreateFrameTx(frames: [frame, Frame()]);
-        byte[] encodedFrame = EncodeFrame(frame, elide ? FrameProofForm.Elided : FrameProofForm.Inline);
+        byte[] encodedFrame = EncodeFrame(frame, FrameProofForm.Inline);
         byte[] encodedFrames = RlpTestHelper.EncodeSequence(encodedFrame, EncodeFrame(tx.Frames![1], FrameProofForm.Inline));
         byte[] body = TypedPayload(FrameTxBody(nonce: Rlp.Encode(tx.Nonce), frames: encodedFrames));
 
