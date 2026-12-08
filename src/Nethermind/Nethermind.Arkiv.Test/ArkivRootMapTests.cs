@@ -19,7 +19,8 @@ namespace Nethermind.Arkiv.Test;
 /// its own, so another owner of the same block, refusing or accepting it, neither drops nor persists that mapping, and
 /// the one staged last is read; a mapping counts as persisted, and leaves the staged ones, only once its write has
 /// succeeded, and overlapping writes leave the value read as written; a mapping owed until settled stays written until
-/// the last owner owing it settles it. Real Rabdi blocks over a GolemDB store on disk.
+/// an owner owing it accepts it, which writes the mapping in its place, or the last owner owing it discards it. Real
+/// Rabdi blocks over a GolemDB store on disk.
 /// The managed database is in memory and outlives each chain: "reopened" here is a new chain over the same database,
 /// which reads only what was written to it.
 /// </summary>
@@ -184,13 +185,13 @@ public sealed class ArkivRootMapTests
     }
 
     /// <summary>
-    /// A mapping staged until settled is written to the database as owed at once, and stays there while any owner that
-    /// staged it so has not settled it: the last owner dropping it removes it, the last owner accepting it replaces it
-    /// with the written mapping.
+    /// A mapping staged until settled is written to the database as owed at once. One of two owners owing it dropping it
+    /// leaves it owed; the other owner's settlement then removes it, its acceptance replacing it with the written
+    /// mapping.
     /// </summary>
     [TestCase(false)]
     [TestCase(true)]
-    public void An_owed_mapping_stays_until_the_last_owner_owing_it_settles(bool accept)
+    public void An_owed_mapping_one_owner_drops_stays_until_the_other_settles(bool accept)
     {
         Hash256 hash = B(1).Hash!;
         Hash256 root = Keccak.Compute("a kept build's root");
@@ -211,6 +212,46 @@ public sealed class ArkivRootMapTests
             Assert.That(settled, Is.True);
             Assert.That(Stored(OwedRootPrefix, hash), Is.Null, "nothing is left owed");
             Assert.That(Stored(RootPrefix, hash), accept ? Is.EqualTo(root) : Is.Null);
+        }
+    }
+
+    /// <summary>
+    /// The first of two owners owing a mapping to accept it writes it and forgets the owed one in the same write, though
+    /// the other still owes it: the written mapping is read from then on. The other owner can still settle: accepting
+    /// writes its own mapping, discarding leaves the written one.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void An_owed_mapping_one_owner_accepts_is_written_and_the_other_can_still_settle(bool otherAccepts)
+    {
+        Hash256 hash = B(1).Hash!;
+        Hash256 root = Keccak.Compute("a kept build's root"), otherRoot = Keccak.Compute("another kept build's root");
+        Hash256 expected = otherAccepts ? otherRoot : root;
+        object build = new(), rebuild = new();
+        Hash256? owedOnceAccepted, writtenOnceAccepted, live;
+        bool accepted, settled;
+        using (ArkivChain chain = Open())
+        {
+            chain.StageRootUntilSettled(hash, root, build);
+            chain.StageRootUntilSettled(hash, otherRoot, rebuild);
+            accepted = chain.AcceptRoot(hash, build);
+            owedOnceAccepted = Stored(OwedRootPrefix, hash);
+            writtenOnceAccepted = Stored(RootPrefix, hash);
+            settled = otherAccepts ? chain.AcceptRoot(hash, rebuild) : chain.DiscardRoot(hash, rebuild);
+            live = chain.TrieRootOf(hash);
+        }
+
+        using ArkivChain reopened = Open();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.True);
+            Assert.That(owedOnceAccepted, Is.Null, "forgotten by the first acceptance");
+            Assert.That(writtenOnceAccepted, Is.EqualTo(root), "written by the first acceptance");
+            Assert.That(settled, Is.True, "the other owner can still settle");
+            Assert.That(Stored(OwedRootPrefix, hash), Is.Null, "nothing is left owed");
+            Assert.That(Stored(RootPrefix, hash), Is.EqualTo(expected));
+            Assert.That(live, Is.EqualTo(expected), "read live");
+            Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(expected), "read once reopened");
         }
     }
 

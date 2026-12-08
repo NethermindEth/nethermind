@@ -1239,9 +1239,10 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// <see cref="StageRoot(Hash256, Hash256, object)"/> for a block that can become canonical before its owner accepts
     /// the mapping (a build <c>testing_commitBlockV1</c> keeps): the mapping is also written, as owed, before it is
-    /// staged, and stays written until the owner accepts or discards it. So a block made canonical keeps its root though
-    /// the acceptance then fails or never comes (a stop): <see cref="TrieRootOf"/> reads an owed mapping where no mapping
-    /// is written for the block, in this process and after a restart.
+    /// staged, and stays written until an owner owing it accepts it, which writes the mapping in its place in the same
+    /// batch, or the last owner owing it discards it. So a block made canonical keeps its root though the acceptance then
+    /// fails or never comes (a stop): <see cref="TrieRootOf"/> reads an owed mapping where no mapping is written for the
+    /// block, in this process and after a restart.
     /// </summary>
     internal void StageRootUntilSettled(Hash256 blockHash, Hash256 trieRoot, object owner)
     {
@@ -1271,7 +1272,8 @@ public sealed class ArkivChain : IDisposable
     /// Persists the mapping <paramref name="owner"/> staged for <paramref name="blockHash"/>, as <see cref="MapRoot"/>
     /// does, even when another owner of the block has dropped its own; false when this owner staged none. The mapping
     /// stays staged until it is written, so after a failed write a later call writes it. An owed mapping
-    /// (<see cref="StageRootUntilSettled"/>) is forgotten in the same write.
+    /// (<see cref="StageRootUntilSettled"/>) is forgotten in the same write, though another owner of the block still owes
+    /// one: the written mapping is read in its place, and that owner can still accept or discard its own.
     /// </summary>
     public bool AcceptRoot(Hash256 blockHash, object owner)
     {
