@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""sync_report.py DATA_DIR — summarise a sync started by scripts/run-rabdi.sh and watched by its monitor:
-blocks executed, time to reach the head, rates, peak memory, database sizes, and errors in the logs."""
+"""sync_report.py DATA_DIR — summarise a sync started by scripts/run-rabdi.sh (which writes started.txt) and watched by
+tools/sync_monitor.sh (which writes monitor.csv): blocks executed, time to reach the head, rates, peak memory, database
+sizes, and errors in the logs.
+
+The head is reached at the first sample in which Lighthouse reports sync distance 0, is_syncing false and
+is_optimistic false together (docs/sync-report.md); a sample missing any of the three does not count, and without
+such a sample the time to the head is null."""
 import csv, datetime, glob, json, os, re, sys
 
 
@@ -8,11 +13,17 @@ def ts(s):
     return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+def caught_up(r):
+    return (r.get("cl_sync_distance") or "").strip() == "0" and r.get("cl_is_syncing") == "false" and r.get("cl_is_optimistic") == "false"
+
+
 def main():
     d = sys.argv[1]
-    rows = [r for r in csv.DictReader(open(os.path.join(d, "monitor.csv"))) if r["el_head"] not in ("", "0")]
+    rows = [r for r in csv.DictReader(open(os.path.join(d, "monitor.csv"))) if r["el_head"] not in ("", "0", None)]
+    if not rows:
+        sys.exit(f"{d}/monitor.csv has no sample with an execution head")
     started = ts(open(os.path.join(d, "started.txt")).read().split()[0])
-    caught = next((r for r in rows if r["cl_sync_distance"] not in ("", None) and r["cl_sync_distance"].isdigit() and int(r["cl_sync_distance"]) <= 2), None)
+    caught = next((r for r in rows if caught_up(r)), None)
     last = rows[-1]
     hourly = []
     for r in rows:
